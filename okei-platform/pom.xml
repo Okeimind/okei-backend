@@ -52,6 +52,18 @@
       <artifactId>spring-tx</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Só para as classes-isca de DAO das regras de repositório usarem JdbcTemplate e JdbcClient -->
+    <dependency>
+      <groupId>org.springframework</groupId>
+      <artifactId>spring-jdbc</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Só para as classes-isca de entidade e de DAO com EntityManager -->
+    <dependency>
+      <groupId>jakarta.persistence</groupId>
+      <artifactId>jakarta.persistence-api</artifactId>
+      <scope>test</scope>
+    </dependency>
   </dependencies>
 
   <build>

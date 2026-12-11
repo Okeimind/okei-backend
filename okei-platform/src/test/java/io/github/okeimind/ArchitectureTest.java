@@ -3,6 +3,7 @@ package io.github.okeimind;
 import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -71,6 +72,17 @@ class ArchitectureTest {
           "api",
           "ops");
 
+  /** Tipos de acesso a banco: a classe que usa um deles é um repositório (DAO). */
+  private static final Set<String> DATA_ACCESS_TYPES =
+      Set.of(
+          "org.springframework.jdbc.core.JdbcTemplate",
+          "org.springframework.jdbc.core.simple.JdbcClient",
+          "jakarta.persistence.EntityManager");
+
+  private static final Set<String> ENTITY_ANNOTATIONS =
+      Set.of(
+          "jakarta.persistence.Entity", "org.springframework.data.relational.core.mapping.Table");
+
   /**
    * Repositórios de tabela sem tenant, dispensados de implementar {@link TenantScoped}. Chave: nome
    * completo da classe. Valor: o motivo da dispensa. Quem acrescenta um repositório sem tenant
@@ -94,26 +106,60 @@ class ArchitectureTest {
 
   // Regras
 
-  /** Regra 1: as classes {@code internal} de um módulo só são usadas pelo próprio módulo. */
-  static ArchRule internalsStayInsideTheirModule(String root) {
+  /**
+   * Regra 1: um módulo usa outro só pelos tipos da raiz do pacote dele, e nunca pelos repositórios,
+   * entidades e adaptadores, onde quer que estejam.
+   */
+  static ArchRule modulesUseOnlyThePublicInterfaceOfOtherModules(String root) {
     return classes()
         .should(
             new ArchCondition<JavaClass>(
-                "use the internal classes of another module only through its public interface") {
+                "use another module only through the public types at the root of its package, "
+                    + "never through its repositories, entities or adapters") {
               @Override
               public void check(JavaClass origin, ConditionEvents events) {
                 Optional<String> originModule = moduleOf(root, origin.getPackageName());
                 for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
-                  String target =
-                      dependency.getTargetClass().getBaseComponentType().getPackageName();
-                  Optional<String> targetModule = moduleOf(root, target);
-                  if (isInternal(root, target) && !targetModule.equals(originModule)) {
-                    events.add(
-                        SimpleConditionEvent.violated(dependency, dependency.getDescription()));
+                  JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                  Optional<String> targetModule = moduleOf(root, target.getPackageName());
+                  if (targetModule.isEmpty() || targetModule.equals(originModule)) {
+                    continue;
                   }
+                  String module = targetModule.get();
+                  String reason;
+                  if (!target.getPackageName().equals(root + "." + module)) {
+                    reason = "outside the root package of module " + module;
+                  } else if (isRepository(target)) {
+                    reason = "repository of module " + module;
+                  } else if (isEntity(target)) {
+                    reason = "entity of module " + module;
+                  } else if (isAdapter(target)) {
+                    reason = "adapter of module " + module;
+                  } else {
+                    continue;
+                  }
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          dependency, dependency.getDescription() + " (" + reason + ")"));
                 }
               }
             });
+  }
+
+  /** Regra 1, complemento: repositórios e entidades ficam em {@code <módulo>.internal}. */
+  static ArchRule repositoriesAndEntitiesStayInternal(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and(
+            describe(
+                "are repositories or entities",
+                (JavaClass type) -> isRepository(type) || isEntity(type)))
+        .should(
+            be(
+                describe(
+                    "in the internal package of their module",
+                    (JavaClass type) -> isInInternalOfItsModule(root, type))));
   }
 
   /** Regra 2: controllers só em {@code api} e no submódulo {@code web} de signing e validator. */
@@ -132,13 +178,7 @@ class ArchitectureTest {
     return classes()
         .that()
         .resideInAPackage(root + "..")
-        .and(
-            describe(
-                "are repositories",
-                (JavaClass type) ->
-                    type.isAnnotatedWith(Repository.class)
-                        || type.isMetaAnnotatedWith(Repository.class)
-                        || type.getSimpleName().endsWith("Repository")))
+        .and(describe("are repositories", ArchitectureTest::isRepository))
         .and(
             describe(
                 "are not listed as repositories of tables without tenant",
@@ -188,6 +228,8 @@ class ArchitectureTest {
         .dependOnClassesThat(forbidden);
   }
 
+  // Predicados
+
   private static Optional<String> moduleOf(String root, String packageName) {
     if (!packageName.startsWith(root + ".")) {
       return Optional.empty();
@@ -197,10 +239,46 @@ class ArchitectureTest {
     return Optional.of(dot < 0 ? rest : rest.substring(0, dot));
   }
 
-  private static boolean isInternal(String root, String packageName) {
-    return packageName.startsWith(root + ".")
-        && Arrays.asList(packageName.substring(root.length() + 1).split("\\."))
-            .contains("internal");
+  private static boolean isUnder(String root, String packageName) {
+    return packageName.equals(root) || packageName.startsWith(root + ".");
+  }
+
+  private static boolean isInInternalOfItsModule(String root, JavaClass type) {
+    return moduleOf(root, type.getPackageName())
+        .map(module -> isUnder(root + "." + module + ".internal", type.getPackageName()))
+        .orElse(false);
+  }
+
+  /**
+   * Repositório: anotado com {@code @Repository}, com nome terminado em {@code Repository} ou que
+   * usa um tipo de acesso a banco (DAO).
+   */
+  static boolean isRepository(JavaClass type) {
+    return type.isAnnotatedWith(Repository.class)
+        || type.isMetaAnnotatedWith(Repository.class)
+        || type.getSimpleName().endsWith("Repository")
+        || type.getDirectDependenciesFromSelf().stream()
+            .map(dependency -> dependency.getTargetClass().getBaseComponentType())
+            .anyMatch(target -> DATA_ACCESS_TYPES.stream().anyMatch(target::isAssignableTo));
+  }
+
+  /**
+   * Entidade: anotada com {@code @Entity} (Jakarta Persistence) ou {@code @Table} (Spring Data).
+   */
+  static boolean isEntity(JavaClass type) {
+    return ENTITY_ANNOTATIONS.stream()
+        .anyMatch(name -> type.isAnnotatedWith(name) || type.isMetaAnnotatedWith(name));
+  }
+
+  /**
+   * Adaptador: classe em {@code adapters} ou classe concreta que implementa uma porta, ou seja, um
+   * tipo com nome terminado em {@code Port}.
+   */
+  static boolean isAdapter(JavaClass type) {
+    return Arrays.asList(type.getPackageName().split("\\.")).contains("adapters")
+        || !type.isInterface()
+            && type.getAllClassesSelfIsAssignableTo().stream()
+                .anyMatch(supertype -> supertype.getSimpleName().endsWith("Port"));
   }
 
   private static boolean needsTransaction(String root, JavaCodeUnitAccess<?> access) {
@@ -233,7 +311,9 @@ class ArchitectureTest {
 
   static Stream<Named<ArchRule>> productionRules() {
     return Stream.of(
-        Named.of("module boundaries", internalsStayInsideTheirModule(ROOT)),
+        Named.of("module boundaries", modulesUseOnlyThePublicInterfaceOfOtherModules(ROOT)),
+        Named.of(
+            "repositories and entities in internal", repositoriesAndEntitiesStayInternal(ROOT)),
         Named.of("controllers", controllersOnlyInApiAndWebPackages(ROOT)),
         Named.of(
             "tenant repositories",
@@ -270,10 +350,36 @@ class ArchitectureTest {
   void envelopesUsingAnAuditRepositoryBreaksTheModuleBoundary() {
     String base = FIXTURES + ".boundary.";
     assertViolations(
-        internalsStayInsideTheirModule(FIXTURES + ".boundary"),
+        modulesUseOnlyThePublicInterfaceOfOtherModules(FIXTURES + ".boundary"),
         fixtures("boundary"),
-        List.of(base + "envelopes.AuditShortcut"),
-        List.of(base + "envelopes.EnvelopeService", base + "audit.AuditLog"));
+        List.of(
+            base + "envelopes.AuditShortcut",
+            base + "envelopes.RepositoryShortcut",
+            base + "envelopes.EntityShortcut",
+            base + "envelopes.AdapterShortcut",
+            base + "envelopes.AdaptersPackageShortcut"),
+        List.of(
+            base + "envelopes.EnvelopeService",
+            base + "envelopes.AnchorClient",
+            base + "envelopes.EnvelopeQueries",
+            base + "audit.AuditLog"));
+  }
+
+  @Test
+  void repositoryOrEntityOutsideInternalIsRejected() {
+    String base = FIXTURES + ".boundary.";
+    assertViolations(
+        repositoriesAndEntitiesStayInternal(FIXTURES + ".boundary"),
+        fixtures("boundary"),
+        List.of(
+            base + "audit.AuditRecordRepository",
+            base + "audit.AuditCheckpoint",
+            base + "envelopes.EnvelopeQueries"),
+        List.of(
+            base + "audit.internal.AuditEventRepository",
+            base + "audit.internal.AuditEventEntity",
+            base + "audit.AuditLog",
+            base + "audit.QueueAnchorAdapter"));
   }
 
   @Test
@@ -297,8 +403,12 @@ class ArchitectureTest {
         fixtures("tenant"),
         List.of(
             base + "audit.internal.AuditEventRepository",
-            base + "files.internal.StoredObjectStore"),
-        List.of(base + "envelopes.internal.EnvelopeRepository"));
+            base + "files.internal.StoredObjectStore",
+            base + "envelopes.internal.EnvelopeDao",
+            base + "signing.internal.ConsentDao",
+            base + "privacy.internal.SubjectRequestDao"),
+        List.of(
+            base + "envelopes.internal.EnvelopeRepository", base + "iam.internal.CredentialDao"));
   }
 
   @Test
@@ -308,7 +418,7 @@ class ArchitectureTest {
         repositoriesAreTenantScoped(
             FIXTURES + ".tenant", Set.of(base + "audit.internal.AuditEventRepository")),
         fixtures("tenant"),
-        List.of(base + "files.internal.StoredObjectStore"),
+        List.of(base + "files.internal.StoredObjectStore", base + "envelopes.internal.EnvelopeDao"),
         List.of(base + "audit.internal.AuditEventRepository"));
   }
 
