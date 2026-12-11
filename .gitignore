@@ -1,0 +1,13 @@
+# Build
+target/
+
+# Ambiente local
+.okei-local/
+
+# IDE
+.idea/
+*.iml
+.vscode/
+
+# Sistema operacional
+.DS_Store
