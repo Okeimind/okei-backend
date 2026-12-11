@@ -31,7 +31,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build:
 | Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`. |
 | Validator | Classe do `validator` que depende de KMS, keystore, storage, `webhooks` ou cliente HTTP de saída. |
 
-Cada regra também roda contra classes-isca em `okei-platform/src/test/java/io/github/okeimind/archfixtures/`, que precisam falhar. A importação do código de produção deixa esse pacote de fora.
+Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
 O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
 

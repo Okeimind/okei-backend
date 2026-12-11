@@ -43,15 +43,14 @@ import org.springframework.transaction.annotation.Transactional;
  * Regras de fronteira entre os módulos do okei-platform.
  *
  * <p>Cada regra recebe a raiz dos pacotes. Sobre o código de produção a raiz é {@code
- * io.github.okeimind}; sobre as classes-isca é um subpacote de {@code
- * io.github.okeimind.archfixtures}, que imita a mesma estrutura de módulos. Enquanto um módulo
- * estiver vazio, a regra passa no código de produção sem nada a verificar, e a isca é o que mostra
- * que ela pega a violação.
+ * io.github.okeimind}; sobre as classes-isca é um subpacote de {@code archfixtures}, que imita a
+ * mesma estrutura de módulos. Enquanto um módulo estiver vazio, a regra passa no código de produção
+ * sem nada a verificar, e a isca é o que mostra que ela pega a violação.
  */
 class ArchitectureTest {
 
   private static final String ROOT = "io.github.okeimind";
-  private static final String FIXTURES = ROOT + ".archfixtures";
+  private static final String FIXTURES = "archfixtures";
 
   static final List<String> MODULES =
       List.of(
@@ -86,7 +85,6 @@ class ArchitectureTest {
     production =
         new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
-            .withImportOption(location -> !location.contains("/archfixtures/"))
             .importPackages(ROOT);
   }
 
