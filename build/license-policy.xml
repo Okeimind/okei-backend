@@ -1,0 +1,133 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Política de licenças das dependências, lida pelo license-maven-plugin no perfil
+  license-check (./mvnw -Plicense-check verify).
+
+  Cada licença tem um identificador SPDX e os nomes com que aparece nos poms das
+  dependências. O build transforma este arquivo, com license-policy.xsl, nas listas
+  que o plugin usa:
+    allowed  vira includedLicenses;
+    denied   vira excludedLicenses;
+    todos os nomes viram licenseMerges, que trocam o nome do pom pelo identificador.
+
+  Uma dependência com mais de uma licença passa quando uma delas está em allowed.
+  As licenças em dual-only só aparecem ao lado de uma licença aceita e sozinhas
+  não passam. Licença fora de allowed falha, e dependência sem licença também.
+-->
+<license-policy>
+  <allowed>
+    <license id="Apache-2.0">
+      <name>Apache-2.0</name>
+      <name>Apache 2.0</name>
+      <name>Apache License 2.0</name>
+      <name>Apache License, Version 2.0</name>
+      <name>The Apache License, Version 2.0</name>
+      <name>The Apache Software License, Version 2.0</name>
+      <name>Apache Software License - Version 2.0</name>
+      <name>Apache License Version 2.0</name>
+      <name>Apache 2</name>
+      <name>ASF 2.0</name>
+    </license>
+    <license id="MIT">
+      <name>MIT</name>
+      <name>MIT License</name>
+      <name>The MIT License</name>
+      <name>The MIT License (MIT)</name>
+    </license>
+    <license id="BSD-2-Clause">
+      <name>BSD-2-Clause</name>
+      <name>BSD 2-Clause License</name>
+      <name>The BSD 2-Clause License</name>
+    </license>
+    <license id="BSD-3-Clause">
+      <name>BSD-3-Clause</name>
+      <name>BSD 3-Clause License</name>
+      <name>The BSD 3-Clause License</name>
+      <name>New BSD License</name>
+      <name>Revised BSD</name>
+      <name>BSD License 3</name>
+      <name>EDL 1.0</name>
+      <name>Eclipse Distribution License - v 1.0</name>
+      <name>Eclipse Distribution License v. 1.0</name>
+    </license>
+    <license id="EPL-2.0">
+      <name>EPL-2.0</name>
+      <name>EPL 2.0</name>
+      <name>Eclipse Public License v2.0</name>
+      <name>Eclipse Public License - v 2.0</name>
+      <name>Eclipse Public License 2.0</name>
+    </license>
+    <license id="MPL-2.0">
+      <name>MPL-2.0</name>
+      <name>MPL 2.0</name>
+      <name>Mozilla Public License 2.0</name>
+      <name>Mozilla Public License Version 2.0</name>
+    </license>
+    <license id="LGPL-2.1-only">
+      <name>LGPL-2.1-only</name>
+      <name>LGPL-2.1</name>
+      <name>GNU Lesser General Public License v2.1</name>
+      <name>GNU Lesser General Public License, Version 2.1</name>
+    </license>
+    <license id="LGPL-2.1-or-later">
+      <name>LGPL-2.1-or-later</name>
+      <name>GNU Lesser General Public License v2.1 or later</name>
+    </license>
+    <license id="LGPL-3.0-only">
+      <name>LGPL-3.0-only</name>
+      <name>LGPL-3.0</name>
+      <name>GNU Lesser General Public License v3.0</name>
+      <name>GNU Lesser General Public License, Version 3</name>
+    </license>
+    <license id="LGPL-3.0-or-later">
+      <name>LGPL-3.0-or-later</name>
+      <name>GNU Lesser General Public License v3.0 or later</name>
+    </license>
+  </allowed>
+
+  <dual-only>
+    <license id="GPL-2.0-with-classpath-exception">
+      <name>GPL-2.0-with-classpath-exception</name>
+      <name>GPL2 w/ CPE</name>
+      <name>GNU General Public License, version 2 with the GNU Classpath Exception</name>
+    </license>
+    <license id="CC0-1.0">
+      <name>CC0-1.0</name>
+      <name>Public Domain, per Creative Commons CC0</name>
+    </license>
+  </dual-only>
+
+  <denied>
+    <license id="AGPL-3.0">
+      <name>AGPL-3.0</name>
+      <name>AGPL-3.0-only</name>
+      <name>AGPL-3.0-or-later</name>
+      <name>GNU Affero General Public License v3.0</name>
+      <name>GNU Affero General Public License, Version 3</name>
+    </license>
+    <license id="GPL-2.0">
+      <name>GPL-2.0</name>
+      <name>GPL-2.0-only</name>
+      <name>GPL-2.0-or-later</name>
+      <name>GNU General Public License v2.0</name>
+      <name>GNU General Public License, Version 2</name>
+    </license>
+    <license id="GPL-3.0">
+      <name>GPL-3.0</name>
+      <name>GPL-3.0-only</name>
+      <name>GPL-3.0-or-later</name>
+      <name>GNU General Public License v3.0</name>
+      <name>GNU General Public License, Version 3</name>
+    </license>
+    <license id="SSPL-1.0">
+      <name>SSPL-1.0</name>
+      <name>Server Side Public License</name>
+      <name>Server Side Public License, v 1</name>
+    </license>
+    <license id="BUSL-1.1">
+      <name>BUSL-1.1</name>
+      <name>BSL-1.1</name>
+      <name>Business Source License 1.1</name>
+    </license>
+  </denied>
+</license-policy>
