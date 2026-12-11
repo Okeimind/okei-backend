@@ -11,9 +11,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.domain.JavaEnumConstant;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -24,6 +28,7 @@ import io.github.okeimind.tenancy.TenantScoped;
 import java.net.HttpURLConnection;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -38,6 +43,7 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -82,6 +88,10 @@ class ArchitectureTest {
   private static final Set<String> ENTITY_ANNOTATIONS =
       Set.of(
           "jakarta.persistence.Entity", "org.springframework.data.relational.core.mapping.Table");
+
+  /** Propagações com que o método roda sem transação mesmo anotado com {@code @Transactional}. */
+  private static final Set<String> NO_TRANSACTION =
+      Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
 
   /**
    * Repositórios de tabela sem tenant, dispensados de implementar {@link TenantScoped}. Chave: nome
@@ -187,20 +197,45 @@ class ArchitectureTest {
         .beAssignableTo(TenantScoped.class);
   }
 
-  /** Regra 4: quem chama audit.append e webhooks.outbox é método ou classe transacional. */
+  /**
+   * Regra 4: quem chama audit.append e webhooks.outbox roda em transação. O método ou a classe
+   * precisa de {@code @Transactional} sem {@code NEVER} nem {@code NOT_SUPPORTED}, e o método
+   * transacional que faz a chamada não pode ser chamado pela própria classe a partir de um método
+   * sem transação, porque a autochamada não passa pelo proxy do Spring.
+   */
   static ArchRule auditAndOutboxRunInsideATransaction(String root) {
     return classes()
         .should(
             new ArchCondition<JavaClass>(
-                "call audit append and webhooks outbox only from a @Transactional method or class") {
+                "call audit append and webhooks outbox only from a @Transactional method or class "
+                    + "that opens or joins a transaction, and not through a self-invocation") {
               @Override
               public void check(JavaClass origin, ConditionEvents events) {
                 List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
                 accesses.addAll(origin.getMethodCallsFromSelf());
                 accesses.addAll(origin.getMethodReferencesFromSelf());
+                Set<JavaCodeUnitAccess<?>> reported = new HashSet<>();
                 for (JavaCodeUnitAccess<?> access : accesses) {
-                  if (needsTransaction(root, access) && !insideTransaction(access)) {
-                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  if (!needsTransaction(root, access)) {
+                    continue;
+                  }
+                  JavaCodeUnit caller = access.getOrigin();
+                  if (!runsInTransaction(caller)) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            access,
+                            access.getDescription()
+                                + " (no @Transactional that opens or joins a transaction)"));
+                    continue;
+                  }
+                  for (JavaCodeUnitAccess<?> selfCall : selfInvocations(caller)) {
+                    if (!runsInTransaction(selfCall.getOrigin()) && reported.add(selfCall)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              selfCall,
+                              selfCall.getDescription()
+                                  + " (self-invocation skips the transactional proxy)"));
+                    }
                   }
                 }
               }
@@ -291,11 +326,56 @@ class ArchitectureTest {
         && !targetModule.equals(moduleOf(root, access.getOriginOwner().getPackageName()));
   }
 
-  private static boolean insideTransaction(JavaCodeUnitAccess<?> access) {
-    return access.getOrigin().isAnnotatedWith(Transactional.class)
-        || access.getOrigin().isMetaAnnotatedWith(Transactional.class)
-        || access.getOriginOwner().isAnnotatedWith(Transactional.class)
-        || access.getOriginOwner().isMetaAnnotatedWith(Transactional.class);
+  /**
+   * O {@code @Transactional} do método vale sobre o da classe. Sem nenhum dos dois, ou com {@code
+   * NEVER} ou {@code NOT_SUPPORTED}, o código roda sem transação.
+   */
+  private static boolean runsInTransaction(JavaCodeUnit codeUnit) {
+    Optional<JavaAnnotation<?>> transactional =
+        transactionalOn(codeUnit.getAnnotations(), new HashSet<>())
+            .or(() -> transactionalOn(codeUnit.getOwner().getAnnotations(), new HashSet<>()));
+    return transactional
+        .map(annotation -> annotation.get("propagation").map(ArchitectureTest::enumName))
+        .map(propagation -> propagation.map(name -> !NO_TRANSACTION.contains(name)).orElse(true))
+        .orElse(false);
+  }
+
+  /** Procura {@code @Transactional} direto ou como meta-anotação. */
+  private static Optional<JavaAnnotation<?>> transactionalOn(
+      Set<? extends JavaAnnotation<?>> annotations, Set<String> visited) {
+    for (JavaAnnotation<?> annotation : annotations) {
+      if (annotation.getRawType().getName().equals(Transactional.class.getName())) {
+        return Optional.of(annotation);
+      }
+    }
+    for (JavaAnnotation<?> annotation : annotations) {
+      JavaClass type = annotation.getRawType();
+      if (visited.add(type.getName())) {
+        Optional<JavaAnnotation<?>> meta = transactionalOn(type.getAnnotations(), visited);
+        if (meta.isPresent()) {
+          return meta;
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static String enumName(Object value) {
+    return value instanceof JavaEnumConstant constant ? constant.name() : String.valueOf(value);
+  }
+
+  /** Chamadas e referências ao método vindas de outro método da mesma classe. */
+  private static List<JavaCodeUnitAccess<?>> selfInvocations(JavaCodeUnit codeUnit) {
+    if (!(codeUnit instanceof JavaMethod method)) {
+      return List.of();
+    }
+    List<JavaCodeUnitAccess<?>> calls = new ArrayList<>();
+    calls.addAll(method.getCallsOfSelf());
+    calls.addAll(method.getReferencesToSelf());
+    return calls.stream()
+        .filter(call -> call.getOriginOwner().equals(method.getOwner()))
+        .filter(call -> !call.getOrigin().equals(method))
+        .toList();
   }
 
   private static DescribedPredicate<JavaClass> assignableToTypeNamed(String... simpleNames) {
@@ -428,7 +508,12 @@ class ArchitectureTest {
     assertViolations(
         auditAndOutboxRunInsideATransaction(FIXTURES + ".transaction"),
         fixtures("transaction"),
-        List.of(base + "UntransactionalAuditCaller", base + "UntransactionalOutboxCaller"),
+        List.of(
+            base + "UntransactionalAuditCaller",
+            base + "UntransactionalOutboxCaller",
+            base + "NeverPropagationCaller",
+            base + "NotSupportedClassCaller",
+            base + "SelfInvokingCaller.send()"),
         List.of(base + "TransactionalMethodCaller", base + "TransactionalClassCaller"));
   }
 
