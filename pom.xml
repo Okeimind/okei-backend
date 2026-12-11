@@ -30,7 +30,8 @@
     <maven.version>3.9.16</maven.version>
 
     <!-- Stack do backend. Flyway e Testcontainers vêm do BOM do Spring Boot;
-         a propriedade registra a versão esperada e o teste do build confere. -->
+         a propriedade registra a versão esperada e o ParentPomTest confere que a
+         versão resolvida no classpath de teste é a mesma. -->
     <spring-boot.version>4.2.0</spring-boot.version>
     <dss.version>6.5.1</dss.version>
     <pdfbox.version>3.0.8</pdfbox.version>

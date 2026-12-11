@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
+import java.util.jar.JarFile;
+import java.util.zip.ZipEntry;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.xpath.XPath;
 import javax.xml.xpath.XPathConstants;
@@ -91,6 +93,58 @@ class ParentPomTest {
   })
   void declaresStackVersion(String name, String expected) throws Exception {
     assertThat(property(name)).isEqualTo(expected);
+  }
+
+  /**
+   * A versão de Flyway e Testcontainers vem do BOM do Spring Boot, e a propriedade do pom pai só
+   * registra a esperada. Este teste lê a versão do jar de onde a classe foi carregada no classpath
+   * de teste, que é a versão que o build resolveu de fato.
+   */
+  @ParameterizedTest(name = "{1}:{2} resolvido na versão de {3}")
+  @CsvSource({
+    "org.flywaydb.core.Flyway, org.flywaydb, flyway-core, flyway.version",
+    "org.flywaydb.database.postgresql.PostgreSQLDatabaseType, org.flywaydb,"
+        + " flyway-database-postgresql, flyway.version",
+    "org.testcontainers.DockerClientFactory, org.testcontainers, testcontainers,"
+        + " testcontainers.version",
+    "org.testcontainers.postgresql.PostgreSQLContainer, org.testcontainers,"
+        + " testcontainers-postgresql, testcontainers.version",
+  })
+  void bomResolvesTheDeclaredVersion(
+      String className, String groupId, String artifactId, String versionProperty)
+      throws Exception {
+    assertThat(resolvedVersion(Class.forName(className), groupId, artifactId))
+        .isEqualTo(property(versionProperty));
+  }
+
+  /**
+   * Versão do artefato pelo jar que carregou a classe: pom.properties do jar, depois o
+   * Implementation-Version do manifesto, depois o nome do arquivo no repositório do Maven.
+   */
+  private static String resolvedVersion(Class<?> type, String groupId, String artifactId)
+      throws Exception {
+    Path jarPath = Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI());
+    assertThat(jarPath.getFileName().toString()).startsWith(artifactId + "-").endsWith(".jar");
+    try (JarFile jar = new JarFile(jarPath.toFile())) {
+      ZipEntry pomProperties =
+          jar.getEntry("META-INF/maven/" + groupId + "/" + artifactId + "/pom.properties");
+      if (pomProperties != null) {
+        Properties properties = new Properties();
+        try (InputStream in = jar.getInputStream(pomProperties)) {
+          properties.load(in);
+        }
+        return properties.getProperty("version");
+      }
+      String manifestVersion =
+          jar.getManifest() == null
+              ? null
+              : jar.getManifest().getMainAttributes().getValue("Implementation-Version");
+      if (manifestVersion != null) {
+        return manifestVersion;
+      }
+    }
+    String fileName = jarPath.getFileName().toString();
+    return fileName.substring(artifactId.length() + 1, fileName.length() - ".jar".length());
   }
 
   @Test
