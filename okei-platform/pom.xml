@@ -14,6 +14,10 @@
   <name>okei-platform</name>
   <description>Monólito modular com os papéis api, worker, seal e validator.</description>
 
+  <properties>
+    <okei.devtools-ban.skip>false</okei.devtools-ban.skip>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.okeimind</groupId>

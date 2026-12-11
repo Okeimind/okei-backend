@@ -56,6 +56,10 @@
     <maven-deploy-plugin.version>3.2.0</maven-deploy-plugin.version>
     <maven-enforcer-plugin.version>3.6.3</maven-enforcer-plugin.version>
 
+    <!-- O okei-platform e o okei-seal-signer ligam a regra que recusa o okei-devtools
+         em compile e runtime, trocando esta propriedade para false -->
+    <okei.devtools-ban.skip>true</okei.devtools-ban.skip>
+
     <!-- Seleção de testes: -Dtest=X ou -Dit.test=X sem falhar nos módulos sem o teste -->
     <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
     <failsafe.failIfNoSpecifiedTests>false</failsafe.failIfNoSpecifiedTests>
@@ -227,6 +231,44 @@
                   <version>[${maven.version}]</version>
                   <message>O build exige o Maven ${maven.version}. Use ./mvnw.</message>
                 </requireMavenVersion>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <id>ban-incompatible-licenses</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>com.itextpdf</exclude>
+                    <exclude>com.lowagie</exclude>
+                    <exclude>*itext*</exclude>
+                    <exclude>*:*itext*</exclude>
+                    <exclude>eu.europa.ec.joinup.sd-dss:dss-pades-openpdf</exclude>
+                  </excludes>
+                  <message>Dependência banida por licença: iText (qualquer groupId ou artefato), com.lowagie e dss-pades-openpdf. Use o dss-pades-pdfbox.</message>
+                </bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <id>ban-devtools-at-runtime</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <skip>${okei.devtools-ban.skip}</skip>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>io.github.okeimind:okei-devtools:*:*:compile</exclude>
+                    <exclude>io.github.okeimind:okei-devtools:*:*:runtime</exclude>
+                  </excludes>
+                  <message>O okei-devtools só pode entrar em escopo test.</message>
+                </bannedDependencies>
               </rules>
             </configuration>
           </execution>

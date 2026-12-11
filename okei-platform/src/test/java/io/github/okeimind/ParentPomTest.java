@@ -6,15 +6,20 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Properties;
 import javax.xml.parsers.DocumentBuilderFactory;
 import javax.xml.xpath.XPath;
+import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathFactory;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
+import org.w3c.dom.NodeList;
 
 /** Confere as versões e as regras de build declaradas no pom pai e no Maven Wrapper. */
 class ParentPomTest {
@@ -27,10 +32,34 @@ class ParentPomTest {
   static void readParentPom() throws Exception {
     Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
     root = module.toAbsolutePath().getParent();
+    pom = parse(root.resolve("pom.xml"));
+    xpath = XPathFactory.newInstance().newXPath();
+  }
+
+  private static Document parse(Path file) throws Exception {
     DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
     factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
-    pom = factory.newDocumentBuilder().parse(root.resolve("pom.xml").toFile());
-    xpath = XPathFactory.newInstance().newXPath();
+    return factory.newDocumentBuilder().parse(file.toFile());
+  }
+
+  private static List<String> texts(Document document, String expression) throws Exception {
+    NodeList nodes = (NodeList) xpath.evaluate(expression, document, XPathConstants.NODESET);
+    List<String> values = new ArrayList<>();
+    for (int i = 0; i < nodes.getLength(); i++) {
+      values.add(nodes.item(i).getTextContent().strip());
+    }
+    return values;
+  }
+
+  private static List<String> enforcerExcludes(String executionId) throws Exception {
+    return texts(
+        pom,
+        "/*[local-name()='project']/*[local-name()='build']/*[local-name()='plugins']"
+            + "/*[local-name()='plugin'][*[local-name()='artifactId']='maven-enforcer-plugin']"
+            + "//*[local-name()='execution'][*[local-name()='id']='"
+            + executionId
+            + "']//*[local-name()='bannedDependencies']/*[local-name()='excludes']"
+            + "/*[local-name()='exclude']");
   }
 
   private static String text(String expression) throws Exception {
@@ -92,6 +121,39 @@ class ParentPomTest {
         .isEqualTo("${java.version.range}");
     assertThat(text(rules + "/*[local-name()='requireMavenVersion']/*[local-name()='version']"))
         .isEqualTo("[${maven.version}]");
+  }
+
+  @Test
+  void enforcerBansIncompatibleLicenseArtifacts() throws Exception {
+    assertThat(enforcerExcludes("ban-incompatible-licenses"))
+        .containsExactlyInAnyOrder(
+            "com.itextpdf",
+            "com.lowagie",
+            "*itext*",
+            "*:*itext*",
+            "eu.europa.ec.joinup.sd-dss:dss-pades-openpdf");
+  }
+
+  @Test
+  void enforcerBansDevtoolsInCompileAndRuntimeScopes() throws Exception {
+    assertThat(enforcerExcludes("ban-devtools-at-runtime"))
+        .containsExactlyInAnyOrder(
+            "io.github.okeimind:okei-devtools:*:*:compile",
+            "io.github.okeimind:okei-devtools:*:*:runtime");
+    assertThat(property("okei.devtools-ban.skip")).isEqualTo("true");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"okei-platform", "okei-seal-signer"})
+  void productionModuleTurnsOnTheDevtoolsBan(String module) throws Exception {
+    Document modulePom = parse(root.resolve(module).resolve("pom.xml"));
+
+    assertThat(
+            texts(
+                modulePom,
+                "/*[local-name()='project']/*[local-name()='properties']"
+                    + "/*[local-name()='okei.devtools-ban.skip']"))
+        .containsExactly("false");
   }
 
   @Test

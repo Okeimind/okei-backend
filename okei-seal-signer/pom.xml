@@ -14,6 +14,10 @@
   <name>okei-seal-signer</name>
   <description>Processo seal-signer, empacotado como artefato próprio.</description>
 
+  <properties>
+    <okei.devtools-ban.skip>false</okei.devtools-ban.skip>
+  </properties>
+
   <dependencies>
     <dependency>
       <groupId>io.github.okeimind</groupId>
