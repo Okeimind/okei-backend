@@ -33,6 +33,8 @@
       <name>MIT License</name>
       <name>The MIT License</name>
       <name>The MIT License (MIT)</name>
+      <!-- Bouncy Castle: o texto da licença é o do MIT -->
+      <name>Bouncy Castle Licence</name>
     </license>
     <license id="BSD-2-Clause">
       <name>BSD-2-Clause</name>
@@ -68,6 +70,8 @@
       <name>LGPL-2.1</name>
       <name>GNU Lesser General Public License v2.1</name>
       <name>GNU Lesser General Public License, Version 2.1</name>
+      <!-- Nome usado pelo pom pai do DSS, com a URL da LGPL 2.1 -->
+      <name>GNU Lesser General Public License</name>
     </license>
     <license id="LGPL-2.1-or-later">
       <name>LGPL-2.1-or-later</name>

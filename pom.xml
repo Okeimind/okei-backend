@@ -114,6 +114,12 @@
         <artifactId>bcpkix-jdk18on</artifactId>
         <version>${bouncycastle.version}</version>
       </dependency>
+      <!-- Fixa a versão transitiva do bcpkix; sem isto vale a 1.86 do DSS -->
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcutil-jdk18on</artifactId>
+        <version>${bouncycastle.version}</version>
+      </dependency>
       <dependency>
         <groupId>com.bucket4j</groupId>
         <artifactId>bucket4j_jdk17-postgresql</artifactId>
