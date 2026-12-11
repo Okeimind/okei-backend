@@ -31,7 +31,8 @@
 --   ALTER TABLE <tabela> FORCE ROW LEVEL SECURITY;
 --   CREATE POLICY tenant_isolation ON <tabela>
 --     USING (
---       environment = NULLIF(current_setting('app.env', true), '')
+--       NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+--       AND environment = NULLIF(current_setting('app.env', true), '')
 --       AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
 --       AND CASE NULLIF(current_setting('app.scope', true), '')
 --             WHEN 'org'     THEN true
@@ -43,6 +44,11 @@
 --
 -- Variável ausente ou vazia vira NULL, a comparação não é verdadeira e a linha não
 -- aparece. Sem contexto, a consulta devolve zero linhas, sem erro.
+--
+-- app.xact_id amarra o contexto à transação que o abriu: open_tenant_context grava o id da
+-- transação corrente, e a política só aceita o contexto quando esse id é o da transação em
+-- curso. Um valor app.* gravado na sessão (SET sem LOCAL, set_config com false) continua
+-- na conexão depois do COMMIT, mas a transação seguinte tem outro id e não vê nada.
 
 DO $$
 DECLARE
@@ -79,7 +85,11 @@ ALTER DEFAULT PRIVILEGES FOR ROLE app_migrator REVOKE EXECUTE ON FUNCTIONS FROM 
 
 -- Abre o contexto de tenant da transação. Valida a combinação e grava as quatro
 -- variáveis com set_config(nome, valor, true), que equivale a SET LOCAL: no fim da
--- transação elas voltam vazias, inclusive numa conexão reaproveitada do pool.
+-- transação elas voltam ao valor da sessão, vazio se ninguém fez SET de sessão.
+-- Grava também app.xact_id com o id da transação; a política exige esse id igual ao da
+-- transação em curso, e assim ignora qualquer valor que tenha sobrado na sessão.
+-- pg_current_xact_id() atribui um id à transação, mesmo só de leitura; por isso a função
+-- não roda numa réplica em recuperação.
 -- SECURITY INVOKER: a função não dá privilégio a quem a chama. Em autocommit o contexto
 -- termina junto com o próprio SELECT; a chamada precisa estar dentro da transação.
 CREATE FUNCTION public.open_tenant_context(
@@ -114,6 +124,7 @@ BEGIN
   PERFORM pg_catalog.set_config('app.org_id', p_organization_id::text, true);
   -- Em escopo org a conta fica vazia, para uma segunda chamada não herdar a anterior.
   PERFORM pg_catalog.set_config('app.account_id', coalesce(p_account_id::text, ''), true);
+  PERFORM pg_catalog.set_config('app.xact_id', pg_catalog.pg_current_xact_id()::text, true);
 END;
 $$;
 

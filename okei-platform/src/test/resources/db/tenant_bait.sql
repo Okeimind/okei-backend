@@ -20,7 +20,8 @@ ALTER TABLE rls_test.tenant_bait FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY tenant_isolation ON rls_test.tenant_bait
   USING (
-    environment = NULLIF(current_setting('app.env', true), '')
+    NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+    AND environment = NULLIF(current_setting('app.env', true), '')
     AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
     AND CASE NULLIF(current_setting('app.scope', true), '')
           WHEN 'org'     THEN true
@@ -28,7 +29,8 @@ CREATE POLICY tenant_isolation ON rls_test.tenant_bait
           ELSE false
         END)
   WITH CHECK (
-    environment = NULLIF(current_setting('app.env', true), '')
+    NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+    AND environment = NULLIF(current_setting('app.env', true), '')
     AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
     AND CASE NULLIF(current_setting('app.scope', true), '')
           WHEN 'org'     THEN true
