@@ -40,6 +40,33 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, no macOS, o `ja
 ./scripts/check-jdk21-rejected.sh
 ```
 
+## Checagens de qualidade
+
+```sh
+./mvnw -B -Plicense-check verify
+```
+
+O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, e recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`.
+
+O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
+
+Para corrigir a formatação:
+
+```sh
+./mvnw spotless:apply
+```
+
+## Hook de pre-commit
+
+O hook roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável, sem a lista ou sem o gitleaks no PATH, o hook recusa o commit.
+
+```sh
+export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
+scripts/install-hooks.sh
+```
+
+O gitleaks usado é o 8.30.1, o mesmo do CI.
+
 ## Perfis
 
 O `okei-platform` escolhe o papel pelo perfil do Spring:
