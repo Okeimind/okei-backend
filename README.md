@@ -133,4 +133,45 @@ Dois testes com banco guardam o isolamento:
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
+## AC, TSA e LCR de teste
+
+O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.
+
+Para gerar o material:
+
+```sh
+scripts/dev-pki.sh
+```
+
+O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-local/pki/`, diretório ignorado pelo git:
+
+| Arquivo | Conteúdo |
+|---|---|
+| `ca.p12` | Raiz e intermediária, com as chaves, para assinar as LCRs |
+| `seal.p12`, `seal-revoked.p12`, `tsa.p12` | Certificado de selo, certificado de selo revogado e certificado de TSA, cada um com a cadeia |
+| `pkcs12-password.txt` | Senha dos PKCS#12, gerada aleatoriamente a cada geração |
+| `*.crt` | Certificados públicos em PEM |
+| `root.crl`, `intermediate.crl` | LCRs do momento da geração, em DER |
+| `pki.properties` | Endereço da LCR gravado nos certificados |
+
+Sem `--force`, o script não refaz o material que já existe. A porta da LCR gravada nos certificados vem de `OKEI_DEVTOOLS_CRL_PORT`; trocar a porta exige gerar o material de novo com `--force`.
+
+Para subir a TSA e a LCR, só em `localhost`:
+
+```sh
+java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
+```
+
+| Serviço | Porta padrão | Endereço |
+|---|---|---|
+| TSA | 18318 (`--tsa-port`) | `POST http://localhost:18318/tsa`, com `Content-Type: application/timestamp-query` |
+| LCR da raiz | 18319 (a do material) | `GET http://localhost:18319/crl/root.crl` |
+| LCR da intermediária | 18319 (a do material) | `GET http://localhost:18319/crl/intermediate.crl` |
+
+A LCR da intermediária lista o certificado de selo revogado. Cada pedido recebe uma LCR nova, assinada na hora, com validade de sete dias. A TSA aceita SHA-256, SHA-384 e SHA-512 e carimba com a política `2.999.1.1`.
+
+Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHttpServer` recebem um `Clock`: o relógio define o início da validade dos certificados, a data das LCRs e a hora do carimbo, e a validade dos certificados finais é configurável, o que permite simular vencimento. O `DevTsaIT` pede carimbos pelo `OnlineTSPSource` do DSS e o `DevCrlIT` valida o certificado de selo com a LCR servida, as duas em portas livres escolhidas no teste.
+
+O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pem` com chave privada, estiver versionado. A lista vem de `git ls-files`; fora de um checkout git, o teste percorre a árvore sem `.git/`, `.okei-local/` e `target/`.
+
 Todos os direitos reservados.
