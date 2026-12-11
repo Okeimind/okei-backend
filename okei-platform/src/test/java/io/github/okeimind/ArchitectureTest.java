@@ -1,0 +1,358 @@
+package io.github.okeimind;
+
+import static com.tngtech.archunit.base.DescribedPredicate.describe;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
+import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.tngtech.archunit.base.DescribedPredicate;
+import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchCondition;
+import com.tngtech.archunit.lang.ArchRule;
+import com.tngtech.archunit.lang.ConditionEvents;
+import com.tngtech.archunit.lang.SimpleConditionEvent;
+import io.github.okeimind.tenancy.TenantScoped;
+import java.net.HttpURLConnection;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.jspecify.annotations.NullMarked;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Named;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.stereotype.Controller;
+import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * Regras de fronteira entre os módulos do okei-platform.
+ *
+ * <p>Cada regra recebe a raiz dos pacotes. Sobre o código de produção a raiz é {@code
+ * io.github.okeimind}; sobre as classes-isca é um subpacote de {@code
+ * io.github.okeimind.archfixtures}, que imita a mesma estrutura de módulos. Enquanto um módulo
+ * estiver vazio, a regra passa no código de produção sem nada a verificar, e a isca é o que mostra
+ * que ela pega a violação.
+ */
+class ArchitectureTest {
+
+  private static final String ROOT = "io.github.okeimind";
+  private static final String FIXTURES = ROOT + ".archfixtures";
+
+  static final List<String> MODULES =
+      List.of(
+          "shared",
+          "tenancy",
+          "iam",
+          "idempotency",
+          "files",
+          "envelopes",
+          "signing",
+          "notifications",
+          "privacy",
+          "audit",
+          "sealing",
+          "webhooks",
+          "validator",
+          "usage",
+          "api",
+          "ops");
+
+  /**
+   * Repositórios de tabela sem tenant, dispensados de implementar {@link TenantScoped}. Chave: nome
+   * completo da classe. Valor: o motivo da dispensa. Quem acrescenta um repositório sem tenant
+   * acrescenta a linha aqui.
+   */
+  private static final Map<String, String> NON_TENANT_REPOSITORIES = Map.of();
+
+  private static JavaClasses production;
+
+  @BeforeAll
+  static void importProductionClasses() {
+    production =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .withImportOption(location -> !location.contains("/archfixtures/"))
+            .importPackages(ROOT);
+  }
+
+  private static JavaClasses fixtures(String rule) {
+    return new ClassFileImporter().importPackages(FIXTURES + "." + rule);
+  }
+
+  // Regras
+
+  /** Regra 1: as classes {@code internal} de um módulo só são usadas pelo próprio módulo. */
+  static ArchRule internalsStayInsideTheirModule(String root) {
+    return classes()
+        .should(
+            new ArchCondition<JavaClass>(
+                "use the internal classes of another module only through its public interface") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Optional<String> originModule = moduleOf(root, origin.getPackageName());
+                for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                  String target =
+                      dependency.getTargetClass().getBaseComponentType().getPackageName();
+                  Optional<String> targetModule = moduleOf(root, target);
+                  if (isInternal(root, target) && !targetModule.equals(originModule)) {
+                    events.add(
+                        SimpleConditionEvent.violated(dependency, dependency.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
+  /** Regra 2: controllers só em {@code api} e no submódulo {@code web} de signing e validator. */
+  static ArchRule controllersOnlyInApiAndWebPackages(String root) {
+    return classes()
+        .that()
+        .areAnnotatedWith(Controller.class)
+        .or()
+        .areMetaAnnotatedWith(Controller.class)
+        .should()
+        .resideInAnyPackage(root + ".api..", root + ".signing..web..", root + ".validator..web..");
+  }
+
+  /** Regra 3: todo repositório implementa {@link TenantScoped}, salvo os listados sem tenant. */
+  static ArchRule repositoriesAreTenantScoped(String root, Set<String> nonTenantRepositories) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and(
+            describe(
+                "are repositories",
+                (JavaClass type) ->
+                    type.isAnnotatedWith(Repository.class)
+                        || type.isMetaAnnotatedWith(Repository.class)
+                        || type.getSimpleName().endsWith("Repository")))
+        .and(
+            describe(
+                "are not listed as repositories of tables without tenant",
+                (JavaClass type) -> !nonTenantRepositories.contains(type.getName())))
+        .should()
+        .beAssignableTo(TenantScoped.class);
+  }
+
+  /** Regra 4: quem chama audit.append e webhooks.outbox é método ou classe transacional. */
+  static ArchRule auditAndOutboxRunInsideATransaction(String root) {
+    return classes()
+        .should(
+            new ArchCondition<JavaClass>(
+                "call audit append and webhooks outbox only from a @Transactional method or class") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  if (needsTransaction(root, access) && !insideTransaction(access)) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
+  /** Regra 6: o validator não depende de KMS, keystore, storage, webhooks nem HTTP de saída. */
+  static ArchRule validatorStaysAwayFromSecretsStorageAndOutboundCalls(String root) {
+    DescribedPredicate<JavaClass> forbidden =
+        resideInAnyPackage(
+                root + ".webhooks..",
+                "..keystore..",
+                "software.amazon.awssdk.services.kms..",
+                "software.amazon.awssdk.services.s3..",
+                "java.net.http..",
+                "org.apache.hc.client5..",
+                "org.springframework.web.client..",
+                "org.springframework.web.reactive.function.client..")
+            .or(assignableTo(HttpURLConnection.class))
+            .or(assignableToTypeNamed("KmsPort", "StoragePort"));
+    return noClasses()
+        .that()
+        .resideInAPackage(root + ".validator..")
+        .should()
+        .dependOnClassesThat(forbidden);
+  }
+
+  private static Optional<String> moduleOf(String root, String packageName) {
+    if (!packageName.startsWith(root + ".")) {
+      return Optional.empty();
+    }
+    String rest = packageName.substring(root.length() + 1);
+    int dot = rest.indexOf('.');
+    return Optional.of(dot < 0 ? rest : rest.substring(0, dot));
+  }
+
+  private static boolean isInternal(String root, String packageName) {
+    return packageName.startsWith(root + ".")
+        && Arrays.asList(packageName.substring(root.length() + 1).split("\\."))
+            .contains("internal");
+  }
+
+  private static boolean needsTransaction(String root, JavaCodeUnitAccess<?> access) {
+    Optional<String> targetModule = moduleOf(root, access.getTargetOwner().getPackageName());
+    String method = access.getName();
+    boolean guarded =
+        targetModule.equals(Optional.of("audit")) && method.equals("append")
+            || targetModule.equals(Optional.of("webhooks")) && method.equals("outbox");
+    return guarded
+        && !targetModule.equals(moduleOf(root, access.getOriginOwner().getPackageName()));
+  }
+
+  private static boolean insideTransaction(JavaCodeUnitAccess<?> access) {
+    return access.getOrigin().isAnnotatedWith(Transactional.class)
+        || access.getOrigin().isMetaAnnotatedWith(Transactional.class)
+        || access.getOriginOwner().isAnnotatedWith(Transactional.class)
+        || access.getOriginOwner().isMetaAnnotatedWith(Transactional.class);
+  }
+
+  private static DescribedPredicate<JavaClass> assignableToTypeNamed(String... simpleNames) {
+    Set<String> names = Set.of(simpleNames);
+    return describe(
+        "are assignable to a type named " + String.join(" or ", simpleNames),
+        (JavaClass type) ->
+            type.getAllClassesSelfIsAssignableTo().stream()
+                .anyMatch(supertype -> names.contains(supertype.getSimpleName())));
+  }
+
+  // Código de produção
+
+  static Stream<Named<ArchRule>> productionRules() {
+    return Stream.of(
+        Named.of("module boundaries", internalsStayInsideTheirModule(ROOT)),
+        Named.of("controllers", controllersOnlyInApiAndWebPackages(ROOT)),
+        Named.of(
+            "tenant repositories",
+            repositoriesAreTenantScoped(ROOT, NON_TENANT_REPOSITORIES.keySet())),
+        Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
+        Named.of("validator", validatorStaysAwayFromSecretsStorageAndOutboundCalls(ROOT)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("productionRules")
+  void productionCodeFollowsRule(ArchRule rule) {
+    rule.allowEmptyShould(true).check(production);
+  }
+
+  @Test
+  void productionImportLeavesTestClassesAndFixturesOut() {
+    assertThat(production.contain(OkeiApplication.class)).isTrue();
+    assertThat(production.contain(ArchitectureTest.class)).isFalse();
+    assertThat(production.stream().map(JavaClass::getPackageName))
+        .noneMatch(name -> name.startsWith(FIXTURES));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @FieldSource("MODULES")
+  void modulePackageExistsAndIsNullMarked(String module) {
+    String name = ROOT + "." + module;
+    assertThat(production.containPackage(name)).as(name).isTrue();
+    assertThat(production.getPackage(name).isAnnotatedWith(NullMarked.class)).as(name).isTrue();
+  }
+
+  // Classes-isca
+
+  @Test
+  void envelopesUsingAnAuditRepositoryBreaksTheModuleBoundary() {
+    String base = FIXTURES + ".boundary.";
+    assertViolations(
+        internalsStayInsideTheirModule(FIXTURES + ".boundary"),
+        fixtures("boundary"),
+        List.of(base + "envelopes.AuditShortcut"),
+        List.of(base + "envelopes.EnvelopeService", base + "audit.AuditLog"));
+  }
+
+  @Test
+  void controllerOutsideApiAndWebPackagesIsRejected() {
+    String base = FIXTURES + ".controllers.";
+    assertViolations(
+        controllersOnlyInApiAndWebPackages(FIXTURES + ".controllers"),
+        fixtures("controllers"),
+        List.of(base + "envelopes.StrayRestController", base + "signing.StraySigningController"),
+        List.of(
+            base + "api.EnvelopeController",
+            base + "signing.web.SigningPageController",
+            base + "validator.web.ValidationPageController"));
+  }
+
+  @Test
+  void repositoryWithoutTenantScopedIsRejected() {
+    String base = FIXTURES + ".tenant.";
+    assertViolations(
+        repositoriesAreTenantScoped(FIXTURES + ".tenant", Set.of()),
+        fixtures("tenant"),
+        List.of(
+            base + "audit.internal.AuditEventRepository",
+            base + "files.internal.StoredObjectStore"),
+        List.of(base + "envelopes.internal.EnvelopeRepository"));
+  }
+
+  @Test
+  void repositoryListedWithoutTenantIsAccepted() {
+    String base = FIXTURES + ".tenant.";
+    assertViolations(
+        repositoriesAreTenantScoped(
+            FIXTURES + ".tenant", Set.of(base + "audit.internal.AuditEventRepository")),
+        fixtures("tenant"),
+        List.of(base + "files.internal.StoredObjectStore"),
+        List.of(base + "audit.internal.AuditEventRepository"));
+  }
+
+  @Test
+  void auditAppendAndOutboxOutsideATransactionAreRejected() {
+    String base = FIXTURES + ".transaction.envelopes.";
+    assertViolations(
+        auditAndOutboxRunInsideATransaction(FIXTURES + ".transaction"),
+        fixtures("transaction"),
+        List.of(base + "UntransactionalAuditCaller", base + "UntransactionalOutboxCaller"),
+        List.of(base + "TransactionalMethodCaller", base + "TransactionalClassCaller"));
+  }
+
+  @Test
+  void validatorDependingOnKmsKeystoreStorageWebhooksOrHttpClientIsRejected() {
+    String base = FIXTURES + ".validatordeps.validator.";
+    assertViolations(
+        validatorStaysAwayFromSecretsStorageAndOutboundCalls(FIXTURES + ".validatordeps"),
+        fixtures("validatordeps"),
+        List.of(
+            base + "KmsSigningValidator",
+            base + "KeystoreReadingValidator",
+            base + "StorageReadingValidator",
+            base + "WebhookNotifyingValidator",
+            base + "HttpCallingValidator"),
+        List.of(base + "DocumentValidator", base + "web.ValidationPageController"));
+  }
+
+  /**
+   * Aplica a regra às classes-isca e espera a falha. A mensagem precisa citar cada isca e nenhuma
+   * das classes que cumprem a regra.
+   */
+  private static void assertViolations(
+      ArchRule rule, JavaClasses classes, List<String> baits, List<String> compliant) {
+    assertThatThrownBy(() -> rule.check(classes))
+        .isInstanceOf(AssertionError.class)
+        .satisfies(error -> {
+          String message = error.getMessage();
+          assertThat(message).contains(baits);
+          for (String name : compliant) {
+            assertThat(message).doesNotContain(name + ".").doesNotContain(name + ">");
+          }
+        });
+  }
+}
