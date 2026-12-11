@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.okeimind</groupId>
+    <artifactId>okei-backend</artifactId>
+    <version>@project.version@</version>
+    <relativePath/>
+  </parent>
+
+  <artifactId>isca-license-allowed</artifactId>
+  <description>Declara uma dependência Apache-2.0 e outra com EPL-2.0 ou GPL com exceção de classpath: a checagem passa.</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.example.isca</groupId>
+      <artifactId>apache-lib</artifactId>
+      <version>0.0.0-isca</version>
+    </dependency>
+    <dependency>
+      <groupId>com.example.isca</groupId>
+      <artifactId>dual-cpe-lib</artifactId>
+      <version>0.0.0-isca</version>
+    </dependency>
+  </dependencies>
+</project>

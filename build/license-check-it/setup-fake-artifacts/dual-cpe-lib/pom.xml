@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.okeimind.isca</groupId>
+    <artifactId>setup-fake-artifacts</artifactId>
+    <version>0.0.0-isca</version>
+  </parent>
+
+  <groupId>com.example.isca</groupId>
+  <artifactId>dual-cpe-lib</artifactId>
+
+  <licenses>
+    <license>
+      <name>EPL 2.0</name>
+    </license>
+    <license>
+      <name>GPL2 w/ CPE</name>
+    </license>
+  </licenses>
+</project>
