@@ -1,0 +1,38 @@
+name: Termos proibidos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  scan:
+    name: Varredura de termos proibidos
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout com o histórico completo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A lista vem do segredo OKEI_FORBIDDEN_TERMS, um termo por linha, e vai
+      # para um arquivo temporário do runner. O script só imprime o commit ou o
+      # arquivo, o campo e o número de linhas, nunca o termo.
+      - name: Varrer árvore, histórico, metadados e refs
+        env:
+          OKEI_FORBIDDEN_TERMS: ${{ secrets.OKEI_FORBIDDEN_TERMS }}
+        run: |
+          if [ -z "${OKEI_FORBIDDEN_TERMS}" ]; then
+            echo "::warning::Segredo OKEI_FORBIDDEN_TERMS ausente. Varredura de termos proibidos pulada."
+            exit 0
+          fi
+          list="$(mktemp "$RUNNER_TEMP/termos.XXXXXX")"
+          trap 'rm -f "$list"' EXIT
+          printf '%s\n' "${OKEI_FORBIDDEN_TERMS}" > "$list"
+          ./scripts/scan-forbidden-terms.sh "$list"
