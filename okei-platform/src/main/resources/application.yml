@@ -1,0 +1,9 @@
+spring:
+  application:
+    name: okei-platform
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
