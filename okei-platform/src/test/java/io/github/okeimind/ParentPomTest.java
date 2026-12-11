@@ -156,6 +156,25 @@ class ParentPomTest {
         .containsExactly("false");
   }
 
+  @ParameterizedTest(name = "{0}:{1} na fase {2}")
+  @CsvSource({
+    "jacoco-maven-plugin, report, verify",
+    "cyclonedx-maven-plugin, makeAggregateBom, package",
+    "spotless-maven-plugin, check, verify",
+  })
+  void buildRunsQualityGoal(String plugin, String goal, String phase) throws Exception {
+    String execution =
+        "/*[local-name()='project']/*[local-name()='build']/*[local-name()='plugins']"
+            + "/*[local-name()='plugin'][*[local-name()='artifactId']='"
+            + plugin
+            + "']/*[local-name()='executions']/*[local-name()='execution']"
+            + "[*[local-name()='goals']/*[local-name()='goal']='"
+            + goal
+            + "']";
+
+    assertThat(text(execution + "/*[local-name()='phase']")).isEqualTo(phase);
+  }
+
   @Test
   void testSelectionDoesNotFailInModulesWithoutTheTest() throws Exception {
     assertThat(property("surefire.failIfNoSpecifiedTests")).isEqualTo("false");
