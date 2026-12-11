@@ -25,7 +25,7 @@ else
   fi
 fi
 
-if ! "$jdk21/bin/java" -version 2>&1 | grep -q 'version "21'; then
+if ! grep -q 'version "21' < <("$jdk21/bin/java" -version 2>&1); then
   echo "ERRO: $jdk21 não é um JDK 21." >&2
   exit 1
 fi
