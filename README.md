@@ -39,6 +39,7 @@ O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES n
 
 - JDK 25. O enforcer recusa outra versão.
 - Maven 3.9.16, baixado pelo Maven Wrapper (`./mvnw`). Use sempre o wrapper.
+- Docker, para os testes `*IT`, que sobem o PostgreSQL 18 (imagem `postgres:18`) pelo Testcontainers.
 
 ## Como compilar
 
@@ -116,5 +117,20 @@ java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profile
 | `validator` | Validador público de documentos assinados |
 
 Todos os perfis expõem o health em `/actuator/health`.
+
+## Banco de dados
+
+As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration/`. A `V1__baseline_roles.sql` cria os papéis do banco e a função `open_tenant_context`, que abre o contexto de tenant da transação. Ela roda com o usuário administrador do banco. O guia de papéis, contexto, política de RLS e dono das tabelas está em `docs/dev/tenant-isolation.md`.
+
+Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e a aplicação sobe sem banco.
+
+Dois testes com banco guardam o isolamento:
+
+| Teste | O que confere |
+|---|---|
+| `RlsCatalogIT` | Toda tabela com `account_id` tem RLS ligado e forçado; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
+| `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
+
+Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
 Todos os direitos reservados.

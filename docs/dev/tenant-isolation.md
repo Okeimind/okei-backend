@@ -1,0 +1,119 @@
+# Isolamento entre tenants no banco
+
+Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o PostgreSQL aplica uma política de RLS forçada que compara as colunas da linha com o contexto aberto na transação. Este guia descreve a segunda barreira, criada pela `V1__baseline_roles.sql`.
+
+## Papéis
+
+| Papel | Login | Uso |
+|---|---|---|
+| `app_migrator` | sim | Aplica as migrações e é dono das tabelas. Nunca é usado em runtime. |
+| `app_api` | sim | Runtime da API, sempre com contexto de tenant. |
+| `app_worker` | sim | Runtime dos jobs, sempre com contexto de tenant. |
+| `app_seal` | sim | Runtime do selo, sempre com contexto de tenant. |
+| `app_validator` | sim | Runtime do validador público. Lê só a projeção pública, já mascarada. Não executa `open_tenant_context`. |
+| `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
+
+Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel com login é membro do `app_bootstrap`, e nenhum papel de runtime é membro do `app_migrator`. A migração não define senha: o ambiente cria a senha e a injeta.
+
+## Quem aplica a V1
+
+A V1 roda com o usuário administrador do banco, que precisa de `CREATEROLE` e de `BYPASSRLS` (no contêiner de teste e no Compose local, é o superusuário da imagem `postgres:18`). Papéis são objetos do cluster: a V1 cria o papel que falta e reaplica os atributos de todos. Ela pode rodar em mais de um banco do mesmo cluster, e reaplicar `LOGIN` reativa um papel que alguém tenha desligado à mão.
+
+Num PostgreSQL gerenciado, em que o administrador não é superusuário, ele precisa ser membro do `app_migrator` (`GRANT app_migrator TO <administrador>`) para as migrações seguintes trocarem de papel.
+
+Para inicializar o banco local:
+
+1. subir o PostgreSQL 18 com o superusuário da imagem;
+2. rodar o Flyway com esse usuário, o que aplica a V1 e as seguintes;
+3. definir as senhas dos papéis com `ALTER ROLE <papel> PASSWORD '<senha>'`, com valores gerados no ambiente e fora do repositório;
+4. configurar cada perfil da aplicação com o seu papel de runtime.
+
+## Contexto de tenant
+
+A camada de dados abre cada transação chamando:
+
+```sql
+SELECT open_tenant_context(p_scope, p_environment, p_organization_id, p_account_id);
+```
+
+| Variável | Valores | Regra |
+|---|---|---|
+| `app.scope` | `org` ou `account` | Obrigatória. Qualquer outro valor, inclusive vazio, não enxerga nada. |
+| `app.env` | `production` ou `sandbox` | Obrigatória. |
+| `app.org_id` | uuid | Obrigatória. |
+| `app.account_id` | uuid | Obrigatória com escopo `account`, proibida com `org`. |
+
+A função valida a combinação e grava as quatro variáveis com `set_config(nome, valor, true)`, que equivale a `SET LOCAL`. Combinação inválida gera erro com SQLSTATE `TC001` e mensagem sem dado de tenant. Em escopo `org` a conta fica vazia, e uma segunda chamada na mesma transação não herda a conta da anterior.
+
+As variáveis valem só até o fim da transação. Numa conexão reaproveitada do pool elas voltam vazias, e a política trata isso como sem acesso. Em autocommit o contexto termina junto com o próprio `SELECT` que chamou a função, então a chamada precisa estar dentro da transação que faz as consultas.
+
+A função é `SECURITY INVOKER` e não dá privilégio a quem a chama. Um papel de runtime pode chamar `set_config` direto: a RLS protege contra erro na aplicação, e quem controla o código da aplicação controla o contexto.
+
+## Padrão de tabela de tenant
+
+Depois da V1, o Flyway continua rodando com o administrador. Cada migração troca para o `app_migrator`, para os objetos nascerem com o dono certo:
+
+```sql
+SET LOCAL ROLE app_migrator;
+
+CREATE TABLE envelope (
+  id              uuid PRIMARY KEY,
+  organization_id uuid NOT NULL,
+  account_id      uuid NOT NULL,
+  environment     text NOT NULL CHECK (environment IN ('production', 'sandbox')),
+  ...
+);
+
+CREATE INDEX envelope_tenant_idx ON envelope (organization_id, account_id);
+
+ALTER TABLE envelope ENABLE ROW LEVEL SECURITY;
+ALTER TABLE envelope FORCE ROW LEVEL SECURITY;
+
+CREATE POLICY tenant_isolation ON envelope
+  USING (
+    environment = NULLIF(current_setting('app.env', true), '')
+    AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
+    AND CASE NULLIF(current_setting('app.scope', true), '')
+          WHEN 'org'     THEN true
+          WHEN 'account' THEN account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
+          ELSE false
+        END)
+  WITH CHECK (
+    environment = NULLIF(current_setting('app.env', true), '')
+    AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
+    AND CASE NULLIF(current_setting('app.scope', true), '')
+          WHEN 'org'     THEN true
+          WHEN 'account' THEN account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
+          ELSE false
+        END);
+
+GRANT SELECT, INSERT, DELETE ON envelope TO app_api;
+GRANT UPDATE (coluna_a, coluna_b) ON envelope TO app_api;
+
+RESET ROLE;
+```
+
+Regras:
+
+- `organization_id`, `account_id` e `environment` são copiados da conta na criação e não mudam. O `GRANT UPDATE` lista as colunas que podem mudar e deixa as três de fora; em escopo `org`, um `UPDATE` sem essa restrição conseguiria mover a linha entre contas da mesma organização.
+- `ENABLE` e `FORCE ROW LEVEL SECURITY` sempre juntos. Sem o `FORCE`, o dono da tabela não passa pela política.
+- Uma política por tabela, `tenant_isolation`, permissiva. Uma segunda política permissiva entraria por OR e abriria o acesso.
+- Nenhum papel de runtime recebe `TRUNCATE`: a RLS não filtra `TRUNCATE`.
+- Variável ausente ou vazia vira `NULL` pelo `NULLIF`, a comparação não é verdadeira e a linha não aparece. Sem contexto, a consulta devolve zero linhas, sem erro. Um `app.org_id` malformado, possível só por `set_config` direto, gera erro de conversão.
+- Índice começando por `(organization_id, account_id)`: `current_setting` é estável na consulta, e a comparação de `organization_id` pode usar o índice.
+- Função criada pelo `app_migrator` nasce sem `EXECUTE` para `PUBLIC` (privilégio padrão definido na V1). Cada migração concede o `EXECUTE` a quem precisa.
+- Migração com `executeInTransaction=false` (por exemplo `CREATE INDEX CONCURRENTLY`) não aceita `SET LOCAL`. Nela, use `SET ROLE app_migrator` e `RESET ROLE`. O índice segue o dono da tabela.
+
+## Verificação
+
+`RlsCatalogIT` confere no catálogo:
+
+- toda tabela com `account_id` tem `relrowsecurity` e `relforcerowsecurity`;
+- nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela com `account_id`;
+- toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator` ou do `app_bootstrap`;
+- atributos dos papéis, pertencimento ao `app_bootstrap` e ao `app_migrator`, e ausência de valores `app.*` ou `row_security` gravados por papel;
+- a V1 roda num segundo banco do mesmo cluster, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
+
+`TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, conexão reaproveitada do pool e as combinações que a função recusa.
+
+Toda migração que cria tabela de tenant precisa manter esses testes verdes.
