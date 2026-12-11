@@ -38,9 +38,8 @@ class ParentPomTest {
   }
 
   private static String property(String name) throws Exception {
-    return text("/*[local-name()='project']/*[local-name()='properties']/*[local-name()='"
-        + name
-        + "']");
+    return text(
+        "/*[local-name()='project']/*[local-name()='properties']/*[local-name()='" + name + "']");
   }
 
   @ParameterizedTest(name = "{0} = {1}")
@@ -73,18 +72,20 @@ class ParentPomTest {
             + "[*[local-name()='scope']='import']";
 
     assertThat(
-            text(imports + "[*[local-name()='artifactId']='spring-boot-dependencies']"
-                + "/*[local-name()='version']"))
+            text(
+                imports
+                    + "[*[local-name()='artifactId']='spring-boot-dependencies']"
+                    + "/*[local-name()='version']"))
         .isEqualTo("${spring-boot.version}");
-    assertThat(
-            text(imports + "[*[local-name()='artifactId']='dss-bom']/*[local-name()='version']"))
+    assertThat(text(imports + "[*[local-name()='artifactId']='dss-bom']/*[local-name()='version']"))
         .isEqualTo("${dss.version}");
   }
 
   @Test
   void enforcerRequiresJdk25AndMaven3916() throws Exception {
-    String rules = "//*[local-name()='plugins']/*[local-name()='plugin']"
-        + "[*[local-name()='artifactId']='maven-enforcer-plugin']//*[local-name()='rules']";
+    String rules =
+        "//*[local-name()='plugins']/*[local-name()='plugin']"
+            + "[*[local-name()='artifactId']='maven-enforcer-plugin']//*[local-name()='rules']";
 
     assertThat(property("java.version.range")).isEqualTo("[25,26)");
     assertThat(text(rules + "/*[local-name()='requireJavaVersion']/*[local-name()='version']"))
