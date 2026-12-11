@@ -1,6 +1,13 @@
 spring:
   application:
     name: okei-platform
+  # Os perfis api, worker, seal e validator ainda não têm configuração de banco.
+  # Enquanto ela não existir, o DataSource e o Flyway ficam desligados e a aplicação sobe
+  # sem banco. O perfil que trouxer a conexão limpa esta lista.
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
 
 management:
   endpoints:
