@@ -5,7 +5,6 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -25,10 +24,19 @@ import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import io.github.okeimind.tenancy.TenantScoped;
-import java.net.HttpURLConnection;
+import java.net.DatagramSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLConnection;
+import java.nio.channels.AsynchronousSocketChannel;
+import java.nio.channels.DatagramChannel;
+import java.nio.channels.SocketChannel;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -92,6 +100,31 @@ class ArchitectureTest {
   /** Propagações com que o método roda sem transação mesmo anotado com {@code @Transactional}. */
   private static final Set<String> NO_TRANSACTION =
       Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
+
+  private static final Set<String> URL_OPENING_METHODS = Set.of("openStream", "openConnection");
+
+  /**
+   * Bibliotecas que o validator pode usar, além dos próprios pacotes e de {@code shared}: o JDK, as
+   * anotações JSpecify, o DSS para a validação offline, o Spring web e o Thymeleaf para as páginas,
+   * e o Spring JDBC para ler a projeção mascarada, que é tabela do próprio validator. Os pacotes de
+   * rede, de cliente HTTP e as fontes online do DSS ficam de fora pela lista de proibidos.
+   */
+  private static final List<String> VALIDATOR_ALLOWED_LIBRARIES =
+      List.of(
+          "java..",
+          "javax..",
+          "org.jspecify..",
+          "eu.europa.esig.dss..",
+          "org.springframework.web..",
+          "org.springframework.http..",
+          "org.springframework.ui..",
+          "org.springframework.stereotype..",
+          "org.springframework.validation..",
+          "org.springframework.context.annotation..",
+          "org.springframework.beans.factory.annotation..",
+          "org.thymeleaf..",
+          "org.springframework.jdbc..",
+          "org.springframework.dao..");
 
   /**
    * Repositórios de tabela sem tenant, dispensados de implementar {@link TenantScoped}. Chave: nome
@@ -242,25 +275,81 @@ class ArchitectureTest {
             });
   }
 
-  /** Regra 6: o validator não depende de KMS, keystore, storage, webhooks nem HTTP de saída. */
-  static ArchRule validatorStaysAwayFromSecretsStorageAndOutboundCalls(String root) {
-    DescribedPredicate<JavaClass> forbidden =
+  /**
+   * Regra 6, lista branca: o validator depende só de si, de {@code shared}, do JDK, do DSS, do
+   * Spring web e do Thymeleaf, e do JDBC para ler a própria projeção mascarada.
+   */
+  static ArchRule validatorDependsOnlyOnAllowedClasses(String root) {
+    DescribedPredicate<JavaClass> inAllowedPackage =
         resideInAnyPackage(
-                root + ".webhooks..",
-                "..keystore..",
-                "software.amazon.awssdk.services.kms..",
-                "software.amazon.awssdk.services.s3..",
-                "java.net.http..",
-                "org.apache.hc.client5..",
-                "org.springframework.web.client..",
-                "org.springframework.web.reactive.function.client..")
-            .or(assignableTo(HttpURLConnection.class))
-            .or(assignableToTypeNamed("KmsPort", "StoragePort"));
-    return noClasses()
+            Stream.concat(
+                    Stream.of(root + ".validator..", root + ".shared.."),
+                    VALIDATOR_ALLOWED_LIBRARIES.stream())
+                .toArray(String[]::new));
+    DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
+    return classes()
         .that()
         .resideInAPackage(root + ".validator..")
         .should()
-        .dependOnClassesThat(forbidden);
+        .onlyDependOnClassesThat(
+            describe(
+                "are in validator, shared, the JDK, DSS, Spring web, Thymeleaf or Spring JDBC, "
+                    + "and are not forbidden for the validator",
+                (JavaClass type) -> {
+                  JavaClass base = type.getBaseComponentType();
+                  return base.isPrimitive() || inAllowedPackage.test(base) && !forbidden.test(base);
+                }));
+  }
+
+  /**
+   * Regra 6, transitiva: nenhuma classe que o validator alcança, direto ou por outras classes da
+   * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, socket ou cliente
+   * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
+   */
+  static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
+    DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
+    return classes()
+        .that()
+        .resideInAPackage(root + ".validator..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through other classes, privacy, files, sealing, "
+                    + "webhooks, KMS, keystore, storage, sockets, URL.openStream, "
+                    + "URL.openConnection or HTTP clients") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  String path = pathTo(origin, current, reachedFrom);
+                  List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                  accesses.addAll(current.getMethodCallsFromSelf());
+                  accesses.addAll(current.getMethodReferencesFromSelf());
+                  for (JavaCodeUnitAccess<?> access : accesses) {
+                    if (opensUrl(access)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin, path + ": " + access.getDescription()));
+                    }
+                  }
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (forbidden.test(target)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin, path + ": " + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
   }
 
   // Predicados
@@ -378,6 +467,46 @@ class ArchitectureTest {
         .toList();
   }
 
+  private static DescribedPredicate<JavaClass> validatorForbiddenClasses(String root) {
+    return resideInAnyPackage(
+            root + ".privacy..",
+            root + ".files..",
+            root + ".sealing..",
+            root + ".webhooks..",
+            "..keystore..",
+            "software.amazon.awssdk..",
+            "java.net.http..",
+            "javax.net..",
+            "org.apache.hc..",
+            "org.apache.http..",
+            "okhttp3..",
+            "org.springframework..client..",
+            "org.springframework.web.service..",
+            "eu.europa.esig.dss.service..")
+        .or(assignableTo(Socket.class))
+        .or(assignableTo(DatagramSocket.class))
+        .or(assignableTo(URLConnection.class))
+        .or(assignableTo(SocketChannel.class))
+        .or(assignableTo(DatagramChannel.class))
+        .or(assignableTo(AsynchronousSocketChannel.class))
+        .or(assignableToTypeNamed("KmsPort", "StoragePort", "NativeHTTPDataLoader"));
+  }
+
+  private static boolean opensUrl(JavaCodeUnitAccess<?> access) {
+    return access.getTargetOwner().getName().equals(URL.class.getName())
+        && URL_OPENING_METHODS.contains(access.getName());
+  }
+
+  private static String pathTo(
+      JavaClass origin, JavaClass current, Map<JavaClass, JavaClass> reachedFrom) {
+    Deque<String> names = new ArrayDeque<>();
+    for (JavaClass step = current; !step.equals(origin); step = reachedFrom.get(step)) {
+      names.addFirst(step.getName());
+    }
+    names.addFirst(origin.getName());
+    return "Class <" + String.join("> via <", names) + ">";
+  }
+
   private static DescribedPredicate<JavaClass> assignableToTypeNamed(String... simpleNames) {
     Set<String> names = Set.of(simpleNames);
     return describe(
@@ -399,7 +528,8 @@ class ArchitectureTest {
             "tenant repositories",
             repositoriesAreTenantScoped(ROOT, NON_TENANT_REPOSITORIES.keySet())),
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
-        Named.of("validator", validatorStaysAwayFromSecretsStorageAndOutboundCalls(ROOT)));
+        Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
+        Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -518,18 +648,57 @@ class ArchitectureTest {
   }
 
   @Test
-  void validatorDependingOnKmsKeystoreStorageWebhooksOrHttpClientIsRejected() {
+  void validatorDependingOnClassesOutsideTheAllowlistIsRejected() {
     String base = FIXTURES + ".validatordeps.validator.";
     assertViolations(
-        validatorStaysAwayFromSecretsStorageAndOutboundCalls(FIXTURES + ".validatordeps"),
+        validatorDependsOnlyOnAllowedClasses(FIXTURES + ".validatordeps"),
         fixtures("validatordeps"),
         List.of(
             base + "KmsSigningValidator",
             base + "KeystoreReadingValidator",
             base + "StorageReadingValidator",
             base + "WebhookNotifyingValidator",
-            base + "HttpCallingValidator"),
-        List.of(base + "DocumentValidator", base + "web.ValidationPageController"));
+            base + "HttpCallingValidator",
+            base + "FileReadingValidator",
+            base + "SignerKeysValidator",
+            base + "SocketOpeningValidator",
+            base + "EnvelopeLookupValidator"),
+        List.of(
+            base + "DocumentValidator",
+            base + "web.ValidationPageController",
+            base + "UrlOpeningValidator",
+            base + "StoredDocumentsValidator",
+            base + "RemoteDocumentsValidator"));
+  }
+
+  @Test
+  void validatorReachingSecretsStorageOrNetworkIsRejected() {
+    String base = FIXTURES + ".validatordeps.validator.";
+    assertViolations(
+        validatorDoesNotReachSecretsStorageOrNetwork(FIXTURES + ".validatordeps"),
+        fixtures("validatordeps"),
+        List.of(
+            base + "KmsSigningValidator",
+            base + "KeystoreReadingValidator",
+            base + "StorageReadingValidator",
+            base + "WebhookNotifyingValidator",
+            base + "HttpCallingValidator",
+            base + "FileReadingValidator",
+            base + "SignerKeysValidator",
+            base + "SocketOpeningValidator",
+            base + "UrlOpeningValidator",
+            base
+                + "StoredDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.StoredDocuments",
+            base
+                + "RemoteDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.RemoteDocuments"),
+        List.of(
+            base + "DocumentValidator",
+            base + "web.ValidationPageController",
+            base + "EnvelopeLookupValidator"));
   }
 
   /**
