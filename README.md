@@ -34,7 +34,7 @@ Para rodar um teste só:
 
 Os módulos que não têm o teste pedido não falham.
 
-Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, no macOS, o `java_home`):
+Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável, o `java_home` do macOS; com `JAVA21_HOME` apontando para um caminho sem JDK, o script falha):
 
 ```sh
 ./scripts/check-jdk21-rejected.sh
@@ -55,6 +55,15 @@ Para corrigir a formatação:
 ```sh
 ./mvnw spotless:apply
 ```
+
+## CI
+
+Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `main`.
+
+| Workflow | O que faz |
+|---|---|
+| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. |
+| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e passa. |
 
 ## Hook de pre-commit
 
