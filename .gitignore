@@ -3,6 +3,16 @@ target/
 
 # Ambiente local
 .okei-local/
+.env
+.env.*
+!.env.example
+
+# Chaves e certificados
+*.p12
+*.pfx
+*.jks
+*.key
+*.pem
 
 # IDE
 .idea/
