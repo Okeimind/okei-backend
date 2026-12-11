@@ -11,6 +11,30 @@ Serviço de assinatura eletrônica do Okeimind, escrito em Java com Spring Boot.
 | `okei-seal-signer` | Processo `seal-signer`, empacotado como artefato próprio. Depende só do `okei-signer-protocol`. |
 | `okei-devtools` | AC, TSA e LCR de teste para o ambiente local. Não vai para produção. |
 
+## Pacotes do okei-platform
+
+O código fica em `io.github.okeimind.<módulo>`, um pacote por módulo lógico: `shared`, `tenancy`, `iam`, `idempotency`, `files`, `envelopes`, `signing`, `notifications`, `privacy`, `audit`, `sealing`, `webhooks`, `validator`, `usage`, `api` e `ops`. Cada pacote tem um `package-info.java` anotado com `@NullMarked` (JSpecify).
+
+Dentro de um módulo:
+
+- a interface pública fica na raiz do pacote do módulo;
+- repositórios e entidades ficam em `<módulo>.internal`;
+- cada adaptador de uma dependência externa fica em `<módulo>.adapters.<nome>`, e a porta que ele implementa tem nome terminado em `Port`.
+
+O `ArchitectureTest` confere as regras de fronteira a cada build:
+
+| Regra | O que o teste recusa |
+|---|---|
+| Fronteira entre módulos | Classe de um módulo que usa uma classe de `internal` de outro módulo. |
+| Controllers | `@Controller` ou `@RestController` fora de `api`, `signing..web` e `validator..web`. |
+| Repositórios de tenant | Repositório (anotado com `@Repository` ou com nome terminado em `Repository`) que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
+| Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`. |
+| Validator | Classe do `validator` que depende de KMS, keystore, storage, `webhooks` ou cliente HTTP de saída. |
+
+Cada regra também roda contra classes-isca em `okei-platform/src/test/java/io/github/okeimind/archfixtures/`, que precisam falhar. A importação do código de produção deixa esse pacote de fora.
+
+O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
+
 ## Requisitos
 
 - JDK 25. O enforcer recusa outra versão.
