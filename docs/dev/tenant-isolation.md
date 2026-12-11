@@ -13,7 +13,7 @@ Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o 
 | `app_validator` | sim | Runtime do validador público. Lê só a projeção pública, já mascarada. Não executa `open_tenant_context`. |
 | `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
 
-Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel com login é membro do `app_bootstrap`, e nenhum papel de runtime é membro do `app_migrator`. A migração não define senha: o ambiente cria a senha e a injeta.
+Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o `app_bootstrap`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
 
 ## Quem aplica a V1
 
@@ -42,12 +42,19 @@ SELECT open_tenant_context(p_scope, p_environment, p_organization_id, p_account_
 | `app.env` | `production` ou `sandbox` | Obrigatória. |
 | `app.org_id` | uuid | Obrigatória. |
 | `app.account_id` | uuid | Obrigatória com escopo `account`, proibida com `org`. |
+| `app.xact_id` | id da transação | Gravada pela função. A política só aceita o contexto se for igual ao id da transação em curso. |
 
-A função valida a combinação e grava as quatro variáveis com `set_config(nome, valor, true)`, que equivale a `SET LOCAL`. Combinação inválida gera erro com SQLSTATE `TC001` e mensagem sem dado de tenant. Em escopo `org` a conta fica vazia, e uma segunda chamada na mesma transação não herda a conta da anterior.
+A função valida a combinação e grava as quatro variáveis com `set_config(nome, valor, true)`, que equivale a `SET LOCAL`. Grava também `app.xact_id` com `pg_current_xact_id()`, o id da transação corrente. Combinação inválida gera erro com SQLSTATE `TC001` e mensagem sem dado de tenant. Em escopo `org` a conta fica vazia, e uma segunda chamada na mesma transação não herda a conta da anterior.
 
-As variáveis valem só até o fim da transação. Numa conexão reaproveitada do pool elas voltam vazias, e a política trata isso como sem acesso. Em autocommit o contexto termina junto com o próprio `SELECT` que chamou a função, então a chamada precisa estar dentro da transação que faz as consultas.
+O contexto aberto pela função vale só na transação que a chamou. No fim dela, as variáveis voltam ao valor da sessão. Se ninguém gravou `app.*` na sessão, voltam vazias. Se algum código fez `SET app.x` sem `LOCAL`, ou `set_config` com `false`, esse valor continua na conexão depois do `COMMIT` e do `ROLLBACK` e volta na próxima vez que o pool a entregar. A política ignora esse valor: na transação seguinte, `pg_current_xact_id_if_assigned()` devolve `NULL` ou outro id, diferente do gravado em `app.xact_id`, e a transação não vê nenhuma linha nem consegue gravar. Os ids de transação não se repetem, então um valor que sobrou na sessão não volta a valer. Em autocommit o contexto termina junto com o próprio `SELECT` que chamou a função, então a chamada precisa estar dentro da transação que faz as consultas.
 
-A função é `SECURITY INVOKER` e não dá privilégio a quem a chama. Um papel de runtime pode chamar `set_config` direto: a RLS protege contra erro na aplicação, e quem controla o código da aplicação controla o contexto.
+A função é `SECURITY INVOKER` e não dá privilégio a quem a chama. Um papel de runtime ainda pode gravar as cinco variáveis com `set_config(..., true)` dentro da própria transação, com `app.xact_id` igual a `pg_current_xact_id()`, e a política aceita esse contexto. A marca da transação protege contra contexto que sobrou de outra transação, por erro na aplicação ou no pool. Ela não protege contra código que monta o contexto de propósito: quem controla o código da aplicação controla o contexto.
+
+Custos da marca:
+
+- `pg_current_xact_id()` atribui um id à transação, mesmo que ela só leia. Cada transação com contexto consome um id, o que conta para o `VACUUM` contra o esgotamento de ids.
+- A função não roda numa réplica em recuperação, que não atribui ids.
+- `pg_current_xact_id_if_assigned()` não é segura para consulta paralela, e as consultas em tabela de tenant rodam sem plano paralelo.
 
 ## Padrão de tabela de tenant
 
@@ -71,7 +78,8 @@ ALTER TABLE envelope FORCE ROW LEVEL SECURITY;
 
 CREATE POLICY tenant_isolation ON envelope
   USING (
-    environment = NULLIF(current_setting('app.env', true), '')
+    NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+    AND environment = NULLIF(current_setting('app.env', true), '')
     AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
     AND CASE NULLIF(current_setting('app.scope', true), '')
           WHEN 'org'     THEN true
@@ -79,7 +87,8 @@ CREATE POLICY tenant_isolation ON envelope
           ELSE false
         END)
   WITH CHECK (
-    environment = NULLIF(current_setting('app.env', true), '')
+    NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+    AND environment = NULLIF(current_setting('app.env', true), '')
     AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
     AND CASE NULLIF(current_setting('app.scope', true), '')
           WHEN 'org'     THEN true
@@ -99,7 +108,8 @@ Regras:
 - `ENABLE` e `FORCE ROW LEVEL SECURITY` sempre juntos. Sem o `FORCE`, o dono da tabela não passa pela política.
 - Uma política por tabela, `tenant_isolation`, permissiva. Uma segunda política permissiva entraria por OR e abriria o acesso.
 - Nenhum papel de runtime recebe `TRUNCATE`: a RLS não filtra `TRUNCATE`.
-- Variável ausente ou vazia vira `NULL` pelo `NULLIF`, a comparação não é verdadeira e a linha não aparece. Sem contexto, a consulta devolve zero linhas, sem erro. Um `app.org_id` malformado, possível só por `set_config` direto, gera erro de conversão.
+- Variável ausente ou vazia vira `NULL` pelo `NULLIF`, a comparação não é verdadeira e a linha não aparece. Sem contexto, a consulta devolve zero linhas, sem erro. Uma transação sem id atribuído faz `pg_current_xact_id_if_assigned()` devolver `NULL`, com o mesmo efeito.
+- A comparação de `app.xact_id` com `pg_current_xact_id_if_assigned()` fica em toda política de tenant. Sem ela, um `SET app.*` de sessão vaza para as transações seguintes da conexão. Um `app.org_id` malformado, possível só por `set_config` direto, gera erro de conversão.
 - Índice começando por `(organization_id, account_id)`: `current_setting` é estável na consulta, e a comparação de `organization_id` pode usar o índice.
 - Função criada pelo `app_migrator` nasce sem `EXECUTE` para `PUBLIC` (privilégio padrão definido na V1). Cada migração concede o `EXECUTE` a quem precisa.
 - Migração com `executeInTransaction=false` (por exemplo `CREATE INDEX CONCURRENTLY`) não aceita `SET LOCAL`. Nela, use `SET ROLE app_migrator` e `RESET ROLE`. O índice segue o dono da tabela.
@@ -111,9 +121,9 @@ Regras:
 - toda tabela com `account_id` tem `relrowsecurity` e `relforcerowsecurity`;
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela com `account_id`;
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator` ou do `app_bootstrap`;
-- atributos dos papéis, pertencimento ao `app_bootstrap` e ao `app_migrator`, e ausência de valores `app.*` ou `row_security` gravados por papel;
+- atributos dos papéis; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_migrator` ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel;
 - a V1 roda num segundo banco do mesmo cluster, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
 
-`TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, conexão reaproveitada do pool e as combinações que a função recusa.
+`TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, contexto sem a marca da transação ou com a marca de outra, conexão reaproveitada do pool, `app.*` gravado na sessão que volta na conexão reaproveitada sem dar acesso, e as combinações que a função recusa.
 
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.
