@@ -1,0 +1,118 @@
+package io.github.okeimind.db;
+
+import java.security.SecureRandom;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.util.HexFormat;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.flywaydb.core.Flyway;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
+
+/**
+ * PostgreSQL de teste com as migrações reais aplicadas pelo usuário administrador do contêiner.
+ *
+ * <p>Usa a mesma imagem do ambiente local. As senhas, do administrador e dos papéis, são geradas
+ * por código a cada execução.
+ */
+final class MigratedPostgres {
+
+  static final String IMAGE = "postgres:18";
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  private final PostgreSQLContainer container;
+  private final Map<String, String> rolePasswords = new ConcurrentHashMap<>();
+
+  private MigratedPostgres(PostgreSQLContainer container) {
+    this.container = container;
+  }
+
+  static PostgreSQLContainer newContainer() {
+    return new PostgreSQLContainer(DockerImageName.parse(IMAGE))
+        .withDatabaseName("okei")
+        .withUsername("okei_admin")
+        .withPassword(generatedPassword());
+  }
+
+  /** Aplica as migrações de {@code db/migration} com o administrador e devolve o acesso. */
+  static MigratedPostgres migrate(PostgreSQLContainer container) {
+    migrate(container.getJdbcUrl(), container);
+    return new MigratedPostgres(container);
+  }
+
+  /**
+   * Aplica as migrações num banco do mesmo cluster, indicado pela URL, com o administrador. Os
+   * locais extras somam migrações de teste às de {@code db/migration}.
+   */
+  static void migrate(String jdbcUrl, PostgreSQLContainer container, String... extraLocations) {
+    String[] locations = new String[extraLocations.length + 1];
+    locations[0] = "classpath:db/migration";
+    System.arraycopy(extraLocations, 0, locations, 1, extraLocations.length);
+    Flyway.configure()
+        .dataSource(jdbcUrl, container.getUsername(), container.getPassword())
+        .locations(locations)
+        .load()
+        .migrate();
+  }
+
+  /** URL JDBC de outro banco do mesmo cluster do contêiner. */
+  static String jdbcUrlOf(PostgreSQLContainer container, String database) {
+    return "jdbc:postgresql://"
+        + container.getHost()
+        + ":"
+        + container.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+        + "/"
+        + database;
+  }
+
+  PostgreSQLContainer container() {
+    return container;
+  }
+
+  /** Conexão com o administrador do banco, que é superusuário e ignora a RLS. */
+  Connection admin() throws SQLException {
+    return DriverManager.getConnection(
+        container.getJdbcUrl(), container.getUsername(), container.getPassword());
+  }
+
+  /** Conexão com um dos papéis da migração. A senha é definida por ALTER ROLE no primeiro uso. */
+  Connection connectAs(String role) throws SQLException {
+    return DriverManager.getConnection(container.getJdbcUrl(), role, passwordOf(role));
+  }
+
+  String passwordOf(String role) throws SQLException {
+    String existing = rolePasswords.get(role);
+    if (existing != null) {
+      return existing;
+    }
+    String password = generatedPassword();
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute(
+          "ALTER ROLE " + quoteIdentifier(admin, role) + " PASSWORD '" + password + "'");
+    }
+    rolePasswords.put(role, password);
+    return password;
+  }
+
+  private static String quoteIdentifier(Connection connection, String identifier)
+      throws SQLException {
+    try (var statement = connection.prepareStatement("SELECT quote_ident(?)")) {
+      statement.setString(1, identifier);
+      try (var result = statement.executeQuery()) {
+        result.next();
+        return result.getString(1);
+      }
+    }
+  }
+
+  private static String generatedPassword() {
+    byte[] bytes = new byte[24];
+    RANDOM.nextBytes(bytes);
+    return HexFormat.of().formatHex(bytes);
+  }
+}
