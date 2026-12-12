@@ -1,0 +1,122 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assumptions.assumeTrue;
+
+import io.github.okeimind.HookTestRepository.Result;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Exercita o modo --history de scripts/check-ai-attribution.sh, o que o workflow de termos roda no
+ * CI, num repositório git temporário sem hooks. Os commits-isca são gravados com git commit-tree,
+ * que não passa por hook, como um commit que chegasse de fora. Precisa de git e bash no PATH.
+ */
+class AiAttributionHistoryTest {
+
+  @TempDir Path repo;
+  @TempDir Path outside;
+
+  @BeforeEach
+  void createRepository() throws Exception {
+    assumeTrue(HookTestRepository.onPath("git"), "git não está no PATH");
+    assertThat(git("init", "-q", "-b", "main").exitCode()).isZero();
+    Files.writeString(repo.resolve("README.md"), "teste\n");
+    assertThat(git("add", "README.md").exitCode()).isZero();
+    assertThat(git("commit", "-q", "-m", "docs: inicial", "-m", "Corpo neutro.").exitCode())
+        .isZero();
+  }
+
+  @Test
+  void passesWhenNoMessageHasAttribution() throws Exception {
+    commitTree("main", "feat: validar o IAM via proxy\n\nCo-authored-by: Maria <m@example.com>\n");
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).as(scan.output()).isZero();
+    assertThat(scan.output())
+        .contains("2 commit(s) verificados")
+        .contains("Nenhuma atribuição a IA nas mensagens.");
+  }
+
+  @Test
+  void findsAttributionInAnyRefAndShowsOnlyTheCommitAndTheRule() throws Exception {
+    String bait = "Co-Authored-By: Claude <noreply@anthropic.com>";
+    String onBranch = commitTree("isca", "feat: nota\n\nCorpo neutro.\n\n" + bait + "\n");
+    String onMain = commitTree("main", "fix: nota\n\nClaude-Session: 0123abcd\n");
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).isEqualTo(1);
+    assertThat(scan.output())
+        .contains("commit " + onBranch + ": coautoria de IA (1 linha(s))")
+        .contains("commit " + onBranch + ": link de IA (1 linha(s))")
+        .contains("commit " + onMain + ": sessão de IA (1 linha(s))")
+        .contains("3 commit(s) verificados")
+        .contains("Atribuição a IA encontrada em mensagem de commit.")
+        .doesNotContain(bait)
+        .doesNotContain("0123abcd");
+  }
+
+  @Test
+  void refusesWithoutArguments() throws Exception {
+    Result scan = run(List.of("bash", script().toString()));
+
+    assertThat(scan.exitCode()).isEqualTo(2);
+    assertThat(scan.output()).contains("uso:");
+  }
+
+  /** Grava um commit filho da ponta de {@code ref} sem passar por hook e move o ref para ele. */
+  private String commitTree(String ref, String message) throws Exception {
+    Path file = outside.resolve("mensagem.txt");
+    Files.writeString(file, message, StandardCharsets.UTF_8);
+    String sha =
+        git("commit-tree", "main^{tree}", "-p", "main", "-F", file.toString()).output().strip();
+    assertThat(sha).matches("[0-9a-f]{40}");
+    assertThat(git("update-ref", "refs/heads/" + ref, sha).exitCode()).isZero();
+    return sha;
+  }
+
+  private Result scan() throws Exception {
+    return run(List.of("bash", script().toString(), "--history"));
+  }
+
+  private static Path script() {
+    return HookTestRepository.scripts().resolve("check-ai-attribution.sh");
+  }
+
+  private Result git(String... args) throws Exception {
+    List<String> command = new ArrayList<>(List.of("git"));
+    command.addAll(List.of(args));
+    return run(command);
+  }
+
+  private Result run(List<String> command) throws Exception {
+    ProcessBuilder builder = new ProcessBuilder(command);
+    builder.directory(repo.toFile());
+    builder.redirectErrorStream(true);
+    Map<String, String> env = builder.environment();
+    env.put("GIT_CONFIG_GLOBAL", outside.resolve("gitconfig-vazio").toString());
+    env.put("GIT_CONFIG_NOSYSTEM", "1");
+    env.put("GIT_AUTHOR_NAME", "Teste");
+    env.put("GIT_AUTHOR_EMAIL", "teste@example.com");
+    env.put("GIT_COMMITTER_NAME", "Teste");
+    env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
+
+    Process process = builder.start();
+    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    if (!process.waitFor(60, TimeUnit.SECONDS)) {
+      process.destroyForcibly();
+      throw new IllegalStateException("Comando não terminou: " + command);
+    }
+    return new Result(process.exitValue(), output);
+  }
+}

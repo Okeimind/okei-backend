@@ -190,6 +190,21 @@ class CiWorkflowTest {
         });
   }
 
+  @Test
+  void forbiddenTermsWorkflowChecksAiAttributionOverTheFullHistoryWithoutTheSecret()
+      throws IOException {
+    Map<Object, Object> workflow = load("forbidden-terms.yml");
+    List<Map<String, Object>> steps = steps(workflow, "scan");
+
+    assertThat(steps)
+        .filteredOn(step -> "./scripts/check-ai-attribution.sh --history".equals(step.get("run")))
+        .singleElement()
+        .satisfies(step -> assertThat(step).doesNotContainKey("env").doesNotContainKey("if"));
+    int attribution = indexOf(runs(workflow, "scan"), "./scripts/check-ai-attribution.sh");
+    int secret = indexOf(runs(workflow, "scan"), "if [ -z \"${OKEI_FORBIDDEN_TERMS}\" ]");
+    assertThat(attribution).isNotNegative().isLessThan(secret);
+  }
+
   private static int indexOf(List<String> runs, String prefix) {
     for (int i = 0; i < runs.size(); i++) {
       if (runs.get(i).startsWith(prefix)) {

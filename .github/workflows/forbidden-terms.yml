@@ -21,6 +21,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Não depende do segredo: as regras estão no script, e a saída mostra só o
+      # commit e o nome da regra.
+      - name: Conferir atribuição a IA nas mensagens do histórico
+        run: ./scripts/check-ai-attribution.sh --history
+
       # A lista vem do segredo OKEI_FORBIDDEN_TERMS, um termo por linha, e vai
       # para um arquivo temporário do runner. O script só imprime o commit ou o
       # arquivo, o campo e o número de linhas, nunca o termo.
