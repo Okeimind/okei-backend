@@ -13,7 +13,15 @@ class ClaimedJobTest {
   void textOfAClaimedJobLeavesTheLeaseTokenAndTheTenantOut() {
     JobTenant tenant = new JobTenant(UUID.randomUUID(), UUID.randomUUID(), "production");
     UUID token = UUID.randomUUID();
-    ClaimedJob job = new ClaimedJob(UUID.randomUUID(), "notifications.send", tenant, 2, token);
+    ClaimedJob job =
+        new ClaimedJob(
+            UUID.randomUUID(),
+            "notifications.send",
+            tenant.organizationId(),
+            tenant.accountId(),
+            tenant.environment(),
+            2,
+            token);
 
     assertThat(job.toString())
         .contains(job.id().toString())

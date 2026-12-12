@@ -2,6 +2,7 @@ package io.github.okeimind.ops.internal.jobs;
 
 import io.github.okeimind.ops.JobPayload;
 import io.github.okeimind.ops.JobTenant;
+import io.github.okeimind.tenancy.TenantScope;
 import io.github.okeimind.tenancy.TenantScoped;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -17,8 +18,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * Acesso à tabela {@code job}. A reivindicação passa pela função de bootstrap {@code claim_jobs},
- * sem contexto de tenant; todo o resto roda na transação de quem chama, depois de {@link
- * #openAccountContext}.
+ * sem contexto de tenant; todo o resto roda na transação que o {@code TenantContext} abriu com o
+ * escopo {@code account} do job.
  *
  * <p>{@code run_at} e {@code lease_until} são gravados com o {@code clock_timestamp()} do banco, o
  * mesmo relógio que a {@code claim_jobs} usa para decidir quais jobs estão livres. Os instantes que
@@ -35,16 +36,6 @@ public class JobStore implements TenantScoped {
 
   public JobStore(DataSource dataSource) {
     this.jdbc = new JdbcTemplate(dataSource);
-  }
-
-  /** Abre o contexto {@code account} do tenant na transação corrente. */
-  public void openAccountContext(JobTenant tenant) {
-    jdbc.query(
-        "SELECT public.open_tenant_context('account', ?, ?, ?)",
-        (ResultSet result) -> {},
-        tenant.environment(),
-        tenant.organizationId(),
-        tenant.accountId());
   }
 
   public void insert(
@@ -73,7 +64,10 @@ public class JobStore implements TenantScoped {
 
   /**
    * Reivindica até {@code limit} jobs do tipo, com lease de {@code lease} pelo relógio do banco.
+   * Roda sem contexto de tenant. O tenant de cada job vem como está na linha; quem executa o job o
+   * confere ao montar o escopo.
    */
+  @TenantScoped.Bootstrap
   public List<ClaimedJob> claim(String type, int limit, Duration lease) {
     return jdbc.query(
         """
@@ -84,10 +78,9 @@ public class JobStore implements TenantScoped {
             new ClaimedJob(
                 result.getObject("job_id", UUID.class),
                 type,
-                new JobTenant(
-                    result.getObject("organization_id", UUID.class),
-                    result.getObject("account_id", UUID.class),
-                    result.getString("environment")),
+                result.getObject("organization_id", UUID.class),
+                result.getObject("account_id", UUID.class),
+                result.getString("environment"),
                 result.getInt("attempt"),
                 result.getObject("lease_token", UUID.class)),
         type,
@@ -153,10 +146,30 @@ public class JobStore implements TenantScoped {
   }
 
   /**
-   * Job reivindicado: id, tenant, o número da tentativa que coube a este worker e o token de lease
-   * da reivindicação. O {@link #toString()} deixa o token de fora.
+   * Job reivindicado: id, tenant como está na linha, o número da tentativa que coube a este worker
+   * e o token de lease da reivindicação. O {@link #toString()} deixa de fora o token e o tenant.
    */
-  public record ClaimedJob(UUID id, String type, JobTenant tenant, int attempt, UUID leaseToken) {
+  public record ClaimedJob(
+      UUID id,
+      String type,
+      UUID organizationId,
+      UUID accountId,
+      String environment,
+      int attempt,
+      UUID leaseToken) {
+
+    /**
+     * Escopo {@code account} do job. Falha com {@code TenantContextException} quando o tenant da
+     * linha não fecha.
+     */
+    public TenantScope scope() {
+      return TenantScope.account(environment, organizationId, accountId);
+    }
+
+    /** Tenant do job, para o tratador. Só depois de o escopo abrir. */
+    public JobTenant tenant() {
+      return new JobTenant(organizationId, accountId, environment);
+    }
 
     @Override
     public String toString() {

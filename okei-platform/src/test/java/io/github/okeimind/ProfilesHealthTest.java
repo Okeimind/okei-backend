@@ -37,6 +37,10 @@ import org.springframework.test.context.DynamicPropertySource;
 /**
  * Sobe a aplicação em cada perfil de papel e confere que o health responde UP e que a porta do
  * carimbo do tempo existe só nos perfis worker e seal.
+ *
+ * <p>O servidor escuta só em {@code 127.0.0.1}, e a requisição vai a esse endereço. Com o servidor
+ * em todas as interfaces, outro processo ouvindo em {@code 127.0.0.1} na mesma porta recebe a
+ * requisição feita a {@code localhost} no macOS.
  */
 class ProfilesHealthTest {
 
@@ -126,8 +130,12 @@ class ProfilesHealthTest {
     }
   }
 
-  @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+  @SpringBootTest(
+      webEnvironment = WebEnvironment.RANDOM_PORT,
+      properties = "server.address=" + HealthCheck.LOOPBACK)
   abstract static class HealthCheck {
+
+    static final String LOOPBACK = "127.0.0.1";
 
     private final String profile;
 
@@ -157,13 +165,16 @@ class ProfilesHealthTest {
     void healthIsUp() throws Exception {
       try (HttpClient client = HttpClient.newHttpClient()) {
         HttpRequest request =
-            HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/actuator/health"))
+            HttpRequest.newBuilder(
+                    URI.create("http://" + LOOPBACK + ":" + port + "/actuator/health"))
                 .GET()
                 .build();
 
         HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
 
-        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.statusCode())
+            .as("body %s, headers %s", response.body(), response.headers().map())
+            .isEqualTo(200);
         assertThat(response.body()).contains("\"status\":\"UP\"");
       }
     }

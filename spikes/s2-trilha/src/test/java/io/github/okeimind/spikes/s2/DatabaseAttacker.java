@@ -17,6 +17,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
+import java.util.function.Function;
 import java.util.function.UnaryOperator;
 import org.jspecify.annotations.Nullable;
 
@@ -135,70 +136,142 @@ public final class DatabaseAttacker {
   }
 
   /**
-   * Refaz o checkpoint para a cadeia reescrita: troca a cabeça do escopo na folha, recalcula as
-   * provas e a raiz. Com {@code stamper}, pede um carimbo novo da raiz e grava o {@code genTime}
-   * dele; sem, mantém o carimbo original. Com {@code createdAt}, troca também o instante do
-   * checkpoint.
+   * Instantes de um checkpoint refeito: o novo instante do checkpoint, que entra no cabeçalho, e o
+   * instante em que o carimbo é pedido, que vira o {@code genTime}.
    */
-  public void forgeCheckpoint(
-      long checkpointId,
-      String scope,
-      String head,
+  public record Times(Instant createdAt, Instant stampAt) {}
+
+  /**
+   * Refaz os checkpoints de {@code fromId} a {@code toId} para a cadeia como está gravada: em cada
+   * folha, a cabeça passa a ser o hash gravado do evento no {@code seq} da folha; recalcula provas,
+   * raiz, encadeamento e {@code checkpoint_hash}. Com {@code stamper}, pede um carimbo novo de cada
+   * checkpoint, com o relógio simulado posto no instante do plano; sem, mantém o carimbo original.
+   * {@code worm_key} e {@code worm_version_id} ficam como estavam: o atacante não escreve na WORM.
+   */
+  public void forgeCheckpoints(
+      long fromId,
+      long toId,
       @Nullable RootStamper stamper,
-      @Nullable Instant createdAt)
+      SimulatedClock clock,
+      Function<Checkpoint, Times> plan)
       throws SQLException {
     try (Connection admin = db.admin()) {
       admin.setAutoCommit(false);
-      Checkpoint checkpoint =
-          CheckpointStore.readAll(admin).stream()
-              .filter(c -> c.id() == checkpointId)
-              .findFirst()
-              .orElseThrow();
-      List<AnchorLeaf> leaves = new ArrayList<>();
-      for (Checkpoint.StoredLeaf stored : checkpoint.leaves()) {
-        AnchorLeaf leaf = stored.leaf();
-        leaves.add(leaf.scope().equals(scope) ? new AnchorLeaf(scope, leaf.seq(), head) : leaf);
-      }
-      List<byte[]> hashes = leaves.stream().map(AnchorLeaf::hash).toList();
-      byte[] root = Merkle.root(hashes);
-      try (PreparedStatement statement =
-          admin.prepareStatement(
-              "UPDATE audit_checkpoint_leaf SET head_hash = ?, proof = ? WHERE checkpoint_id = ?"
-                  + " AND leaf_index = ?")) {
-        for (int i = 0; i < leaves.size(); i++) {
-          String[] proof =
-              Merkle.inclusionProof(hashes, i).stream()
-                  .map(HexFormat.of()::formatHex)
-                  .toArray(String[]::new);
-          statement.setString(1, leaves.get(i).headHash());
-          statement.setArray(2, admin.createArrayOf("text", proof));
-          statement.setLong(3, checkpointId);
-          statement.setInt(4, i);
-          statement.executeUpdate();
+      @Nullable String previousHash = null;
+      for (Checkpoint checkpoint : CheckpointStore.readAll(admin)) {
+        if (checkpoint.id() < fromId || checkpoint.id() > toId) {
+          previousHash = checkpoint.checkpointHash();
+          continue;
         }
-      }
-      try (PreparedStatement statement =
-          admin.prepareStatement("UPDATE audit_checkpoint SET merkle_root = ? WHERE id = ?")) {
-        statement.setString(1, HexFormat.of().formatHex(root));
-        statement.setLong(2, checkpointId);
-        statement.executeUpdate();
-      }
-      if (stamper != null) {
-        byte[] token = stamper.stamp(root);
+        List<AnchorLeaf> leaves = new ArrayList<>();
+        for (Checkpoint.StoredLeaf stored : checkpoint.leaves()) {
+          AnchorLeaf leaf = stored.leaf();
+          String head = storedHash(admin, leaf.scope(), leaf.seq());
+          leaves.add(head == null ? leaf : new AnchorLeaf(leaf.scope(), leaf.seq(), head));
+        }
+        List<byte[]> hashes = leaves.stream().map(AnchorLeaf::hash).toList();
+        String root = HexFormat.of().formatHex(Merkle.root(hashes));
+        Times times = plan.apply(checkpoint);
+        String prev = checkpoint.id() == 1 ? null : previousHash;
+        String hash =
+            Checkpoint.hashOf(
+                Checkpoint.header(checkpoint.id(), times.createdAt(), prev, root, leaves.size()));
+        byte[] token = checkpoint.tsaToken();
+        Instant genTime = checkpoint.tsaGenTime();
+        if (stamper != null) {
+          clock.set(times.stampAt());
+          token = stamper.stamp(HexFormat.of().parseHex(hash));
+          genTime = TimestampTokens.generationTime(token);
+        }
         try (PreparedStatement statement =
             admin.prepareStatement(
-                "UPDATE audit_checkpoint SET tsa_token = ?, tsa_gen_time = ? WHERE id = ?")) {
-          statement.setBytes(1, token);
-          statement.setTimestamp(2, Timestamp.from(TimestampTokens.generationTime(token)));
-          statement.setLong(3, checkpointId);
+                "UPDATE audit_checkpoint_leaf SET head_hash = ?, proof = ? WHERE checkpoint_id = ?"
+                    + " AND leaf_index = ?")) {
+          for (int i = 0; i < leaves.size(); i++) {
+            String[] proof =
+                Merkle.inclusionProof(hashes, i).stream()
+                    .map(HexFormat.of()::formatHex)
+                    .toArray(String[]::new);
+            statement.setString(1, leaves.get(i).headHash());
+            statement.setArray(2, admin.createArrayOf("text", proof));
+            statement.setLong(3, checkpoint.id());
+            statement.setInt(4, i);
+            statement.executeUpdate();
+          }
+        }
+        try (PreparedStatement statement =
+            admin.prepareStatement(
+                "UPDATE audit_checkpoint SET created_at = ?, prev_checkpoint_hash = ?,"
+                    + " merkle_root = ?, checkpoint_hash = ?, tsa_token = ?, tsa_gen_time = ?"
+                    + " WHERE id = ?")) {
+          statement.setTimestamp(1, Timestamp.from(times.createdAt()));
+          statement.setString(2, prev);
+          statement.setString(3, root);
+          statement.setString(4, hash);
+          statement.setBytes(5, token);
+          statement.setTimestamp(6, Timestamp.from(genTime));
+          statement.setLong(7, checkpoint.id());
           statement.executeUpdate();
         }
+        previousHash = hash;
       }
-      if (createdAt != null) {
-        try (PreparedStatement statement =
-            admin.prepareStatement("UPDATE audit_checkpoint SET created_at = ? WHERE id = ?")) {
-          statement.setTimestamp(1, Timestamp.from(createdAt));
-          statement.setLong(2, checkpointId);
+      admin.commit();
+    }
+  }
+
+  /**
+   * Refaz um checkpoint só para a cadeia reescrita, com o carimbo pedido agora. Com {@code
+   * createdAt}, troca também o instante do checkpoint.
+   */
+  public void forgeCheckpoint(
+      long checkpointId,
+      @Nullable RootStamper stamper,
+      SimulatedClock clock,
+      @Nullable Instant createdAt)
+      throws SQLException {
+    Instant now = clock.instant();
+    forgeCheckpoints(
+        checkpointId,
+        checkpointId,
+        stamper,
+        clock,
+        c -> new Times(createdAt == null ? c.createdAt() : createdAt, now));
+  }
+
+  private static @Nullable String storedHash(Connection admin, String scope, long seq)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement("SELECT hash FROM audit_event WHERE scope = ? AND seq = ?")) {
+      statement.setString(1, scope);
+      statement.setLong(2, seq);
+      try (var result = statement.executeQuery()) {
+        return result.next() ? result.getString(1) : null;
+      }
+    }
+  }
+
+  /** Troca a versão da WORM apontada pela linha do checkpoint. */
+  public void setWormVersionId(long checkpointId, String versionId) throws SQLException {
+    try (Connection admin = db.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "UPDATE audit_checkpoint SET worm_version_id = ? WHERE id = ?")) {
+      statement.setString(1, versionId);
+      statement.setLong(2, checkpointId);
+      statement.executeUpdate();
+    }
+  }
+
+  /** Apaga os checkpoints de {@code fromId} em diante, com as folhas. */
+  public void deleteCheckpointsFrom(long fromId) throws SQLException {
+    try (Connection admin = db.admin()) {
+      admin.setAutoCommit(false);
+      for (String sql :
+          List.of(
+              "DELETE FROM audit_checkpoint_leaf WHERE checkpoint_id >= ?",
+              "DELETE FROM audit_checkpoint WHERE id >= ?")) {
+        try (PreparedStatement statement = admin.prepareStatement(sql)) {
+          statement.setLong(1, fromId);
           statement.executeUpdate();
         }
       }

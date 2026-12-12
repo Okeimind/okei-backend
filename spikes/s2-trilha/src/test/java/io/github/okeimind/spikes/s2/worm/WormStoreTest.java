@@ -8,7 +8,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** A estrutura "WORM" recusa sobrescrita e remoção e não deixa objeto parcial. */
+/** A estrutura "WORM" recusa sobrescrita e remoção, não deixa objeto parcial e lista versões. */
 class WormStoreTest {
 
   @TempDir Path dir;
@@ -72,6 +72,48 @@ class WormStoreTest {
   }
 
   @Test
+  void conditionalWriteRefusesTheSecondWriteAndKeepsASingleVersion() {
+    WormStore worm = new WormStore(dir);
+    String versionId = worm.putIfAbsent("checkpoints/test/1", bytes("first"));
+
+    assertThatThrownBy(() -> worm.putIfAbsent("checkpoints/test/1", bytes("second")))
+        .isInstanceOf(WormViolationException.class);
+    assertThat(worm.versions("checkpoints/test/1"))
+        .singleElement()
+        .satisfies(version -> {
+          assertThat(version.versionId()).isEqualTo(versionId);
+          assertThat(new String(version.content(), StandardCharsets.UTF_8)).isEqualTo("first");
+        });
+    assertThatThrownBy(() -> worm.delete("checkpoints/test/1"))
+        .isInstanceOf(WormViolationException.class);
+    assertThat(worm.versions("checkpoints/test/2")).isEmpty();
+  }
+
+  @Test
+  void testPathAppendsVersionsOldestFirstAndTheKeyStillReadsTheFirst() {
+    WormStore worm = new WormStore(dir);
+    worm.putIfAbsent("checkpoints/test/1", bytes("first"));
+
+    String second = WormTestAccess.appendVersion(worm, "checkpoints/test/1", bytes("second"));
+    String third = WormTestAccess.appendVersion(worm, "checkpoints/test/1", bytes("third"));
+
+    assertThat(worm.versions("checkpoints/test/1"))
+        .extracting(v -> new String(v.content(), StandardCharsets.UTF_8))
+        .containsExactly("first", "second", "third");
+    assertThat(worm.versions("checkpoints/test/1"))
+        .extracting(WormStore.Version::versionId)
+        .doesNotHaveDuplicates()
+        .endsWith(second, third);
+    assertThat(new String(worm.read("checkpoints/test/1").orElseThrow(), StandardCharsets.UTF_8))
+        .isEqualTo("first");
+    // As versões não aparecem como chaves na listagem
+    assertThat(worm.list("checkpoints")).containsExactly("checkpoints/test/1");
+    assertThat(new WormStore(dir).versions("checkpoints/test/1")).hasSize(3);
+    assertThatThrownBy(() -> WormTestAccess.appendVersion(worm, "checkpoints/test/2", bytes("x")))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
   void refusesKeysThatLeaveTheDirectory() {
     WormStore worm = new WormStore(dir);
     assertThatThrownBy(() -> worm.put("../outside.json", bytes("x")))
@@ -79,6 +121,8 @@ class WormStoreTest {
     assertThatThrownBy(() -> worm.put("tombstones/../../x", bytes("x")))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> worm.put(".incoming/x", bytes("x")))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> worm.put(".versions/x", bytes("x")))
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> worm.put("/abs", bytes("x")))
         .isInstanceOf(IllegalArgumentException.class);

@@ -23,6 +23,9 @@ import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.TimestampUnavailableException;
 import io.github.okeimind.shared.UuidV7Generator;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.tenancy.internal.JdbcTenantContext;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -80,7 +83,7 @@ class TimestampJobRetryIT {
   private static ConfigurableApplicationContext worker;
   private static JobRunner runner;
   private static HikariDataSource apiDataSource;
-  private static TransactionTemplate apiTransactions;
+  private static TenantContext apiTenants;
   private static JobQueue apiQueue;
 
   @BeforeAll
@@ -126,7 +129,8 @@ class TimestampJobRetryIT {
     config.setPassword(database.passwordOf("app_api"));
     config.setMaximumPoolSize(2);
     apiDataSource = new HikariDataSource(config);
-    apiTransactions = new TransactionTemplate(new DataSourceTransactionManager(apiDataSource));
+    apiTenants =
+        new JdbcTenantContext(apiDataSource, new DataSourceTransactionManager(apiDataSource));
     apiQueue =
         new JdbcJobQueue(
             new JobStore(apiDataSource), new UuidV7Generator(CLOCK), CLOCK, MAX_ATTEMPTS);
@@ -196,10 +200,10 @@ class TimestampJobRetryIT {
   // Apoio
 
   private static UUID enqueue() {
-    return apiTransactions.execute(status -> {
-      new JobStore(apiDataSource).openAccountContext(TENANT);
-      return apiQueue.enqueue(TENANT, TYPE, JobPayload.of(Map.of("accountId", TENANT.accountId())));
-    });
+    return apiTenants.call(
+        TenantScope.account(TENANT.environment(), TENANT.organizationId(), TENANT.accountId()),
+        status ->
+            apiQueue.enqueue(TENANT, TYPE, JobPayload.of(Map.of("accountId", TENANT.accountId()))));
   }
 
   private record JobRow(String status, int attempts, String lastError) {}

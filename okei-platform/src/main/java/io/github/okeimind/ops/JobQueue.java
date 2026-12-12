@@ -12,8 +12,8 @@ public interface JobQueue {
   /**
    * Grava o job para rodar assim que um worker o reivindicar e devolve o id dele.
    *
-   * <p>Roda na transação de quem chama, que precisa estar aberta e ter o contexto de tenant que
-   * cobre a conta do job: o job é gravado junto com a mudança que o originou, ou não é gravado. Sem
+   * <p>Roda na transação de quem chama, aberta pelo {@code TenantContext} com o escopo que cobre a
+   * conta do job: o job é gravado junto com a mudança que o originou, ou não é gravado. Sem
    * transação, a chamada falha; fora do contexto, a política de RLS recusa a gravação.
    */
   UUID enqueue(JobTenant tenant, String type, JobPayload payload);

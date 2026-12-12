@@ -14,20 +14,22 @@ import static org.mockito.Mockito.when;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobPayload;
-import io.github.okeimind.ops.JobTenant;
 import io.github.okeimind.ops.PermanentJobFailureException;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
+import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.AbstractPlatformTransactionManager;
-import org.springframework.transaction.support.DefaultTransactionStatus;
-import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
 
 class JobRunnerTest {
 
@@ -99,9 +101,17 @@ class JobRunnerTest {
 
   private static JobStore storeWithOneRunningJob(String type, int attempt, int maxAttempts) {
     JobStore store = mock(JobStore.class);
-    JobTenant tenant = new JobTenant(UUID.randomUUID(), UUID.randomUUID(), "production");
     when(store.claim(eq(type), anyInt(), any()))
-        .thenReturn(List.of(new ClaimedJob(JOB, type, tenant, attempt, TOKEN)));
+        .thenReturn(
+            List.of(
+                new ClaimedJob(
+                    JOB,
+                    type,
+                    UUID.randomUUID(),
+                    UUID.randomUUID(),
+                    "production",
+                    attempt,
+                    TOKEN)));
     when(store.find(JOB))
         .thenReturn(
             Optional.of(new StoredJob(type, JobPayload.empty(), "running", attempt, maxAttempts)));
@@ -112,7 +122,7 @@ class JobRunnerTest {
   private static JobRunner runner(JobStore store, JobHandler handler) {
     return new JobRunner(
         store,
-        new TransactionTemplate(new NoOpTransactionManager()),
+        new InlineTenantContext(),
         List.of(handler),
         Clock.systemUTC(),
         new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
@@ -134,27 +144,30 @@ class JobRunnerTest {
     };
   }
 
-  /** Gerenciador de transação sem banco: só abre e fecha o escopo. */
-  private static final class NoOpTransactionManager extends AbstractPlatformTransactionManager {
+  /** Contexto de tenant sem banco: roda o trabalho na hora, numa transação simulada. */
+  private static final class InlineTenantContext implements TenantContext {
     @Override
-    protected Object doGetTransaction() {
-      return new Object();
+    public <T> T call(TenantScope scope, TransactionCallback<T> work) {
+      return work.doInTransaction(new SimpleTransactionStatus());
     }
 
     @Override
-    protected void doBegin(Object transaction, TransactionDefinition definition) {}
+    public <T> T call(
+        TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work) {
+      return work.doInTransaction(new SimpleTransactionStatus());
+    }
+  }
 
-    @Override
-    protected void doCommit(DefaultTransactionStatus status) {}
-
-    @Override
-    protected void doRollback(DefaultTransactionStatus status) {}
+  @Test
+  void jobStoreDoesNotOpenTheTenantContext() {
+    assertThat(Arrays.stream(JobStore.class.getDeclaredMethods()).map(Method::getName))
+        .doesNotContain("openAccountContext");
   }
 
   private static JobRunner runner(JobHandler... handlers) {
     return new JobRunner(
         mock(JobStore.class),
-        mock(TransactionTemplate.class),
+        mock(TenantContext.class),
         List.of(handlers),
         Clock.systemUTC(),
         new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
