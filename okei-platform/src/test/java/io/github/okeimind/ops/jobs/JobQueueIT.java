@@ -18,6 +18,9 @@ import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.shared.UuidV7Generator;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.tenancy.internal.JdbcTenantContext;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -61,7 +64,6 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.scheduling.annotation.Scheduled;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -114,7 +116,7 @@ class JobQueueIT {
   private static JobStore workerStore;
 
   private static HikariDataSource apiDataSource;
-  private static TransactionTemplate apiTransactions;
+  private static TenantContext apiTenants;
   private static JobQueue apiQueue;
 
   @BeforeAll
@@ -147,7 +149,8 @@ class JobQueueIT {
     workerStore = worker.getBean(JobStore.class);
 
     apiDataSource = pool("app_api", 2);
-    apiTransactions = new TransactionTemplate(new DataSourceTransactionManager(apiDataSource));
+    apiTenants =
+        new JdbcTenantContext(apiDataSource, new DataSourceTransactionManager(apiDataSource));
     apiQueue =
         new JdbcJobQueue(
             new JobStore(apiDataSource), new UuidV7Generator(CLOCK), CLOCK, MAX_ATTEMPTS);
@@ -269,13 +272,14 @@ class JobQueueIT {
     UUID firstMarker = enqueue(TENANT_A, MARKER);
     UUID secondMarker = enqueue(TENANT_A, MARKER);
     UUID id =
-        apiTransactions.execute(status -> {
-          openContext(TENANT_A);
-          return apiQueue.enqueue(
-              TENANT_A,
-              FENCED,
-              JobPayload.of(Map.of("firstMarker", firstMarker, "secondMarker", secondMarker)));
-        });
+        apiTenants.call(
+            scopeOf(TENANT_A),
+            status -> {
+              return apiQueue.enqueue(
+                  TENANT_A,
+                  FENCED,
+                  JobPayload.of(Map.of("firstMarker", firstMarker, "secondMarker", secondMarker)));
+            });
     FencedHandler.reset();
     ExecutorService workers = Executors.newFixedThreadPool(2);
     try {
@@ -337,11 +341,12 @@ class JobQueueIT {
     JdbcJobQueue singleAttempt =
         new JdbcJobQueue(new JobStore(apiDataSource), new UuidV7Generator(CLOCK), CLOCK, 1);
     UUID id =
-        apiTransactions.execute(status -> {
-          openContext(TENANT_B);
-          return singleAttempt.enqueue(
-              TENANT_B, LATE_FAIL, JobPayload.of(Map.of("accountId", TENANT_B.accountId())));
-        });
+        apiTenants.call(
+            scopeOf(TENANT_B),
+            status -> {
+              return singleAttempt.enqueue(
+                  TENANT_B, LATE_FAIL, JobPayload.of(Map.of("accountId", TENANT_B.accountId())));
+            });
 
     JobRow row = failLateWhileTheNextAttemptRuns(id, LATE_FAIL);
 
@@ -479,10 +484,11 @@ class JobQueueIT {
         .isInstanceOf(IllegalStateException.class);
 
     assertThatThrownBy(() ->
-            apiTransactions.executeWithoutResult(status -> {
-              openContext(TENANT_A);
-              apiQueue.enqueue(TENANT_B, "test.orphan", JobPayload.empty());
-            }))
+            apiTenants.run(
+                scopeOf(TENANT_A),
+                status -> {
+                  apiQueue.enqueue(TENANT_B, "test.orphan", JobPayload.empty());
+                }))
         .rootCause()
         .hasMessageContaining("violates row-level security policy");
   }
@@ -567,22 +573,23 @@ class JobQueueIT {
   }
 
   private static List<UUID> enqueueMany(JobTenant tenant, String type, int count) {
-    return apiTransactions.execute(status -> {
-      openContext(tenant);
-      List<UUID> ids = new ArrayList<>();
-      for (int index = 0; index < count; index++) {
-        ids.add(
-            apiQueue.enqueue(
-                tenant,
-                type,
-                JobPayload.of(Map.of("accountId", tenant.accountId(), "sequence", index))));
-      }
-      return ids;
-    });
+    return apiTenants.call(
+        scopeOf(tenant),
+        status -> {
+          List<UUID> ids = new ArrayList<>();
+          for (int index = 0; index < count; index++) {
+            ids.add(
+                apiQueue.enqueue(
+                    tenant,
+                    type,
+                    JobPayload.of(Map.of("accountId", tenant.accountId(), "sequence", index))));
+          }
+          return ids;
+        });
   }
 
-  private static void openContext(JobTenant tenant) {
-    new JobStore(apiDataSource).openAccountContext(tenant);
+  private static TenantScope scopeOf(JobTenant tenant) {
+    return TenantScope.account(tenant.environment(), tenant.organizationId(), tenant.accountId());
   }
 
   private static ConfigurableApplicationContext startApplication(

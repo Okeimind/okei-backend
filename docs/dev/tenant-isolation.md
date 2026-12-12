@@ -1,6 +1,6 @@
 # Isolamento entre tenants no banco
 
-Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o PostgreSQL aplica uma política de RLS forçada que compara as colunas da linha com o contexto aberto na transação. Este guia descreve a segunda barreira, criada pela `V1__baseline_roles.sql`.
+Toda tabela de tenant tem duas barreiras, independentes. A aplicação recusa o acesso de repositório de tenant sem escopo declarado, e o PostgreSQL aplica uma política de RLS forçada que compara as colunas da linha com o contexto aberto na transação. Este guia descreve a barreira do banco, criada pela `V1__baseline_roles.sql`, e a da aplicação, o `TenantContext` do módulo `tenancy`.
 
 ## Papéis
 
@@ -56,6 +56,37 @@ Custos da marca:
 - Com o id atribuído, a transação só de leitura com contexto grava no WAL o registro de commit, de cerca de 40 bytes, sem flush síncrono.
 - A função não roda numa réplica em recuperação, que não atribui ids.
 - `pg_current_xact_id_if_assigned()` não é segura para consulta paralela, e as consultas em tabela de tenant rodam sem plano paralelo.
+
+## Contexto de tenant na aplicação
+
+A aplicação abre o contexto pelo `TenantContext`, a interface pública do módulo `tenancy`. Todo método dele recebe o escopo, um `TenantScope`: `TenantScope.org(ambiente, organização)` ou `TenantScope.account(ambiente, organização, conta)`. Não há escopo padrão nem conversão de texto para nível de escopo. O `TenantScope` valida a combinação na criação, antes do banco: nível, ambiente e organização obrigatórios, ambiente `production` ou `sandbox`, conta obrigatória no escopo `account` e proibida no `org`. A recusa da função no banco (`TC001`) vira a mesma exceção.
+
+```java
+List<Envelope> envelopes =
+    tenantContext.call(TenantScope.account(environment, organizationId, accountId),
+        status -> envelopeRepository.list());
+```
+
+`call` e `run` declaram o escopo e rodam o trabalho numa transação, `REQUIRED` por padrão ou na definição passada (`TransactionDefinition`):
+
+- numa transação física nova, o primeiro comando é `open_tenant_context`, e a transação recebe a marca do escopo aberto;
+- ao entrar numa transação que já existe, ela precisa ter aberto o mesmo escopo. O mesmo escopo é aceito e não chama a função de novo. Escopo diferente (outra conta, outra organização, outro ambiente, ou `account` ampliado para `org`) é recusado, assim como a transação que começou sem contexto. Nos dois casos o contexto anterior continua valendo, e a transação externa não fica marcada para rollback;
+- uma transação nova (`REQUIRES_NEW`) aberta pelo `TenantContext` abre o escopo dela na outra conexão; a externa continua com o dela quando a interna termina. Uma `REQUIRES_NEW` aberta de outro jeito, como um `@Transactional(propagation = REQUIRES_NEW)` ou um `TransactionTemplate`, não herda o contexto da externa e não passa pelo interceptor;
+- o contexto não é aberto sem transação ativa: `SUPPORTS` sem transação em curso, `NOT_SUPPORTED` e `NEVER` falham antes do trabalho. Uma transação somente leitura (`readOnly = true`) abre o contexto e lê normalmente.
+
+A recusa é uma `TenantContextException` com um motivo (`NO_SCOPE`, `NO_TRANSACTION`, `NOT_OPENED`, `SCOPE_CHANGED`, `INVALID_SCOPE` ou `OPEN_FAILED`). A mensagem é fixa por motivo, sem organização, conta, valor de escopo nem texto de SQL, e o `toString()` do `TenantScope` não mostra os valores.
+
+O escopo declarado fica num `ScopedValue` do JDK e vale só durante o trabalho, na thread que o declarou. Ele termina com o trabalho, com sucesso ou com exceção, sem passo de limpeza. Uma tarefa de executor, um `CompletableFuture`, uma thread nova ou uma thread virtual começam sem escopo e precisam declarar o delas.
+
+### Interceptor dos repositórios de tenant
+
+Todo bean do Spring que implementa `TenantScoped` recebe um proxy com o interceptor do `tenancy`. Antes de cada chamada, o interceptor exige escopo declarado, transação ativa e o mesmo escopo aberto na transação física corrente. Faltando um deles, a chamada falha com a `TenantContextException`, antes de qualquer SQL. Sem escopo, o resultado é sempre erro, nunca lista vazia: a lista vazia esconderia o defeito.
+
+O método que chama só função de bootstrap, como a reivindicação da fila, é anotado com `@TenantScoped.Bootstrap` e passa sem conferência. Nenhum outro acesso a tabela pode entrar num método com essa anotação; a revisão de código confere. Uma instância de repositório criada fora do Spring não tem o interceptor e fica só com a barreira do banco.
+
+### Jobs
+
+O `JobRunner` roda cada job no `TenantContext`, com o escopo `account` do próprio job, e a mesma coisa ao registrar a falha. A reivindicação (`claim_jobs`) continua sem contexto. Um job cujo tenant não fecha, como um ambiente inválido, não chega ao tratador: a abertura falha e o job segue o caminho de falha da fila. Sem contexto, a falha não pode ser gravada na linha; o job fica com o lease e volta à fila quando ele vence.
 
 ## Padrão de tabela de tenant
 

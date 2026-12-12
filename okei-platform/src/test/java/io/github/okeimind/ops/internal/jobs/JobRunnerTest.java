@@ -6,11 +6,13 @@ import static org.mockito.Mockito.mock;
 
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
+import io.github.okeimind.tenancy.TenantContext;
+import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.Test;
-import org.springframework.transaction.support.TransactionTemplate;
 
 class JobRunnerTest {
 
@@ -42,10 +44,16 @@ class JobRunnerTest {
         .isInstanceOf(IllegalArgumentException.class);
   }
 
+  @Test
+  void jobStoreDoesNotOpenTheTenantContext() {
+    assertThat(Arrays.stream(JobStore.class.getDeclaredMethods()).map(Method::getName))
+        .doesNotContain("openAccountContext");
+  }
+
   private static JobRunner runner(JobHandler... handlers) {
     return new JobRunner(
         mock(JobStore.class),
-        mock(TransactionTemplate.class),
+        mock(TenantContext.class),
         List.of(handlers),
         Clock.systemUTC(),
         new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
