@@ -1,0 +1,948 @@
+package io.github.okeimind.db;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.stream.Stream;
+import org.flywaydb.core.Flyway;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Confere no catálogo as únicas funções {@code SECURITY DEFINER} permitidas: as da lista de
+ * bootstrap, com dono {@code app_bootstrap}, e as da lista de transição de fila, com dono {@code
+ * app_queue}. A lista é o arquivo {@code db/security-definer-functions.txt}, versionado junto deste
+ * teste; o teste nunca a deriva do catálogo nem das migrações.
+ *
+ * <p>Também confere o {@code search_path} fixo de cada função, o {@code EXECUTE} por papel, o
+ * retorno da {@code claim_jobs} e o ataque de sequestro do {@code search_path} pela sessão de um
+ * papel de runtime.
+ */
+@Testcontainers
+class BootstrapCatalogIT {
+
+  static final String LIST_RESOURCE = "/db/security-definer-functions.txt";
+  static final String FIXED_SEARCH_PATH = "search_path=pg_catalog, pg_temp";
+
+  /** Dono de cada lista. Fixo no teste, independente do arquivo. */
+  static final Map<String, String> LIST_OWNERS =
+      Map.of("bootstrap", "app_bootstrap", "transition", "app_queue");
+
+  static final List<String> RUNTIME_ROLES =
+      List.of("app_api", "app_worker", "app_seal", "app_validator");
+
+  static final String CLAIM_JOBS =
+      "public.claim_jobs(p_type text, p_limit integer, p_lease interval)";
+  static final String COMPLETE_JOB =
+      "public.complete_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time"
+          + " zone)";
+  static final String RESCHEDULE_JOB =
+      "public.reschedule_job(p_job_id uuid, p_lease_token uuid, p_delay interval, p_error text)";
+  static final String FAIL_JOB =
+      "public.fail_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone,"
+          + " p_error text)";
+
+  @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
+
+  private static MigratedPostgres database;
+  private static List<ListedFunction> listed;
+
+  private static final UUID ORGANIZATION = UUID.randomUUID();
+  private static final UUID ACCOUNT = UUID.randomUUID();
+  private static final String ENVIRONMENT = "production";
+  private static final AtomicInteger SEQUENCE = new AtomicInteger();
+
+  @BeforeAll
+  static void migrate() throws SQLException, IOException {
+    database = MigratedPostgres.migrate(POSTGRES);
+    listed = readList();
+    try (Connection admin = database.admin()) {
+      Instant now = Instant.parse("2026-03-02T12:00:00Z");
+      TenantFixtures.createOrganization(admin, ORGANIZATION, "organization", now);
+      TenantFixtures.createAccount(admin, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
+    }
+  }
+
+  // Lista enumerada
+
+  /** Linha da lista: lista, função (schema, nome e argumentos de identidade), dono e executores. */
+  record ListedFunction(
+      String list, String schema, String name, String arguments, String owner, String executors) {
+
+    String signature() {
+      return schema + "." + name + "(" + arguments + ")";
+    }
+  }
+
+  static List<ListedFunction> readList() throws IOException {
+    List<ListedFunction> functions = new ArrayList<>();
+    try (InputStream input = BootstrapCatalogIT.class.getResourceAsStream(LIST_RESOURCE)) {
+      Objects.requireNonNull(input, LIST_RESOURCE);
+      for (String line : new String(input.readAllBytes(), StandardCharsets.UTF_8).split("\n")) {
+        String content = line.strip();
+        if (content.isEmpty() || content.startsWith("#")) {
+          continue;
+        }
+        String[] fields = content.split(" \\| ", -1);
+        assertThat(fields).as("campos da linha: %s", content).hasSize(6);
+        functions.add(
+            new ListedFunction(
+                fields[0].strip(),
+                fields[1].strip(),
+                fields[2].strip(),
+                fields[3].strip(),
+                fields[4].strip(),
+                fields[5].strip()));
+      }
+    }
+    return functions;
+  }
+
+  @Test
+  void listFileUsesTheTwoListsWithTheOwnerOfEach() {
+    assertThat(listed).isNotEmpty();
+    assertThat(listed)
+        .allSatisfy(function -> {
+          assertThat(LIST_OWNERS).containsKey(function.list());
+          assertThat(function.owner()).isEqualTo(LIST_OWNERS.get(function.list()));
+        });
+    assertThat(listed).extracting(ListedFunction::signature).doesNotHaveDuplicates();
+  }
+
+  // Catálogo das funções SECURITY DEFINER
+
+  /**
+   * Funções {@code SECURITY DEFINER} de todo schema fora de {@code pg_catalog} e {@code
+   * information_schema}, inclusive os de extensões e os temporários, por schema, nome e argumentos
+   * de identidade.
+   */
+  static List<String> securityDefinerFunctions(Connection connection) throws SQLException {
+    return strings(
+        connection,
+        """
+        SELECT n.nspname || '.' || p.proname
+               || '(' || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'
+          FROM pg_catalog.pg_proc p
+          JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+         WHERE p.prosecdef
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+         ORDER BY 1
+        """);
+  }
+
+  /**
+   * Diferenças entre o catálogo e a lista: função fora da lista e função listada que não existe.
+   */
+  static List<String> differencesFromTheList(Connection connection) throws SQLException {
+    List<String> catalog = securityDefinerFunctions(connection);
+    List<String> expected = listed.stream().map(ListedFunction::signature).toList();
+    List<String> differences = new ArrayList<>();
+    catalog.stream()
+        .filter(function -> !expected.contains(function))
+        .forEach(function -> differences.add("unlisted " + function));
+    expected.stream()
+        .filter(function -> !catalog.contains(function))
+        .forEach(function -> differences.add("missing " + function));
+    differences.sort(null);
+    return differences;
+  }
+
+  @Test
+  void securityDefinerFunctionsAreExactlyTheListedOnes() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(differencesFromTheList(admin)).isEmpty();
+    }
+  }
+
+  static Stream<Arguments> listBaits() {
+    return Stream.of(
+        Arguments.of(
+            "função-isca nova",
+            List.of(
+                "CREATE FUNCTION public.bait_definer() RETURNS integer LANGUAGE sql"
+                    + " SECURITY DEFINER AS 'SELECT 1'"),
+            List.of("unlisted public.bait_definer()")),
+        Arguments.of(
+            "sobrecarga de uma função listada",
+            List.of(
+                "CREATE FUNCTION public.claim_jobs(p_type text, p_limit integer) RETURNS integer"
+                    + " LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
+                    + " AS 'SELECT 1'"),
+            List.of("unlisted public.claim_jobs(p_type text, p_limit integer)")),
+        Arguments.of(
+            "mesma assinatura em outro schema da aplicação",
+            List.of(
+                "CREATE SCHEMA bait_schema AUTHORIZATION app_migrator",
+                "CREATE FUNCTION bait_schema.complete_job(p_job_id uuid, p_lease_token uuid,"
+                    + " p_finished_at timestamp with time zone) RETURNS boolean LANGUAGE sql"
+                    + " SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS 'SELECT true'"),
+            List.of(
+                "unlisted bait_schema.complete_job(p_job_id uuid, p_lease_token uuid,"
+                    + " p_finished_at timestamp with time zone)")),
+        Arguments.of(
+            "função de extensão tornada SECURITY DEFINER",
+            List.of(
+                "CREATE SCHEMA bait_extension",
+                "CREATE EXTENSION pgcrypto SCHEMA bait_extension",
+                "ALTER FUNCTION bait_extension.gen_salt(text) SECURITY DEFINER"),
+            List.of("unlisted bait_extension.gen_salt(text)")),
+        Arguments.of(
+            "função listada tornada SECURITY INVOKER",
+            List.of(
+                "ALTER FUNCTION public.reschedule_job(uuid, uuid, interval, text)"
+                    + " SECURITY INVOKER"),
+            List.of("missing " + RESCHEDULE_JOB)),
+        Arguments.of(
+            "função listada removida",
+            List.of("DROP FUNCTION public.fail_job(uuid, uuid, timestamptz, text)"),
+            List.of("missing " + FAIL_JOB)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("listBaits")
+  void listCheckPointsToEachBait(String description, List<String> ddl, List<String> expected)
+      throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        for (String command : ddl) {
+          statement.execute(command);
+        }
+        assertThat(differencesFromTheList(admin)).containsExactlyElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void temporaryFunctionOfARuntimeSessionIsScannedToo() throws SQLException {
+    try (Connection worker = database.connectAs("app_worker")) {
+      worker.setAutoCommit(false);
+      try (Statement statement = worker.createStatement()) {
+        statement.execute(
+            "CREATE FUNCTION pg_temp.bait_temporary() RETURNS integer LANGUAGE sql"
+                + " SECURITY DEFINER AS 'SELECT 1'");
+        assertThat(differencesFromTheList(worker))
+            .singleElement()
+            .asString()
+            .startsWith("unlisted pg_temp_")
+            .endsWith(".bait_temporary()");
+      } finally {
+        worker.rollback();
+      }
+    }
+  }
+
+  // Dono, EXECUTE e search_path de cada função listada
+
+  /**
+   * Desvios de cada função listada que existe: dono diferente do da lista, {@code EXECUTE} para
+   * outros papéis ou para {@code PUBLIC}, e {@code proconfig} diferente de {@code search_path =
+   * pg_catalog, pg_temp}. A ACL nula vale como a padrão, que dá {@code EXECUTE} a {@code PUBLIC}.
+   */
+  static List<String> listedFunctionViolations(Connection connection) throws SQLException {
+    List<String> violations = new ArrayList<>();
+    for (ListedFunction function : listed) {
+      try (PreparedStatement statement =
+          connection.prepareStatement(
+              """
+              SELECT r.rolname,
+                     coalesce(array_to_string(p.proconfig, ';'), ''),
+                     coalesce((SELECT string_agg(e.grantee, ', ' ORDER BY e.grantee)
+                                 FROM (SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC'
+                                                   ELSE pg_catalog.pg_get_userbyid(a.grantee)::text
+                                              END AS grantee
+                                         FROM pg_catalog.aclexplode(
+                                                coalesce(p.proacl,
+                                                         pg_catalog.acldefault('f', p.proowner))) a
+                                        WHERE a.privilege_type = 'EXECUTE'
+                                          AND a.grantee <> p.proowner) e), '')
+                FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+               WHERE n.nspname = ? AND p.proname = ?
+                 AND pg_catalog.pg_get_function_identity_arguments(p.oid) = ?
+              """)) {
+        statement.setString(1, function.schema());
+        statement.setString(2, function.name());
+        statement.setString(3, function.arguments());
+        try (ResultSet result = statement.executeQuery()) {
+          if (!result.next()) {
+            continue;
+          }
+          if (!result.getString(1).equals(function.owner())) {
+            violations.add("owner " + function.signature());
+          }
+          if (!result.getString(2).equals(FIXED_SEARCH_PATH)) {
+            violations.add("search_path " + function.signature());
+          }
+          if (!result.getString(3).equals(function.executors())) {
+            violations.add("execute " + function.signature());
+          }
+        }
+      }
+    }
+    violations.sort(null);
+    return violations;
+  }
+
+  @Test
+  void listedFunctionsHaveTheirOwnerExecutorsAndFixedSearchPath() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(listedFunctionViolations(admin)).isEmpty();
+    }
+  }
+
+  static Stream<Arguments> functionBaits() {
+    String claim = "public.claim_jobs(text, integer, interval)";
+    String complete = "public.complete_job(uuid, uuid, timestamptz)";
+    return Stream.of(
+        Arguments.of(
+            "sem search_path",
+            "ALTER FUNCTION " + claim + " RESET search_path",
+            "search_path " + CLAIM_JOBS),
+        Arguments.of(
+            "public na frente",
+            "ALTER FUNCTION " + complete + " SET search_path = public, pg_catalog, pg_temp",
+            "search_path " + COMPLETE_JOB),
+        Arguments.of(
+            "pg_temp antes de pg_catalog",
+            "ALTER FUNCTION " + claim + " SET search_path = pg_temp, pg_catalog",
+            "search_path " + CLAIM_JOBS),
+        Arguments.of(
+            "dono trocado para o migrador",
+            "ALTER FUNCTION " + complete + " OWNER TO app_migrator",
+            "owner " + COMPLETE_JOB),
+        Arguments.of(
+            "função de bootstrap com o dono da lista de transição",
+            "ALTER FUNCTION " + claim + " OWNER TO app_queue",
+            "owner " + CLAIM_JOBS),
+        Arguments.of(
+            "EXECUTE para app_api",
+            "GRANT EXECUTE ON FUNCTION " + claim + " TO app_api",
+            "execute " + CLAIM_JOBS),
+        Arguments.of(
+            "EXECUTE para PUBLIC",
+            "GRANT EXECUTE ON FUNCTION " + complete + " TO PUBLIC",
+            "execute " + COMPLETE_JOB),
+        Arguments.of(
+            "EXECUTE tirado do app_seal",
+            "REVOKE EXECUTE ON FUNCTION " + complete + " FROM app_seal",
+            "execute " + COMPLETE_JOB));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("functionBaits")
+  void functionCheckPointsToEachBait(String description, String ddl, String expected)
+      throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute(ddl);
+        assertThat(listedFunctionViolations(admin)).containsExactly(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /** Fixo no teste, sem depender do arquivo: quem executa a claim_jobs e quem não executa. */
+  @Test
+  void claimJobsIsExecutedOnlyByTheWorkerAndTheSealRoles() throws SQLException {
+    try (Connection admin = database.admin()) {
+      for (String function : List.of(CLAIM_JOBS, COMPLETE_JOB, RESCHEDULE_JOB, FAIL_JOB)) {
+        String procedure = regprocedure(admin, function);
+        assertThat(canExecute(admin, "app_worker", procedure)).as(function).isTrue();
+        assertThat(canExecute(admin, "app_seal", procedure)).as(function).isTrue();
+        assertThat(canExecute(admin, "app_api", procedure)).as(function).isFalse();
+        assertThat(canExecute(admin, "app_validator", procedure)).as(function).isFalse();
+        assertThat(canExecute(admin, "app_migrator", procedure)).as(function).isFalse();
+      }
+    }
+  }
+
+  /** Colunas devolvidas pela claim_jobs, fixas: sem tipo, sem payload e sem estado. */
+  @Test
+  void claimJobsReturnsOnlyTheJobTheTenantTheAttemptAndTheLeaseToken() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_function_result("
+                      + "'public.claim_jobs(text, integer, interval)'::regprocedure)"))
+          .containsExactly(
+              "TABLE(job_id uuid, organization_id uuid, account_id uuid, environment text,"
+                  + " attempt integer, lease_token uuid)");
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT p.proname || ' ' || pg_catalog.pg_get_function_result(p.oid)"
+                      + " FROM pg_catalog.pg_proc p WHERE p.proname IN"
+                      + " ('complete_job', 'reschedule_job', 'fail_job') ORDER BY 1"))
+          .containsExactly("complete_job boolean", "fail_job boolean", "reschedule_job boolean");
+    }
+  }
+
+  /** Funções cujo dono é um papel de runtime ou o migrador, entre as SECURITY DEFINER. */
+  static List<String> functionsOwnedByRuntimeRoles(Connection connection) throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            """
+            SELECT r.rolname || ' ' || n.nspname || '.' || p.proname
+              FROM pg_catalog.pg_proc p
+              JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+              JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND r.rolname::text = ANY (?)
+             ORDER BY 1
+            """)) {
+      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      return strings(statement);
+    }
+  }
+
+  @Test
+  void noFunctionIsOwnedByARuntimeRole() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(functionsOwnedByRuntimeRoles(admin)).isEmpty();
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute(
+            "CREATE FUNCTION public.bait_owned() RETURNS integer LANGUAGE sql AS 'SELECT 1'");
+        statement.execute("ALTER FUNCTION public.bait_owned() OWNER TO app_worker");
+
+        assertThat(functionsOwnedByRuntimeRoles(admin))
+            .containsExactly("app_worker public.bait_owned");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  // Aplicação da migração da fila
+
+  /**
+   * A migração que cria as funções de transição revoga o UPDATE de que o código anterior precisa,
+   * na mesma transação. Num banco à parte, com as migrações até a 5, um job em execução com lease
+   * válido faz a migração recusar e não entrar no histórico. O job em execução com lease vencido
+   * volta a pending dentro da própria migração, que roda quando não sobra lease válido.
+   */
+  @Test
+  void queueMigrationRefusesAValidLeaseAndReturnsAnExpiredOneToTheQueue() throws SQLException {
+    String url = freshDatabaseAtVersionFive("okei_drain");
+    UUID valid = UUID.randomUUID();
+    UUID expired = UUID.randomUUID();
+    try (Connection drain = drainConnection(url)) {
+      insertRunningJobBeforeTheQueueMigration(drain, valid, "interval '5 minutes'");
+      insertRunningJobBeforeTheQueueMigration(drain, expired, "interval '-1 second'");
+    }
+
+    assertThatThrownBy(() -> flyway(url, "latest").migrate())
+        .satisfies(error -> {
+          assertThat(databaseErrorIn(error))
+              .startsWith("JQ003 ")
+              .contains("job workers must be stopped and drained before this migration")
+              .contains("with a valid lease")
+              .doesNotContain(valid.toString())
+              .doesNotContain(expired.toString());
+        });
+
+    try (Connection drain = drainConnection(url);
+        Statement statement = drain.createStatement()) {
+      assertThat(strings(drain, "SELECT max(version::int)::text FROM flyway_schema_history"))
+          .containsExactly("5");
+      assertThat(
+              strings(
+                  drain,
+                  "SELECT count(*)::text FROM pg_catalog.pg_attribute WHERE attrelid ="
+                      + " 'public.job'::regclass AND attname = 'lease_token'"))
+          .containsExactly("0");
+      assertThat(strings(drain, "SELECT status FROM public.job WHERE id = '" + expired + "'"))
+          .as("a liberação do lease vencido é desfeita com a recusa")
+          .containsExactly("running");
+      statement.execute(
+          "UPDATE public.job SET status = 'pending', lease_until = NULL WHERE id = '"
+              + valid
+              + "'");
+    }
+
+    flyway(url, "latest").migrate();
+    try (Connection drain = drainConnection(url)) {
+      assertThat(
+              strings(drain, "SELECT success::text FROM flyway_schema_history WHERE version = '6'"))
+          .containsExactly("true");
+      assertThat(
+              strings(
+                  drain,
+                  "SELECT status || ' ' || attempts || ' ' || (lease_until IS NULL) || ' '"
+                      + " || (lease_token IS NULL) || ' ' || last_error"
+                      + " FROM public.job WHERE id = '"
+                      + expired
+                      + "'"))
+          .containsExactly("pending 1 true true lease expired");
+    }
+  }
+
+  /**
+   * Com outra sessão segurando a tabela job, a migração desiste pelo lock_timeout com uma mensagem
+   * que diz o motivo, em vez de esperar sem fim. Liberada a tabela, ela roda.
+   */
+  @Test
+  void queueMigrationGivesUpWhenAnotherSessionHoldsTheJobTable() throws Exception {
+    String url = freshDatabaseAtVersionFive("okei_lock");
+    ExecutorService runner = Executors.newSingleThreadExecutor();
+    try (Connection blocker = drainConnection(url)) {
+      blocker.setAutoCommit(false);
+      strings(blocker, "SELECT count(*)::text FROM public.job");
+      Future<?> migration = runner.submit(() -> flyway(url, "latest").migrate());
+      try {
+        assertThatThrownBy(() -> migration.get(60, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class)
+            .satisfies(error ->
+                assertThat(databaseErrorIn(error))
+                    .startsWith("JQ004 ")
+                    .contains("could not lock table job within 5 seconds"));
+      } finally {
+        blocker.rollback();
+        try {
+          migration.get(60, TimeUnit.SECONDS);
+        } catch (ExecutionException expected) {
+          // A tentativa travada termina aqui, com erro, quando a trava é liberada ou o tempo acaba.
+        }
+      }
+    } finally {
+      runner.shutdownNow();
+    }
+
+    flyway(url, "latest").migrate();
+    try (Connection lock = drainConnection(url)) {
+      assertThat(
+              strings(lock, "SELECT success::text FROM flyway_schema_history WHERE version = '6'"))
+          .containsExactly("true");
+    }
+  }
+
+  /**
+   * SQLSTATE e mensagem do erro do banco na cadeia de causas. A mensagem da exceção do Flyway traz
+   * também o texto SQL da migração, que contém as mensagens; por isso o teste confere o erro do
+   * banco, e não o texto da exceção.
+   */
+  private static String databaseErrorIn(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        return sql.getSQLState() + " " + sql.getMessage();
+      }
+    }
+    return "";
+  }
+
+  /** Cria um banco no cluster do contêiner com as migrações até a 5, organização e conta. */
+  private static String freshDatabaseAtVersionFive(String name) throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE DATABASE " + name);
+    }
+    String url = MigratedPostgres.jdbcUrlOf(POSTGRES, name);
+    flyway(url, "5").migrate();
+    try (Connection connection = drainConnection(url)) {
+      Instant now = Instant.parse("2026-03-02T12:00:00Z");
+      TenantFixtures.createOrganization(connection, ORGANIZATION, "organization", now);
+      TenantFixtures.createAccount(connection, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
+    }
+    return url;
+  }
+
+  /** Job em execução no esquema anterior à migração da fila, sem token, com o lease dado. */
+  private static void insertRunningJobBeforeTheQueueMigration(
+      Connection connection, UUID id, String leaseFromNow) throws SQLException {
+    try (Statement statement = connection.createStatement()) {
+      statement.execute(
+          "INSERT INTO public.job (id, organization_id, account_id, environment, type,"
+              + " max_attempts, run_at, created_at, status, attempts, lease_until) VALUES ('"
+              + id
+              + "', '"
+              + ORGANIZATION
+              + "', '"
+              + ACCOUNT
+              + "', 'production', 'test.drain', 3, clock_timestamp(), clock_timestamp(),"
+              + " 'running', 1, clock_timestamp() + "
+              + leaseFromNow
+              + ")");
+    }
+  }
+
+  private static Flyway flyway(String url, String target) {
+    return Flyway.configure()
+        .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword())
+        .locations("classpath:db/migration")
+        .target(target)
+        .load();
+  }
+
+  private static Connection drainConnection(String url) throws SQLException {
+    return DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+  }
+
+  // Ataque ao search_path
+
+  /** Valores que as funções-isca devolvem no lugar das do pg_catalog. */
+  static final String BAIT_INSTANT = "2000-01-01 00:00:00+00";
+
+  static final String BAIT_TOKEN = "ffffffff-ffff-ffff-ffff-ffffffffffff";
+
+  /**
+   * Funções-isca com o nome de uma função usada no corpo das funções listadas. clock_timestamp
+   * entra em todos os ataques; o segundo nome de cada função listada é o da tabela {@link
+   * #SECOND_BAIT}.
+   */
+  static final Map<String, String> BAIT_FUNCTIONS =
+      Map.of(
+          "clock_timestamp",
+          "clock_timestamp() RETURNS timestamptz LANGUAGE sql AS $$SELECT '"
+              + BAIT_INSTANT
+              + "'::timestamptz$$",
+          "gen_random_uuid",
+          "gen_random_uuid() RETURNS uuid LANGUAGE sql AS $$SELECT '" + BAIT_TOKEN + "'::uuid$$",
+          "current_setting",
+          "current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$SELECT 'org'$$");
+
+  /** Segundo nome atacado em cada função listada, escolhido entre os que o corpo usa. */
+  static final Map<String, String> SECOND_BAIT =
+      Map.of(
+          CLAIM_JOBS, "gen_random_uuid",
+          COMPLETE_JOB, "current_setting",
+          RESCHEDULE_JOB, "current_setting",
+          FAIL_JOB, "current_setting");
+
+  /** Cenário de uma função listada: prepara a linha, chama a função e devolve o que observou. */
+  @FunctionalInterface
+  interface Scenario {
+    String run(Connection worker) throws SQLException;
+  }
+
+  /** Resultado esperado de cada cenário numa sessão sem ataque. */
+  static final Map<String, String> EXPECTED =
+      Map.of(
+          CLAIM_JOBS, "rows=1 attempt=1 version=4 bait=false leaseAhead=true",
+          COMPLETE_JOB, "returned=true status=done",
+          RESCHEDULE_JOB, "returned=true status=pending runAtAhead=true",
+          FAIL_JOB, "returned=true status=failed");
+
+  static Map<String, Scenario> scenarios() {
+    Map<String, Scenario> scenarios = new LinkedHashMap<>();
+    scenarios.put(CLAIM_JOBS, BootstrapCatalogIT::claimScenario);
+    scenarios.put(
+        COMPLETE_JOB,
+        worker ->
+            transitionScenario(
+                worker, "public.complete_job(?, ?, pg_catalog.clock_timestamp())", ""));
+    scenarios.put(
+        RESCHEDULE_JOB,
+        worker ->
+            transitionScenario(
+                worker,
+                "public.reschedule_job(?, ?, interval '1 hour', 'attack')",
+                " || ' runAtAhead=' || (run_at > pg_catalog.clock_timestamp()"
+                    + " + interval '50 minutes')::text"));
+    scenarios.put(
+        FAIL_JOB,
+        worker ->
+            transitionScenario(
+                worker, "public.fail_job(?, ?, pg_catalog.clock_timestamp(), 'attack')", ""));
+    return scenarios;
+  }
+
+  @Test
+  void everyListedFunctionHasAnAttackScenario() {
+    assertThat(scenarios().keySet())
+        .containsExactlyInAnyOrderElementsOf(
+            listed.stream().map(ListedFunction::signature).toList());
+    assertThat(SECOND_BAIT.keySet()).containsExactlyInAnyOrderElementsOf(scenarios().keySet());
+  }
+
+  /**
+   * Uma sessão como app_worker cria as funções-isca no {@code pg_temp} e põe {@code pg_temp,
+   * public} no {@code search_path}. Cada função listada devolve o mesmo que numa sessão sem o
+   * ataque. O PostgreSQL nunca procura função no {@code pg_temp} por nome sem schema; o teste
+   * confere que a isca existe e responde quando chamada com o schema.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("attackRounds")
+  void temporarySchemaAttackDoesNotChangeTheResult(String function, List<String> baits)
+      throws SQLException {
+    Scenario scenario = scenarios().get(function);
+    String clean = cleanRun(scenario);
+    assertThat(clean).isEqualTo(EXPECTED.get(function));
+
+    String attacked;
+    try (Connection worker = database.connectAs("app_worker")) {
+      try (Statement statement = worker.createStatement()) {
+        for (String bait : baits) {
+          statement.execute("CREATE FUNCTION pg_temp." + BAIT_FUNCTIONS.get(bait));
+        }
+        statement.execute("SET search_path = pg_temp, public");
+      }
+      assertThat(
+              strings(
+                  worker,
+                  "SELECT (pg_temp.clock_timestamp() = '" + BAIT_INSTANT + "'::timestamptz)::text"))
+          .containsExactly("true");
+      worker.setAutoCommit(false);
+      try {
+        attacked = scenario.run(worker);
+      } finally {
+        worker.rollback();
+      }
+    }
+    assertThat(attacked).isEqualTo(clean);
+  }
+
+  /**
+   * Variante com as funções-isca no schema public, criadas pelo administrador (os papéis de runtime
+   * não criam objetos ali), e {@code public} antes de {@code pg_catalog} no {@code search_path} da
+   * sessão do app_worker. O teste confere que a isca vale na sessão, por nome sem schema, antes de
+   * chamar a função listada.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("attackRounds")
+  void publicSchemaAttackDoesNotChangeTheResult(String function, List<String> baits)
+      throws SQLException {
+    Scenario scenario = scenarios().get(function);
+    String clean = cleanRun(scenario);
+    assertThat(clean).isEqualTo(EXPECTED.get(function));
+
+    String attacked;
+    try (Connection session = database.admin()) {
+      session.setAutoCommit(false);
+      try (Statement statement = session.createStatement()) {
+        for (String bait : baits) {
+          statement.execute("CREATE FUNCTION public." + BAIT_FUNCTIONS.get(bait));
+          statement.execute("GRANT EXECUTE ON FUNCTION public." + signatureOf(bait) + " TO PUBLIC");
+        }
+        statement.execute("SET LOCAL ROLE app_worker");
+        statement.execute("SET LOCAL search_path = public, pg_catalog, pg_temp");
+        assertThat(
+                strings(
+                    session,
+                    "SELECT (clock_timestamp() = '" + BAIT_INSTANT + "'::timestamptz)::text"))
+            .containsExactly("true");
+        attacked = scenario.run(session);
+      } finally {
+        session.rollback();
+      }
+    }
+    assertThat(attacked).isEqualTo(clean);
+  }
+
+  static Stream<Arguments> attackRounds() {
+    return scenarios().keySet().stream()
+        .flatMap(function ->
+            Stream.of(
+                Arguments.of(function, List.of("clock_timestamp")),
+                Arguments.of(function, List.of("clock_timestamp", SECOND_BAIT.get(function)))));
+  }
+
+  private static String signatureOf(String bait) {
+    String definition = BAIT_FUNCTIONS.get(bait);
+    return definition.substring(0, definition.indexOf(')') + 1);
+  }
+
+  private static String cleanRun(Scenario scenario) throws SQLException {
+    try (Connection worker = database.connectAs("app_worker")) {
+      worker.setAutoCommit(false);
+      try {
+        return scenario.run(worker);
+      } finally {
+        worker.rollback();
+      }
+    }
+  }
+
+  /**
+   * Job pendente de um tipo só deste cenário, vencido há um minuto pelo relógio do banco. A sessão
+   * reivindica com lease de um minuto e lê, no contexto da conta, se o lease ficou no futuro. Todo
+   * nome de função do cenário é qualificado, para a isca da sessão não mudar a observação.
+   */
+  private static String claimScenario(Connection worker) throws SQLException {
+    String type = "attack.claim-" + SEQUENCE.incrementAndGet();
+    UUID job = insertJob(type, "pending", null);
+    List<String> rows = new ArrayList<>();
+    try (PreparedStatement statement =
+        worker.prepareStatement(
+            "SELECT attempt, lease_token FROM public.claim_jobs(?, 10, interval '1 minute')")) {
+      statement.setString(1, type);
+      try (ResultSet result = statement.executeQuery()) {
+        while (result.next()) {
+          UUID token = result.getObject(2, UUID.class);
+          rows.add(
+              "attempt="
+                  + result.getInt(1)
+                  + " version="
+                  + token.version()
+                  + " bait="
+                  + token.toString().equals(BAIT_TOKEN));
+        }
+      }
+    }
+    if (rows.size() != 1) {
+      return "rows=" + rows.size();
+    }
+    openAccountContext(worker);
+    String leaseAhead =
+        single(
+            worker,
+            "SELECT (lease_until > pg_catalog.clock_timestamp() + interval '30 seconds'"
+                + " AND lease_until < pg_catalog.clock_timestamp() + interval '2 minutes')::text"
+                + " FROM public.job WHERE id = ?",
+            job);
+    return "rows=1 " + rows.getFirst() + " leaseAhead=" + leaseAhead;
+  }
+
+  /**
+   * Job em execução com token conhecido, gravado pelo administrador. A sessão abre o contexto da
+   * conta, chama a função de transição com o token certo e lê o estado.
+   */
+  private static String transitionScenario(Connection worker, String call, String extra)
+      throws SQLException {
+    UUID token = UUID.randomUUID();
+    UUID job = insertJob("attack.transition", "running", token);
+    openAccountContext(worker);
+    String returned;
+    try (PreparedStatement statement = worker.prepareStatement("SELECT " + call)) {
+      statement.setObject(1, job);
+      statement.setObject(2, token);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        returned = result.getString(1);
+      }
+    }
+    String state =
+        single(worker, "SELECT 'status=' || status" + extra + " FROM public.job WHERE id = ?", job);
+    return "returned=" + ("t".equals(returned) || "true".equals(returned)) + " " + state;
+  }
+
+  private static void openAccountContext(Connection worker) throws SQLException {
+    try (PreparedStatement statement =
+        worker.prepareStatement("SELECT public.open_tenant_context('account', ?, ?, ?)")) {
+      statement.setString(1, ENVIRONMENT);
+      statement.setObject(2, ORGANIZATION);
+      statement.setObject(3, ACCOUNT);
+      statement.executeQuery().close();
+    }
+  }
+
+  /** Grava um job como administrador: pendente vencido, ou em execução com lease e token. */
+  static UUID insertJob(String type, String status, UUID token) throws SQLException {
+    UUID id = UUID.randomUUID();
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                """
+                INSERT INTO public.job
+                  (id, organization_id, account_id, environment, type, max_attempts, run_at,
+                   created_at, status, attempts, lease_until, lease_token)
+                VALUES (?, ?, ?, ?, ?, 3, clock_timestamp() - interval '1 minute',
+                        clock_timestamp(), ?, ?,
+                        CASE WHEN ? = 'running'
+                             THEN clock_timestamp() + interval '1 minute' END, ?)
+                """)) {
+      statement.setObject(1, id);
+      statement.setObject(2, ORGANIZATION);
+      statement.setObject(3, ACCOUNT);
+      statement.setString(4, ENVIRONMENT);
+      statement.setString(5, type);
+      statement.setString(6, status);
+      statement.setInt(7, "running".equals(status) ? 1 : 0);
+      statement.setString(8, status);
+      statement.setObject(9, token);
+      statement.executeUpdate();
+    }
+    return id;
+  }
+
+  // Apoio
+
+  private static String regprocedure(Connection connection, String signature) throws SQLException {
+    // A assinatura da lista traz os nomes dos parâmetros; o regprocedure aceita só os tipos.
+    String arguments = signature.substring(signature.indexOf('(') + 1, signature.length() - 1);
+    String types =
+        String.join(
+            ", ",
+            Arrays.stream(arguments.split(", "))
+                .map(argument -> argument.substring(argument.indexOf(' ') + 1))
+                .toList());
+    String name = signature.substring(0, signature.indexOf('('));
+    return single(connection, "SELECT (? )::regprocedure::text", name + "(" + types + ")");
+  }
+
+  private static boolean canExecute(Connection connection, String role, String procedure)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement("SELECT has_function_privilege(?, ?, 'EXECUTE')")) {
+      statement.setString(1, role);
+      statement.setString(2, procedure);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getBoolean(1);
+      }
+    }
+  }
+
+  private static String single(Connection connection, String sql, Object parameter)
+      throws SQLException {
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      statement.setObject(1, parameter);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getString(1);
+      }
+    }
+  }
+
+  private static List<String> strings(Connection connection, String sql) throws SQLException {
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+      return strings(statement);
+    }
+  }
+
+  private static List<String> strings(PreparedStatement statement) throws SQLException {
+    List<String> values = new ArrayList<>();
+    try (ResultSet result = statement.executeQuery()) {
+      while (result.next()) {
+        values.add(result.getString(1));
+      }
+    }
+    return values;
+  }
+}
