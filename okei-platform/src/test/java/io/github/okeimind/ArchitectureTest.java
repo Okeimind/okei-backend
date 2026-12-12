@@ -38,6 +38,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.InstantSource;
+import java.time.chrono.Chronology;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -447,7 +448,8 @@ class ArchitectureTest {
 
   /**
    * Regra 7: a hora atual vem só do {@link Clock} injetado. Recusa {@code now} de {@code java.time}
-   * sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
+   * e {@code dateNow} de qualquer {@link Chronology} (ISO, Hijrah, japonesa, Minguo, budista
+   * tailandesa) sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
    * System.currentTimeMillis}, {@code new Date()} sem argumentos, {@code Calendar.getInstance}
    * (todas as sobrecargas, também pelas subclasses), os construtores de {@link GregorianCalendar}
    * sem data (sem argumentos, só zona, só idioma, ou zona e idioma) e a criação de relógio do
@@ -800,6 +802,9 @@ class ArchitectureTest {
     List<String> parameters =
         access.getTarget().getRawParameterTypes().stream().map(JavaClass::getName).toList();
     if (name.equals("now") && owner.startsWith("java.time.")) {
+      return !parameters.contains(Clock.class.getName());
+    }
+    if (name.equals("dateNow") && access.getTargetOwner().isAssignableTo(Chronology.class)) {
       return !parameters.contains(Clock.class.getName());
     }
     if (owner.equals(System.class.getName())) {
@@ -1351,6 +1356,38 @@ class ArchitectureTest {
             base + "GregorianCalendarInZoneAndLocaleCaller",
             base + "GregorianCalendarReference"),
         List.of(base + "ExplicitDateCalendar", base + "ClockInjectedService"));
+  }
+
+  @Test
+  void readingTheDateThroughAChronologyIsRejected() {
+    String base = FIXTURES + ".clock.envelopes.";
+    ArchRule rule = timeComesOnlyFromTheInjectedClock(FIXTURES + ".clock");
+    List<String> baits =
+        List.of(
+            base + "IsoDateNowCaller",
+            base + "IsoDateNowInZoneCaller",
+            base + "ChronologyDateNowCaller",
+            base + "ChronologyDateNowInZoneCaller",
+            base + "HijrahDateNowCaller",
+            base + "JapaneseDateNowCaller",
+            base + "MinguoDateNowCaller",
+            base + "ThaiBuddhistDateNowCaller",
+            base + "DateNowReference");
+
+    assertViolations(
+        rule,
+        fixtures("clock"),
+        baits,
+        List.of(base + "ChronologyClockInjectedService", base + "ClockInjectedService"));
+    assertThatThrownBy(() -> rule.check(fixtures("clock")))
+        .hasMessageContaining("read the current time only from the injected Clock")
+        .satisfies(error -> {
+          for (String bait : baits) {
+            assertThat(error.getMessage().lines())
+                .as(bait)
+                .anyMatch(line -> line.contains(bait + ".") && line.contains(".dateNow("));
+          }
+        });
   }
 
   @Test
