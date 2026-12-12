@@ -36,6 +36,11 @@
       <!-- Bouncy Castle: o texto da licença é o do MIT -->
       <name>Bouncy Castle Licence</name>
     </license>
+    <!-- MIT sem a exigência de manter o aviso de copyright (reactive-streams, usado pelo AWS SDK) -->
+    <license id="MIT-0">
+      <name>MIT-0</name>
+      <name>MIT No Attribution</name>
+    </license>
     <license id="BSD-2-Clause">
       <name>BSD-2-Clause</name>
       <name>BSD 2-Clause License</name>
