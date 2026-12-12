@@ -8,4 +8,6 @@ public class LookalikeText {
   static final String SETTING = "read set_configuration_value from the file";
 
   static final String SESSIONS = "set sessions limit";
+
+  static final String APPROVAL = "reset approval.flow and set application.name";
 }

@@ -10,4 +10,8 @@ public class ContextOpener {
   static final String SET_LOCAL = "SET LOCAL app.scope = 'org'";
 
   static final String SET_SESSION = "SET SESSION app.scope = 'org'";
+
+  static final String SET_PLAIN = "SET app.scope = 'org'";
+
+  static final String PG_SETTINGS = "SELECT setting FROM pg_settings WHERE name = 'app.scope'";
 }

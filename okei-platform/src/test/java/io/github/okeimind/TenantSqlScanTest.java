@@ -19,9 +19,11 @@ import org.junit.jupiter.api.Test;
  * compiladas, com iscas em {@code archfixtures}.
  *
  * <p>Contexto de tenant: só o pacote {@code tenancy} chama a função de abertura ou grava variável
- * de configuração do PostgreSQL. Cursor que sobrevive ao commit: nenhuma classe, fonte ou recurso
- * SQL abre cursor com essa opção, e nenhuma fonte usa a constante de holdability do JDBC, que o
- * compilador copia como número e a regra do {@code ArchitectureTest} não enxerga.
+ * de configuração do PostgreSQL, por {@code set_config}, por {@code SET} ou {@code RESET} de
+ * variável {@code app.*} em qualquer forma ou pela visão {@code pg_settings}. Cursor que sobrevive
+ * ao commit: nenhuma classe, fonte ou recurso SQL abre cursor com essa opção, e nenhuma fonte usa a
+ * constante de holdability do JDBC, que o compilador copia como número e a regra do {@code
+ * ArchitectureTest} não enxerga.
  *
  * <p>As classes são lidas como bytes: as strings ficam no pool de constantes em UTF-8, e um texto
  * em várias linhas continua com os espaços entre as palavras.
@@ -33,7 +35,9 @@ class TenantSqlScanTest {
           "open_tenant_context", Pattern.compile("(?i)open_tenant_context"),
           "set_config(", Pattern.compile("(?i)\\bset_config\\s*\\("),
           "SET LOCAL", Pattern.compile("(?i)\\bset\\s+local\\b"),
-          "SET SESSION", Pattern.compile("(?i)\\bset\\s+session\\b"));
+          "SET SESSION", Pattern.compile("(?i)\\bset\\s+session\\b"),
+          "SET app.", Pattern.compile("(?i)\\b(re)?set\\s+(session\\s+|local\\s+)?app\\."),
+          "pg_settings", Pattern.compile("(?i)\\bpg_settings\\b"));
 
   private static final Map<String, Pattern> HOLD_SQL =
       Map.of("WITH HOLD", Pattern.compile("(?i)\\bwith\\s+hold\\b"));
@@ -80,7 +84,13 @@ class TenantSqlScanTest {
               "envelopes/OpenFunctionCaller" + extension + ": open_tenant_context",
               "envelopes/SetConfigCaller" + extension + ": set_config(",
               "envelopes/SetLocalCaller" + extension + ": SET LOCAL",
-              "envelopes/SetSessionCaller" + extension + ": SET SESSION");
+              "envelopes/SetLocalCaller" + extension + ": SET app.",
+              "envelopes/SetSessionCaller" + extension + ": SET SESSION",
+              "envelopes/SetSessionCaller" + extension + ": SET app.",
+              "envelopes/PlainSetCaller" + extension + ": SET app.",
+              "envelopes/ResetCaller" + extension + ": SET app.",
+              "envelopes/RoleSettingCaller" + extension + ": SET app.",
+              "envelopes/PgSettingsCaller" + extension + ": pg_settings");
     }
   }
 
