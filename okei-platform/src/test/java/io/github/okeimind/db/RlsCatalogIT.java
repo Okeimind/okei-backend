@@ -72,10 +72,12 @@ class RlsCatalogIT {
       Map.of(
           "public.organization", PolicyVariant.ORGANIZATION,
           "public.account", PolicyVariant.ACCOUNT,
-          "public.job", PolicyVariant.STANDARD);
+          "public.job", PolicyVariant.STANDARD,
+          "public.api_credential", PolicyVariant.STANDARD);
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
-  private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID = List.of("public.job");
+  private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
+      List.of("public.api_credential", "public.job");
 
   /**
    * Privilégios esperados dos papéis de runtime em organization e account: só leitura, e o
@@ -477,7 +479,8 @@ class RlsCatalogIT {
                   probe,
                   "SELECT version || ' ' || success FROM flyway_schema_history ORDER BY"
                       + " installed_rank"))
-          .containsExactly("1 true", "2 true", "3 true", "4 true", "5 true", "6 true", "1000 true");
+          .containsExactly(
+              "1 true", "2 true", "3 true", "4 true", "5 true", "6 true", "7 true", "1000 true");
       assertThat(
               strings(
                   probe,
@@ -797,6 +800,34 @@ class RlsCatalogIT {
           statement.execute(command);
         }
         assertThat(tenantPolicyViolations(admin)).containsExactlyElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Isca na tabela real de credenciais: a política sem o {@code WITH CHECK} e a tabela sem a chave
+   * composta e sem a chave para {@code organization}, numa transação desfeita.
+   */
+  @Test
+  void catalogChecksPointToTheCredentialTableWithoutItsControls() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("DROP POLICY tenant_isolation ON public.api_credential");
+        statement.execute(policy("public.api_credential", STANDARD, null));
+        statement.execute(
+            "ALTER TABLE public.api_credential DROP CONSTRAINT api_credential_account_fkey");
+        statement.execute(
+            "ALTER TABLE public.api_credential"
+                + " DROP CONSTRAINT api_credential_organization_id_fkey");
+
+        assertThat(tenantPolicyViolations(admin))
+            .containsExactly("public.api_credential with check tenant_isolation");
+        assertThat(tenantTablesWithoutTenantKeys(admin))
+            .containsExactly(
+                "public.api_credential account key", "public.api_credential organization key");
       } finally {
         admin.rollback();
       }
@@ -1127,7 +1158,8 @@ class RlsCatalogIT {
                 "claim_jobs(text,integer,interval) app_bootstrap",
                 "complete_job(uuid,uuid,timestamp with time zone) app_queue",
                 "fail_job(uuid,uuid,timestamp with time zone,text) app_queue",
-                "reschedule_job(uuid,uuid,interval,text) app_queue");
+                "reschedule_job(uuid,uuid,interval,text) app_queue",
+                "resolve_credential(text) app_bootstrap");
         assertThat(tenantTablesWithoutForcedRls(second)).isEmpty();
       }
     } finally {

@@ -192,6 +192,31 @@ CREATE POLICY tenant_isolation ON public.organization
 
 `app_api`, `app_worker` e `app_seal` só leem as duas tabelas (`GRANT SELECT`); o `app_validator` não tem acesso. Nenhum papel de runtime grava nelas: a escrita chega com as rotas de conta e com a ferramenta de operação, cada uma com o grant por coluna dela. Até lá, os testes criam organizações e contas como administrador do banco.
 
+## Credenciais de API
+
+A `V7__api_credential.sql` cria `api_credential`, tabela de tenant com a política padrão. O formato da chave e o gerador estão em `docs/dev/credenciais-de-api.md`.
+
+| Coluna | Conteúdo |
+|---|---|
+| `id` | uuid da credencial |
+| `organization_id` | organização; chave para `organization (id)` |
+| `account_id` | conta; nulo na credencial da organização |
+| `environment` | `production` ou `sandbox` |
+| `name` | nome dado pelo integrador, de 1 a 200 caracteres |
+| `key_id` | identificador público, 32 caracteres hexadecimais minúsculos, único |
+| `secret_sha256` | SHA-256 do segredo, `bytea` de exatamente 32 bytes |
+| `scopes` | escopos da API, `text[]` com 1 a 32 itens e sem nulo |
+| `expires_at`, `revoked_at`, `last_used_at` | instantes do `Clock` da aplicação, nulos até acontecerem |
+| `created_at` | instante do `Clock` da aplicação, sem `DEFAULT` |
+
+O segredo e a chave inteira não ficam em nenhuma coluna. Uma credencial de conta não aceita o escopo `accounts:manage`, que é só de organização (`CHECK`).
+
+Chave composta com `account_id` anulável: `(account_id, organization_id, environment)` referencia `account (id, organization_id, environment)`, como em toda tabela de tenant com conta. Na credencial da organização, `account_id` é nulo, e o `MATCH SIMPLE` padrão não confere a linha; por isso `organization_id` também referencia `organization (id)`. Uma credencial com o `organization_id` de uma organização e a conta de outra é recusada com `23503`, com a mesma mensagem de uma conta que não existe.
+
+Com a política padrão, o escopo `account` vê só as credenciais da própria conta: a credencial da organização tem `account_id` nulo e não aparece, e o `WITH CHECK` recusa gravá-la nesse escopo. O escopo `org` vê as credenciais da organização no ambiente do contexto, as de conta e as da organização.
+
+`app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
+
 ## Funções de bootstrap
 
 As únicas consultas sem contexto de tenant passam por funções `SECURITY DEFINER` com dono `app_bootstrap`. Cada uma devolve só a identificação necessária para abrir o contexto, tem `search_path` fixo na definição (`SET search_path = pg_catalog, pg_temp`) e usa nomes qualificados no corpo. O `EXECUTE` é revogado de `PUBLIC` e concedido só aos papéis que precisam.
@@ -201,6 +226,9 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 | Função | Migração | Devolve | Quem executa |
 |---|---|---|---|
 | `claim_jobs(text, integer, interval)` | `V2__jobs.sql`, recriada na `V6__bootstrap_and_queue_functions.sql` | id do job, organização, conta, ambiente, número da tentativa e token de lease | `app_worker`, `app_seal` |
+| `resolve_credential(text)` | `V7__api_credential.sql` | id da credencial, organização, conta (nula na credencial da organização), ambiente, `secret_sha256`, escopos, `expires_at`, estado da conta (nulo na credencial da organização) e estado da organização | `app_api` |
+
+A `resolve_credential` recebe o `key_id` e devolve só as colunas da tabela acima, sem nome, último uso, revogação, `key_id` nem segredo. Credencial revogada não devolve linha, como `key_id` desconhecido ou malformado: zero linhas, sem erro, com as mesmas colunas. Credencial expirada volta com o `expires_at`: a função não filtra pela hora do banco, e a aplicação confere a expiração com o `Clock`. O estado da conta e o da organização voltam como estão (`active` ou `deactivated`), para a aplicação decidir. O `app_bootstrap` lê só as colunas que o corpo usa: as de `api_credential`, menos nome e instantes que não a expiração e a revogação, e `id` e `status` de `account` e de `organization`.
 
 A `claim_jobs` usa o `clock_timestamp()` do banco e não recebe o instante de quem chama. O lease é conferido pelo instante resultante: `lease_until` precisa ficar depois de agora e no máximo 24 horas depois, ou a função recusa com `JQ001`.
 
@@ -252,7 +280,7 @@ O `BootstrapCatalogIT` falha se o catálogo tiver uma função `SECURITY DEFINER
 - as tabelas de tenant são as de uma lista fixa no teste, e as que têm `account_id` também; quem cria tabela de tenant acrescenta a linha;
 - toda tabela de tenant tem `relrowsecurity` e `relforcerowsecurity`;
 - toda tabela de tenant tem uma única política, `tenant_isolation`, permissiva, para todos os comandos e todos os papéis, com `USING` e `WITH CHECK` iguais à expressão da variante dela (padrão, `account` ou `organization`). A expressão de cada variante fica fixa no teste, nunca lida das migrações: o teste cria uma política de referência com esse texto numa transação desfeita e compara a saída do `pg_get_expr`. Iscas cobrem política sem a condição de `app.xact_id`, segunda política permissiva, política `RESTRICTIVE`, `WITH CHECK` ausente, `ELSE true` no `CASE` do escopo, política só de `SELECT` ou só para um papel e tabela só com `organization_id` e sem RLS;
-- toda tabela de tenant com `account_id` tem a chave composta para `account (id, organization_id, environment)`, validada; onde `account_id` aceita nulo, e na própria `account`, há também `organization_id` para `organization (id)`;
+- toda tabela de tenant com `account_id` tem a chave composta para `account (id, organization_id, environment)`, validada; onde `account_id` aceita nulo, e na própria `account`, há também `organization_id` para `organization (id)`. Uma isca tira o `WITH CHECK` e as duas chaves de `api_credential`, numa transação desfeita;
 - nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
 - em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`;
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
@@ -260,11 +288,13 @@ O `BootstrapCatalogIT` falha se o catálogo tiver uma função `SECURITY DEFINER
 - atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator`, do dono do banco corrente (`datdba`) ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel. A isca do dono do banco passa o banco a um papel sem atributo e o schema `public` ao `app_migrator`, numa transação desfeita;
 - as migrações rodam num segundo banco do mesmo cluster e reaplicam os atributos do `app_api` e do `app_queue`, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
 
-`BootstrapCatalogIT` confere a lista de funções `SECURITY DEFINER` contra o catálogo, com iscas para função nova, sobrecarga de função listada, a mesma assinatura em outro schema, função de extensão, função temporária de uma sessão de runtime e função listada removida ou tornada `SECURITY INVOKER`. Confere também o dono, o `EXECUTE` e o `search_path` de cada função listada, com iscas para `search_path` ausente, com `public` na frente ou com `pg_temp` antes de `pg_catalog`; as colunas devolvidas pela `claim_jobs`; e que nenhum papel de runtime é dono de função. O ataque ao `search_path` roda como `app_worker`: cria funções-isca com o nome de `clock_timestamp` e de um segundo nome do corpo de cada função (`gen_random_uuid` na `claim_jobs`, `current_setting` nas de transição), uma vez no `pg_temp`, com `pg_temp, public` no `search_path`, e outra no `public`, com `public` antes de `pg_catalog`. Cada função devolve o mesmo resultado de uma sessão sem o ataque. O PostgreSQL nunca procura função no `pg_temp` por nome sem schema; a variante do `public` é a que alcança um corpo sem `search_path` fixo e com nome sem schema.
+`BootstrapCatalogIT` confere a lista de funções `SECURITY DEFINER` contra o catálogo, com iscas para função nova, sobrecarga de função listada, a mesma assinatura em outro schema, função de extensão, função temporária de uma sessão de runtime e função listada removida ou tornada `SECURITY INVOKER`. Confere também o dono, o `EXECUTE` e o `search_path` de cada função listada, com iscas para `search_path` ausente, com `public` na frente ou com `pg_temp` antes de `pg_catalog`; as colunas devolvidas pela `claim_jobs` e pela `resolve_credential`; o `EXECUTE` da `resolve_credential` só para `app_api`, com `42501` para `app_worker`, `app_seal`, `app_validator` e `app_migrator`; e que nenhum papel de runtime é dono de função. O ataque ao `search_path` roda com o papel que executa cada função (`app_worker` nas da fila, `app_api` na `resolve_credential`): cria funções-isca com o nome de `clock_timestamp` e de um segundo nome do corpo de cada função (`gen_random_uuid` na `claim_jobs`, `current_setting` nas de transição, e na `resolve_credential` um operador `=` entre textos sempre verdadeiro), uma vez no `pg_temp`, com `pg_temp, public` no `search_path`, e outra no `public`, com `public` antes de `pg_catalog`. Cada função devolve o mesmo resultado de uma sessão sem o ataque. O PostgreSQL nunca procura função no `pg_temp` por nome sem schema; a variante do `public` é a que alcança um corpo sem `search_path` fixo e com nome sem schema.
 
 `QueueTransitionIT` confere a matriz de grants de coluna de `job` por papel, a recusa de `SELECT lease_token` e de `SELECT *` para `app_worker` e `app_seal`, o ataque de um worker com SQL no contexto da conta contra o job que outro worker roda, o token errado, nulo ou de reivindicação anterior em cada função, os limites do atraso, as mensagens de erro sem dado de tenant, o contexto ausente, de conta irmã, de outra organização, de outro ambiente e de escopo `org`, a recusa do `EXECUTE` para `app_api`, `app_validator`, `app_migrator` e `PUBLIC`, o token versão 4 novo a cada reivindicação e parâmetros de texto com SQL tratados como valor.
 
 As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` varre: cada teste sobe o próprio contêiner, e a do `TenancySchemaIT` também tem a chave composta.
+
+`CredentialSchemaIT` cria três organizações, uma desativada, com contas irmãs, uma conta desativada, produção e sandbox, e credenciais pelo gerador de produção: de conta, de organização, revogada, expirada e com expiração futura. Confere as colunas fixas de `api_credential` e as de texto; o hash com 32 bytes, o formato e a unicidade do `key_id` e o `accounts:manage` recusado na credencial de conta; que o segredo, a chave e os bytes do segredo não estão em nenhuma coluna de nenhuma tabela, com o hash e o `key_id` achados como controle e uma isca que copia o segredo para o nome; como `app_api`, o escopo `account` só com as credenciais da conta, o `org` com as da organização no ambiente, produção e sandbox separados, zero linhas sem contexto ou com contexto incompleto, e a recusa da escrita fora do contexto; a conta de outra organização e a de outro ambiente recusadas com o mesmo erro da conta inexistente; o `SELECT` do hash recusado e a matriz de privilégios fixa; e, na `resolve_credential`, as colunas e os valores de cada estado, a mesma resposta vazia para revogada, desconhecida e entradas malformadas, o ambiente igual ao prefixo da chave, a função ignorando o contexto de quem chama e a recusa aos outros papéis.
 
 `TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, contexto sem a marca da transação ou com a marca de outra, conexão reaproveitada do pool, `app.*` gravado na sessão que volta na conexão reaproveitada sem dar acesso, e as combinações que a função recusa.
 

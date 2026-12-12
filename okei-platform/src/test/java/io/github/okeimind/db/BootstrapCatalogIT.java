@@ -44,8 +44,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * teste; o teste nunca a deriva do catálogo nem das migrações.
  *
  * <p>Também confere o {@code search_path} fixo de cada função, o {@code EXECUTE} por papel, o
- * retorno da {@code claim_jobs} e o ataque de sequestro do {@code search_path} pela sessão de um
- * papel de runtime.
+ * retorno da {@code claim_jobs} e da {@code resolve_credential} e o ataque de sequestro do {@code
+ * search_path} pela sessão do papel de runtime que executa cada função.
  */
 @Testcontainers
 class BootstrapCatalogIT {
@@ -70,6 +70,7 @@ class BootstrapCatalogIT {
   static final String FAIL_JOB =
       "public.fail_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone,"
           + " p_error text)";
+  static final String RESOLVE_CREDENTIAL = "public.resolve_credential(p_key_id text)";
 
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
@@ -326,6 +327,7 @@ class BootstrapCatalogIT {
   static Stream<Arguments> functionBaits() {
     String claim = "public.claim_jobs(text, integer, interval)";
     String complete = "public.complete_job(uuid, uuid, timestamptz)";
+    String resolve = "public.resolve_credential(text)";
     return Stream.of(
         Arguments.of(
             "sem search_path",
@@ -358,7 +360,23 @@ class BootstrapCatalogIT {
         Arguments.of(
             "EXECUTE tirado do app_seal",
             "REVOKE EXECUTE ON FUNCTION " + complete + " FROM app_seal",
-            "execute " + COMPLETE_JOB));
+            "execute " + COMPLETE_JOB),
+        Arguments.of(
+            "resolve_credential sem search_path",
+            "ALTER FUNCTION " + resolve + " RESET search_path",
+            "search_path " + RESOLVE_CREDENTIAL),
+        Arguments.of(
+            "EXECUTE da resolve_credential para app_worker",
+            "GRANT EXECUTE ON FUNCTION " + resolve + " TO app_worker",
+            "execute " + RESOLVE_CREDENTIAL),
+        Arguments.of(
+            "EXECUTE da resolve_credential para PUBLIC",
+            "GRANT EXECUTE ON FUNCTION " + resolve + " TO PUBLIC",
+            "execute " + RESOLVE_CREDENTIAL),
+        Arguments.of(
+            "resolve_credential com o dono trocado para o migrador",
+            "ALTER FUNCTION " + resolve + " OWNER TO app_migrator",
+            "owner " + RESOLVE_CREDENTIAL));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -388,6 +406,58 @@ class BootstrapCatalogIT {
         assertThat(canExecute(admin, "app_validator", procedure)).as(function).isFalse();
         assertThat(canExecute(admin, "app_migrator", procedure)).as(function).isFalse();
       }
+    }
+  }
+
+  /**
+   * Fixo no teste, sem depender do arquivo: só o app_api executa a resolve_credential, e o PUBLIC
+   * não aparece na ACL. Cada outro papel com login recebe 42501 ao chamar a função.
+   */
+  @Test
+  void resolveCredentialIsExecutedOnlyByTheApiRole() throws SQLException {
+    try (Connection admin = database.admin()) {
+      String procedure = regprocedure(admin, RESOLVE_CREDENTIAL);
+      assertThat(canExecute(admin, "app_api", procedure)).isTrue();
+      for (String role : List.of("app_worker", "app_seal", "app_validator", "app_migrator")) {
+        assertThat(canExecute(admin, role, procedure)).as(role).isFalse();
+      }
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.privilege_type FROM pg_catalog.pg_proc p,"
+                      + " pg_catalog.aclexplode(p.proacl) a"
+                      + " WHERE p.oid = 'public.resolve_credential(text)'::regprocedure"
+                      + " AND a.grantee = 0"))
+          .isEmpty();
+    }
+    for (String role : List.of("app_worker", "app_seal", "app_validator", "app_migrator")) {
+      try (Connection connection = database.connectAs(role);
+          Statement statement = connection.createStatement()) {
+        assertThatThrownBy(
+                () -> statement.executeQuery("SELECT * FROM public.resolve_credential('x')"))
+            .as(role)
+            .isInstanceOfSatisfying(
+                SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("42501"));
+      }
+    }
+  }
+
+  /**
+   * Colunas devolvidas pela resolve_credential, fixas: a credencial, o tenant, o hash, os escopos,
+   * a expiração e os dois estados. Sem nome, último uso, revogação nem key_id.
+   */
+  @Test
+  void resolveCredentialReturnsOnlyTheFixedColumns() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_function_result("
+                      + "'public.resolve_credential(text)'::regprocedure)"))
+          .containsExactly(
+              "TABLE(id uuid, organization_id uuid, account_id uuid, environment text,"
+                  + " secret_sha256 bytea, scopes text[], expires_at timestamp with time zone,"
+                  + " account_status text, organization_status text)");
     }
   }
 
@@ -637,13 +707,49 @@ class BootstrapCatalogIT {
           "current_setting",
           "current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$SELECT 'org'$$");
 
+  /**
+   * Operador-isca: um {@code =} entre textos que é sempre verdadeiro. No corpo da
+   * resolve_credential, ele faria qualquer key_id casar com todas as credenciais não revogadas.
+   */
+  static final String TEXT_EQUALITY = "text_equality";
+
+  /** Sentenças que criam a isca no schema dado, com o EXECUTE para PUBLIC. */
+  static List<String> baitStatements(String schema, String bait) {
+    if (bait.equals(TEXT_EQUALITY)) {
+      return List.of(
+          "CREATE FUNCTION "
+              + schema
+              + ".bait_text_equality(text, text) RETURNS boolean LANGUAGE sql"
+              + " AS $$SELECT true$$",
+          "GRANT EXECUTE ON FUNCTION " + schema + ".bait_text_equality(text, text) TO PUBLIC",
+          "CREATE OPERATOR "
+              + schema
+              + ".= (LEFTARG = text, RIGHTARG = text, FUNCTION = "
+              + schema
+              + ".bait_text_equality)");
+    }
+    return List.of(
+        "CREATE FUNCTION " + schema + "." + BAIT_FUNCTIONS.get(bait),
+        "GRANT EXECUTE ON FUNCTION " + schema + "." + signatureOf(bait) + " TO PUBLIC");
+  }
+
   /** Segundo nome atacado em cada função listada, escolhido entre os que o corpo usa. */
   static final Map<String, String> SECOND_BAIT =
       Map.of(
           CLAIM_JOBS, "gen_random_uuid",
           COMPLETE_JOB, "current_setting",
           RESCHEDULE_JOB, "current_setting",
-          FAIL_JOB, "current_setting");
+          FAIL_JOB, "current_setting",
+          RESOLVE_CREDENTIAL, TEXT_EQUALITY);
+
+  /** Papel de runtime que executa cada função listada e roda o ataque dela. */
+  static final Map<String, String> ATTACKER =
+      Map.of(
+          CLAIM_JOBS, "app_worker",
+          COMPLETE_JOB, "app_worker",
+          RESCHEDULE_JOB, "app_worker",
+          FAIL_JOB, "app_worker",
+          RESOLVE_CREDENTIAL, "app_api");
 
   /** Cenário de uma função listada: prepara a linha, chama a função e devolve o que observou. */
   @FunctionalInterface
@@ -657,7 +763,8 @@ class BootstrapCatalogIT {
           CLAIM_JOBS, "rows=1 attempt=1 version=4 bait=false leaseAhead=true",
           COMPLETE_JOB, "returned=true status=done",
           RESCHEDULE_JOB, "returned=true status=pending runAtAhead=true",
-          FAIL_JOB, "returned=true status=failed");
+          FAIL_JOB, "returned=true status=failed",
+          RESOLVE_CREDENTIAL, "known=1 match=true revoked=0 unknown=0");
 
   static Map<String, Scenario> scenarios() {
     Map<String, Scenario> scenarios = new LinkedHashMap<>();
@@ -680,6 +787,7 @@ class BootstrapCatalogIT {
         worker ->
             transitionScenario(
                 worker, "public.fail_job(?, ?, pg_catalog.clock_timestamp(), 'attack')", ""));
+    scenarios.put(RESOLVE_CREDENTIAL, BootstrapCatalogIT::resolveScenario);
     return scenarios;
   }
 
@@ -689,6 +797,7 @@ class BootstrapCatalogIT {
         .containsExactlyInAnyOrderElementsOf(
             listed.stream().map(ListedFunction::signature).toList());
     assertThat(SECOND_BAIT.keySet()).containsExactlyInAnyOrderElementsOf(scenarios().keySet());
+    assertThat(ATTACKER.keySet()).containsExactlyInAnyOrderElementsOf(scenarios().keySet());
   }
 
   /**
@@ -702,14 +811,16 @@ class BootstrapCatalogIT {
   void temporarySchemaAttackDoesNotChangeTheResult(String function, List<String> baits)
       throws SQLException {
     Scenario scenario = scenarios().get(function);
-    String clean = cleanRun(scenario);
+    String clean = cleanRun(function, scenario);
     assertThat(clean).isEqualTo(EXPECTED.get(function));
 
     String attacked;
-    try (Connection worker = database.connectAs("app_worker")) {
+    try (Connection worker = database.connectAs(ATTACKER.get(function))) {
       try (Statement statement = worker.createStatement()) {
         for (String bait : baits) {
-          statement.execute("CREATE FUNCTION pg_temp." + BAIT_FUNCTIONS.get(bait));
+          for (String sql : baitStatements("pg_temp", bait)) {
+            statement.execute(sql);
+          }
         }
         statement.execute("SET search_path = pg_temp, public");
       }
@@ -739,7 +850,7 @@ class BootstrapCatalogIT {
   void publicSchemaAttackDoesNotChangeTheResult(String function, List<String> baits)
       throws SQLException {
     Scenario scenario = scenarios().get(function);
-    String clean = cleanRun(scenario);
+    String clean = cleanRun(function, scenario);
     assertThat(clean).isEqualTo(EXPECTED.get(function));
 
     String attacked;
@@ -747,16 +858,22 @@ class BootstrapCatalogIT {
       session.setAutoCommit(false);
       try (Statement statement = session.createStatement()) {
         for (String bait : baits) {
-          statement.execute("CREATE FUNCTION public." + BAIT_FUNCTIONS.get(bait));
-          statement.execute("GRANT EXECUTE ON FUNCTION public." + signatureOf(bait) + " TO PUBLIC");
+          for (String sql : baitStatements("public", bait)) {
+            statement.execute(sql);
+          }
         }
-        statement.execute("SET LOCAL ROLE app_worker");
+        statement.execute("SET LOCAL ROLE " + ATTACKER.get(function));
         statement.execute("SET LOCAL search_path = public, pg_catalog, pg_temp");
         assertThat(
                 strings(
                     session,
                     "SELECT (clock_timestamp() = '" + BAIT_INSTANT + "'::timestamptz)::text"))
             .containsExactly("true");
+        if (baits.contains(TEXT_EQUALITY)) {
+          assertThat(strings(session, "SELECT ('a'::text = 'b'::text)::text"))
+              .as("a isca do operador vale na sessão")
+              .containsExactly("true");
+        }
         attacked = scenario.run(session);
       } finally {
         session.rollback();
@@ -778,8 +895,8 @@ class BootstrapCatalogIT {
     return definition.substring(0, definition.indexOf(')') + 1);
   }
 
-  private static String cleanRun(Scenario scenario) throws SQLException {
-    try (Connection worker = database.connectAs("app_worker")) {
+  private static String cleanRun(String function, Scenario scenario) throws SQLException {
+    try (Connection worker = database.connectAs(ATTACKER.get(function))) {
       worker.setAutoCommit(false);
       try {
         return scenario.run(worker);
@@ -859,6 +976,41 @@ class BootstrapCatalogIT {
       statement.setObject(2, ORGANIZATION);
       statement.setObject(3, ACCOUNT);
       statement.executeQuery().close();
+    }
+  }
+
+  /**
+   * Duas credenciais ativas e uma revogada da mesma conta, gravadas pelo administrador. A sessão
+   * resolve o key_id de uma ativa, o da revogada e um desconhecido. Com o operador-isca no corpo, o
+   * key_id conhecido casaria com as duas ativas e o desconhecido também devolveria linhas.
+   */
+  private static String resolveScenario(Connection api) throws SQLException {
+    CredentialFixtures.Credential known;
+    CredentialFixtures.Credential revoked;
+    try (Connection admin = database.admin()) {
+      Instant created = Instant.parse("2026-03-02T12:00:00Z");
+      CredentialFixtures.Spec spec =
+          CredentialFixtures.Spec.of(ORGANIZATION, ACCOUNT, ENVIRONMENT, created);
+      known = CredentialFixtures.create(admin, spec);
+      CredentialFixtures.create(admin, spec);
+      revoked = CredentialFixtures.create(admin, spec.revokedAt(created));
+    }
+    List<String> ids = resolvedIds(api, known.keyId());
+    return "known="
+        + ids.size()
+        + " match="
+        + ids.equals(List.of(known.id().toString()))
+        + " revoked="
+        + resolvedIds(api, revoked.keyId()).size()
+        + " unknown="
+        + resolvedIds(api, "0".repeat(32)).size();
+  }
+
+  private static List<String> resolvedIds(Connection api, String keyId) throws SQLException {
+    try (PreparedStatement statement =
+        api.prepareStatement("SELECT id::text FROM public.resolve_credential(?)")) {
+      statement.setString(1, keyId);
+      return strings(statement);
     }
   }
 
