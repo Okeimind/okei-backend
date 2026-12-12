@@ -19,6 +19,10 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
@@ -464,6 +468,43 @@ class QueueTransitionIT {
     }
   }
 
+  /**
+   * Outra sessão segura a linha do job por mais tempo que o atraso. A reschedule_job espera a trava
+   * e só então lê o relógio: o run_at gravado fica depois do instante em que a linha foi liberada,
+   * nunca no passado. A espera real é só a necessária para a ordem dos eventos; nenhuma asserção
+   * depende de latência.
+   */
+  @Test
+  void rescheduleThatWaitsForTheRowLockNeverWritesRunAtInThePast() throws Exception {
+    UUID token = UUID.randomUUID();
+    UUID job = insertJob(nextType(), "running", token);
+    Duration delay = Duration.ofSeconds(1);
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    try (Connection holder = database.admin();
+        Connection worker = database.connectAs("app_worker")) {
+      holder.setAutoCommit(false);
+      try (PreparedStatement lock =
+          holder.prepareStatement("SELECT id FROM public.job WHERE id = ? FOR UPDATE")) {
+        lock.setObject(1, job);
+        lock.executeQuery().close();
+      }
+      int workerPid = backendPid(worker);
+      Future<Boolean> rescheduled =
+          pool.submit(() -> reschedule(worker, OWN, job, token, delay.toSeconds() + " second"));
+      awaitLockWait(workerPid);
+      // A trava dura mais que o atraso: com o relógio lido antes dela, o run_at ficaria no
+      // passado na hora da gravação.
+      Thread.sleep(delay.multipliedBy(2).toMillis());
+      Instant released = databaseNow();
+      holder.rollback();
+
+      assertThat(rescheduled.get(30, TimeUnit.SECONDS)).isTrue();
+      assertThat(row(job).runAt()).isAfter(released.plus(delay));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
+
   @Test
   void rescheduleAcceptsADelayOfExactlyOneDay() throws SQLException {
     UUID token = UUID.randomUUID();
@@ -782,6 +823,34 @@ class QueueTransitionIT {
       worker.commit();
     }
     return claims;
+  }
+
+  private static int backendPid(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT pg_backend_pid()")) {
+      result.next();
+      return result.getInt(1);
+    }
+  }
+
+  /** Espera a sessão do processo {@code pid} ficar parada numa trava. */
+  private static void awaitLockWait(int pid) throws Exception {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT wait_event_type = 'Lock' FROM pg_catalog.pg_stat_activity WHERE pid = ?")) {
+      statement.setInt(1, pid);
+      while (System.nanoTime() < deadline) {
+        try (ResultSet result = statement.executeQuery()) {
+          if (result.next() && result.getBoolean(1)) {
+            return;
+          }
+        }
+        Thread.sleep(20);
+      }
+    }
+    throw new AssertionError("the reschedule call did not wait for the row lock");
   }
 
   /** Reivindica com o lease escrito como literal de intervalo ({@code NULL} vira nulo). */

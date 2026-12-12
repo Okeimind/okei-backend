@@ -27,19 +27,52 @@
 --
 -- Aplicação: esta migração revoga o UPDATE de que o código anterior precisa e recria a
 -- claim_jobs na mesma transação, sem passo intermediário. Ela se aplica com os workers e o selo
--- parados e a fila drenada, e recusa rodar se houver job em execução.
+-- parados e a fila drenada. Job em execução com lease vencido (o worker morreu ou foi parado no
+-- meio) volta a pending aqui mesmo; job em execução com lease ainda válido faz a migração recusar.
 
--- Trava job até o fim da migração e recusa a aplicação com job em execução. O administrador que
--- aplica as migrações tem BYPASSRLS (V1) e vê todas as linhas.
-LOCK TABLE public.job IN ACCESS EXCLUSIVE MODE;
+-- Trava job até o fim da migração. Com lock_timeout, a migração não fica parada atrás de uma
+-- transação longa nem enfileira as outras sessões atrás dela: desiste em 5 segundos com erro.
+SET LOCAL lock_timeout = '5s';
 
 DO $$
 BEGIN
+  LOCK TABLE public.job IN ACCESS EXCLUSIVE MODE;
+EXCEPTION WHEN lock_not_available THEN
+  RAISE EXCEPTION USING
+    ERRCODE = 'JQ004',
+    MESSAGE = 'could not lock table job within 5 seconds: another session is using the job'
+              || ' queue',
+    HINT = 'stop the worker and seal instances and any session that reads or writes job, then'
+           || ' apply the migration again';
+END
+$$;
+
+-- O administrador que aplica as migrações tem BYPASSRLS (V1) e vê todas as linhas. Pelo relógio
+-- do banco, o job com lease vencido volta à fila, com o mesmo número de tentativas (a próxima
+-- reivindicação conta outra, como contaria ao pegá-lo com o lease vencido) e com last_error
+-- registrando o lease vencido. A quantidade vai para o log da migração.
+DO $$
+DECLARE
+  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_released integer;
+BEGIN
+  UPDATE public.job
+     SET status = 'pending',
+         lease_until = NULL,
+         last_error = 'lease expired'
+   WHERE status = 'running'
+     AND lease_until <= v_now;
+  GET DIAGNOSTICS v_released = ROW_COUNT;
+  IF v_released > 0 THEN
+    RAISE NOTICE 'returned % jobs in status running with an expired lease to pending',
+      v_released;
+  END IF;
+
   IF EXISTS (SELECT 1 FROM public.job WHERE status = 'running') THEN
     RAISE EXCEPTION USING
       ERRCODE = 'JQ003',
       MESSAGE = 'job workers must be stopped and drained before this migration:'
-                || ' there are jobs in status running',
+                || ' there are jobs in status running with a valid lease',
       HINT = 'stop the worker and seal instances, wait for the running jobs to finish or for'
              || ' their lease to expire, then apply the migration again';
   END IF;
@@ -193,10 +226,13 @@ CREATE FUNCTION public.reschedule_job(
 AS $$
 DECLARE
   v_changed integer;
-  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_now timestamptz;
   v_run_at timestamptz;
 BEGIN
-  -- O teto vale para o instante: run_at depois de agora e no máximo 24 horas depois.
+  -- O teto vale para o instante: run_at depois de agora e no máximo 24 horas depois. A primeira
+  -- conferência recusa o atraso inválido antes de tocar a linha; a segunda, depois da trava,
+  -- usa o relógio lido quando a linha já é desta transação.
+  v_now := pg_catalog.clock_timestamp();
   BEGIN
     v_run_at := v_now + p_delay;
   EXCEPTION WHEN datetime_field_overflow THEN
@@ -211,6 +247,28 @@ BEGIN
   END IF;
   IF pg_catalog.current_setting('app.scope', true) IS DISTINCT FROM 'account' THEN
     RETURN false;
+  END IF;
+
+  -- Trava a linha antes de ler o relógio: se outra sessão a segura, a espera não deixa o run_at
+  -- no passado quando a trava chega.
+  PERFORM 1
+     FROM public.job
+    WHERE id = p_job_id
+      AND status = 'running'
+      AND lease_token = p_lease_token
+      FOR UPDATE;
+  IF NOT FOUND THEN
+    RETURN false;
+  END IF;
+
+  v_now := pg_catalog.clock_timestamp();
+  BEGIN
+    v_run_at := v_now + p_delay;
+  EXCEPTION WHEN datetime_field_overflow THEN
+    v_run_at := NULL;
+  END;
+  IF v_run_at IS NULL OR v_run_at <= v_now OR v_run_at > v_now + interval '24 hours' THEN
+    RAISE EXCEPTION USING ERRCODE = 'JQ002', MESSAGE = 'invalid reschedule delay';
   END IF;
 
   UPDATE public.job

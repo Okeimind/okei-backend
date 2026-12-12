@@ -79,7 +79,11 @@ class TenantIsolationGuideTest {
         .contains("`app.scope` for `account`")
         .contains("Limite declarado")
         .contains("instante resultante")
-        .contains("fila drenada");
+        .contains("fila drenada")
+        .contains("lock_timeout")
+        .contains("`JQ004`")
+        .contains("lease vencido")
+        .contains("`FOR UPDATE`");
     assertThat(section("## Papéis")).contains("`app_queue`");
   }
 

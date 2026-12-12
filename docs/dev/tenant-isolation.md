@@ -174,7 +174,15 @@ As três são `SECURITY DEFINER`, com dono `app_queue`, `SET search_path = pg_ca
 
 O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`, e as duas funções o conferem no instante resultante, nunca comparando intervalos. A comparação de intervalos do PostgreSQL conta o mês como 30 dias e o ano como 360, enquanto a soma a um `timestamptz` usa o calendário: `'-100 years 36001 days'` vale 1 dia na comparação e leva o instante a mais de 500 dias no passado. A configuração `okei.jobs.backoff-max` acima de 1 dia é recusada na subida.
 
-Aplicação da V6: ela revoga o `UPDATE` de que o código anterior precisa e recria a `claim_jobs` na mesma transação, sem passo intermediário. Aplique com as instâncias de `worker` e de selo paradas e a fila drenada. A V6 trava `job` e recusa rodar se houver job em `running`, com erro `JQ003`; depois de esperar os jobs terminarem ou o lease vencer, aplique de novo. Fila com lease criada depois separa as mudanças em expandir, migrar e contrair.
+A `reschedule_job` trava a linha do job (`FOR UPDATE`) antes de ler o relógio que define o `run_at`. Se outra sessão segura a linha, a função espera, e o `run_at` gravado fica depois do instante em que a trava chegou. A `complete_job` e a `fail_job` não leem o relógio do banco.
+
+Aplicação da V6: ela revoga o `UPDATE` de que o código anterior precisa e recria a `claim_jobs` na mesma transação, sem passo intermediário. Aplique com as instâncias de `worker` e de selo paradas e a fila drenada.
+
+- A V6 define `SET LOCAL lock_timeout = '5s'` e trava `job`. Se outra sessão usa a tabela e a trava não chega em 5 segundos, ela desiste com erro `JQ004` (`could not lock table job within 5 seconds`), sem ficar parada nem enfileirar as outras sessões atrás dela. Pare as sessões que usam `job` e aplique de novo.
+- Job em `running` com lease vencido, pelo relógio do banco, volta a `pending` dentro da V6, com o mesmo número de tentativas e `last_error = 'lease expired'`; a quantidade sai como aviso no log da migração. Com os workers parados, ninguém mais destravaria esse job.
+- Job em `running` com lease ainda válido faz a V6 recusar com erro `JQ003`, e nada muda. Espere o job terminar ou o lease vencer e aplique de novo.
+
+Fila com lease criada depois separa as mudanças em expandir, migrar e contrair.
 
 Limite declarado: um worker com SQL arbitrário no contexto da conta continua lendo e processando o que o contexto mostra, inclusive o payload dos jobs da conta, e continua podendo chamar a `claim_jobs`, que só entrega job pendente vencido ou com lease vencido. Ele não estende nem antecipa lease, não devolve à fila job que não reivindicou e não agenda `run_at` no passado. Com o token de uma reivindicação própria, ele pode reagendar esse job por até 1 dia.
 

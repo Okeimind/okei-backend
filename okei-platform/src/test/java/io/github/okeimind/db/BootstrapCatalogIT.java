@@ -20,6 +20,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
 import org.flywaydb.core.Flyway;
@@ -449,38 +454,29 @@ class BootstrapCatalogIT {
 
   /**
    * A migração que cria as funções de transição revoga o UPDATE de que o código anterior precisa,
-   * na mesma transação. Num banco à parte, com as migrações até a 5 e um job em execução, ela
-   * recusa rodar e não fica no histórico; com a fila drenada, roda.
+   * na mesma transação. Num banco à parte, com as migrações até a 5, um job em execução com lease
+   * válido faz a migração recusar e não entrar no histórico. O job em execução com lease vencido
+   * volta a pending dentro da própria migração, que roda quando não sobra lease válido.
    */
   @Test
-  void queueMigrationRefusesToRunWhileAJobIsRunning() throws SQLException {
-    try (Connection admin = database.admin();
-        Statement statement = admin.createStatement()) {
-      statement.execute("CREATE DATABASE okei_drain");
-    }
-    String url = MigratedPostgres.jdbcUrlOf(POSTGRES, "okei_drain");
-    flyway(url, "5").migrate();
-    UUID job = UUID.randomUUID();
-    try (Connection drain = drainConnection(url);
-        Statement statement = drain.createStatement()) {
-      Instant now = Instant.parse("2026-03-02T12:00:00Z");
-      TenantFixtures.createOrganization(drain, ORGANIZATION, "organization", now);
-      TenantFixtures.createAccount(drain, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
-      statement.execute(
-          "INSERT INTO public.job (id, organization_id, account_id, environment, type,"
-              + " max_attempts, run_at, created_at, status, attempts, lease_until) VALUES ('"
-              + job
-              + "', '"
-              + ORGANIZATION
-              + "', '"
-              + ACCOUNT
-              + "', 'production', 'test.drain', 3, clock_timestamp(), clock_timestamp(),"
-              + " 'running', 1, clock_timestamp() + interval '5 minutes')");
+  void queueMigrationRefusesAValidLeaseAndReturnsAnExpiredOneToTheQueue() throws SQLException {
+    String url = freshDatabaseAtVersionFive("okei_drain");
+    UUID valid = UUID.randomUUID();
+    UUID expired = UUID.randomUUID();
+    try (Connection drain = drainConnection(url)) {
+      insertRunningJobBeforeTheQueueMigration(drain, valid, "interval '5 minutes'");
+      insertRunningJobBeforeTheQueueMigration(drain, expired, "interval '-1 second'");
     }
 
     assertThatThrownBy(() -> flyway(url, "latest").migrate())
-        .hasMessageContaining("job workers must be stopped and drained before this migration")
-        .hasMessageNotContaining(job.toString());
+        .satisfies(error -> {
+          assertThat(databaseErrorIn(error))
+              .startsWith("JQ003 ")
+              .contains("job workers must be stopped and drained before this migration")
+              .contains("with a valid lease")
+              .doesNotContain(valid.toString())
+              .doesNotContain(expired.toString());
+        });
 
     try (Connection drain = drainConnection(url);
         Statement statement = drain.createStatement()) {
@@ -492,7 +488,13 @@ class BootstrapCatalogIT {
                   "SELECT count(*)::text FROM pg_catalog.pg_attribute WHERE attrelid ="
                       + " 'public.job'::regclass AND attname = 'lease_token'"))
           .containsExactly("0");
-      statement.execute("UPDATE public.job SET status = 'pending', lease_until = NULL");
+      assertThat(strings(drain, "SELECT status FROM public.job WHERE id = '" + expired + "'"))
+          .as("a liberação do lease vencido é desfeita com a recusa")
+          .containsExactly("running");
+      statement.execute(
+          "UPDATE public.job SET status = 'pending', lease_until = NULL WHERE id = '"
+              + valid
+              + "'");
     }
 
     flyway(url, "latest").migrate();
@@ -500,6 +502,103 @@ class BootstrapCatalogIT {
       assertThat(
               strings(drain, "SELECT success::text FROM flyway_schema_history WHERE version = '6'"))
           .containsExactly("true");
+      assertThat(
+              strings(
+                  drain,
+                  "SELECT status || ' ' || attempts || ' ' || (lease_until IS NULL) || ' '"
+                      + " || (lease_token IS NULL) || ' ' || last_error"
+                      + " FROM public.job WHERE id = '"
+                      + expired
+                      + "'"))
+          .containsExactly("pending 1 true true lease expired");
+    }
+  }
+
+  /**
+   * Com outra sessão segurando a tabela job, a migração desiste pelo lock_timeout com uma mensagem
+   * que diz o motivo, em vez de esperar sem fim. Liberada a tabela, ela roda.
+   */
+  @Test
+  void queueMigrationGivesUpWhenAnotherSessionHoldsTheJobTable() throws Exception {
+    String url = freshDatabaseAtVersionFive("okei_lock");
+    ExecutorService runner = Executors.newSingleThreadExecutor();
+    try (Connection blocker = drainConnection(url)) {
+      blocker.setAutoCommit(false);
+      strings(blocker, "SELECT count(*)::text FROM public.job");
+      Future<?> migration = runner.submit(() -> flyway(url, "latest").migrate());
+      try {
+        assertThatThrownBy(() -> migration.get(60, TimeUnit.SECONDS))
+            .isInstanceOf(ExecutionException.class)
+            .satisfies(error ->
+                assertThat(databaseErrorIn(error))
+                    .startsWith("JQ004 ")
+                    .contains("could not lock table job within 5 seconds"));
+      } finally {
+        blocker.rollback();
+        try {
+          migration.get(60, TimeUnit.SECONDS);
+        } catch (ExecutionException expected) {
+          // A tentativa travada termina aqui, com erro, quando a trava é liberada ou o tempo acaba.
+        }
+      }
+    } finally {
+      runner.shutdownNow();
+    }
+
+    flyway(url, "latest").migrate();
+    try (Connection lock = drainConnection(url)) {
+      assertThat(
+              strings(lock, "SELECT success::text FROM flyway_schema_history WHERE version = '6'"))
+          .containsExactly("true");
+    }
+  }
+
+  /**
+   * SQLSTATE e mensagem do erro do banco na cadeia de causas. A mensagem da exceção do Flyway traz
+   * também o texto SQL da migração, que contém as mensagens; por isso o teste confere o erro do
+   * banco, e não o texto da exceção.
+   */
+  private static String databaseErrorIn(Throwable error) {
+    for (Throwable cause = error; cause != null; cause = cause.getCause()) {
+      if (cause instanceof SQLException sql && sql.getSQLState() != null) {
+        return sql.getSQLState() + " " + sql.getMessage();
+      }
+    }
+    return "";
+  }
+
+  /** Cria um banco no cluster do contêiner com as migrações até a 5, organização e conta. */
+  private static String freshDatabaseAtVersionFive(String name) throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE DATABASE " + name);
+    }
+    String url = MigratedPostgres.jdbcUrlOf(POSTGRES, name);
+    flyway(url, "5").migrate();
+    try (Connection connection = drainConnection(url)) {
+      Instant now = Instant.parse("2026-03-02T12:00:00Z");
+      TenantFixtures.createOrganization(connection, ORGANIZATION, "organization", now);
+      TenantFixtures.createAccount(connection, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
+    }
+    return url;
+  }
+
+  /** Job em execução no esquema anterior à migração da fila, sem token, com o lease dado. */
+  private static void insertRunningJobBeforeTheQueueMigration(
+      Connection connection, UUID id, String leaseFromNow) throws SQLException {
+    try (Statement statement = connection.createStatement()) {
+      statement.execute(
+          "INSERT INTO public.job (id, organization_id, account_id, environment, type,"
+              + " max_attempts, run_at, created_at, status, attempts, lease_until) VALUES ('"
+              + id
+              + "', '"
+              + ORGANIZATION
+              + "', '"
+              + ACCOUNT
+              + "', 'production', 'test.drain', 3, clock_timestamp(), clock_timestamp(),"
+              + " 'running', 1, clock_timestamp() + "
+              + leaseFromNow
+              + ")");
     }
   }
 
