@@ -32,11 +32,15 @@
 #                        ferramenta; e, se a chave termina em by ou por ou é de
 #                        coautoria, quando o valor traz IA ou AI em maiúsculas
 #   frase de autoria     gerad[oa], escrit[oa], feit[oa], criad[oa],
-#                        desenvolvid[oa], generated, written, created, made ou
-#                        assisted, seguido de por, pelo, pela, com, by, with,
-#                        using, via ou usando; ou "com ajuda de" e "with help
-#                        of". A ferramenta, ou IA ou AI em maiúsculas, precisa
-#                        vir até duas palavras depois, sem contar artigos
+#                        desenvolvid[oa], implementad[oa], generated, written,
+#                        created, made, assisted, authored, implemented ou
+#                        pair-programmed, seguido de por, pelo, pela, com, by,
+#                        with, using, via ou usando; ou "com ajuda de", "com
+#                        auxílio de" e "with help of". A ferramenta, ou IA ou
+#                        AI em maiúsculas, precisa vir até duas palavras
+#                        depois, sem contar artigos nem de, do, da e of ("um
+#                        modelo de IA"). Também "<ferramenta> escreveu" e
+#                        "<ferramenta> gerou"
 #   link de IA           endereço em claude.ai, claude.com, anthropic.com,
 #                        openai.com ou chatgpt.com
 #   emoji de robô        o emoji de robô dos rodapés de geração
@@ -53,10 +57,17 @@
 # tudo vai para minúsculas; para IA e AI, vale o texto com acento e caixa, e
 # "aí" não conta.
 #
-# A varredura é linear: nenhuma expressão tem quantificador aninhado, e linhas
-# com mais de 4096 caracteres são lidas em trechos de 4096 com sobreposição de
-# 256. A saída mostra só o nome da regra e o número de linhas, nunca a linha
-# encontrada. Sai com 1 quando alguma regra pega e com 2 em erro de uso.
+# Limites de tamanho: uma mensagem com mais de 64 KiB e um nome ou e-mail com
+# mais de 256 caracteres não são analisados, e o tamanho é o achado. No modo de
+# arquivo, usado pelo hook, o limite vale para o texto antes da linha de corte
+# do git commit -v (sai com 3 acima dele), e depois dela só os primeiros 64 KiB
+# são lidos. Nenhuma expressão tem quantificador aninhado, e as posições são
+# contadas em texto ASCII; no limite, a checagem leva menos de 2 s.
+#
+# A saída mostra só o nome da regra e o número de linhas, nunca a linha
+# encontrada. Sai com 1 quando alguma regra pega e com 2 em erro de uso. É uma
+# rede de segurança contra o rastro que as ferramentas deixam, não uma garantia
+# contra quem quer esconder a autoria.
 set -euo pipefail
 
 read -r -d '' program <<'PERL' || true
@@ -66,12 +77,12 @@ use warnings;
 use Encode qw(decode);
 use Unicode::Normalize qw(NFKC NFD);
 
-my $SEGMENT = 4096;
-my $OVERLAP = 256;
+my $MAX_MESSAGE = 65536;
+my $MAX_IDENT = 256;
+my $SCISSORS = "# ------------------------ >8 ------------------------";
 my $ROBOT = "\x{1F916}";
 
-my $tool_named = qr/claudecode|claude|anthropic|chatgpt|openai|copilot|gemini|cursor[ -](?:ai|ide)|cursor\.(?:com|sh)|devin[ -]ai|devin\.ai/;
-my $tool_versioned = qr/(?:chat)?gpt-?\d[a-z0-9.]*/;
+my $tool = qr/(?:chat)?gpt-?\d[a-z0-9.]*|claudecode|claude|anthropic|chatgpt|openai|copilot|gemini|cursor[ -](?:ai|ide)|cursor\.(?:com|sh)|devin[ -]ai|devin\.ai/;
 my $link = qr/(?<![a-z0-9-])(?:claude\.(?:ai|com)|anthropic\.com|openai\.com|chatgpt\.com)(?![a-z0-9-])/;
 my $ai_domain = qr/(?:^|\.)(?:anthropic\.com|openai\.com|chatgpt\.com|claude\.(?:ai|com)|cursor\.(?:com|sh)|devin\.ai)$/;
 
@@ -79,10 +90,14 @@ my %verbs = map { $_ => 1 } qw(
   gerado gerada gerados geradas escrito escrita escritos escritas
   feito feita feitos feitas criado criada criados criadas
   desenvolvido desenvolvida desenvolvidos desenvolvidas
-  generated written created made assisted);
+  implementado implementada implementados implementadas
+  generated written created made assisted authored implemented
+  pair-programmed);
 my %preps = map { $_ => 1 } qw(por pelo pela com by with using via usando);
 my %articles = map { $_ => 1 } qw(o a os as um uma the an);
-my %help = map { $_ => 1 } qw(ajuda help);
+my %connectors = map { $_ => 1 } qw(de do da dos das of);
+my %help = map { $_ => 1 } qw(ajuda auxilio help);
+my %wrote = map { $_ => 1 } qw(escreveu gerou);
 my %product = map { $_ => 1 } qw(
   github code bot ai ia assistant assistente agent agente opus sonnet haiku
   pro flash ultra turbo mini codex model modelo chat cli ide swe the de do da
@@ -106,77 +121,82 @@ sub prepare {
 }
 
 my %folded;
-# Um caractere sem acento e em minúscula, sempre com o mesmo comprimento, para
-# que as posições do texto dobrado batam com as do original.
+# Um caractere sem acento e em minúscula. O resultado é sempre um caractere
+# ASCII que não é espaço, para que as posições batam com as do original.
 sub fold_char {
   my ($ch) = @_;
   return $folded{$ch} //= do {
     my $d = NFD($ch);
     $d =~ s/\p{Mn}//g;
-    $d = ' ' if $d eq '';
-    substr(lc(substr($d, 0, 1)), 0, 1);
+    my $c = $d eq '' ? '_' : substr(lc(substr($d, 0, 1)), 0, 1);
+    $c =~ /^[!-~]$/ ? $c : '~';
   };
 }
 
-# Devolve (original, dobrado, dobrado com 1 e 0 trocados por l e o).
+# Devolve (original, dobrado, dobrado com 1 e 0 trocados por l e o, mapa de
+# caixa). Os três últimos são ASCII puro, para que posição e substr custem O(1);
+# no mapa, U é maiúscula, l é minúscula e . é o resto.
 sub fold {
   my ($orig) = @_;
   my $norm = $orig;
   $norm =~ s/([^\x00-\x7f])/fold_char($1)/ge;
   $norm =~ tr/A-Z/a-z/;
+  utf8::downgrade($norm);
   (my $leet = $norm) =~ tr/10/lo/;
-  return ($orig, $norm, $leet);
+  my $case = $orig;
+  $case =~ s/\p{Lu}/U/g;
+  $case =~ s/\p{Ll}/l/g;
+  $case =~ s/[^Ul]/./g;
+  utf8::downgrade($case);
+  return ($orig, $norm, $leet, $case);
 }
 
-# Posições onde uma ferramenta começa: início de palavra ou fronteira camelCase.
+# Onde uma ferramenta começa, com uma regex global sobre a linha: vale no início
+# de palavra ou numa fronteira camelCase, e o nome não pode seguir colado em
+# minúscula (Claudette), só em maiúscula (ClaudeCode) ou com versão (GPT-4o).
 # Devolve um hash de início para fim.
 sub tool_spans {
-  my ($orig, $norm, $leet) = @_;
+  my ($norm, $leet, $case) = @_;
   my %spans;
   my $n = length $norm;
-  for my $i (0 .. $n - 1) {
-    next unless substr($norm, $i, 1) =~ /[a-z0-9]/;
-    my $word_start = $i == 0 || substr($norm, $i - 1, 1) !~ /[a-z0-9]/;
-    my $camel = $i > 0 && substr($orig, $i, 1) =~ /\p{Lu}/ && substr($orig, $i - 1, 1) =~ /\p{Ll}/;
-    next unless $word_start || $camel;
-    for my $text ($norm, $leet) {
-      pos($text) = $i;
-      if ($text =~ /\G$tool_versioned/gc) {
-        $spans{$i} = pos($text);
-        last;
-      }
-      pos($text) = $i;
-      if ($text =~ /\G$tool_named/gc) {
-        my $end = pos($text);
-        if ($end >= $n || substr($norm, $end, 1) !~ /[a-z]/ || substr($orig, $end, 1) =~ /\p{Lu}/) {
-          $spans{$i} = $end;
-          last;
-        }
-      }
+  for my $text ($norm, $leet) {
+    while ($text =~ /$tool/g) {
+      my ($s, $e) = ($-[0], $+[0]);
+      next if exists $spans{$s};
+      my $starts = $s == 0 || substr($norm, $s - 1, 1) !~ /[a-z0-9]/
+        || (substr($case, $s, 1) eq 'U' && substr($case, $s - 1, 1) eq 'l');
+      next unless $starts;
+      my $ends = substr($text, $s, $e - $s) =~ /gpt-?\d/ || $e >= $n
+        || substr($norm, $e, 1) !~ /[a-z]/ || substr($case, $e, 1) eq 'U';
+      $spans{$s} = $e if $ends;
     }
   }
   return \%spans;
 }
 
-# Palavras separadas por espaço que têm letra ou número. Cada uma traz a posição
-# do primeiro caractere alfanumérico, o núcleo dobrado (até 40 caracteres) e o
-# núcleo original, para IA e AI.
+# Palavras separadas por espaço que têm letra ou número, com as posições somadas
+# pelo comprimento. Cada uma traz a posição do primeiro caractere alfanumérico,
+# o núcleo dobrado (até 40 caracteres) e o núcleo original, para IA e AI.
 sub words {
   my ($orig, $norm) = @_;
+  my @o = split / /, $orig, -1;
+  my @n = split / /, $norm, -1;
   my @words;
-  while ($orig =~ /\S+/g) {
-    my ($start, $end) = ($-[0], $+[0]);
-    my $chunk = substr($norm, $start, $end - $start);
-    next unless $chunk =~ /[a-z0-9]/g;
-    my $first = $start + $-[0];
-    my ($core, $ocore) = ('', '');
-    if ($end - $start <= 40) {
-      ($core) = $chunk =~ /([a-z0-9](?:.*[a-z0-9])?)/s;
-      my $o = substr($orig, $start, $end - $start);
-      ($ocore) = $o =~ /([\p{L}\p{N}](?:.*[\p{L}\p{N}])?)/s;
-      $ocore //= '';
+  my $p = 0;
+  for my $k (0 .. $#n) {
+    my $chunk = $n[$k];
+    my $len = length $chunk;
+    if ($chunk =~ /[a-z0-9]/) {
+      my $first = $p + $-[0];
+      my ($core, $ocore) = ('', '');
+      if ($len <= 40) {
+        ($core) = $chunk =~ /([a-z0-9](?:.*[a-z0-9])?)/s;
+        ($ocore) = ($o[$k] // '') =~ /([\p{L}\p{N}](?:.*[\p{L}\p{N}])?)/s;
+        $ocore //= '';
+      }
+      push @words, { start => $p, end => $p + $len, first => $first, core => $core, ocore => $ocore };
     }
-    push @words, { start => $start, end => $end, first => $first, core => $core, ocore => $ocore };
+    $p += $len + 1;
   }
   return @words;
 }
@@ -184,19 +204,18 @@ sub words {
 # Marca as palavras que têm uma ferramenta no começo ou depois de uma fronteira
 # camelCase, mas não depois de hífen (Jean-Claude).
 sub mark_tools {
-  my ($orig, $words, $spans) = @_;
+  my ($words, $spans, $norm) = @_;
   my @starts = sort { $a <=> $b } keys %$spans;
   my $s = 0;
   for my $word (@$words) {
     $s++ while $s < @starts && $starts[$s] < $word->{start};
     my $t = $s;
     while ($t < @starts && $starts[$t] < $word->{end}) {
-      my $at = $starts[$t];
-      if ($at == $word->{first} || substr($orig, $at - 1, 1) ne '-') {
+      my $at = $starts[$t++];
+      if ($at == $word->{first} || substr($norm, $at - 1, 1) ne '-') {
         $word->{tool} = 1;
         last;
       }
-      $t++;
     }
   }
 }
@@ -206,55 +225,53 @@ sub is_ai_word { return $_[0]{ocore} eq 'IA' || $_[0]{ocore} eq 'AI'; }
 sub has_phrase {
   my ($words) = @_;
   for my $i (0 .. $#$words) {
-    my $start;
-    if ($verbs{ $words->[$i]{core} } && $i < $#$words && $preps{ $words->[$i + 1]{core} }) {
-      $start = $i + 2;
+    my $core = $words->[$i]{core};
+    return 1 if $words->[$i]{tool} && $i < $#$words && $wrote{ $words->[$i + 1]{core} };
+    if ($verbs{$core} && $i < $#$words && $preps{ $words->[$i + 1]{core} }) {
+      return 1 if near_tool($words, $i + 2);
     }
-    if ($words->[$i]{core} eq 'com' || $words->[$i]{core} eq 'with') {
+    if ($core eq 'com' || $core eq 'with') {
       my $j = $i + 1;
       $j++ while $j <= $#$words && $articles{ $words->[$j]{core} };
-      if ($j <= $#$words && $help{ $words->[$j]{core} }) {
-        return 1 if near_tool($words, $j + 1);
-      }
+      return 1 if $j <= $#$words && $help{ $words->[$j]{core} } && near_tool($words, $j + 1);
     }
-    return 1 if defined $start && near_tool($words, $start);
   }
   return 0;
 }
 
 # A ferramenta, ou IA ou AI em maiúsculas, nas duas palavras a partir de $k,
-# sem contar artigos.
+# sem contar artigos nem de, do, da e of ("um modelo de IA").
 sub near_tool {
   my ($words, $k) = @_;
   my $seen = 0;
   while ($k <= $#$words && $seen < 2) {
     my $word = $words->[$k++];
-    next if $articles{ $word->{core} };
+    next if $articles{ $word->{core} } || $connectors{ $word->{core} };
     return 1 if $word->{tool} || is_ai_word($word);
     $seen++;
   }
   return 0;
 }
 
-# Nome e e-mail de autor, committer, tagger ou coautor de trailer.
+# Nome e e-mail de autor, committer, tagger ou coautor de trailer. Devolve 2
+# quando um dos dois passa de $MAX_IDENT caracteres, 1 quando é de IA e 0 no
+# resto.
 sub ident_hit {
   my ($name, $email) = @_;
+  $email //= '';
+  $name =~ s/^\s+|\s+$//g;
+  $email =~ s/^\s+|\s+$//g;
+  return 2 if length($name) > $MAX_IDENT || length($email) > $MAX_IDENT;
   $name = prepare($name);
-  $email = prepare($email // '');
-  my (undef, $email_norm) = fold($email);
+  my (undef, $email_norm) = fold(prepare($email));
   return 1 if index($email_norm, '[bot]') >= 0;
   my $at = rindex($email_norm, '@');
-  if ($at >= 0) {
-    (my $domain = substr($email_norm, $at + 1)) =~ s/[\s>]+$//;
-    return 1 if $domain =~ $ai_domain;
-  }
+  return 1 if $at >= 0 && substr($email_norm, $at + 1) =~ $ai_domain;
   $name =~ s/\s+/ /g;
-  $name =~ s/^ | $//g;
-  my ($orig, $norm, $leet) = fold($name);
+  my ($orig, $norm, $leet, $case) = fold($name);
   return 1 if index($norm, '[bot]') >= 0 || index($orig, $ROBOT) >= 0;
-  my @words = words($orig, $norm);
-  return 1 if grep { is_ai_word($_) } @words;
-  my $spans = tool_spans($orig, $norm, $leet);
+  return 1 if grep { is_ai_word($_) } words($orig, $norm);
+  my $spans = tool_spans($norm, $leet, $case);
   return 0 unless %$spans;
   my $rest = $norm;
   substr($rest, $_, $spans->{$_} - $_) = ' ' x ($spans->{$_} - $_) for keys %$spans;
@@ -266,9 +283,11 @@ sub ident_hit {
   return 1;
 }
 
+# A linha inteira é lida: o valor do trailer não tem limite próprio além do da
+# mensagem.
 sub has_trailer {
-  my ($orig, $norm, $spans) = @_;
-  $norm =~ /^[\s\-*>+_]*/g;
+  my ($orig, $norm, $spans, $words) = @_;
+  $norm =~ /^[ \-*>+_]*/g;
   my $p = pos($norm) // 0;
   pos($norm) = $p;
   return 0 unless $norm =~ /\G([a-z][a-z0-9]*(?:[ -][a-z0-9]+){0,5})(?:\*\*|__)? ?:/gc;
@@ -277,58 +296,55 @@ sub has_trailer {
     return 1 if $at >= $key_start && $at < $key_end;
   }
   my $by = $key =~ /(?:^|[ -])(?:by|por)$/ || $key =~ /^co[ -]?(?:aut|developed)/;
-  my $value = substr($orig, $value_start);
-  my $lt = index($value, '<');
-  my $gt = $lt >= 0 ? index($value, '>', $lt) : -1;
-  if ($gt > $lt) {
-    my $name = substr($value, 0, $lt);
-    $name =~ s/^[\s*_]+//;
-    my $email = substr($value, $lt + 1, $gt - $lt - 1);
-    return 1 if ident_hit($name, $email);
-    return 0;
+  if ($by) {
+    my $lt = index($norm, '<', $value_start);
+    my $gt = $lt >= 0 ? index($norm, '>', $lt) : -1;
+    if ($gt > $lt) {
+      my $name = substr($orig, $value_start, $lt - $value_start);
+      $name =~ s/^[\s*_]+//;
+      return ident_hit($name, substr($orig, $lt + 1, $gt - $lt - 1)) ? 1 : 0;
+    }
   }
   for my $at (keys %$spans) {
     return 1 if $at >= $value_start;
   }
-  if ($by) {
-    my (undef, $value_norm) = fold($value);
-    return 1 if grep { is_ai_word($_) } words($value, $value_norm);
-  }
+  return 1 if $by && grep { $_->{start} >= $value_start && is_ai_word($_) } @$words;
   return 0;
 }
 
-# Devolve "<regra> (<n> linha(s))" para cada regra que pega na mensagem.
+# Devolve "<regra> (<n> linha(s))" para cada regra que pega na mensagem. Acima
+# de $limit bytes, a mensagem não é analisada e o tamanho é o achado.
 sub check_message {
-  my ($raw) = @_;
+  my ($raw, $limit) = @_;
+  $limit //= $MAX_MESSAGE;
+  return ('mensagem com mais de 64 KiB, não analisada') if length($raw) > $limit;
   my %count;
   for my $line (split /\n/, prepare(decode('UTF-8', $raw))) {
     $line =~ s/\s+/ /g;
-    my %hit;
-    my $length = length $line;
-    for (my $offset = 0; $offset == 0 || $offset + $OVERLAP < $length; $offset += $SEGMENT - $OVERLAP) {
-      my ($orig, $norm, $leet) = fold(substr($line, $offset, $SEGMENT));
-      my $spans = tool_spans($orig, $norm, $leet);
-      $hit{'trailer de IA'} = 1 if $offset == 0 && has_trailer($orig, $norm, $spans);
-      my @words = words($orig, $norm);
-      mark_tools($orig, \@words, $spans);
-      $hit{'frase de autoria de IA'} = 1 if has_phrase(\@words);
-      $hit{'link de IA'} = 1 if $norm =~ $link;
-      $hit{'emoji de robô'} = 1 if index($norm, $ROBOT) >= 0;
-    }
-    $count{$_}++ for keys %hit;
+    my ($orig, $norm, $leet, $case) = fold($line);
+    my $spans = tool_spans($norm, $leet, $case);
+    my @words = words($orig, $norm);
+    mark_tools(\@words, $spans, $norm);
+    $count{'trailer de IA'}++ if has_trailer($orig, $norm, $spans, \@words);
+    $count{'frase de autoria de IA'}++ if has_phrase(\@words);
+    $count{'link de IA'}++ if $norm =~ $link;
+    $count{'emoji de robô'}++ if index($orig, $ROBOT) >= 0;
   }
   my @order = ('trailer de IA', 'frase de autoria de IA', 'link de IA', 'emoji de robô');
   return map { "$_ ($count{$_} linha(s))" } grep { $count{$_} } @order;
 }
 
-# Devolve a regra quando o "Nome <e-mail> [data]" é de IA.
+# Devolve a regra quando o "Nome <e-mail> [data]" é de IA ou longo demais.
 sub check_ident {
   my ($raw) = @_;
   my $ident = decode('UTF-8', $raw);
   my $lt = rindex($ident, '<');
   my $gt = $lt >= 0 ? index($ident, '>', $lt) : -1;
   my ($name, $email) = $gt > $lt ? (substr($ident, 0, $lt), substr($ident, $lt + 1, $gt - $lt - 1)) : ($ident, '');
-  return ident_hit($name, $email) ? ('nome ou e-mail de IA') : ();
+  my $hit = ident_hit($name, $email);
+  return ('nome ou e-mail com mais de 256 caracteres') if $hit == 2;
+  return ('nome ou e-mail de IA') if $hit == 1;
+  return ();
 }
 
 sub git_output {
@@ -397,7 +413,17 @@ if ($mode eq '-' && !@ARGV) {
 }
 binmode $in;
 my $raw = do { local $/; <$in> } // '';
-my @hits = check_message($raw);
+# A mensagem que o hook recebe pode trazer o diff do git commit -v depois da
+# linha de corte. O texto antes dela tem o limite de 64 KiB; depois dela, só os
+# primeiros 64 KiB são lidos, porque com -m, -F ou --cleanup=whitespace o git
+# grava esse trecho. Uma mensagem gravada acima do limite é achado no --history.
+my $cut = index("\n$raw", "\n$SCISSORS\n");
+my ($before, $after) = $cut < 0 ? ($raw, '') : (substr($raw, 0, $cut), substr($raw, $cut));
+if (length($before) > $MAX_MESSAGE) {
+  print "mensagem com mais de 64 KiB\n";
+  exit 3;
+}
+my @hits = check_message($before . substr($after, 0, $MAX_MESSAGE), 2 * $MAX_MESSAGE);
 print "$_\n" for @hits;
 exit(@hits ? 1 : 0);
 PERL

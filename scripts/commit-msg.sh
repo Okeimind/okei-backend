@@ -68,6 +68,9 @@ attribution_check() {
       echo "commit-msg: atribuição a IA $where, regra $hit" >&2
     done <<<"$hits"
     blocked=1
+  elif [ "$status" -eq 3 ]; then
+    echo "commit-msg: mensagem com mais de 64 KiB antes da linha de corte, acima do limite da checagem de atribuição a IA. Reduza a mensagem." >&2
+    blocked=1
   elif [ "$status" -ne 0 ]; then
     echo "commit-msg: a checagem de atribuição a IA falhou." >&2
     exit 1

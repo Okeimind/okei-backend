@@ -1,12 +1,14 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.okeimind.HookTestRepository.Result;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -117,6 +119,27 @@ class AiAttributionHistoryTest {
         .contains("3 commit(s) e 1 tag(s) anotada(s) verificados")
         .doesNotContain("anthropic")
         .doesNotContain("Gerado pelo");
+  }
+
+  /**
+   * Um autor de 500 KB e uma mensagem acima de 64 KiB entram só sem hook, mas o --history precisa
+   * acusar os dois pelo tamanho, sem analisar o conteúdo, e terminar em menos de 2 s.
+   */
+  @Test
+  void reportsOversizedAuthorAndMessageWithoutAnalyzingThem() throws Exception {
+    String byAuthor =
+        commitTree(
+            "autor-grande",
+            "feat: nota\n\nCorpo neutro.\n",
+            Map.of("GIT_AUTHOR_NAME", "a ".repeat(250_000), "GIT_AUTHOR_EMAIL", "a@example.com"));
+    String byMessage = commitTree("mensagem-grande", "feat: nota\n\n" + "o ".repeat(40_000) + "\n");
+
+    Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
+
+    assertThat(scan.exitCode()).isEqualTo(1);
+    assertThat(scan.output())
+        .contains("commit " + byAuthor + ": autor, nome ou e-mail com mais de 256 caracteres")
+        .contains("commit " + byMessage + ": mensagem com mais de 64 KiB, não analisada");
   }
 
   @Test
