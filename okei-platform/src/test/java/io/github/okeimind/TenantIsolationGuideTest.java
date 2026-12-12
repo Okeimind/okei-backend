@@ -80,4 +80,17 @@ class TenantIsolationGuideTest {
         .contains("Limite declarado");
     assertThat(section("## Papéis")).contains("`app_queue`");
   }
+
+  @Test
+  void listSectionNamesBothListsTheFileAndTheStepsToAddAFunction() {
+    String list = section("## Lista de funções SECURITY DEFINER");
+
+    assertThat(list)
+        .contains("`bootstrap`, com dono `app_bootstrap`")
+        .contains("`transition`, com dono `app_queue`")
+        .contains("security-definer-functions.txt")
+        .contains("Para acrescentar uma função à lista")
+        .contains("`BootstrapCatalogIT`");
+    assertThat(list.lines().filter(line -> line.matches("\\d+\\. .*"))).hasSize(4);
+  }
 }

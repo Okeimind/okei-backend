@@ -1,0 +1,18 @@
+# Funções SECURITY DEFINER permitidas no banco. O BootstrapCatalogIT lê este arquivo e falha se o
+# catálogo tiver uma função SECURITY DEFINER fora dele ou se faltar uma função listada.
+#
+# Uma linha por função, com os campos separados por " | ":
+#   lista | schema | nome | argumentos de identidade | dono | papéis com EXECUTE
+#
+# Listas:
+#   bootstrap   consultas sem contexto de tenant; dono app_bootstrap (BYPASSRLS)
+#   transition  transições de estado das filas com lease; dono app_queue (sem BYPASSRLS)
+#
+# Os argumentos de identidade são os de pg_get_function_identity_arguments, com os nomes dos
+# parâmetros. Os papéis com EXECUTE vão em ordem alfabética, sem o dono e sem PUBLIC.
+# Quem cria uma função acrescenta a linha aqui e o cenário de ataque dela no BootstrapCatalogIT.
+
+bootstrap | public | claim_jobs | p_type text, p_limit integer, p_lease interval | app_bootstrap | app_seal, app_worker
+transition | public | complete_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone | app_queue | app_seal, app_worker
+transition | public | reschedule_job | p_job_id uuid, p_lease_token uuid, p_delay interval, p_error text | app_queue | app_seal, app_worker
+transition | public | fail_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone, p_error text | app_queue | app_seal, app_worker

@@ -282,8 +282,8 @@ class RlsCatalogIT {
   /**
    * Papéis de runtime e o app_migrator que são membros, direto ou por herança, de um papel
    * privilegiado: com SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB ou REPLICATION, o app_bootstrap, o
-   * app_queue, o app_migrator ou dono de schema, relação ou função fora dos schemas do sistema. O
-   * membro chegaria ao privilégio por SET ROLE.
+   * app_queue, o app_migrator, o dono do banco corrente ({@code datdba}) ou dono de schema, relação
+   * ou função fora dos schemas do sistema. O membro chegaria ao privilégio por SET ROLE.
    */
   static List<String> rolesThatReachPrivilegedRoles(Connection connection) throws SQLException {
     List<String> members = new ArrayList<>(RUNTIME_ROLES);
@@ -315,6 +315,8 @@ class RlsCatalogIT {
                   OR r.rolreplication
                   OR r.rolname IN ('app_bootstrap', 'app_queue', 'app_migrator')
                   OR r.oid IN (SELECT owner FROM application_owners)
+                  OR r.oid = (SELECT d.datdba FROM pg_catalog.pg_database d
+                               WHERE d.datname = pg_catalog.current_database())
             )
             SELECT member.rolname || ' -> ' || target.rolname
               FROM pg_catalog.pg_roles member
@@ -1033,6 +1035,32 @@ class RlsCatalogIT {
                 "app_validator -> pg_database_owner",
                 "app_worker -> app_queue",
                 "app_worker -> bait_bypass");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Dono do banco sem atributo nenhum e sem ser dono de objeto da aplicação: o schema public passa
+   * ao app_migrator, então só a regra do {@code datdba} aponta o papel. O dono do banco cria
+   * schemas e conecta quando o CONNECT de PUBLIC é revogado.
+   */
+  @Test
+  void membershipCheckPointsToTheOwnerOfTheCurrentDatabase() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(rolesThatReachPrivilegedRoles(admin)).isEmpty();
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("CREATE ROLE bait_database_owner NOLOGIN");
+        statement.execute(
+            "ALTER DATABASE " + POSTGRES.getDatabaseName() + " OWNER TO bait_database_owner");
+        statement.execute("GRANT bait_database_owner TO app_api");
+        statement.execute("ALTER SCHEMA public OWNER TO app_migrator");
+
+        assertThat(rolesThatReachPrivilegedRoles(admin))
+            .containsExactly("app_api -> bait_database_owner");
       } finally {
         admin.rollback();
       }

@@ -14,7 +14,7 @@ Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o 
 | `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
 | `app_queue` | não | Sem `BYPASSRLS`. É dono apenas das funções de transição da fila, criado pela `V6__bootstrap_and_queue_functions.sql`. Ninguém conecta com ele. |
 
-Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o `app_bootstrap`, o `app_queue`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
+Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o dono do banco corrente (`datdba`), o `app_bootstrap`, o `app_queue`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
 
 ## Quem aplica a V1
 
@@ -176,6 +176,19 @@ O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`. A configuração 
 
 Limite declarado: um worker com SQL arbitrário no contexto da conta continua lendo e processando o que o contexto mostra, inclusive o payload dos jobs da conta, e continua podendo chamar a `claim_jobs`, que só entrega job pendente vencido ou com lease vencido. Ele não estende nem antecipa lease, não devolve à fila job que não reivindicou e não agenda `run_at` no passado. Com o token de uma reivindicação própria, ele pode reagendar esse job por até 1 dia.
 
+## Lista de funções SECURITY DEFINER
+
+As únicas funções `SECURITY DEFINER` do banco estão em `okei-platform/src/test/resources/db/security-definer-functions.txt`, em duas listas: `bootstrap`, com dono `app_bootstrap`, e `transition`, com dono `app_queue`. Cada linha traz a lista, o schema, o nome, os argumentos de identidade (`pg_get_function_identity_arguments`), o dono e os papéis com `EXECUTE`.
+
+Para acrescentar uma função à lista:
+
+1. criar a função na migração como `app_migrator`, com `SECURITY DEFINER`, `SET search_path = pg_catalog, pg_temp` e nomes qualificados no corpo;
+2. depois do `RESET ROLE`, trocar o dono para o `app_bootstrap` ou o `app_queue`, revogar o `EXECUTE` de `PUBLIC` e concedê-lo só aos papéis que precisam;
+3. acrescentar a linha ao arquivo da lista;
+4. acrescentar o cenário de ataque da função ao `BootstrapCatalogIT`, com o resultado esperado e o segundo nome do corpo que o ataque imita.
+
+O `BootstrapCatalogIT` falha se o catálogo tiver uma função `SECURITY DEFINER` fora da lista, em qualquer schema fora de `pg_catalog` e `information_schema`, ou se faltar uma função listada.
+
 ## Verificação
 
 `RlsCatalogIT` confere no catálogo:
@@ -188,8 +201,10 @@ Limite declarado: um worker com SQL arbitrário no contexto da conta continua le
 - em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`;
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator`, do `app_bootstrap` ou do `app_queue`;
-- atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator` ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel.;
+- atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator`, do dono do banco corrente (`datdba`) ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel. A isca do dono do banco passa o banco a um papel sem atributo e o schema `public` ao `app_migrator`, numa transação desfeita;
 - as migrações rodam num segundo banco do mesmo cluster e reaplicam os atributos do `app_api` e do `app_queue`, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
+
+`BootstrapCatalogIT` confere a lista de funções `SECURITY DEFINER` contra o catálogo, com iscas para função nova, sobrecarga de função listada, a mesma assinatura em outro schema, função de extensão, função temporária de uma sessão de runtime e função listada removida ou tornada `SECURITY INVOKER`. Confere também o dono, o `EXECUTE` e o `search_path` de cada função listada, com iscas para `search_path` ausente, com `public` na frente ou com `pg_temp` antes de `pg_catalog`; as colunas devolvidas pela `claim_jobs`; e que nenhum papel de runtime é dono de função. O ataque ao `search_path` roda como `app_worker`: cria funções-isca com o nome de `clock_timestamp` e de um segundo nome do corpo de cada função (`gen_random_uuid` na `claim_jobs`, `current_setting` nas de transição), uma vez no `pg_temp`, com `pg_temp, public` no `search_path`, e outra no `public`, com `public` antes de `pg_catalog`. Cada função devolve o mesmo resultado de uma sessão sem o ataque. O PostgreSQL nunca procura função no `pg_temp` por nome sem schema; a variante do `public` é a que alcança um corpo sem `search_path` fixo e com nome sem schema.
 
 `QueueTransitionIT` confere a matriz de grants de coluna de `job` por papel, a recusa de `SELECT lease_token` e de `SELECT *` para `app_worker` e `app_seal`, o ataque de um worker com SQL no contexto da conta contra o job que outro worker roda, o token errado, nulo ou de reivindicação anterior em cada função, os limites do atraso, as mensagens de erro sem dado de tenant, o contexto ausente, de conta irmã, de outra organização, de outro ambiente e de escopo `org`, a recusa do `EXECUTE` para `app_api`, `app_validator`, `app_migrator` e `PUBLIC`, o token versão 4 novo a cada reivindicação e parâmetros de texto com SQL tratados como valor.
 
