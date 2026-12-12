@@ -1,7 +1,13 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.privacy.InMemoryKms;
+import io.github.okeimind.privacy.KeyService;
+import io.github.okeimind.privacy.KeystoreTestSupport;
+import io.github.okeimind.privacy.internal.keys.KeystoreDatabase;
+import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TimestampPort;
 import java.math.BigInteger;
 import java.net.URI;
@@ -18,25 +24,33 @@ import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
 import java.util.Set;
+import javax.sql.DataSource;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
+import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
 /**
- * Sobe a aplicação em cada perfil de papel e confere que o health responde UP e que a porta do
- * carimbo do tempo existe só nos perfis worker e seal.
+ * Sobe a aplicação em cada perfil de papel e confere que o health responde UP, que a porta do
+ * carimbo do tempo existe só nos perfis worker e seal e que o keystore e o {@code KeyService}
+ * existem só nos perfis api, worker e seal. Fora do modo local, esses três perfis não sobem sem a
+ * configuração do keystore nem sem uma {@code KmsPort}.
  *
  * <p>O servidor escuta só em {@code 127.0.0.1}, e a requisição vai a esse endereço. Com o servidor
  * em todas as interfaces, outro processo ouvindo em {@code 127.0.0.1} na mesma porta recebe a
@@ -46,40 +60,111 @@ class ProfilesHealthTest {
 
   @Nested
   @ActiveProfiles("api")
+  @Import(InMemoryKms.class)
   class Api extends HealthCheck {
     Api() {
       super("api");
+    }
+
+    @DynamicPropertySource
+    static void keystore(DynamicPropertyRegistry registry) {
+      registerKeystore(registry);
     }
   }
 
   @Nested
   @ActiveProfiles("worker")
+  @Import(InMemoryKms.class)
   class Worker extends HealthCheck {
     Worker() {
       super("worker");
     }
 
     @DynamicPropertySource
-    static void tsa(DynamicPropertyRegistry registry) {
+    static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       registerTsa(registry);
+      registerKeystore(registry);
     }
   }
 
   @Nested
   @ActiveProfiles("seal")
+  @Import(InMemoryKms.class)
   class Seal extends HealthCheck {
     Seal() {
       super("seal");
     }
 
     @DynamicPropertySource
-    static void tsa(DynamicPropertyRegistry registry) {
+    static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       registerTsa(registry);
+      registerKeystore(registry);
     }
   }
 
   /** Perfis em que a porta do carimbo do tempo existe. */
   private static final Set<String> WITH_TIMESTAMP_PORT = Set.of("worker", "seal");
+
+  /** Perfis em que o keystore e o {@link KeyService} existem. Lista fixa. */
+  private static final Set<String> WITH_KEYSTORE = Set.of("api", "worker", "seal");
+
+  /**
+   * Keystore configurado com um endereço que nunca é aberto: o pool só conecta na primeira
+   * consulta, e o health não olha o keystore.
+   */
+  static void registerKeystore(DynamicPropertyRegistry registry) {
+    for (String property : KeystoreTestSupport.UNUSED_KEYSTORE) {
+      int equals = property.indexOf('=');
+      registry.add(property.substring(0, equals), () -> property.substring(equals + 1));
+    }
+  }
+
+  // Falha fechada fora do modo local
+
+  private static SpringApplicationBuilder roleApplication(String profile) {
+    return new SpringApplicationBuilder(OkeiApplication.class)
+        .profiles(profile)
+        .web(WebApplicationType.NONE)
+        .properties(
+            "okei.tsa.production.url=https://203.0.113.10/tsa",
+            "okei.tsa.production.trust-anchors=" + anchorPem());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal"})
+  void roleThatUsesTheKeystoreDoesNotStartWithoutItsConfiguration(String profile) {
+    SpringApplicationBuilder application =
+        roleApplication(profile).initializers(KeystoreTestSupport.inMemoryKms());
+
+    assertThatThrownBy(() -> application.run().close())
+        .rootCause()
+        .hasMessage(
+            "okei.keystore.datasource.url is required in the api, worker and seal profiles");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal"})
+  void roleThatUsesTheKeystoreDoesNotStartWithoutAnyKmsPort(String profile) {
+    SpringApplicationBuilder application =
+        roleApplication(profile).properties(KeystoreTestSupport.UNUSED_KEYSTORE);
+
+    assertThatThrownBy(() -> application.run().close())
+        .rootCause()
+        .hasMessageContaining("No KmsPort is configured");
+  }
+
+  @Test
+  void keystorePointingToTheMainDatabaseDoesNotStart() {
+    SpringApplicationBuilder application =
+        roleApplication("api")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .properties("spring.datasource.url=jdbc:postgresql://127.0.0.1:9/unused_keystore");
+
+    assertThatThrownBy(() -> application.run().close())
+        .rootCause()
+        .hasMessageContaining("must point to the keystore, not to the main database");
+  }
 
   /**
    * Fora de local e teste, os perfis worker e seal só sobem com a TSA configurada: URL https
@@ -153,6 +238,19 @@ class ProfilesHealthTest {
     void startsWithTheRoleProfile() {
       assertThat(environment.getActiveProfiles()).containsExactly(profile);
       assertThat(environment.getProperty("okei.role")).isEqualTo(profile);
+    }
+
+    @Test
+    void keyServiceAndKeystoreExistOnlyInApiWorkerAndSeal() {
+      int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;
+      assertThat(context.getBeanNamesForType(KeyService.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(SignerKeyRepository.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(KeystoreDatabase.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(DataSource.class)).hasSizeLessThanOrEqualTo(1);
+      if (!WITH_KEYSTORE.contains(profile)) {
+        assertThat(environment.getProperty("okei.keystore.datasource.url")).isNull();
+        assertThat(environment.getProperty("okei.keystore.datasource.maximum-pool-size")).isNull();
+      }
     }
 
     @Test

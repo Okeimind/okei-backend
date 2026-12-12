@@ -36,6 +36,10 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: ks_app
       password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
+    flyway:
+      enabled: true
+      user: okei_keystore_admin
+      password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
   # Chave mestra do KMS local, gerada por scripts/dev-credentials.sh. Os dois caminhos cobrem a raiz
   # do repositório e o diretório do módulo; vale o primeiro que existe. Só os perfis api, worker e
   # seal leem.

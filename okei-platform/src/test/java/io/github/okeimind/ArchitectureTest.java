@@ -168,7 +168,11 @@ class ArchitectureTest {
           "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
           "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
           "io.github.okeimind.files.internal.StorageLocationRepository",
-          "tabela sem tenant: rotas de storage em storage_location");
+          "tabela sem tenant: rotas de storage em storage_location",
+          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
+          "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
+          "porta do repositório do keystore separado, sem tenant");
 
   private static JavaClasses production;
 

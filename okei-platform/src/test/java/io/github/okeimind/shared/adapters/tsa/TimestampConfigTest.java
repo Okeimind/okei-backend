@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.OkeiApplication;
+import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.TimestampPort;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -362,6 +363,8 @@ class TimestampConfigTest {
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
             .profiles("worker")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
             .web(WebApplicationType.NONE);
     assertThatThrownBy(() -> application.run().close())
         .rootCause()

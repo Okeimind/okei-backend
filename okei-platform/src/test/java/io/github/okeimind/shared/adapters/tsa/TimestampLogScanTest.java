@@ -4,6 +4,7 @@ import static io.github.okeimind.shared.TimestampEnvironment.PRODUCTION;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampException;
@@ -26,6 +27,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
@@ -34,7 +36,14 @@ import org.springframework.test.context.ActiveProfiles;
  * de erro devolvido pela espiã levam um canário; nenhuma linha de log nem mensagem de exceção traz
  * o canário, literal, codificado em URL ou em base64.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.NONE,
+    properties = {
+      "okei.keystore.datasource.url=jdbc:postgresql://127.0.0.1:9/unused_keystore",
+      "okei.keystore.datasource.username=unused",
+      "okei.keystore.datasource.password=unused"
+    })
+@Import(InMemoryKms.class)
 @ActiveProfiles("api")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TimestampLogScanTest {
