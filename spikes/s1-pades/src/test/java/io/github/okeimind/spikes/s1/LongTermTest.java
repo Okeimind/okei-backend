@@ -3,10 +3,15 @@ package io.github.okeimind.spikes.s1;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import eu.europa.esig.dss.alert.SilentOnStatusAlert;
+import eu.europa.esig.dss.alert.exception.AlertException;
+import eu.europa.esig.dss.diagnostic.CertificateRevocationWrapper;
 import eu.europa.esig.dss.diagnostic.SignatureWrapper;
 import eu.europa.esig.dss.diagnostic.TimestampWrapper;
+import eu.europa.esig.dss.enumerations.CertificateStatus;
 import eu.europa.esig.dss.enumerations.CertificationPermission;
 import eu.europa.esig.dss.enumerations.Indication;
+import eu.europa.esig.dss.enumerations.RevocationReason;
 import eu.europa.esig.dss.enumerations.SignatureLevel;
 import eu.europa.esig.dss.enumerations.SubIndication;
 import eu.europa.esig.dss.enumerations.TimestampType;
@@ -15,9 +20,12 @@ import eu.europa.esig.dss.simplereport.SimpleReport;
 import eu.europa.esig.dss.spi.validation.CommonCertificateVerifier;
 import eu.europa.esig.dss.validation.reports.Reports;
 import io.github.okeimind.devtools.CrlPublisher;
+import io.github.okeimind.devtools.DevPkiHttpServer;
 import io.github.okeimind.devtools.DevTsa;
 import io.github.okeimind.spikes.s1.signer.DigestSigner;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -26,6 +34,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.cert.CertificateFactory;
 import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
@@ -36,6 +45,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+import javax.security.auth.x500.X500Principal;
 import org.bouncycastle.tsp.TimeStampToken;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -47,9 +57,10 @@ import org.junit.jupiter.api.io.TempDir;
  * offline.
  *
  * <p>O fluxo roda uma vez, no {@code @BeforeAll}, e não lê arquivo de outra classe de teste:
- * documento de teste, pré-selo gravado, manifesto, selo, extensão para B-LT, extensão para B-LTA.
- * Depois disso a TSA e a LCR param, e toda validação dos testes é offline, com o instante de
- * validação fixado a partir dos instantes do fluxo. Nenhum teste muda o relógio do fluxo.
+ * documento de teste, pré-selo gravado, manifesto, selo, extensão para B-LT, o mesmo para o selo
+ * revogado, extensão para B-LTA. Depois disso a TSA e a LCR param, e toda validação dos testes é
+ * offline, com o instante de validação fixado a partir dos instantes do fluxo. Nenhum teste muda o
+ * relógio do fluxo.
  */
 class LongTermTest {
 
@@ -64,8 +75,10 @@ class LongTermTest {
   private static byte[] sealed;
   private static byte[] lt;
   private static byte[] lta;
+  private static byte[] revokedLt;
   private static Instant ltTime;
   private static Instant ltaTime;
+  private static AlertException revokedExtensionError;
 
   @BeforeAll
   static void runTheFlowAndStopTheServers() throws Exception {
@@ -84,6 +97,11 @@ class LongTermTest {
     Instant sealTime = pki.clock.instant();
     DigestSigner signer = pki.sealSigner();
     sealed = S1Pades.seal(withManifest, signer.certificateChain(), sealTime, signer::sign).sealed();
+    DigestSigner revokedSigner = pki.revokedSealSigner();
+    byte[] revokedSealed =
+        S1Pades.seal(withManifest, revokedSigner.certificateChain(), sealTime, revokedSigner::sign)
+            .sealed();
+
     pki.clock.advance(Duration.ofMinutes(1));
     ltTime = pki.clock.instant();
     lt =
@@ -93,6 +111,28 @@ class LongTermTest {
             ltTime,
             pki.tspSource(),
             pki.extensionVerifier());
+
+    // Com o verificador padrão, o DSS recusa estender um selo revogado. Para examinar o B-LT do
+    // selo revogado, o alerta de certificado revogado fica silencioso só nesta extensão.
+    try {
+      S1Pades.extend(
+          revokedSealed,
+          SignatureLevel.PAdES_BASELINE_LT,
+          ltTime,
+          pki.tspSource(),
+          pki.extensionVerifier());
+    } catch (AlertException e) {
+      revokedExtensionError = e;
+    }
+    CommonCertificateVerifier acceptsRevoked = pki.extensionVerifier();
+    acceptsRevoked.setAlertOnRevokedCertificate(new SilentOnStatusAlert());
+    revokedLt =
+        S1Pades.extend(
+            revokedSealed,
+            SignatureLevel.PAdES_BASELINE_LT,
+            ltTime,
+            pki.tspSource(),
+            acceptsRevoked);
 
     pki.clock.advance(Duration.ofMinutes(1));
     ltaTime = pki.clock.instant();
@@ -341,6 +381,91 @@ class LongTermTest {
     assertThat(signature.getCertificateChain())
         .extracting(certificate -> certificate.getCommonName())
         .containsExactly("Selo TESTE", "AC Intermediária TESTE", "AC Raiz TESTE");
+  }
+
+  @Test
+  void revokedSealLtShowsTheRevocationAndIsNotAccepted() throws Exception {
+    assertThat(revokedExtensionError)
+        .as("o verificador padrão recusa estender o selo revogado")
+        .isNotNull();
+    assertThat(revokedExtensionError.getMessage()).contains("revoked");
+
+    Reports reports = pki.validateOffline(revokedLt, shortlyAfter());
+    writeSummary(
+        "validacao-selo-revogado.txt",
+        summary("B-LT do selo revogado, offline, política da plataforma", reports));
+
+    SignatureWrapper signature = onlySignature(reports);
+    assertThat(signature.getSigningCertificate().getCommonName()).isEqualTo("Selo Revogado TESTE");
+    List<CertificateRevocationWrapper> revocations =
+        signature.getSigningCertificate().getCertificateRevocationData();
+    assertThat(revocations).isNotEmpty();
+    CertificateRevocationWrapper revocation = revocations.getFirst();
+    assertThat(revocation.getStatus()).isEqualTo(CertificateStatus.REVOKED);
+    assertThat(revocation.getReason()).isEqualTo(RevocationReason.KEY_COMPROMISE);
+    assertThat(revocation.getRevocationDate())
+        .isEqualTo(pki.pki.revokedSeal().certificate().getNotBefore());
+    assertThat(indication(reports)).isNotEqualTo(Indication.TOTAL_PASSED);
+  }
+
+  @Test
+  void crlNumbersGrowPerIssuerAfterThePublisherRestarts() throws Exception {
+    Map<X500Principal, BigInteger> embedded = maxCrlNumberByIssuer(PdfInspection.dssCrls(lta));
+    X500Principal root = pki.pki.root().certificate().getSubjectX500Principal();
+    X500Principal intermediate = pki.pki.intermediate().certificate().getSubjectX500Principal();
+    assertThat(embedded).containsKeys(root, intermediate);
+
+    // Reinício do publicador: novo CrlPublisher, com o relógio depois do B-LTA, servido na mesma
+    // porta gravada nos certificados.
+    SimulatedClock restartClock = new SimulatedClock(ltaTime.plus(Duration.ofMinutes(1)));
+    CrlPublisher restarted = new CrlPublisher(pki.pki, restartClock);
+    try (DevPkiHttpServer server = DevPkiHttpServer.bind(pki.crlBaseUri().getPort())) {
+      server.startCrls(restarted);
+      X509CRL servedRoot = fetchCrl(pki.crlBaseUri().resolve(CrlPublisher.ROOT_CRL_PATH));
+      X509CRL servedIntermediate =
+          fetchCrl(pki.crlBaseUri().resolve(CrlPublisher.INTERMEDIATE_CRL_PATH));
+      writeSummary(
+          "lcr-numeros.txt",
+          "LCR da raiz: embutida "
+              + embedded.get(root)
+              + ", servida depois do reinício "
+              + PdfInspection.crlNumber(servedRoot).orElse(null)
+              + "\nLCR da intermediária: embutida "
+              + embedded.get(intermediate)
+              + ", servida depois do reinício "
+              + PdfInspection.crlNumber(servedIntermediate).orElse(null)
+              + "\n");
+
+      assertThat(PdfInspection.crlNumber(servedRoot))
+          .hasValueSatisfying(number -> assertThat(number).isGreaterThan(embedded.get(root)));
+      assertThat(PdfInspection.crlNumber(servedIntermediate))
+          .hasValueSatisfying(
+              number -> assertThat(number).isGreaterThan(embedded.get(intermediate)));
+    }
+  }
+
+  private static Map<X500Principal, BigInteger> maxCrlNumberByIssuer(List<X509CRL> crls) {
+    for (X509CRL crl : crls) {
+      assertThat(PdfInspection.crlNumber(crl)).as("cRLNumber na LCR embutida").isPresent();
+    }
+    return crls.stream()
+        .collect(
+            Collectors.toMap(
+                X509CRL::getIssuerX500Principal,
+                crl -> PdfInspection.crlNumber(crl).orElseThrow(),
+                BigInteger::max));
+  }
+
+  private static X509CRL fetchCrl(URI uri) throws Exception {
+    try (HttpClient client = HttpClient.newHttpClient()) {
+      HttpResponse<byte[]> response =
+          client.send(
+              HttpRequest.newBuilder(uri).GET().build(), HttpResponse.BodyHandlers.ofByteArray());
+      assertThat(response.statusCode()).isEqualTo(200);
+      return (X509CRL)
+          CertificateFactory.getInstance("X.509")
+              .generateCRL(new ByteArrayInputStream(response.body()));
+    }
   }
 
   static void assertIntactWithIntactTimestamp(Reports reports) {

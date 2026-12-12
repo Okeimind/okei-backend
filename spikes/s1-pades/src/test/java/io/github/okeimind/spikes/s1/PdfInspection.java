@@ -5,6 +5,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.security.cert.CRLException;
 import java.security.cert.CertificateException;
@@ -13,6 +14,7 @@ import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Optional;
 import java.util.OptionalInt;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
@@ -33,7 +35,10 @@ import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText;
 import org.apache.pdfbox.pdmodel.interactive.digitalsignature.PDSignature;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.bouncycastle.asn1.ASN1InputStream;
+import org.bouncycastle.asn1.ASN1Integer;
+import org.bouncycastle.asn1.ASN1OctetString;
 import org.bouncycastle.asn1.cms.ContentInfo;
+import org.bouncycastle.asn1.x509.Extension;
 import org.bouncycastle.cms.CMSException;
 import org.bouncycastle.cms.CMSSignedData;
 import org.bouncycastle.tsp.TSPException;
@@ -211,6 +216,17 @@ final class PdfInspection {
       }
     }
     return crls;
+  }
+
+  /** Número da LCR (extensão {@code cRLNumber}); vazio quando a LCR não tem a extensão. */
+  static Optional<BigInteger> crlNumber(X509CRL crl) {
+    byte[] extension = crl.getExtensionValue(Extension.cRLNumber.getId());
+    if (extension == null) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        ASN1Integer.getInstance(ASN1OctetString.getInstance(extension).getOctets())
+            .getPositiveValue());
   }
 
   /** Carimbos de documento ({@code /SubFilter /ETSI.RFC3161}) do PDF, na ordem do arquivo. */

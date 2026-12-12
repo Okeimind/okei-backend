@@ -128,6 +128,11 @@ final class SpikePki implements AutoCloseable {
     return signer(PkiStore.SEAL_PKCS12, PkiStore.SEAL_ALIAS);
   }
 
+  /** Assinante aberto a partir do {@code seal-revoked.p12} gravado. */
+  DigestSigner revokedSealSigner() throws IOException {
+    return signer(PkiStore.REVOKED_SEAL_PKCS12, PkiStore.REVOKED_SEAL_ALIAS);
+  }
+
   private DigestSigner signer(String file, String alias) throws IOException {
     char[] password =
         Files.readString(pkiDir.resolve(PkiStore.PASSWORD_FILE), StandardCharsets.UTF_8)

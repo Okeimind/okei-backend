@@ -39,7 +39,7 @@ Cada classe de teste gera o próprio material no `@BeforeAll` e não lê arquivo
 | `src/test/java/.../PreSealTest.java` | Pré-selo gravado uma vez, manifesto com o hash, regeração do pré-selo. |
 | `src/test/java/.../signer/DigestSignerTest.java` | Tamanho do digest, equivalência com `SHA256withRSA` e com o `signDigest` do DSS, isolamento de classes. |
 | `src/test/java/.../SealTest.java` | Selo, validação pelo DSS, /DocMDP P=1, anotação depois do selo, recuperação do pré-selo. |
-| `src/test/java/.../LongTermTest.java` | Carimbo da TSA local, B-LT com a LCR local, B-LTA, validação offline, alterações depois do selo e validação 8 dias depois. |
+| `src/test/java/.../LongTermTest.java` | Carimbo da TSA local, B-LT com a LCR local, B-LTA, validação offline, alterações depois do selo, validação 8 dias depois, selo revogado e número da LCR depois do reinício do publicador. |
 | `src/test/java/.../ValidationPolicyTest.java` | Diferença entre a política de validação do spike e a padrão do DSS. |
 | `src/test/java/archfixtures/leakysigner/` | Classe-isca que abre PDF, para provar que a regra de isolamento do assinante falha. |
 
