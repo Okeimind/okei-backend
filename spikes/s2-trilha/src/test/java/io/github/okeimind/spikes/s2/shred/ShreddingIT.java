@@ -47,10 +47,9 @@ class ShreddingIT {
     Signers.Created other1 = fx.createSigner(2);
     Signers.Created other2 = fx.createSigner(3);
     byte[] beforeOther1 = fx.unwrapFresh(other1.keyRef());
-    // A instância que destrói tem a chave em cache
-    assertThat(fx.unwrap(target.keyRef())).hasSize(32);
-
     fx.clock.advance(Duration.ofMinutes(5));
+    // A instância que destrói tem a chave em cache, dentro da validade
+    assertThat(fx.unwrap(target.keyRef())).hasSize(32);
     Tombstone tombstone = fx.shredder().destroy(target.keyRef(), Tombstone.Reason.PURGE);
 
     assertThat(fx.keyPresent(target.keyRef())).isFalse();
