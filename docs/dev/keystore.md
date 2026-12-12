@@ -180,13 +180,21 @@ A destruição não apaga as cópias de recuperação do keystore. Depois dela, 
 |---|---|---|
 | `COMMIT` do passo 3 | A linha sai da `signer_key`; outra instância serve a chave do cache por até 60 s | Ninguém pela aplicação, fora o cache de até 60 s |
 | Até a reescrita diária (no máximo 24 h) | A chave na tupla morta ou no espaço livre da página, no WAL e nas páginas do backup-base | Quem lê os arquivos do keystore, o WAL arquivado ou um backup e tem `Decrypt` no KMS |
-| Da reescrita até 7 dias depois dela | A chave só no WAL arquivado, nos backups-base e nos snapshots anteriores à reescrita | Quem lê ou restaura essas cópias e tem `Decrypt` no KMS |
+| Da reescrita até 7 dias depois dela | A chave no WAL arquivado, nos backups-base e nos snapshots anteriores à reescrita | Quem lê ou restaura essas cópias e tem `Decrypt` no KMS |
+| Enquanto o segmento não for sobrescrito | A chave no `pg_wal` ativo do primário e do standby: o segmento reciclado guarda o conteúdo antigo até ser reescrito por WAL novo | Quem lê os arquivos do keystore (primário ou standby) e tem `Decrypt` no KMS |
 | Depois de 8 dias | A chave não existe em nenhuma cópia sob controle da plataforma | Ninguém |
 
-A janela é de no máximo 8 dias depois da destruição: até 24 h até a reescrita, mais os 7 dias de retenção das cópias do keystore. Quem a controla:
+A janela das cópias de recuperação é de no máximo 8 dias depois da destruição: até 24 h até a reescrita, mais os 7 dias de retenção das cópias do keystore. Uma rodada da reescrita que falha é repetida na hora seguinte, e uma rodada que copiou tupla morta não conta como reescrita.
+
+O `pg_wal` ativo tem outro prazo, que não vem da retenção. O PostgreSQL recicla os segmentos de WAL depois dos checkpoints (`checkpoint_timeout`, padrão 5 min) e mantém segmentos já usados até `min_wal_size` (padrão 80 MB) e `wal_keep_size`; um segmento reciclado guarda os bytes antigos até o WAL novo passar por cima dele. O prazo depende do volume de escrita do keystore: num keystore com pouca escrita, um segmento antigo pode guardar a chave por mais de 8 dias. A reescrita diária escreve a tabela inteira no WAL e acelera esse ciclo, mas não o fecha. O standby síncrono recebe o mesmo WAL e tem o mesmo prazo. O limite desse prazo depende da configuração do keystore no provedor e é conferido lá; o teste local não o mede. Os blocos que a reescrita libera no volume do primário e do standby também não são zerados, e o destino da mídia física, inclusive do volume em uso, segue a política do provedor.
+
+As estatísticas do planejador não guardam a chave: as colunas secretas têm alvo de estatística 0 (V4) e a reescrita confere a ausência delas.
+
+Quem controla a janela:
 
 - a retenção das cópias do keystore no provedor (WAL, backups-base e snapshots automáticos com no máximo 7 dias; snapshot manual e cópia entre regiões negados por IAM);
-- o IAM do banco, que diz quem lê o WAL arquivado, baixa ou restaura backup e lê os arquivos; nenhum papel de runtime tem essas permissões;
+- o IAM do banco, que diz quem lê o WAL arquivado, baixa ou restaura backup e lê os arquivos, inclusive o `pg_wal` ativo; nenhum papel de runtime tem essas permissões;
+- a configuração de WAL do keystore (`checkpoint_timeout`, `min_wal_size`, `wal_keep_size`), que limita o tempo da chave no `pg_wal` ativo;
 - a política e a auditoria do KMS, que dizem quem tem `Decrypt` da KEK de dados e registram cada chamada;
 - a separação das duas custódias: ninguém tem ao mesmo tempo acesso às cópias do keystore e `Decrypt` no KMS.
 
