@@ -173,6 +173,18 @@
       <artifactId>java-json-canonicalization</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- Contrato OpenAPI: leitura do YAML (versão do BOM do Spring Boot) e validação contra o
+         meta-esquema do OpenAPI 3.1, sem rede -->
+    <dependency>
+      <groupId>tools.jackson.dataformat</groupId>
+      <artifactId>jackson-dataformat-yaml</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>com.networknt</groupId>
+      <artifactId>json-schema-validator</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- Só para as classes-isca de entidade e de DAO com EntityManager -->
     <dependency>
       <groupId>jakarta.persistence</groupId>
