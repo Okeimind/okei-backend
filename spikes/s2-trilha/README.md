@@ -75,9 +75,10 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/resources/s2/anchor-schema.sql` | Tabelas de checkpoint sem tenant e as funções `list_advanced_heads()` e `event_hash_at(scope, seq)` com dono `app_bootstrap`. |
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
 | `src/test/java/.../s2/anchor/AnchorFixture.java` | Montagem dos testes da âncora: banco novo, trilha, WORM, checkpointer, verificadores e atacante. |
+| `src/test/java/.../s2/anchor/AnchorAttackIT.java` | Ataques à âncora: carimbo novo da mesma TSA (três dias e 4 minutos), último checkpoint apagado e cauda apagada e reancorada pelo job, com o modo só com o banco como controle negativo. |
 | `src/test/java/.../s2/anchor/WormVerificationIT.java` | Verificação completa: linha que falta no banco, linha sem chave na WORM, chaves fora de sequência, segunda versão. |
 | `src/test/java/.../s2/anchor/ChainedCheckpointIT.java` | Encadeamento, objeto na WORM antes da linha, batimento e o job diante da WORM (queda, cauda apagada, último diferente, só o último apagado). |
-| `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever e falsificar checkpoint. |
+| `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever, refazer checkpoints com carimbo novo e apagar checkpoints. Não escreve na WORM. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
 | `src/test/java/.../s2/trail/AppendLatencyIT.java` | Medição da latência do append, sem limite de aprovação. |
 | `src/main/java/.../s2/keystore/Keystore.java` | Criação, embrulho e desembrulho das chaves de signatário, com os caches de 60 s. |
