@@ -1,0 +1,158 @@
+# Ambiente local
+
+O `compose.yaml` da raiz sobe as dependências do `okei-platform` na máquina: dois PostgreSQL 18, um S3 local (SeaweedFS), o Mailpit para e-mail e o `okei-devtools` com a TSA e a LCR de teste. A aplicação roda no host com o perfil `local`.
+
+## Pré-requisitos
+
+- JDK 25 (`JAVA_HOME` apontando para ele).
+- Docker com o Compose v2 (`docker compose`).
+- Bash, para os scripts de `scripts/`.
+
+## Primeira subida
+
+Na raiz do repositório, nesta ordem:
+
+```sh
+scripts/dev-credentials.sh
+scripts/dev-pki.sh
+docker compose up -d --wait
+```
+
+1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o arquivo existente. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
+2. `scripts/dev-pki.sh` gera a AC de teste em `.okei-local/pki/` e empacota o `okei-devtools` se o jar ainda não existir.
+3. `docker compose up -d --wait` sobe os serviços e espera todos ficarem saudáveis.
+
+Sem o `.okei-local/compose.env`, o Compose falha antes de subir qualquer serviço. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
+
+Para derrubar:
+
+```sh
+docker compose down       # mantém os volumes (dados dos bancos e do S3)
+docker compose down -v    # apaga também os volumes
+```
+
+## Serviços e portas
+
+Toda porta é publicada só em `127.0.0.1`, fora das portas padrão de cada serviço, para não colidir com o que já estiver instalado na máquina.
+
+| Serviço | Imagem | Porta no host | Uso |
+|---|---|---|---|
+| `postgres` | `postgres:18` | 15432 | Banco principal `okei`, administrador `okei_admin` |
+| `postgres-keystore` | `postgres:18` | 15433 | Banco do keystore `okei_keystore`, administrador `okei_keystore_admin` |
+| `seaweedfs` | `chrislusf/seaweedfs:4.57` | 18333 | S3 local (`http://localhost:18333`, estilo de caminho, região `us-east-1`) |
+| `mailpit` | `axllent/mailpit:v1.35.0` | 11025 e 18025 | SMTP em 11025; interface e API em `http://localhost:18025` |
+| `okei-devtools` | `eclipse-temurin:25.0.5.1_2-jre` | 18318 e 18319 | TSA em `http://localhost:18318/tsa`; LCR em `http://localhost:18319/crl/` |
+
+Licenças das imagens: PostgreSQL (licença PostgreSQL), SeaweedFS (Apache-2.0), Mailpit (MIT), Temurin (GPLv2 com exceção de classpath, só no ambiente local).
+
+O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, WebDAV e broker de mensagens desligados. Só a porta do S3 é publicada.
+
+## Credenciais
+
+| Variável | Quem usa |
+|---|---|
+| `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
+| `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
+| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore |
+| `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
+
+Os serviços leem o arquivo por `env_file`. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
+
+Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo.
+
+## Papéis do banco principal
+
+A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
+
+1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal` e `app_validator` com as senhas de `.okei-local/compose.env`.
+2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
+3. A aplicação conecta como `app_api`.
+
+O banco do keystore ainda não tem migração nem papel próprio; o perfil `local` o acessa com o administrador do keystore até a migração dele existir.
+
+## Buckets do S3
+
+Um bucket por ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`), no formato `okei-<ambiente>-<classe>`:
+
+```
+okei-production-documents        okei-sandbox-documents
+okei-production-manifests        okei-sandbox-manifests
+okei-production-evidence-images  okei-sandbox-evidence-images
+okei-production-anchors          okei-sandbox-anchors
+```
+
+O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicação roda. O SeaweedFS cria os buckets na subida (opção `-bucket`), sem versionamento. O bucket de `anchors` é um bucket comum: a recusa de sobrescrita e de remoção fica no adaptador local de WORM, e não no S3.
+
+## Aplicação no perfil local
+
+```sh
+./mvnw -pl okei-platform -am package -DskipTests
+java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+```
+
+O `application-local.yml` importa `.okei-local/compose.env` como arquivo de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. O perfil:
+
+- liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost:15432`;
+- define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`);
+- define o S3 local em `okei.storage.s3.*`;
+- manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
+- define `okei.environment: local`.
+
+Nenhum outro perfil define `okei.environment`. O `LocalEnvironmentGuard` recusa a inicialização quando o perfil `local` ou `test` está ativo, ou há algum bean anotado com `@LocalAdapter`, e `okei.environment` não é `local` nem `test`. Assim, `--spring.profiles.active=local --okei.environment=production` não sobe. Todo adaptador local que chegar depois leva `@Profile({"local", "test"})` e `@LocalAdapter`.
+
+## TSA e LCR
+
+O serviço `okei-devtools` roda o jar de `okei-devtools/target/` sobre o material de `.okei-local/pki/`, os dois montados só para leitura, com `serve --bind 0.0.0.0`. O `0.0.0.0` vale dentro do contêiner; no host, as portas saem só em `127.0.0.1`. O contêiner roda como root da imagem, que lê os arquivos 600 do material (conferido no macOS; no Linux o root também lê).
+
+Endereços:
+
+| Quem chama | TSA | LCR |
+|---|---|---|
+| Ferramenta ou aplicação no host, spikes | `http://localhost:18318/tsa` | URL gravada nos certificados, `http://localhost:18319/crl/...` no padrão |
+| Contêiner na rede do Compose | `http://okei-devtools:18318/tsa` | Só com material gerado para `okei-devtools` (abaixo) |
+
+A TSA e a LCR rodam no Compose ou no host, nunca nos dois ao mesmo tempo, porque usam as mesmas portas. Para rodar no host, sem Docker:
+
+```sh
+docker compose stop okei-devtools
+java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
+```
+
+Os dois caminhos usam o mesmo material, e quem só precisa da TSA e da LCR não depende do Docker.
+
+A porta da LCR é a gravada no material (`OKEI_DEVTOOLS_CRL_PORT`, padrão 18319), e o Compose publica `18319`. Se gerar o material com outra porta, ajuste a porta publicada e o healthcheck do serviço no `compose.yaml`.
+
+### Aplicação em contêiner
+
+A URL da LCR gravada nos certificados usa `localhost`, que dentro de outro contêiner aponta para ele mesmo. Para uma aplicação que rode como contêiner na rede do Compose, gere o material com o nome do serviço:
+
+```sh
+OKEI_DEVTOOLS_CRL_HOST=okei-devtools scripts/dev-pki.sh --force
+docker compose up -d --wait --force-recreate okei-devtools
+```
+
+Esse material só resolve dentro da rede do Compose: ferramentas no host deixam de buscar a LCR, a menos que `okei-devtools` aponte para `127.0.0.1` no `/etc/hosts`. Para voltar ao padrão, rode `scripts/dev-pki.sh --force` sem a variável. Sem `--force`, o `dev-pki.sh` mantém o material existente e informa a URL atual quando ela é diferente da pedida.
+
+### Depois de mudar o okei-devtools
+
+O Compose e o `dev-pki.sh` usam o jar que estiver em `okei-devtools/target/`. Depois de mudar o módulo, empacote antes de gerar o material e de subir o Compose:
+
+```sh
+./mvnw -pl okei-devtools package
+scripts/dev-pki.sh --force
+docker compose up -d --wait --force-recreate okei-devtools
+```
+
+O serviço encontra o jar por `okei-devtools-*.jar` e não fixa a versão; se houver mais de um jar em `target/`, ele sai com erro e pede o `package`.
+
+## Testes
+
+```sh
+docker compose up -d --wait
+./mvnw -B verify
+./mvnw -B -pl okei-platform -am verify -Dit.test=LocalEnvironmentIT -Dokei.local.required=true
+```
+
+O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material e um carimbo da TSA em `http://localhost:18318/tsa`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
+
+Os testes com Testcontainers (`*IT` do banco) usam a mesma imagem `postgres:18` e não dependem do Compose.

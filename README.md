@@ -82,7 +82,7 @@ O `ContainerErrorController` responde no caminho `/error` do container, no lugar
 
 - JDK 25. O enforcer recusa outra versão.
 - Maven 3.9.16, baixado pelo Maven Wrapper (`./mvnw`). Use sempre o wrapper.
-- Docker, para os testes `*IT`, que sobem o PostgreSQL 18 (imagem `postgres:18`) pelo Testcontainers.
+- Docker, para os testes `*IT`, que sobem o PostgreSQL 18 (imagem `postgres:18`) pelo Testcontainers, e para o ambiente local do `compose.yaml`.
 
 ## Como compilar
 
@@ -158,6 +158,7 @@ java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profile
 | `worker` | Processamento de filas, como entrega de webhooks e notificações |
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
+| `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
 
 Todos os perfis expõem o health em `/actuator/health`.
 
@@ -165,7 +166,7 @@ Todos os perfis expõem o health em `/actuator/health`.
 
 As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration/`. A `V1__baseline_roles.sql` cria os papéis do banco e a função `open_tenant_context`, que abre o contexto de tenant da transação. Ela roda com o usuário administrador do banco. O guia de papéis, contexto, política de RLS e dono das tabelas está em `docs/dev/tenant-isolation.md`.
 
-Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e a aplicação sobe sem banco.
+Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e a aplicação sobe sem banco. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
 Dois testes com banco guardam o isolamento:
 
@@ -197,13 +198,28 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 | `root.crl`, `intermediate.crl` | LCRs do momento da geração, em DER |
 | `pki.properties` | Endereço da LCR gravado nos certificados |
 
-Sem `--force`, o script não refaz o material que já existe. A porta da LCR gravada nos certificados vem de `OKEI_DEVTOOLS_CRL_PORT`; trocar a porta exige gerar o material de novo com `--force`.
+Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT` (padrão 18319); trocar qualquer dos dois exige gerar o material de novo com `--force`.
 
-Para subir a TSA e a LCR, só em `localhost`:
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose up`.
+
+Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 
 ```sh
 java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
 ```
+
+Opções do jar:
+
+| Comando | Opção | Padrão | Valor aceito |
+|---|---|---|---|
+| `generate` | `--crl-host` | `localhost` | Nome de host ou IP, sem esquema, porta nem caminho |
+| `generate` | `--crl-port` | 18319 | Porta de 1 a 65535 |
+| `generate` | `--force` | desligado | Refaz o material existente |
+| `serve` | `--bind` | `127.0.0.1` | Só endereço IP literal; o Compose usa `0.0.0.0` dentro do contêiner |
+| `serve` | `--tsa-port` | 18318 | Porta de 1 a 65535 |
+| os dois | `--dir` | `.okei-local/pki` | Diretório do material |
+
+Valor inválido sai com código diferente de zero e a mensagem de uso. O `serve` imprime o endereço e as portas em que escuta.
 
 | Serviço | Porta padrão | Endereço |
 |---|---|---|
@@ -211,10 +227,38 @@ java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
 | LCR da raiz | 18319 (a do material) | `GET http://localhost:18319/crl/root.crl` |
 | LCR da intermediária | 18319 (a do material) | `GET http://localhost:18319/crl/intermediate.crl` |
 
-A LCR da intermediária lista o certificado de selo revogado. Cada pedido recebe uma LCR nova, assinada na hora, com validade de sete dias. A TSA aceita SHA-256, SHA-384 e SHA-512 e carimba com a política `2.999.1.1`.
+A LCR da intermediária lista o certificado de selo revogado. Cada pedido recebe uma LCR nova, assinada na hora, com validade de sete dias. O número da LCR é por emissor: a raiz e a intermediária têm contadores próprios, que partem dos segundos desde a época e crescem a cada LCR, também entre reinícios do `serve`. A TSA aceita SHA-256, SHA-384 e SHA-512 e carimba com a política `2.999.1.1`.
 
 Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHttpServer` recebem um `Clock`: o relógio define o início da validade dos certificados, a data das LCRs e a hora do carimbo, e a validade dos certificados finais é configurável, o que permite simular vencimento. O `DevTsaIT` pede carimbos pelo `OnlineTSPSource` do DSS e o `DevCrlIT` valida o certificado de selo com a LCR servida, as duas em portas livres escolhidas no teste.
 
+O `DevPkiJarIT` roda o jar como processo e confere as opções `--bind` e `--crl-host`.
+
 O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pem` com chave privada, estiver versionado. A lista vem de `git ls-files`; fora de um checkout git, o teste percorre a árvore sem `.git/`, `.okei-local/` e `target/`.
+
+## Ambiente local
+
+O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
+
+```sh
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/compose.env
+scripts/dev-pki.sh             # AC de teste em .okei-local/pki
+docker compose up -d --wait
+java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+docker compose down -v         # derruba e apaga os volumes
+```
+
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis. Todas as portas são publicadas só em `127.0.0.1`:
+
+| Serviço | Porta no host |
+|---|---|
+| PostgreSQL principal (`okei`) | 15432 |
+| PostgreSQL do keystore (`okei_keystore`) | 15433 |
+| S3 local (SeaweedFS 4.57) | 18333 |
+| Mailpit, SMTP | 11025 |
+| Mailpit, interface e API | 18025 |
+| TSA do `okei-devtools` | 18318 |
+| LCR do `okei-devtools` | 18319 |
+
+O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 
 Todos os direitos reservados.
