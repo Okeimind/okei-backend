@@ -45,9 +45,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
  * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
- * parâmetro, inclusive em requisições que terminam em 4xx e 5xx e em exceções lançadas por filtro,
- * e nenhum deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em
- * base64.
+ * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em exceções lançadas por filtro e
+ * em exceção concatenada ao texto da mensagem, e nenhum deles aparece nas linhas de log capturadas,
+ * nem literal, nem codificado em URL, nem em base64.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @Import({LogScanTestController.class, LogPiiScanTest.FailingFilters.class})
@@ -154,6 +154,12 @@ class LogPiiScanTest {
               + URLEncoder.encode(email, StandardCharsets.UTF_8),
           Map.of(),
           null);
+      call(
+          "concatenated-exception",
+          "GET",
+          "/test/log-scan/concatenated?token=" + token + "&secret=" + secret,
+          Map.of(),
+          null);
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
@@ -184,6 +190,7 @@ class LogPiiScanTest {
         .containsEntry("invalid-cookie", 200)
         .containsEntry("numbers-stuck-together", 202)
         .containsEntry("percent-encoded", 200)
+        .containsEntry("concatenated-exception", 200)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
@@ -299,6 +306,16 @@ class LogPiiScanTest {
         .contains("cpfx*********" + cpf.substring(9));
     assertThat(callback.get("message").asString())
         .isEqualTo("Callback received next=/s/{token}&to=s***@***.com");
+  }
+
+  @Test
+  void exceptionConcatenatedToTheMessageIsWrittenWithClassNamesOnly() {
+    JsonNode line = lineWithRequestId("concatenated-exception", "Lookup failed");
+
+    assertThat(line.get("message").asString())
+        .isEqualTo(
+            "Lookup failed: java.lang.IllegalStateException: java.lang.IllegalStateException");
+    assertThat(line.get("error_type").asString()).isEqualTo("java.lang.IllegalStateException");
   }
 
   @Test

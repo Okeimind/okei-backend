@@ -94,6 +94,19 @@ class LogScanTestController {
         LogTestData.formattedCpf(cpf));
   }
 
+  /**
+   * Exceção concatenada ao texto e também anexada: o {@code toString()} dela traz a mensagem, que
+   * aqui é a da causa, com o token e o segredo.
+   */
+  @GetMapping("/test/log-scan/concatenated")
+  Map<String, String> concatenated(@RequestParam String token, @RequestParam String secret) {
+    IllegalStateException failure =
+        new IllegalStateException(
+            new IllegalArgumentException("token " + token + " secret " + secret));
+    LOG.error("Lookup failed: " + failure, failure);
+    return Map.of("status", "ok");
+  }
+
   @GetMapping("/test/log-scan/callback")
   Map<String, String> callback(HttpServletRequest request) {
     LOG.info("Callback received {}", request.getQueryString());
