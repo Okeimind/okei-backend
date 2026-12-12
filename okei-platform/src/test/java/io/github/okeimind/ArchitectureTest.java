@@ -17,6 +17,7 @@ import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
 import com.tngtech.archunit.core.domain.JavaConstructor;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
+import com.tngtech.archunit.core.domain.JavaFieldAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -32,6 +33,8 @@ import java.net.URLConnection;
 import java.nio.channels.AsynchronousSocketChannel;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SocketChannel;
+import java.sql.Connection;
+import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.InstantSource;
 import java.util.ArrayDeque;
@@ -59,8 +62,10 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * Regras de fronteira entre os módulos do okei-platform.
@@ -420,7 +425,107 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 8: a camada de dados não abre cursor que sobrevive ao commit. Recusa {@code
+   * Connection.setHoldability}, as sobrecargas de {@code createStatement}, {@code prepareStatement}
+   * e {@code prepareCall} que recebem a holdability e o acesso ao campo {@code
+   * ResultSet.HOLD_CURSORS_OVER_COMMIT}. O compilador copia o valor dessa constante como número, e
+   * o uso solto dela só aparece na fonte: o {@code TenantSqlScanTest} varre as fontes atrás dela e
+   * o SQL atrás do texto do cursor.
+   */
+  static ArchRule dataAccessOpensNoCursorThatSurvivesTheCommit(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not set the holdability of JDBC cursors to survive the commit") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  if (setsHoldability(access)) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+                for (JavaFieldAccess access : origin.getFieldAccessesFromSelf()) {
+                  if (access.getTargetOwner().isAssignableTo(ResultSet.class)
+                      && access.getName().equals("HOLD_CURSORS_OVER_COMMIT")) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Regra 9: repositório de tenant fora do {@code tenancy} não abre transação por código. Nem ele,
+   * nem as classes do mesmo módulo que ele alcança, direto ou por outras (classe aninhada,
+   * ajudante), dependem de {@code TransactionTemplate} (ou outro {@code TransactionOperations}) ou
+   * de {@code PlatformTransactionManager} (ou outro {@code TransactionManager}). Uma transação
+   * aberta assim dentro do método não passa pelo interceptor, roda sem contexto e devolve vazio. A
+   * transação por anotação passa pelo interceptor, que a confere.
+   */
+  static ArchRule tenantRepositoriesDoNotOpenTransactionsInCode(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .resideOutsideOfPackage(root + ".tenancy..")
+        .and()
+        .areAssignableTo(TenantScoped.class)
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through classes of the same module, "
+                    + "TransactionOperations or TransactionManager") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Optional<String> module = moduleOf(root, origin.getPackageName());
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (target.isAssignableTo(TransactionOperations.class)
+                        || target.isAssignableTo(TransactionManager.class)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (module.isPresent()
+                        && moduleOf(root, target.getPackageName()).equals(module)
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
   // Predicados
+
+  /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
+  private static boolean setsHoldability(JavaCodeUnitAccess<?> access) {
+    if (!access.getTargetOwner().isAssignableTo(Connection.class)) {
+      return false;
+    }
+    int parameters = access.getTarget().getRawParameterTypes().size();
+    return switch (access.getName()) {
+      case "setHoldability" -> true;
+      case "createStatement" -> parameters == 3;
+      case "prepareStatement", "prepareCall" -> parameters == 4;
+      default -> false;
+    };
+  }
 
   private static boolean readsSystemTime(JavaCodeUnitAccess<?> access) {
     String owner = access.getTargetOwner().getName();
@@ -630,7 +735,11 @@ class ArchitectureTest {
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
-        Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)));
+        Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
+        Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
+        Named.of(
+            "tenant repositories without programmatic transactions",
+            tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -867,6 +976,43 @@ class ArchitectureTest {
             base + "GregorianCalendarInZoneAndLocaleCaller",
             base + "GregorianCalendarReference"),
         List.of(base + "ExplicitDateCalendar", base + "ClockInjectedService"));
+  }
+
+  @Test
+  void cursorThatSurvivesTheCommitIsRejected() {
+    String base = FIXTURES + ".holdability.envelopes.";
+    assertViolations(
+        dataAccessOpensNoCursorThatSurvivesTheCommit(FIXTURES + ".holdability"),
+        fixtures("holdability"),
+        List.of(
+            base + "HoldabilitySetter",
+            base + "HoldableStatementCreator",
+            base + "HoldablePreparedStatement",
+            base + "HoldableCall"),
+        List.of(base + "PlainStatements"));
+  }
+
+  @Test
+  void tenantRepositoryOpeningATransactionInCodeIsRejected() {
+    String base = FIXTURES + ".tenanttx.";
+    assertViolations(
+        tenantRepositoriesDoNotOpenTransactionsInCode(FIXTURES + ".tenanttx"),
+        fixtures("tenanttx"),
+        List.of(
+            base + "envelopes.internal.TemplateEnvelopeRepository",
+            base + "envelopes.internal.ManagerEnvelopeRepository",
+            base
+                + "envelopes.internal.NestedTransactionEnvelopeRepository> via <"
+                + base
+                + "envelopes.internal.NestedTransactionEnvelopeRepository$Transactions",
+            base
+                + "envelopes.internal.HelperTransactionEnvelopeRepository> via <"
+                + base
+                + "envelopes.internal.EnvelopeTransactions"),
+        List.of(
+            base + "envelopes.internal.PlainEnvelopeRepository",
+            base + "envelopes.EnvelopeService",
+            base + "tenancy.internal.ScopedTransactions"));
   }
 
   /**

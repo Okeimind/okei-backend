@@ -5,6 +5,7 @@ import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobQueue;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
+import io.github.okeimind.tenancy.TenantContext;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
@@ -13,12 +14,13 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Laço de execução: reivindica um lote por tipo, abre o contexto {@code account} de cada job, chama
- * o tratador e conclui o job na mesma transação. Em falha, desfaz a transação e, numa nova,
- * reagenda o job com backoff ou o deixa em {@code failed} quando as tentativas acabam.
+ * Laço de execução: reivindica um lote por tipo e roda cada job no {@link TenantContext}, com o
+ * escopo {@code account} do próprio job, chamando o tratador e concluindo o job na mesma transação.
+ * Em falha, desfaz a transação e, numa nova, reagenda o job com backoff ou o deixa em {@code
+ * failed} quando as tentativas acabam. Um job cujo tenant não fecha não chega ao tratador e segue o
+ * mesmo caminho de falha.
  */
 public class JobRunner {
 
@@ -27,7 +29,7 @@ public class JobRunner {
   static final String LEASE_EXPIRED = "lease expired";
 
   private final JobStore store;
-  private final TransactionTemplate transactions;
+  private final TenantContext tenants;
   private final Map<String, JobHandler> handlers;
   private final Clock clock;
   private final Backoff backoff;
@@ -36,14 +38,14 @@ public class JobRunner {
 
   public JobRunner(
       JobStore store,
-      TransactionTemplate transactions,
+      TenantContext tenants,
       Collection<JobHandler> handlers,
       Clock clock,
       Backoff backoff,
       int batchSize,
       Duration lease) {
     this.store = store;
-    this.transactions = transactions;
+    this.tenants = tenants;
     this.handlers = byType(handlers);
     this.clock = clock;
     this.backoff = backoff;
@@ -90,7 +92,7 @@ public class JobRunner {
 
   private void process(JobHandler handler, ClaimedJob claimed) {
     try {
-      transactions.executeWithoutResult(status -> execute(handler, claimed));
+      tenants.run(claimed.scope(), status -> execute(handler, claimed));
     } catch (LeaseLostException e) {
       LOG.warn("job {} of type {} lost its lease before finishing", claimed.id(), claimed.type());
     } catch (HandlerFailedException e) {
@@ -101,7 +103,6 @@ public class JobRunner {
   }
 
   private void execute(JobHandler handler, ClaimedJob claimed) {
-    store.openAccountContext(claimed.tenant());
     StoredJob stored = store.find(claimed.id()).orElseThrow(LeaseLostException::new);
     if (!"running".equals(stored.status()) || stored.attempts() != claimed.attempt()) {
       throw new LeaseLostException();
@@ -127,30 +128,31 @@ public class JobRunner {
   private void recordFailure(ClaimedJob claimed, Throwable failure) {
     String error = failure.getClass().getName();
     try {
-      transactions.executeWithoutResult(status -> {
-        store.openAccountContext(claimed.tenant());
-        StoredJob stored = store.find(claimed.id()).orElse(null);
-        if (stored == null) {
-          return;
-        }
-        if (claimed.attempt() >= stored.maxAttempts()) {
-          store.fail(claimed, clock.instant(), error);
-          LOG.warn(
-              "job {} of type {} failed after {} attempts: {}",
-              claimed.id(),
-              claimed.type(),
-              claimed.attempt(),
-              error);
-        } else {
-          store.reschedule(claimed, backoff.after(claimed.attempt()), error);
-          LOG.info(
-              "job {} of type {} failed on attempt {}: {}",
-              claimed.id(),
-              claimed.type(),
-              claimed.attempt(),
-              error);
-        }
-      });
+      tenants.run(
+          claimed.scope(),
+          status -> {
+            StoredJob stored = store.find(claimed.id()).orElse(null);
+            if (stored == null) {
+              return;
+            }
+            if (claimed.attempt() >= stored.maxAttempts()) {
+              store.fail(claimed, clock.instant(), error);
+              LOG.warn(
+                  "job {} of type {} failed after {} attempts: {}",
+                  claimed.id(),
+                  claimed.type(),
+                  claimed.attempt(),
+                  error);
+            } else {
+              store.reschedule(claimed, backoff.after(claimed.attempt()), error);
+              LOG.info(
+                  "job {} of type {} failed on attempt {}: {}",
+                  claimed.id(),
+                  claimed.type(),
+                  claimed.attempt(),
+                  error);
+            }
+          });
     } catch (RuntimeException e) {
       // O lease vence e o job volta à fila; nada se perde.
       LOG.error(

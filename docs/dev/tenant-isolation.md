@@ -1,6 +1,6 @@
 # Isolamento entre tenants no banco
 
-Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o PostgreSQL aplica uma política de RLS forçada que compara as colunas da linha com o contexto aberto na transação. Este guia descreve a segunda barreira, criada pela `V1__baseline_roles.sql`.
+Toda tabela de tenant tem duas barreiras, independentes. A aplicação recusa o acesso de repositório de tenant sem escopo declarado, e o PostgreSQL aplica uma política de RLS forçada que compara as colunas da linha com o contexto aberto na transação. Este guia descreve a barreira do banco, criada pela `V1__baseline_roles.sql`, e a da aplicação, o `TenantContext` do módulo `tenancy`.
 
 ## Papéis
 
@@ -57,6 +57,52 @@ Custos da marca:
 - Com o id atribuído, a transação só de leitura com contexto grava no WAL o registro de commit, de cerca de 40 bytes, sem flush síncrono.
 - A função não roda numa réplica em recuperação, que não atribui ids.
 - `pg_current_xact_id_if_assigned()` não é segura para consulta paralela, e as consultas em tabela de tenant rodam sem plano paralelo.
+
+## Contexto de tenant na aplicação
+
+A aplicação abre o contexto pelo `TenantContext`, a interface pública do módulo `tenancy`. Todo método dele recebe o escopo, um `TenantScope`: `TenantScope.org(ambiente, organização)` ou `TenantScope.account(ambiente, organização, conta)`. Não há escopo padrão nem conversão de texto para nível de escopo. O `TenantScope` valida a combinação na criação, antes do banco: nível, ambiente e organização obrigatórios, ambiente `production` ou `sandbox`, conta obrigatória no escopo `account` e proibida no `org`. A recusa da função no banco (`TC001`) vira a mesma exceção.
+
+```java
+List<Envelope> envelopes =
+    tenantContext.call(TenantScope.account(environment, organizationId, accountId),
+        status -> envelopeRepository.list());
+```
+
+`call` e `run` declaram o escopo e rodam o trabalho numa transação, `REQUIRED` por padrão ou na definição passada (`TransactionDefinition`):
+
+- numa transação física nova, o primeiro comando é `open_tenant_context`, e a transação recebe a marca do escopo aberto;
+- ao entrar numa transação que já existe, ela precisa ter aberto o mesmo escopo. O mesmo escopo é aceito e não chama a função de novo. Escopo diferente (outra conta, outra organização, outro ambiente, ou `account` ampliado para `org`) é recusado, assim como a transação que começou sem contexto. Nos dois casos o contexto anterior continua valendo, e a transação externa não fica marcada para rollback;
+- uma transação nova (`REQUIRES_NEW`) aberta pelo `TenantContext` abre o escopo dela na outra conexão; a externa continua com o dela quando a interna termina. Uma `REQUIRES_NEW` aberta de outro jeito, como um `@Transactional(propagation = REQUIRES_NEW)` ou um `TransactionTemplate`, não herda o contexto da externa, e o repositório de tenant chamado dentro dela falha com `NOT_OPENED`;
+- o contexto não é aberto sem transação ativa: `SUPPORTS` sem transação em curso, `NOT_SUPPORTED` e `NEVER` falham antes do trabalho. Uma transação somente leitura (`readOnly = true`) abre o contexto e lê normalmente.
+
+A recusa é uma `TenantContextException` com um motivo (`NO_SCOPE`, `NO_TRANSACTION`, `NOT_OPENED`, `SCOPE_CHANGED`, `INVALID_SCOPE` ou `OPEN_FAILED`). A mensagem é fixa por motivo, sem organização, conta, valor de escopo nem texto de SQL, e o `toString()` do `TenantScope` não mostra os valores.
+
+O escopo declarado fica num `ScopedValue` do JDK e vale só durante o trabalho, na thread que o declarou. Ele termina com o trabalho, com sucesso ou com exceção, sem passo de limpeza. Uma tarefa de executor, um `CompletableFuture`, uma thread nova, uma thread virtual ou o trabalhador do `ForkJoinPool` num `parallelStream` começam sem escopo e precisam declarar o delas. No `parallelStream`, os itens que rodam na thread que chamou têm o escopo e os outros falham: a falha é fechada, mas o resultado sai parcial.
+
+### Interceptor dos repositórios de tenant
+
+Todo bean do Spring que implementa `TenantScoped` recebe um proxy com o interceptor do `tenancy`. Antes de cada chamada, o interceptor exige escopo declarado, transação ativa e o mesmo escopo aberto na transação física corrente. Faltando um deles, a chamada falha com a `TenantContextException`, antes de qualquer SQL. Sem escopo, o resultado é sempre erro, nunca lista vazia: a lista vazia esconderia o defeito.
+
+O interceptor roda depois dos outros conselhos do bean, como o de transação. Num método do repositório com `@Transactional` próprio, ele confere a transação em que o SQL vai rodar: com `REQUIRES_NEW`, a transação nova não tem a marca e a chamada falha com `NOT_OPENED`; com `NOT_SUPPORTED`, não há transação e a chamada falha com `NO_TRANSACTION`. Com `REQUIRED`, o método entra na transação de quem chama e lê o escopo dela. A marca do contexto sai da transação antes do commit ou do rollback no banco. Um gancho que rode depois disso, como `afterCommit` ou `afterCompletion` de uma `TransactionSynchronization` ou um `@TransactionalEventListener` nas fases `AFTER_COMMIT`, `AFTER_ROLLBACK` e `AFTER_COMPLETION`, qualquer que seja a ordem dele, recebe `NOT_OPENED` do repositório de tenant e do `TenantContext` com `REQUIRED`. O trabalho com dado de tenant depois do commit precisa de uma transação nova aberta pelo `TenantContext` (`REQUIRES_NEW`), e o repositório de tenant só pode ser chamado dentro dela. Uma transação nova aberta no gancho, pelo `TenantContext` ou por anotação, não devolve a marca à transação que já terminou: o repositório chamado depois dela, no mesmo gancho ou num gancho seguinte, continua recebendo `NOT_OPENED`. Isso vale também no `afterCompletion`, onde rodam os listeners `AFTER_COMMIT`, `AFTER_ROLLBACK` e `AFTER_COMPLETION`: depois de uma transação nova ali, o Spring já não vê como ativa a transação que terminou, mas a conexão dela segue ligada até o fim. O `TenantContext` com `REQUIRED` recusa com `NOT_OPENED`, porque só uma transação física nova abre contexto; nada é gravado, e o SQL direto dos ganchos seguintes continua sem contexto. Na fase `BEFORE_COMMIT`, o listener ainda está dentro da transação e lê normalmente. A transação aberta por código dentro do método não passa por proxy nenhum. Por isso o `ArchitectureTest` recusa repositório `TenantScoped` fora do `tenancy` que alcance `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo. A regra não pega a transação aberta por classe de outro módulo, por gerenciador buscado com reflexão nem pela conexão crua do `DataSource`; esses casos ficam com a revisão de código e com a barreira do banco.
+
+O método que chama só função de bootstrap, como a reivindicação da fila, é anotado com `@TenantScoped.Bootstrap` e passa sem conferência. Nenhum outro acesso a tabela pode entrar num método com essa anotação; a revisão de código confere. Uma instância de repositório criada fora do Spring não tem o interceptor e fica só com a barreira do banco.
+
+### Só o tenancy fala com o contexto
+
+O `TenantSqlScanTest` varre as fontes e as classes compiladas do código de produção e falha se `open_tenant_context`, `set_config(`, `SET LOCAL`, `SET SESSION`, `SET` ou `RESET` de variável `app.*` em qualquer forma (inclusive `ALTER ROLE ... SET app.*`) ou `pg_settings` aparecerem fora do pacote `tenancy`. A função do banco aceitaria sobrescrever o contexto na mesma transação; quem recusa o escopo diferente é o `TenantContext`, e a varredura impede o código de chamar a função por fora dele. Classes-isca em `archfixtures` mostram que a varredura pega cada termo, também com o comando quebrado em duas linhas.
+
+### Cursor que sobrevive ao commit
+
+A camada de dados não abre cursor `WITH HOLD`. O PostgreSQL materializa esse cursor no `COMMIT`, e ele pode ser lido na transação seguinte da mesma conexão com as linhas que o contexto da transação anterior mostrava. Duas regras de build cobrem o código da aplicação, cada uma com iscas:
+
+- a regra do `ArchitectureTest` recusa `Connection.setHoldability`, as sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability e o acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`;
+- o `TenantSqlScanTest` procura `WITH HOLD` nas classes, nas fontes e nos recursos SQL de produção, e a constante `HOLD_CURSORS_OVER_COMMIT` nas fontes. O compilador copia o valor da constante como número, e só a fonte mostra o uso dela.
+
+O banco não impede `DECLARE ... WITH HOLD`. As regras alcançam o código da aplicação, e não quem monta SQL arbitrário em tempo de execução. O mesmo limite vale para o contexto: um `set_config` em SQL dinâmico, ou em código fora da varredura, escapa das regras de build, e a barreira contra a montagem deliberada do contexto é a revisão de código.
+
+### Jobs
+
+O `JobRunner` roda cada job no `TenantContext`, com o escopo `account` do próprio job, e a mesma coisa ao registrar a falha. A reivindicação (`claim_jobs`) continua sem contexto. Um job cujo tenant não fecha, como um ambiente inválido, não chega ao tratador: a abertura falha e o job segue o caminho de falha da fila. Sem contexto, a falha não pode ser gravada na linha; o job fica com o lease e volta à fila quando ele vence.
 
 ## Padrão de tabela de tenant
 
@@ -223,5 +269,9 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 `TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, contexto sem a marca da transação ou com a marca de outra, conexão reaproveitada do pool, `app.*` gravado na sessão que volta na conexão reaproveitada sem dar acesso, e as combinações que a função recusa.
 
 `TenancySchemaIT` cria duas organizações, contas irmãs de produção e uma conta de sandbox, e uma tabela-isca no padrão com a chave composta. Confere, como `app_api`, `app_worker` e `app_seal`, zero linhas em `organization` e `account` sem contexto ou com contexto incompleto, e a recusa do `INSERT` pelo `WITH CHECK` nesses casos; contas irmãs, organizações e ambientes que não se veem; o escopo `account` sem nenhuma linha de `organization`; o contexto com a organização de uma e a conta de outra, aceito pela função e sem nenhuma linha; ambiente malformado; os valores aceitos e os padrões das colunas; e o `job` com conta de outra organização recusado pela chave com o mesmo erro da conta inexistente. Para exercitar o `WITH CHECK`, o teste concede `INSERT` ao papel numa transação desfeita.
+
+`TenantContextIT` sobe a aplicação com a configuração automática real, como `app_api`, e confere as duas barreiras em testes separados: zero linhas sem contexto no banco e recusa do repositório de tenant sem escopo, antes do SQL. Confere também a conexão reaproveitada de um pool de uma conexão depois de commit, rollback e exceção, e depois de um repositório-isca que grava `app.*` na sessão; as validações do escopo e a recusa do banco; contas irmãs, organizações e ambientes; a recusa sem transação ativa e a leitura em transação somente leitura; a reabertura com o mesmo escopo e com escopo diferente; a `REQUIRES_NEW` com e sem o `TenantContext`; o método de repositório com `@Transactional` próprio em `REQUIRES_NEW` e `NOT_SUPPORTED`; os ganchos depois do commit e do rollback, por listener transacional e por sincronização, ordenados antes da marca; a transação nova aberta dentro desses ganchos, que não devolve a marca, e a aberta antes do commit, que devolve; o `TenantContext` chamado no `afterCompletion` depois de uma transação nova, que não abre contexto, não grava e não deixa outro tenant visível ao SQL direto; a thread reaproveitada, as tarefas assíncronas e as threads virtuais sem escopo; oito threads com quatro contas de duas organizações em 800 transações, conferidas por dado; e as mensagens e o log JSON dos caminhos de erro sem identificador de tenant nem SQL.
+
+`TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
 
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.

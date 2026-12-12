@@ -1,3 +1,4 @@
 io.github.okeimind.ops.internal.jobs.JobsAutoConfiguration
 io.github.okeimind.ops.internal.jobs.JobsBackgroundAutoConfiguration
 io.github.okeimind.files.adapters.s3.S3StorageAutoConfiguration
+io.github.okeimind.tenancy.internal.TenancyAutoConfiguration
