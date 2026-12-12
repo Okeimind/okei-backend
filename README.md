@@ -32,6 +32,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`, ou com `@Transactional(propagation = NEVER)` ou `NOT_SUPPORTED`. O `@Transactional` do método vale sobre o da classe. Também recusa a autochamada: o método transacional que faz a chamada é chamado por outro método da mesma classe que não roda em transação. |
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
+| Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis` e `new Date()` sem argumentos. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
 
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
@@ -42,6 +43,40 @@ O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES n
 - O ArchUnit lê bytecode e não vê SQL. Uma consulta que lê ou grava a tabela de outro módulo passa pelo teste. Essa parte da fronteira fica com os papéis do banco e com a revisão de código.
 - A regra de transação pega a autochamada só quando o método transacional é chamado por outro método da mesma classe, e esse outro método não roda em transação. Não pega a cadeia que passa por várias classes, a chamada por uma referência a si mesmo obtida do contexto do Spring, o método privado anotado nem o código que roda em outra thread. A regra também só reconhece `append` e `outbox` chamados direto numa classe de `audit` ou `webhooks`; a chamada por uma interface declarada em outro módulo passa.
 - A regra transitiva do validator segue só as classes do `okei-platform`. O que acontece dentro de uma biblioteca permitida, como o DSS, fica com a lista de proibidos e com a configuração do perfil `validator`.
+
+## Kernel compartilhado
+
+O módulo `shared` reúne o que os outros módulos usam para identificador, tempo e erro.
+
+| Item | Classe | O que faz |
+|---|---|---|
+| Identificador | `UuidV7Generator` | Gera UUID versão 7 (RFC 9562) a partir do `Clock`: 48 bits de milissegundos, um contador de 42 bits e 32 bits aleatórios. Os ids de uma instância saem em ordem estrita, inclusive com vários threads, no mesmo milissegundo ou com o relógio voltando. |
+| Relógio | `SharedConfiguration` | Declara o único `Clock` do servidor, `Clock.systemUTC()`. O resto do código recebe o `Clock` por injeção, e os testes trocam por um relógio simulado. |
+| Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
+| Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
+| Request id | `RequestIdFilter`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele tem de 1 a 64 caracteres de `[A-Za-z0-9._-]`; senão, gera um UUIDv7. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. |
+
+Toda resposta de erro tem este corpo:
+
+```json
+{
+  "error": {
+    "code": "validation_failed",
+    "message": "Um ou mais campos são inválidos.",
+    "fields": [{ "field": "signers[1]", "reason": "email_or_phone_required" }]
+  },
+  "request_id": "0193b6a0-7c4e-7d2a-9f10-2b3c4d5e6f70"
+}
+```
+
+O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é texto para pessoas e pode mudar. O `request_id` é o mesmo do cabeçalho. O `ApiExceptionHandler`, em `api.error`, monta a resposta:
+
+- Corpo ou parâmetro inválido sai com 422 e `validation_failed`, com um item em `fields` por problema. O `reason` é o código da regra em snake_case (`NotBlank` vira `not_blank`). Parâmetro ausente tem `reason` igual a `required`, e parâmetro com tipo errado, `invalid_format`.
+- `DomainException` sai com o status, o código e os campos da exceção. Quando ela traz um tempo de espera, a resposta tem `Retry-After` em segundos, arredondado para cima.
+- As demais exceções do Spring MVC saem com o status delas e o código igual ao nome do status em snake_case, como `not_found` e `method_not_allowed`.
+- Exceção inesperada sai com 500 e `internal_error`, sem detalhe da exceção no corpo; o detalhe vai para o log.
+
+O `ContainerErrorController` responde no caminho `/error` do container, no lugar do controller padrão do Spring Boot, e usa o mesmo modelo para o erro que não passa pelo Spring MVC, como o `sendError` e a exceção lançada num filtro. Nesse caminho, o 503 tem o código `service_unavailable` e os outros 5xx, `internal_error`.
 
 ## Requisitos
 
@@ -56,7 +91,7 @@ export JAVA_HOME=/caminho/do/jdk-25
 ./mvnw -B verify
 ```
 
-Testes com sufixo `*Test` rodam no Surefire e não usam banco nem Docker. Testes com sufixo `*IT` rodam no Failsafe.
+Testes com sufixo `*Test` rodam no Surefire e não usam banco nem Docker. Testes com sufixo `*IT` rodam no Failsafe. No `okei-platform`, o Surefire e o Failsafe carregam o Mockito como agente da JVM (`-javaagent`), porque o JDK 25 avisa quando ele se anexa sozinho.
 
 Para rodar um teste só:
 
