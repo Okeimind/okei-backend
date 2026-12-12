@@ -324,6 +324,7 @@ O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com c
 scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
+./mvnw -pl okei-platform -am package -DskipTests
 java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
