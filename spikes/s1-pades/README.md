@@ -1,11 +1,13 @@
-# Spike S1, parte 1: pré-selo, manifesto e selo PAdES
+# Spike S1: pré-selo, manifesto, selo PAdES, B-LT e B-LTA
 
 Prova, com código e testes, o fluxo de selo do documento antes do código de produção:
 
 1. gera um PDF de teste com texto e imagem fictícios;
 2. gera o pré-selo com o PDFBox, com a imagem de assinatura na página, e grava os bytes uma vez;
 3. acrescenta a página de manifesto, que declara o SHA-256 do pré-selo gravado, por gravação incremental;
-4. sela o PDF com PAdES B-B e /DocMDP P=1 pelo DSS, por assinatura externa: o DSS entrega os dados a assinar, o fluxo calcula o SHA-256 e o assinante recebe só esse digest de 32 bytes.
+4. sela o PDF com PAdES B-B e /DocMDP P=1 pelo DSS, por assinatura externa: o DSS entrega os dados a assinar, o fluxo calcula o SHA-256 e o assinante recebe só esse digest de 32 bytes;
+5. estende o selo para B-LT, com o carimbo da TSA de teste e a LCR de teste, e depois para B-LTA, por gravação incremental;
+6. valida offline, só com os dados embutidos no PDF e a raiz de teste, com a política de validação da plataforma.
 
 As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
 
