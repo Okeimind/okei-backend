@@ -1,0 +1,248 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.io.Reader;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+
+/**
+ * Arquivos do ambiente local no repositório: nenhuma credencial versionada, o {@code .env.example}
+ * só com nomes, o script de credenciais e as portas do {@code compose.yaml} só em {@code
+ * 127.0.0.1}.
+ */
+class LocalEnvironmentFilesTest {
+
+  private static final Path ROOT =
+      Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
+          .toAbsolutePath()
+          .getParent();
+
+  private static final Pattern SENSITIVE_KEY =
+      Pattern.compile("(?i).*(password|secret|access[-_]?key|token).*");
+
+  /** Atribuição de variável sensível dentro de um texto, como {@code export X_PASSWORD="..."}. */
+  private static final Pattern SENSITIVE_ASSIGNMENT =
+      Pattern.compile(
+          "(?i)\\b([A-Z0-9_]*(?:PASSWORD|SECRET|ACCESS_KEY|TOKEN)[A-Z0-9_]*)\\s*[=:]\\s*\"?([^\\s\"]*)");
+
+  private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{[A-Za-z0-9_.:-]+}");
+
+  @TempDir Path copy;
+
+  private static Object yaml(Path file) throws IOException {
+    try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+      return new Yaml(new SafeConstructor(new LoaderOptions())).load(reader);
+    }
+  }
+
+  /** Percorre o YAML e devolve cada par chave e valor escalar, com o caminho da chave. */
+  private static Map<String, Object> scalars(Object node, String path, Map<String, Object> out) {
+    if (node instanceof Map<?, ?> map) {
+      map.forEach((key, value) -> scalars(value, path + "." + key, out));
+    } else if (node instanceof List<?> list) {
+      for (int i = 0; i < list.size(); i++) {
+        scalars(list.get(i), path + "[" + i + "]", out);
+      }
+    } else if (node != null) {
+      out.put(path, node);
+    }
+    return out;
+  }
+
+  private static List<String> literalSecretsIn(Object yaml) {
+    List<String> problems = new ArrayList<>();
+    scalars(yaml, "", new LinkedHashMap<>())
+        .forEach((path, value) -> {
+          String key = path.substring(path.lastIndexOf('.') + 1).replaceAll("\\[\\d+]$", "");
+          String text = String.valueOf(value);
+          if (SENSITIVE_KEY.matcher(key).matches() && !PLACEHOLDER.matcher(text).matches()) {
+            problems.add(path + " = " + text);
+          }
+          Matcher assignment = SENSITIVE_ASSIGNMENT.matcher(text);
+          while (assignment.find()) {
+            if (!assignment.group(2).startsWith("$")) {
+              problems.add(path + ": " + assignment.group(1) + " com valor literal");
+            }
+          }
+        });
+    return problems;
+  }
+
+  private static Map<String, Object> services() throws IOException {
+    @SuppressWarnings("unchecked")
+    Map<String, Object> compose = (Map<String, Object>) yaml(ROOT.resolve("compose.yaml"));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> services = (Map<String, Object>) compose.get("services");
+    return services;
+  }
+
+  private static int exec(Path directory, String... command) throws Exception {
+    Process process =
+        new ProcessBuilder(command)
+            .directory(directory.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+            .start();
+    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
+    return process.exitValue();
+  }
+
+  private static List<String> envKeys(Path file) throws IOException {
+    return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
+        .map(String::strip)
+        .filter(line -> !line.isEmpty() && !line.startsWith("#"))
+        .map(line -> line.substring(0, line.indexOf('=')))
+        .toList();
+  }
+
+  @Test
+  void localDirectoryIsIgnoredAndTheExampleIsNot() throws Exception {
+    assertThat(Files.readAllLines(ROOT.resolve(".gitignore"))).contains(".okei-local/");
+    if (Files.exists(ROOT.resolve(".git"))) {
+      assertThat(exec(ROOT, "git", "check-ignore", "-q", ".okei-local/compose.env")).isZero();
+      assertThat(exec(ROOT, "git", "check-ignore", "-q", ".env.example")).isEqualTo(1);
+    }
+  }
+
+  @Test
+  void envExampleHasOnlyNamesWithEmptyValues() throws Exception {
+    List<String> lines =
+        Files.readAllLines(ROOT.resolve(".env.example"), StandardCharsets.UTF_8).stream()
+            .map(String::strip)
+            .filter(line -> !line.isEmpty() && !line.startsWith("#"))
+            .toList();
+
+    assertThat(lines).isNotEmpty().allMatch(line -> line.matches("[A-Z][A-Z0-9_]*="));
+  }
+
+  @Test
+  void composeAndLocalProfileHaveNoLiteralSecret() throws Exception {
+    assertThat(literalSecretsIn(yaml(ROOT.resolve("compose.yaml")))).isEmpty();
+    assertThat(
+            literalSecretsIn(
+                yaml(ROOT.resolve("okei-platform/src/main/resources/application-local.yml"))))
+        .isEmpty();
+  }
+
+  @Test
+  void secretCheckFindsLiteralValues() {
+    Map<String, Object> bait =
+        Map.of(
+            "environment", Map.of("POSTGRES_PASSWORD", "dev"),
+            "datasource", Map.of("password", "${OKEI_DB_API_PASSWORD}"),
+            "command", List.of("export POSTGRES_PASSWORD=\"literal\"; exec postgres"),
+            "entrypoint", List.of("export POSTGRES_PASSWORD=\"$$OKEI_DB_ADMIN_PASSWORD\""));
+
+    assertThat(literalSecretsIn(bait))
+        .hasSize(2)
+        .anyMatch(problem -> problem.startsWith(".environment.POSTGRES_PASSWORD"))
+        .anyMatch(problem -> problem.contains("command"));
+  }
+
+  @Test
+  void composeReadsCredentialsOnlyFromTheLocalDirectory() throws Exception {
+    services()
+        .forEach((name, definition) -> {
+          Object envFile = ((Map<?, ?>) definition).get("env_file");
+          if (envFile != null) {
+            assertThat(String.valueOf(envFile)).as(name).contains(".okei-local/compose.env");
+          }
+        });
+  }
+
+  @Test
+  void everyPublishedPortIsBoundToLoopback() throws Exception {
+    List<String> ports = new ArrayList<>();
+    services()
+        .forEach((name, definition) -> {
+          Object list = ((Map<?, ?>) definition).get("ports");
+          if (list instanceof List<?> entries) {
+            for (Object entry : entries) {
+              if (entry instanceof Map<?, ?> longSyntax) {
+                ports.add(
+                    name + " " + longSyntax.get("host_ip") + ":" + longSyntax.get("published"));
+              } else {
+                ports.add(name + " " + entry);
+              }
+            }
+          }
+        });
+
+    assertThat(ports)
+        .isNotEmpty()
+        .allSatisfy(
+            port -> assertThat(port.substring(port.indexOf(' ') + 1)).startsWith("127.0.0.1:"));
+  }
+
+  @Test
+  void localS3HasABucketForEveryTenantEnvironmentAndDataClass() throws Exception {
+    Map<?, ?> environment =
+        (Map<?, ?>) ((Map<?, ?>) services().get("seaweedfs")).get("environment");
+    List<String> expected = new ArrayList<>();
+    for (String tenantEnvironment : List.of("production", "sandbox")) {
+      for (String dataClass : List.of("documents", "manifests", "evidence-images", "anchors")) {
+        expected.add("okei-" + tenantEnvironment + "-" + dataClass);
+      }
+    }
+
+    assertThat(String.valueOf(environment.get("OKEI_S3_BUCKETS")).strip().split(","))
+        .containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  @Test
+  void everyImageHasAFixedTag() throws Exception {
+    services()
+        .forEach((name, definition) -> {
+          String image = String.valueOf(((Map<?, ?>) definition).get("image"));
+          assertThat(image).as(name).contains(":").doesNotEndWith(":latest");
+          assertThat(image).as(name).doesNotContainIgnoringCase("minio");
+        });
+  }
+
+  @Test
+  void credentialsScriptGeneratesEveryVariableOfTheExampleOnce() throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+    Path generated = copy.resolve(".okei-local/compose.env");
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+
+    assertThat(envKeys(generated))
+        .containsExactlyInAnyOrderElementsOf(envKeys(ROOT.resolve(".env.example")));
+    List<String> values =
+        Files.readAllLines(generated).stream()
+            .filter(line -> !line.startsWith("#") && line.contains("="))
+            .map(line -> line.substring(line.indexOf('=') + 1))
+            .toList();
+    assertThat(values).doesNotHaveDuplicates().allMatch(value -> value.matches("[A-Za-z0-9]{20,}"));
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(generated)))
+        .isEqualTo("rw-------");
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(generated.getParent())))
+        .isEqualTo("rwx------");
+
+    String first = Files.readString(generated);
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+    assertThat(Files.readString(generated)).isEqualTo(first);
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh", "--force")).isZero();
+    assertThat(Files.readString(generated)).isNotEqualTo(first);
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh", "--dir")).isEqualTo(2);
+  }
+}

@@ -1,0 +1,174 @@
+# Ambiente local do okei-backend. Guia completo em docs/dev/ambiente-local.md.
+#
+# Antes da primeira subida:
+#   scripts/dev-credentials.sh   senhas e chaves em .okei-local/compose.env
+#   scripts/dev-pki.sh           AC de teste em .okei-local/pki
+#   docker compose up -d --wait
+#
+# Nenhuma credencial fica neste arquivo: os serviços leem .okei-local/compose.env
+# por env_file. Toda porta é publicada só em 127.0.0.1.
+
+services:
+  postgres:
+    image: postgres:18
+    env_file:
+      - path: .okei-local/compose.env
+    environment:
+      POSTGRES_USER: okei_admin
+      POSTGRES_DB: okei
+    entrypoint:
+      - /bin/sh
+      - -c
+      - export POSTGRES_PASSWORD="$$OKEI_DB_ADMIN_PASSWORD"; exec docker-entrypoint.sh "$$@"
+      - postgres
+    command: [postgres]
+    ports:
+      - "127.0.0.1:15432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - type: bind
+        source: ./scripts/compose/postgres-runtime-roles.sh
+        target: /docker-entrypoint-initdb.d/10-runtime-roles.sh
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # Pela rede: durante a inicialização o servidor temporário só aceita conexão local.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "okei_admin", "-d", "okei"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  postgres-keystore:
+    image: postgres:18
+    env_file:
+      - path: .okei-local/compose.env
+    environment:
+      POSTGRES_USER: okei_keystore_admin
+      POSTGRES_DB: okei_keystore
+    entrypoint:
+      - /bin/sh
+      - -c
+      - export POSTGRES_PASSWORD="$$OKEI_KEYSTORE_DB_ADMIN_PASSWORD"; exec docker-entrypoint.sh "$$@"
+      - postgres
+    command: [postgres]
+    ports:
+      - "127.0.0.1:15433:5432"
+    volumes:
+      - postgres-keystore-data:/var/lib/postgresql
+    healthcheck:
+      test:
+        ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "okei_keystore_admin", "-d", "okei_keystore"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.57
+    env_file:
+      - path: .okei-local/compose.env
+    environment:
+      # Um bucket por ambiente do tenant e classe de dado, sem versionamento.
+      OKEI_S3_BUCKETS: >-
+        okei-production-documents,okei-production-manifests,okei-production-evidence-images,okei-production-anchors,okei-sandbox-documents,okei-sandbox-manifests,okei-sandbox-evidence-images,okei-sandbox-anchors
+    # O SeaweedFS cria a identidade de administrador do S3 a partir de AWS_ACCESS_KEY_ID e
+    # AWS_SECRET_ACCESS_KEY, e o -bucket cria os buckets que faltam na subida.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - >-
+        export AWS_ACCESS_KEY_ID="$$OKEI_S3_ACCESS_KEY" AWS_SECRET_ACCESS_KEY="$$OKEI_S3_SECRET_KEY";
+        exec /entrypoint.sh "$$@" -bucket="$$OKEI_S3_BUCKETS"
+      - seaweedfs
+    command:
+      - mini
+      - -dir=/data
+      - -master.telemetry=false
+      - -admin.ui=false
+      - -webdav=false
+      - -mq.broker=false
+    ports:
+      - "127.0.0.1:18333:8333"
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      # Saudável quando o S3 responde com a assinatura das chaves e todos os buckets existem.
+      # As chaves vão para o curl pela entrada padrão (-K -), fora da linha de comando.
+      test:
+        - CMD-SHELL
+        - >-
+          list="$$(printf 'user = "%s:%s"\n' "$$OKEI_S3_ACCESS_KEY" "$$OKEI_S3_SECRET_KEY"
+          | curl -fsS -K - --aws-sigv4 aws:amz:us-east-1:s3 http://127.0.0.1:8333/)" &&
+          for bucket in $$(echo "$$OKEI_S3_BUCKETS" | tr ',' ' '); do
+          echo "$$list" | grep -q "<Name>$$bucket</Name>" || exit 1; done
+      interval: 2s
+      timeout: 5s
+      retries: 60
+      start_period: 10s
+
+  mailpit:
+    image: axllent/mailpit:v1.35.0
+    ports:
+      - "127.0.0.1:11025:1025"
+      - "127.0.0.1:18025:8025"
+    healthcheck:
+      test: ["CMD", "/mailpit", "readyz"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  # TSA e LCR de teste. Roda o jar de okei-devtools/target com o material de .okei-local/pki,
+  # os dois só para leitura. O --bind 0.0.0.0 vale dentro do contêiner; no host, as portas
+  # saem só em 127.0.0.1. A porta da LCR precisa ser a gravada no material (padrão 18319).
+  okei-devtools:
+    image: eclipse-temurin:25.0.5.1_2-jre
+    working_dir: /opt/okei-devtools
+    command:
+      - bash
+      - -c
+      - |
+        shopt -s nullglob
+        jars=(/opt/okei-devtools/okei-devtools-*.jar)
+        if [ $${#jars[@]} -ne 1 ]; then
+          echo "esperado um jar em okei-devtools/target; rode ./mvnw -pl okei-devtools package" >&2
+          exit 1
+        fi
+        exec java -jar "$${jars[0]}" serve --dir /opt/okei-local/pki --bind 0.0.0.0 --tsa-port 18318
+    ports:
+      - "127.0.0.1:18318:18318"
+      - "127.0.0.1:18319:18319"
+    volumes:
+      - type: bind
+        source: ./okei-devtools/target
+        target: /opt/okei-devtools
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ./.okei-local/pki
+        target: /opt/okei-local/pki
+        read_only: true
+        bind:
+          create_host_path: false
+    healthcheck:
+      # A imagem do JRE não tem curl; o bash pede a LCR da intermediária pela própria conexão TCP.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/18319
+          && printf 'HEAD /crl/intermediate.crl HTTP/1.0\r\n\r\n' >&3
+          && head -n 1 <&3 | grep -q ' 200 '
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+volumes:
+  postgres-data:
+  postgres-keystore-data:
+  seaweedfs-data:
