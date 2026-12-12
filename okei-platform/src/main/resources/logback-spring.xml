@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Log de aplicação em JSON, um objeto por linha na saída padrão.
+  O AllowlistJsonFormatter escreve só os campos de okei.logging.allowed-fields
+  (sem a propriedade, vale a lista padrão de LogFields) e mascara e-mail e telefone.
+-->
+<configuration>
+  <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
+
+  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+    <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+      <format>io.github.okeimind.ops.logging.AllowlistJsonFormatter</format>
+      <charset>UTF-8</charset>
+    </encoder>
+  </appender>
+
+  <root level="INFO">
+    <appender-ref ref="CONSOLE"/>
+  </root>
+</configuration>

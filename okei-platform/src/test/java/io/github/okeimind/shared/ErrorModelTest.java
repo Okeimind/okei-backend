@@ -96,6 +96,14 @@ class ErrorModelTest {
   }
 
   @Test
+  void invalidPercentEncodingInTheQueryIsABadRequest() {
+    String response = http.rawGet("/test/kernel/search?limit=%ZZ");
+
+    assertThat(response).startsWith("HTTP/1.1 400 ");
+    assertThat(response).contains("\"code\":\"bad_request\"").contains("\"request_id\":\"");
+  }
+
+  @Test
   void malformedJsonIsABadRequest() {
     HttpResponse<String> response = http.postJson("/test/kernel/signers", "{\"signers\": [");
 

@@ -4,8 +4,11 @@ import static io.github.okeimind.shared.HttpCalls.json;
 import static io.github.okeimind.shared.HttpCalls.requestIdHeader;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.ops.logging.LogTestData;
 import java.net.http.HttpResponse;
 import java.time.Clock;
+import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
@@ -44,11 +47,12 @@ class RequestIdFilterTest {
 
   @Test
   void receivedRequestIdComesBackUnchanged() {
-    HttpResponse<String> response =
-        http.get("/test/kernel/ok", Map.of(RequestId.HEADER, "client-id_1.A"));
+    String received = UUID.randomUUID().toString();
+
+    HttpResponse<String> response = http.get("/test/kernel/ok", Map.of(RequestId.HEADER, received));
 
     assertThat(response.statusCode()).isEqualTo(200);
-    assertThat(requestIdHeader(response)).isEqualTo("client-id_1.A");
+    assertThat(requestIdHeader(response)).isEqualTo(received);
   }
 
   @Test
@@ -68,8 +72,8 @@ class RequestIdFilterTest {
   }
 
   @Test
-  void requestIdOfSixtyFourAcceptedCharactersIsKept() {
-    String id = "a".repeat(RequestId.MAX_LENGTH);
+  void receivedUppercaseUuidIsKeptAsReceived() {
+    String id = UUID.randomUUID().toString().toUpperCase(Locale.ROOT);
 
     HttpResponse<String> response = http.get("/test/kernel/ok", Map.of(RequestId.HEADER, id));
 
@@ -77,8 +81,19 @@ class RequestIdFilterTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"abc def", "id;drop", "id%0Aforged", "{json}", "ação", " "})
-  void receivedRequestIdWithOtherCharactersIsReplaced(String received) {
+  @ValueSource(
+      strings = {
+        "abc def",
+        "id;drop",
+        "id%0Aforged",
+        "{json}",
+        "ação",
+        " ",
+        "client-id_1.A",
+        "123456",
+        "0190f3c27a1b7c008000000000000000"
+      })
+  void receivedRequestIdThatIsNotAUuidIsReplaced(String received) {
     HttpResponse<String> response = http.get("/test/kernel/ok", Map.of(RequestId.HEADER, received));
 
     String id = requestIdHeader(response);
@@ -87,12 +102,15 @@ class RequestIdFilterTest {
   }
 
   @Test
-  void receivedRequestIdLongerThanSixtyFourCharactersIsReplaced() {
-    String received = "a".repeat(RequestId.MAX_LENGTH + 1);
+  void receivedTokenOrSecretIsReplaced() {
+    for (String received : List.of(LogTestData.linkToken(), LogTestData.credentialSecret())) {
+      HttpResponse<String> response =
+          http.get("/test/kernel/ok", Map.of(RequestId.HEADER, received));
 
-    HttpResponse<String> response = http.get("/test/kernel/ok", Map.of(RequestId.HEADER, received));
-
-    assertThat(UUID.fromString(requestIdHeader(response)).version()).isEqualTo(7);
+      String id = requestIdHeader(response);
+      assertThat(id).isNotEqualTo(received);
+      assertThat(UUID.fromString(id).version()).isEqualTo(7);
+    }
   }
 
   static Stream<Arguments> errorResponses() {
@@ -109,12 +127,13 @@ class RequestIdFilterTest {
   @MethodSource("errorResponses")
   void errorResponseCarriesTheReceivedRequestIdInHeaderAndBody(
       String name, String path, int status) {
-    HttpResponse<String> response =
-        http.get(path, Map.of(RequestId.HEADER, "err-" + status + "-check"));
+    String received = UUID.randomUUID().toString();
+
+    HttpResponse<String> response = http.get(path, Map.of(RequestId.HEADER, received));
 
     assertThat(response.statusCode()).isEqualTo(status);
-    assertThat(requestIdHeader(response)).isEqualTo("err-" + status + "-check");
-    assertThat(json(response).get("request_id").asString()).isEqualTo("err-" + status + "-check");
+    assertThat(requestIdHeader(response)).isEqualTo(received);
+    assertThat(json(response).get("request_id").asString()).isEqualTo(received);
   }
 
   @ParameterizedTest(name = "{0}")

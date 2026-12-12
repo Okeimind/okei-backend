@@ -1,10 +1,13 @@
 package io.github.okeimind.shared;
 
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -38,6 +41,24 @@ final class HttpCalls {
 
   HttpResponse<String> delete(String path) {
     return send(HttpRequest.newBuilder(uri(path)).DELETE(), Map.of());
+  }
+
+  /**
+   * GET escrito direto no socket, para um alvo que o {@code HttpClient} recusa montar, como
+   * percent-encoding inválido. Devolve a resposta inteira, com a linha de status e os cabeçalhos.
+   */
+  String rawGet(String target) {
+    try (Socket socket = new Socket("localhost", port)) {
+      socket.setSoTimeout(10_000);
+      OutputStream out = socket.getOutputStream();
+      out.write(
+          ("GET " + target + " HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n")
+              .getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      return new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new IllegalStateException("Raw HTTP call failed", e);
+    }
   }
 
   static JsonNode json(HttpResponse<String> response) {

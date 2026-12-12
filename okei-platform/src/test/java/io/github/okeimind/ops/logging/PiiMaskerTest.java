@@ -1,0 +1,169 @@
+package io.github.okeimind.ops.logging;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.Test;
+
+/** Máscara de e-mail, telefone e link de assinatura no texto que vai para o log. */
+class PiiMaskerTest {
+
+  @RepeatedTest(20)
+  void emailKeepsOnlyTheFirstLetterAndTheTopLevelDomain() {
+    String email = LogTestData.email();
+
+    String masked = PiiMasker.mask("Notification sent to " + email + ".");
+
+    assertThat(masked).isEqualTo("Notification sent to s***@***.com.").doesNotContain(email);
+  }
+
+  @Test
+  void emailUnderTheTestDomainIsMasked() {
+    String email = "user" + System.nanoTime() + "@mail.test";
+
+    assertThat(PiiMasker.mask(email)).isEqualTo("u***@***.test");
+  }
+
+  @RepeatedTest(20)
+  void e164PhoneKeepsOnlyTheLastTwoDigits() {
+    String phone = LogTestData.phone();
+    String lastTwo = phone.substring(phone.length() - 2);
+
+    String masked = PiiMasker.mask("Code sent to " + phone);
+
+    assertThat(masked).isEqualTo("Code sent to +***********" + lastTwo);
+  }
+
+  @RepeatedTest(20)
+  void formattedPhoneKeepsItsSeparators() {
+    String phone = LogTestData.formattedPhone();
+
+    String masked = PiiMasker.mask("phone=" + phone + ";");
+
+    assertThat(masked)
+        .isEqualTo("phone=(**) *****-**" + phone.substring(phone.length() - 2) + ";")
+        .doesNotContain(phone);
+  }
+
+  @RepeatedTest(20)
+  void phoneWithoutPlusAndUrlEncodedPhoneAreMasked() {
+    String phone = LogTestData.phone();
+    String digits = phone.substring(1);
+    String encoded = URLEncoder.encode(phone, StandardCharsets.UTF_8);
+
+    assertThat(PiiMasker.mask("to " + digits)).doesNotContain(digits);
+    assertThat(PiiMasker.mask("GET /verify?to=" + encoded)).doesNotContain(digits);
+  }
+
+  @RepeatedTest(20)
+  void signingLinkPathBecomesTheRouteTemplate() {
+    String token = LogTestData.linkToken();
+
+    assertThat(PiiMasker.mask("No mapping for GET /s/" + token))
+        .isEqualTo("No mapping for GET /s/{token}");
+    assertThat(PiiMasker.mask("https://sign.example.com/s/" + token + "?x=1"))
+        .isEqualTo("https://sign.example.com/s/{token}?x=1");
+    assertThat(PiiMasker.mask("/s/" + token + "/consent")).isEqualTo("/s/{token}/consent");
+  }
+
+  @Test
+  void textWithoutPersonalDataStaysTheSame() {
+    String[] texts = {
+      "Started OkeiApplication in 2.315 seconds (process running for 2.9)",
+      "Tomcat started on port 54321 (http) with context path '/'",
+      "Request failed with status 500",
+      "request 0193b6a0-7c4e-7d2a-9f10-2b3c4d5e6f70",
+      "request 01934567-8901-7234-8567-012345678901",
+      "at io.github.okeimind.api.error.ApiExceptionHandler.handle(ApiExceptionHandler.java:72)",
+      "route /s/{token}",
+      "2026-12-11T13:15:30.123Z"
+    };
+
+    for (String text : texts) {
+      assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
+    }
+  }
+
+  @Test
+  void numberWithMoreThanFifteenDigitsIsMaskedToo() {
+    assertThat(PiiMasker.mask("id 12345678901234567890")).isEqualTo("id ******************90");
+  }
+
+  @RepeatedTest(20)
+  void phoneFollowedByAnotherNumberIsMasked() {
+    String phone = LogTestData.phone();
+
+    String masked = PiiMasker.mask("sms to " + phone + " 2026");
+
+    assertThat(masked).isEqualTo("sms to +************* **26");
+  }
+
+  @RepeatedTest(20)
+  void twoPhonesSeparatedBySpaceAreBothMasked() {
+    String first = LogTestData.phone();
+    String second = LogTestData.phone();
+
+    String lastOfFirst = first.substring(first.length() - 2);
+    String lastOfSecond = second.substring(second.length() - 2);
+
+    assertThat(PiiMasker.mask("to " + first.substring(1) + " " + second.substring(1)))
+        .isEqualTo("to ************* ***********" + lastOfSecond);
+    assertThat(PiiMasker.mask("to " + first + " " + second))
+        .isEqualTo("to +***********" + lastOfFirst + " +***********" + lastOfSecond);
+  }
+
+  @RepeatedTest(20)
+  void phoneOrCpfStuckToLettersOrUnderscoreIsMasked() {
+    String digits = LogTestData.phone().substring(1);
+    String cpf = LogTestData.cpf();
+
+    assertThat(PiiMasker.mask("phone_" + digits))
+        .isEqualTo("phone_***********" + digits.substring(11));
+    assertThat(PiiMasker.mask("cpfx" + cpf + "y"))
+        .isEqualTo("cpfx*********" + cpf.substring(9) + "y");
+    assertThat(PiiMasker.mask("id" + digits + "x" + cpf))
+        .doesNotContain(digits)
+        .doesNotContain(cpf);
+  }
+
+  @RepeatedTest(20)
+  void cpfAloneIsMaskedWithAndWithoutPunctuation() {
+    String cpf = LogTestData.cpf();
+    String formatted = LogTestData.formattedCpf(cpf);
+    String lastTwo = cpf.substring(9);
+
+    assertThat(PiiMasker.mask("cpf " + cpf)).isEqualTo("cpf *********" + lastTwo);
+    assertThat(PiiMasker.mask("cpf " + formatted)).isEqualTo("cpf ***.***.***-" + lastTwo);
+    assertThat(PiiMasker.mask(cpf)).isEqualTo("*********" + lastTwo);
+  }
+
+  @RepeatedTest(20)
+  void percentEncodedEmailAndLinkPathAreMasked() {
+    String email = LogTestData.email();
+    String token = LogTestData.linkToken();
+    String encodedEmail = URLEncoder.encode(email, StandardCharsets.UTF_8);
+
+    assertThat(PiiMasker.mask("next=%2Fs%2F" + token + "&to=" + encodedEmail))
+        .isEqualTo("next=/s/{token}&to=s***@***.com");
+    assertThat(PiiMasker.mask("next=%2fs%2f" + token)).isEqualTo("next=/s/{token}");
+    assertThat(PiiMasker.mask("next=%252Fs%252F" + token)).isEqualTo("next=/s/{token}");
+    assertThat(PiiMasker.mask("to=" + email.replace("@", "%2540"))).isEqualTo("to=s***@***.com");
+  }
+
+  @RepeatedTest(20)
+  void linkPathWithoutTheLeadingSlashIsMasked() {
+    String token = LogTestData.linkToken();
+
+    assertThat(PiiMasker.mask("redirect to s/" + token)).isEqualTo("redirect to s/{token}");
+    assertThat(PiiMasker.mask("path=s/" + token + "/consent")).isEqualTo("path=s/{token}/consent");
+  }
+
+  @Test
+  void dateWithSpaceBeforeTheTimeStaysTheSame() {
+    String text = "scheduled for 2026-12-11 13:15:30";
+
+    assertThat(PiiMasker.mask(text)).isEqualTo(text);
+  }
+}
