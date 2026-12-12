@@ -15,6 +15,7 @@ import io.github.okeimind.spikes.s2.worm.WormViolationException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Arrays;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -68,6 +69,10 @@ class ChainedCheckpointIT {
     return scope;
   }
 
+  private static boolean sameBytes(Checkpoint a, Checkpoint b) {
+    return Arrays.equals(CheckpointWorm.encode(a), CheckpointWorm.encode(b));
+  }
+
   private static void assertSingleVersionEach(CheckpointWorm worm, List<Long> ids) {
     for (long id : ids) {
       assertThat(worm.versions(id)).hasSize(1);
@@ -113,10 +118,11 @@ class ChainedCheckpointIT {
     assertThat(row.wormKey()).isEqualTo(key);
     assertThat(row.wormVersionId()).isEqualTo(versions.getFirst().versionId());
     assertThat(f.worm.matches(row, 1, versions.getFirst())).isTrue();
-    assertThat(CheckpointWorm.encode(f.worm.oldest(1))).isEqualTo(CheckpointWorm.encode(written));
+    // Comparações de bytes sem imprimir o objeto, que leva o carimbo inteiro
+    assertThat(sameBytes(f.worm.oldest(1), written)).isTrue();
     // O objeto não leva dado de tenant: só escopo, seq, hashes e o carimbo
     String object = new String(versions.getFirst().content(), StandardCharsets.UTF_8);
-    assertThat(object).doesNotContain("organization").doesNotContain("account");
+    assertThat(object.contains("organization") || object.contains("account")).isFalse();
   }
 
   // Batimento
@@ -295,7 +301,7 @@ class ChainedCheckpointIT {
     assertThat(run.signals()).containsExactly(Signal.ANCHOR_RESTORED_FROM_WORM);
     assertThat(run.outcome()).isEqualTo(Outcome.WRITTEN);
     assertThat(run.restored()).isNotNull();
-    assertThat(CheckpointWorm.encode(run.restored())).isEqualTo(CheckpointWorm.encode(deleted));
+    assertThat(sameBytes(run.restored(), deleted)).isTrue();
     assertThat(run.written()).isNotNull();
     assertThat(run.written().id()).isEqualTo(3);
     assertThat(run.written().prevCheckpointHash()).isEqualTo(deleted.checkpointHash());
