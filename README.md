@@ -141,6 +141,27 @@ Dois testes com banco guardam o isolamento:
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
+## Fila de jobs
+
+A `V2__jobs.sql` cria a tabela `job`, de tenant, a tabela `shedlock` e a função de bootstrap `claim_jobs`. Os módulos enfileiram pela interface `JobQueue` do módulo `ops`, na transação que já abriu o contexto de tenant da conta do job; o payload aceita só ids, inteiros, booleanos, instantes e constantes de enum. Cada tipo de job tem um bean `JobHandler`.
+
+O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. Um job cujo worker morre volta à fila quando o lease vence. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster.
+
+A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas recorrentes rodam com `okei.jobs.enabled=true`, que o perfil `worker` define.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.jobs.enabled` | `false` | Liga o laço e as tarefas recorrentes na instância |
+| `okei.jobs.lease` | `5m` | Reserva de um job reivindicado; vencida, o job volta à fila |
+| `okei.jobs.batch-size` | `10` | Jobs reivindicados por vez, por tipo |
+| `okei.jobs.poll-interval` | `1s` | Espera entre buscas quando a fila esvazia |
+| `okei.jobs.backoff-base` | `10s` | Espera depois da primeira falha; dobra a cada nova falha |
+| `okei.jobs.backoff-max` | `1h` | Teto da espera |
+| `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
+| `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
+
+O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+
 ## AC, TSA e LCR de teste
 
 O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.

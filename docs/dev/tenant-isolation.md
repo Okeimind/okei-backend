@@ -114,6 +114,16 @@ Regras:
 - Função criada pelo `app_migrator` nasce sem `EXECUTE` para `PUBLIC` (privilégio padrão definido na V1). Cada migração concede o `EXECUTE` a quem precisa.
 - Migração com `executeInTransaction=false` (por exemplo `CREATE INDEX CONCURRENTLY`) não aceita `SET LOCAL`. Nela, use `SET ROLE app_migrator` e `RESET ROLE`. O índice segue o dono da tabela.
 
+## Funções de bootstrap
+
+As únicas consultas sem contexto de tenant passam por funções `SECURITY DEFINER` com dono `app_bootstrap`. Cada uma devolve só a identificação necessária para abrir o contexto, tem `search_path` fixo na definição (`SET search_path = pg_catalog, pg_temp`) e usa nomes qualificados no corpo. O `EXECUTE` é revogado de `PUBLIC` e concedido só aos papéis que precisam.
+
+O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma função. A migração cria a função como `app_migrator` e, depois do `RESET ROLE`, o administrador troca o dono e concede ao `app_bootstrap` os privilégios de tabela que o corpo usa.
+
+| Função | Migração | Devolve | Quem executa |
+|---|---|---|---|
+| `claim_jobs(tipo, limite, agora, lease)` | `V2__jobs.sql` | id do job, organização, conta, ambiente e número da tentativa | `app_worker`, `app_seal` |
+
 ## Verificação
 
 `RlsCatalogIT` confere no catálogo:
