@@ -12,6 +12,7 @@ import io.github.okeimind.files.StorageRouteNotFoundException;
 import io.github.okeimind.files.StoredObject;
 import io.github.okeimind.files.StoredObjectNotFoundException;
 import io.github.okeimind.shared.UuidV7Generator;
+import io.github.okeimind.testing.ContainerStartup;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -85,22 +86,19 @@ class StorageRoutingIT {
 
   @Container
   private static final GenericContainer<?> SEAWEEDFS =
-      new GenericContainer<>(DockerImageName.parse(SEAWEEDFS_IMAGE))
-          .withEnv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
-          .withEnv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
-          .withCommand(
-              "mini",
-              "-dir=/data",
-              "-master.telemetry=false",
-              "-admin.ui=false",
-              "-webdav=false",
-              "-mq.broker=false")
-          .withExposedPorts(S3_PORT)
-          .waitingFor(
-              Wait.forHttp("/healthz")
-                  .forPort(S3_PORT)
-                  .forStatusCode(200)
-                  .withStartupTimeout(Duration.ofMinutes(2)));
+      ContainerStartup.waitingFor(
+          new GenericContainer<>(DockerImageName.parse(SEAWEEDFS_IMAGE))
+              .withEnv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
+              .withEnv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
+              .withCommand(
+                  "mini",
+                  "-dir=/data",
+                  "-master.telemetry=false",
+                  "-admin.ui=false",
+                  "-webdav=false",
+                  "-mq.broker=false")
+              .withExposedPorts(S3_PORT),
+          Wait.forHttp("/healthz").forPort(S3_PORT).forStatusCode(200));
 
   private static final TestClock CLOCK = new TestClock();
   private static final UuidV7Generator IDS = new UuidV7Generator(Clock.systemUTC());

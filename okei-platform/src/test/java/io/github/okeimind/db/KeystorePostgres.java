@@ -1,5 +1,6 @@
 package io.github.okeimind.db;
 
+import io.github.okeimind.testing.ContainerStartup;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -32,10 +33,12 @@ public final class KeystorePostgres {
   }
 
   public static PostgreSQLContainer newContainer() {
-    return new PostgreSQLContainer(DockerImageName.parse(MigratedPostgres.IMAGE))
-        .withDatabaseName(DATABASE)
-        .withUsername(ADMIN)
-        .withPassword(generatedPassword());
+    return ContainerStartup.waitingFor(
+        new PostgreSQLContainer(DockerImageName.parse(MigratedPostgres.IMAGE))
+            .withDatabaseName(DATABASE)
+            .withUsername(ADMIN)
+            .withPassword(generatedPassword()),
+        MigratedPostgres.ready());
   }
 
   /** Aplica as migrações de {@code db/keystore} com o administrador e devolve o acesso. */

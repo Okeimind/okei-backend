@@ -1,5 +1,6 @@
 package io.github.okeimind.db;
 
+import io.github.okeimind.testing.ContainerStartup;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -9,6 +10,8 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.flywaydb.core.Flyway;
+import org.testcontainers.containers.wait.strategy.Wait;
+import org.testcontainers.containers.wait.strategy.WaitStrategy;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -33,10 +36,20 @@ public final class MigratedPostgres {
   }
 
   public static PostgreSQLContainer newContainer() {
-    return new PostgreSQLContainer(DockerImageName.parse(IMAGE))
-        .withDatabaseName("okei")
-        .withUsername("okei_admin")
-        .withPassword(generatedPassword());
+    return ContainerStartup.waitingFor(
+        new PostgreSQLContainer(DockerImageName.parse(IMAGE))
+            .withDatabaseName("okei")
+            .withUsername("okei_admin")
+            .withPassword(generatedPassword()),
+        ready());
+  }
+
+  /**
+   * Espera do PostgreSQL, a mesma do Testcontainers: a frase de banco pronto duas vezes, porque o
+   * script de inicialização da imagem reinicia o servidor.
+   */
+  static WaitStrategy ready() {
+    return Wait.forLogMessage(".*database system is ready to accept connections.*\\s", 2);
   }
 
   /** Aplica as migrações de {@code db/migration} com o administrador e devolve o acesso. */

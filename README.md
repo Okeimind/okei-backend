@@ -164,7 +164,7 @@ export JAVA_HOME=/caminho/do/jdk-25
 ./mvnw -B verify
 ```
 
-Testes com sufixo `*Test` rodam no Surefire e não usam banco nem Docker. Testes com sufixo `*IT` rodam no Failsafe. No `okei-platform`, o Surefire e o Failsafe carregam o Mockito como agente da JVM (`-javaagent`), porque o JDK 25 avisa quando ele se anexa sozinho.
+Testes com sufixo `*Test` rodam no Surefire e não usam banco nem Docker. Testes com sufixo `*IT` rodam no Failsafe. O prazo de subida dos contêineres dos `*IT` é de 5 minutos, trocado pela propriedade `okei.test.container-startup-timeout` ou pela variável `OKEI_TEST_CONTAINER_STARTUP_TIMEOUT`; o prazo, o diagnóstico de falha de subida e o procedimento com o Docker disputado estão em `docs/dev/ambiente-local.md`. No `okei-platform`, o Surefire e o Failsafe carregam o Mockito como agente da JVM (`-javaagent`), porque o JDK 25 avisa quando ele se anexa sozinho.
 
 Para rodar um teste só:
 
