@@ -45,6 +45,10 @@ T são as colunas de tenant: `organization_id`, `account_id` e `environment`, `N
 - `external_reference` e `document.name` com 1 a 255 caracteres; `envelope.cancel_reason` com 1 a 500 caracteres; `rejection_code` em `snake_case` com até 64 caracteres.
 - Coerência de estado no envelope: `concluding_at` presente só em `concluding` e `completed`, `concluded_at` só em `completed`, `refused_at` só em `refused`, `expired_at` só em `expired`, `canceled_at` só em `canceled`, e o inverso; `cancel_reason` só em `canceled`; `status_changed_at` não antes de `created_at`. No signatário: `signed_at`, `refused_at` e `canceled_at` só no estado deles, e `viewed_at` presente em `viewed`. No arquivo: `valid` com tamanho, hash e páginas, e `rejection_code` só em `rejected`.
 
+### Estatística do planejador
+
+As colunas pessoais, pseudonimizadas e secretas ficam com `SET STATISTICS 0`: `signer.name_enc`, `email_enc`, `phone_enc`, `email_masked`, `phone_masked` e `external_reference`, `envelope.external_reference` e `cancel_reason`, `document.name`, `signing_link.token_sha256` e `signing_session.session_sha256`. Com o alvo 0, o `ANALYZE` não grava amostra desses valores em `pg_statistic`. O `SchemaConstraintsIT` confere o `attstattarget` de cada uma contra lista fixa e roda o `ANALYZE` com linhas nas sete tabelas: nenhuma linha dessas colunas em `pg_statistic`, e a de `envelope.status` aparece como controle. Coluna nova com dado desse tipo entra na lista e na migração.
+
 ### Texto em claro
 
 As únicas colunas de texto livre são as `*_masked`, `external_reference`, `document.name`, `envelope.cancel_reason` e `rejection_code`; as outras colunas de texto têm domínio fechado ou o formato de chave de objeto. `document.name` e `cancel_reason` ficam em claro, fora de log, métrica, outbox e trilha, e são anulados no expurgo. Nome, e-mail e telefone do signatário só ficam nas `*_enc` e, mascarados, nas `*_masked`.

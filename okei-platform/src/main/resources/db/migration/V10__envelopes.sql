@@ -316,6 +316,20 @@ CREATE INDEX signing_session_link_idx ON public.signing_session (signing_link_id
 CREATE UNIQUE INDEX signing_link_active_key ON public.signing_link (signer_id)
   WHERE status = 'active' AND origin IN ('creation', 'reissue');
 
+-- Colunas pessoais, pseudonimizadas e secretas sem estatística do planejador: com o alvo 0, o
+-- ANALYZE não guarda amostra dos valores em pg_statistic.
+ALTER TABLE public.signer ALTER COLUMN name_enc SET STATISTICS 0;
+ALTER TABLE public.signer ALTER COLUMN email_enc SET STATISTICS 0;
+ALTER TABLE public.signer ALTER COLUMN phone_enc SET STATISTICS 0;
+ALTER TABLE public.signer ALTER COLUMN email_masked SET STATISTICS 0;
+ALTER TABLE public.signer ALTER COLUMN phone_masked SET STATISTICS 0;
+ALTER TABLE public.signer ALTER COLUMN external_reference SET STATISTICS 0;
+ALTER TABLE public.envelope ALTER COLUMN external_reference SET STATISTICS 0;
+ALTER TABLE public.envelope ALTER COLUMN cancel_reason SET STATISTICS 0;
+ALTER TABLE public.document ALTER COLUMN name SET STATISTICS 0;
+ALTER TABLE public.signing_link ALTER COLUMN token_sha256 SET STATISTICS 0;
+ALTER TABLE public.signing_session ALTER COLUMN session_sha256 SET STATISTICS 0;
+
 -- RLS forçada e a política padrão nas sete tabelas.
 
 DO $$

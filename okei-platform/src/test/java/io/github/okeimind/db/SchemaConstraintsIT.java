@@ -383,6 +383,76 @@ class SchemaConstraintsIT {
     }
   }
 
+  // Estatística do planejador
+
+  /**
+   * Colunas pessoais, pseudonimizadas e secretas, sem estatística do planejador: alvo 0, para o
+   * {@code ANALYZE} não guardar amostra dos valores em {@code pg_statistic}. Lista fixa.
+   */
+  private static final List<String> NO_STATISTICS_COLUMNS =
+      List.of(
+          "document.name",
+          "envelope.cancel_reason",
+          "envelope.external_reference",
+          "signer.email_enc",
+          "signer.email_masked",
+          "signer.external_reference",
+          "signer.name_enc",
+          "signer.phone_enc",
+          "signer.phone_masked",
+          "signing_link.token_sha256",
+          "signing_session.session_sha256");
+
+  @Test
+  void sensitiveColumnsHaveStatisticsTargetZero() throws SQLException {
+    try (Connection admin = database.admin()) {
+      for (String column : NO_STATISTICS_COLUMNS) {
+        String[] parts = column.split("\\.");
+        assertThat(
+                strings(
+                    admin,
+                    "SELECT coalesce(a.attstattarget::text, 'default') FROM pg_catalog.pg_attribute a"
+                        + " WHERE a.attrelid = ('public.' || ?)::regclass AND a.attname = ?",
+                    parts[0],
+                    parts[1]))
+            .as(column)
+            .containsExactly("0");
+      }
+    }
+  }
+
+  /**
+   * Com linhas nas sete tabelas, o {@code ANALYZE} não grava estatística das colunas sensíveis;
+   * controle: grava a de {@code envelope.status}. A transação é desfeita.
+   */
+  @Test
+  void analyzeKeepsNoSampleOfTheSensitiveColumns() throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            for (int i = 0; i < 20; i++) {
+              insertAll(admin, IDS, location, i % 2 == 0 ? X : Y, NOW);
+            }
+            try (Statement statement = admin.createStatement()) {
+              for (String table : TABLES) {
+                statement.execute("ANALYZE public." + table);
+              }
+            }
+            String query =
+                "SELECT c.relname || '.' || a.attname FROM pg_catalog.pg_statistic s"
+                    + " JOIN pg_catalog.pg_class c ON c.oid = s.starelid"
+                    + " JOIN pg_catalog.pg_attribute a ON a.attrelid = s.starelid"
+                    + " AND a.attnum = s.staattnum"
+                    + " WHERE c.relnamespace = 'public'::regnamespace AND c.relname = ANY (?)"
+                    + " ORDER BY 1";
+            List<String> analyzed = strings(admin, query, (Object) TABLES.toArray(String[]::new));
+            assertThat(analyzed).contains("envelope.status", "signer.status");
+            assertThat(analyzed).doesNotContainAnyElementsOf(NO_STATISTICS_COLUMNS);
+          });
+    }
+  }
+
   // Índices
 
   @Test
