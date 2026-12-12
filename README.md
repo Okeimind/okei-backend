@@ -317,14 +317,14 @@ O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pe
 O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
 
 ```sh
-scripts/dev-credentials.sh     # senhas e chaves em .okei-local/compose.env
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
 java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis. Todas as portas são publicadas só em `127.0.0.1`:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Todas as portas são publicadas só em `127.0.0.1`:
 
 | Serviço | Porta no host |
 |---|---|

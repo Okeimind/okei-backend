@@ -2,7 +2,7 @@
 # Roda uma vez, na primeira subida do PostgreSQL principal do compose.yaml
 # (docker-entrypoint-initdb.d), com o volume vazio.
 #
-# Cria os papéis de login de runtime com as senhas de .okei-local/compose.env.
+# Cria os papéis de login de runtime com as senhas de .okei-local/compose/postgres.env.
 # A migração V1__baseline_roles.sql encontra os papéis já criados, reaplica os
 # atributos e não mexe na senha; ela roda depois, pela aplicação no perfil local,
 # com o usuário administrador. O app_migrator fica sem senha: no ambiente local
@@ -12,7 +12,7 @@ set -euo pipefail
 for name in OKEI_DB_API_PASSWORD OKEI_DB_WORKER_PASSWORD OKEI_DB_SEAL_PASSWORD \
   OKEI_DB_VALIDATOR_PASSWORD; do
   if [ -z "${!name:-}" ]; then
-    echo "postgres-runtime-roles: $name vazia; gere .okei-local/compose.env com scripts/dev-credentials.sh" >&2
+    echo "postgres-runtime-roles: $name vazia; gere .okei-local/compose/postgres.env com scripts/dev-credentials.sh" >&2
     exit 1
   fi
 done

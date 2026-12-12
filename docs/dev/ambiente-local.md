@@ -18,11 +18,11 @@ scripts/dev-pki.sh
 docker compose up -d --wait
 ```
 
-1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o arquivo existente. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
+1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
 2. `scripts/dev-pki.sh` gera a AC de teste em `.okei-local/pki/` e empacota o `okei-devtools` se o jar ainda não existir.
 3. `docker compose up -d --wait` sobe os serviços e espera todos ficarem saudáveis.
 
-Sem o `.okei-local/compose.env`, o Compose falha antes de subir qualquer serviço. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
+Sem os arquivos de `.okei-local/compose/`, o Compose falha antes de subir qualquer serviço. Quem já tinha o `compose.env` de antes dos arquivos por serviço roda `scripts/dev-credentials.sh` de novo, sem `--force`: as senhas continuam as mesmas. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
 
 Para derrubar:
 
@@ -56,7 +56,15 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
 
-Os serviços leem o arquivo por `env_file`. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
+Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
+
+| Arquivo | Variáveis |
+|---|---|
+| `postgres.env` | `OKEI_DB_ADMIN_PASSWORD` e as quatro senhas dos papéis de runtime |
+| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` |
+| `seaweedfs.env` | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
+
+O Mailpit e o `okei-devtools` não recebem credencial. O `LocalEnvironmentFilesTest` confere que o arquivo de cada serviço tem exatamente as variáveis citadas na definição dele e nos scripts que ele monta. O perfil `local` da aplicação continua lendo o `compose.env` inteiro. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
 
 Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo.
 
@@ -64,7 +72,7 @@ Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-cr
 
 A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
 
-1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal` e `app_validator` com as senhas de `.okei-local/compose.env`.
+1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal` e `app_validator` com as senhas de `.okei-local/compose/postgres.env`.
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 

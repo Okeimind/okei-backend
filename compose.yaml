@@ -5,14 +5,15 @@
 #   scripts/dev-pki.sh           AC de teste em .okei-local/pki
 #   docker compose up -d --wait
 #
-# Nenhuma credencial fica neste arquivo: os serviços leem .okei-local/compose.env
-# por env_file. Toda porta é publicada só em 127.0.0.1.
+# Nenhuma credencial fica neste arquivo. Cada serviço lê por env_file só as variáveis
+# que usa, em .okei-local/compose/<serviço>.env, que o scripts/dev-credentials.sh
+# gera a partir de .okei-local/compose.env. Toda porta é publicada só em 127.0.0.1.
 
 services:
   postgres:
     image: postgres:18
     env_file:
-      - path: .okei-local/compose.env
+      - path: .okei-local/compose/postgres.env
     environment:
       POSTGRES_USER: okei_admin
       POSTGRES_DB: okei
@@ -43,7 +44,7 @@ services:
   postgres-keystore:
     image: postgres:18
     env_file:
-      - path: .okei-local/compose.env
+      - path: .okei-local/compose/postgres-keystore.env
     environment:
       POSTGRES_USER: okei_keystore_admin
       POSTGRES_DB: okei_keystore
@@ -68,7 +69,7 @@ services:
   seaweedfs:
     image: chrislusf/seaweedfs:4.57
     env_file:
-      - path: .okei-local/compose.env
+      - path: .okei-local/compose/seaweedfs.env
     environment:
       # Um bucket por ambiente do tenant e classe de dado, sem versionamento.
       OKEI_S3_BUCKETS: >-
