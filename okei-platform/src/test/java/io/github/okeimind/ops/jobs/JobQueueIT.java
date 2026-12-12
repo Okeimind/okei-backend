@@ -44,6 +44,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import net.javacrumbs.shedlock.core.ClockProvider;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -99,6 +100,9 @@ class JobQueueIT {
 
   private static MigratedPostgres database;
   private static final MutableClock CLOCK = new MutableClock(Instant.parse("2026-03-02T12:00:00Z"));
+  // Relógio das instâncias com tarefa recorrente, separado do relógio do worker.
+  private static final MutableClock SCHEDULER_CLOCK =
+      new MutableClock(Instant.parse("2026-03-02T08:00:00Z"));
   private static final RecordingHandlers HANDLERS = new RecordingHandlers();
 
   private static ConfigurableApplicationContext worker;
@@ -336,31 +340,52 @@ class JobQueueIT {
 
   // Tarefa recorrente com ShedLock
 
+  /**
+   * As duas instâncias disparam a tarefa a cada 100 ms de tempo real, mas a trava do ShedLock lê o
+   * {@link #SCHEDULER_CLOCK}, que só anda quando o teste manda. Em cada janela o teste espera as
+   * duas instâncias tentarem pelo menos três vezes e confere que só uma execução passou; a latência
+   * do banco ou da máquina pode atrasar o teste, mas não muda a contagem.
+   */
   @Test
   void recurringTaskRunsOncePerWindowWithTwoInstances() throws Exception {
     RecurringProbe.RUNS.clear();
+    RecurringProbe.ATTEMPTS.clear();
+    Instant start = SCHEDULER_CLOCK.instant();
+    int windows = 3;
     ConfigurableApplicationContext first = startRecurringInstance("first");
     ConfigurableApplicationContext second = startRecurringInstance("second");
     try {
-      long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
-      while (RecurringProbe.RUNS.size() < 3 && System.nanoTime() < deadline) {
-        Thread.sleep(50);
+      for (int window = 0; window < windows; window++) {
+        if (window > 0) {
+          SCHEDULER_CLOCK.advance(RecurringProbe.WINDOW);
+        }
+        int firstAttempts = RecurringProbe.attempts("first");
+        int secondAttempts = RecurringProbe.attempts("second");
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while ((RecurringProbe.attempts("first") < firstAttempts + 3
+                || RecurringProbe.attempts("second") < secondAttempts + 3)
+            && System.nanoTime() < deadline) {
+          Thread.sleep(20);
+        }
+        assertThat(RecurringProbe.attempts("first")).isGreaterThanOrEqualTo(firstAttempts + 3);
+        assertThat(RecurringProbe.attempts("second")).isGreaterThanOrEqualTo(secondAttempts + 3);
+        assertThat(RecurringProbe.RUNS).as("execuções até a janela %d", window).hasSize(window + 1);
       }
     } finally {
       first.close();
       second.close();
+      ClockProvider.setClock(Clock.systemUTC());
     }
 
-    List<Instant> runs = RecurringProbe.RUNS.stream().map(RecurringProbe.Run::at).sorted().toList();
-    assertThat(runs).hasSizeGreaterThanOrEqualTo(3);
-    for (int index = 1; index < runs.size(); index++) {
-      assertThat(Duration.between(runs.get(index - 1), runs.get(index)))
-          .as("intervalo entre execuções seguidas")
-          .isGreaterThanOrEqualTo(RecurringProbe.WINDOW.minusMillis(100));
-    }
-    // As duas instâncias tentaram rodar várias vezes por janela; o ShedLock deixou uma.
-    assertThat(RecurringProbe.ATTEMPTS.get("first").get()).isGreaterThan(runs.size());
-    assertThat(RecurringProbe.ATTEMPTS.get("second").get()).isGreaterThan(runs.size());
+    List<Instant> runs = RecurringProbe.RUNS.stream().map(RecurringProbe.Run::at).toList();
+    assertThat(runs)
+        .containsExactly(
+            start,
+            start.plus(RecurringProbe.WINDOW),
+            start.plus(RecurringProbe.WINDOW.multipliedBy(2)));
+    assertThat(RecurringProbe.RUNS)
+        .extracting(RecurringProbe.Run::instance)
+        .allMatch(instance -> instance.equals("first") || instance.equals("second"));
   }
 
   // Contexto de tenant e papéis
@@ -717,7 +742,7 @@ class JobQueueIT {
 
     @Bean
     Clock clock() {
-      return CLOCK;
+      return SCHEDULER_CLOCK;
     }
 
     @Bean
@@ -736,7 +761,7 @@ class JobQueueIT {
     }
   }
 
-  /** Dispara a tarefa travada a cada 100 ms e conta as tentativas da instância. */
+  /** Dispara a tarefa travada a cada 100 ms e conta as tentativas concluídas da instância. */
   static class RecurringTicker {
 
     private final RecurringProbe probe;
@@ -747,16 +772,17 @@ class JobQueueIT {
       this.instance = instance;
     }
 
+    // Conta a tentativa depois que ela terminou: trava, execução e destrava já aconteceram.
     @Scheduled(fixedRate = 100)
     public void tick() {
+      probe.run(instance);
       RecurringProbe.ATTEMPTS
           .computeIfAbsent(instance, name -> new AtomicInteger())
           .incrementAndGet();
-      probe.run(instance);
     }
   }
 
-  /** Tarefa recorrente: uma execução por janela de um segundo no cluster. */
+  /** Tarefa recorrente: uma execução por janela de um segundo do relógio, no cluster. */
   static class RecurringProbe {
 
     static final Duration WINDOW = Duration.ofSeconds(1);
@@ -765,9 +791,14 @@ class JobQueueIT {
 
     record Run(String instance, Instant at) {}
 
+    static int attempts(String instance) {
+      AtomicInteger count = ATTEMPTS.get(instance);
+      return count == null ? 0 : count.get();
+    }
+
     @SchedulerLock(name = "test-recurring-probe", lockAtLeastFor = "PT1S", lockAtMostFor = "PT10S")
     public void run(String instance) {
-      RUNS.add(new Run(instance, Instant.now()));
+      RUNS.add(new Run(instance, SCHEDULER_CLOCK.instant()));
     }
   }
 

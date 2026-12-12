@@ -1,5 +1,6 @@
 package io.github.okeimind.ops.internal.jobs;
 
+import java.time.Clock;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
@@ -24,8 +25,8 @@ import org.springframework.scheduling.annotation.SchedulingConfigurer;
 public class JobsBackgroundAutoConfiguration {
 
   @Bean
-  LockProvider schedulerLockProvider(DataSource dataSource) {
-    return SchedulerLocks.jdbc(dataSource);
+  LockProvider schedulerLockProvider(DataSource dataSource, Clock clock) {
+    return SchedulerLocks.jdbc(dataSource, clock);
   }
 
   @Bean
