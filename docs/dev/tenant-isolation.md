@@ -219,6 +219,12 @@ Na requisição da API, a autenticação abre o escopo pela credencial: `account
 
 `app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
 
+## Tabelas do envelope
+
+A `V10__envelopes.sql` cria `file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`, as sete com a política padrão, RLS forçada, `account_id` obrigatório e a chave composta para `account`. As tabelas filhas referenciam a mãe pelo id e pelo trio de tenant (`document` para `envelope (id, account_id, organization_id, environment)`, e assim por diante), então uma linha não aponta para a mãe de outra conta. Nenhum papel de runtime tem `UPDATE` nas colunas de tenant nem `DELETE` nas sete tabelas; a matriz de grants por coluna, as máquinas de estado impostas por gatilho e a imutabilidade do conteúdo estão em `docs/dev/envelopes.md`.
+
+`token_sha256` e `session_sha256` são únicos na tabela inteira, entre tenants, porque a busca do link pelo hash é global. Um `23505` por hash repetido exige o mesmo hash de 256 bits; um hash que difere num bit grava normalmente.
+
 ## Funções de bootstrap
 
 As únicas consultas sem contexto de tenant passam por funções `SECURITY DEFINER` com dono `app_bootstrap`. Cada uma devolve só a identificação necessária para abrir o contexto, tem `search_path` fixo na definição (`SET search_path = pg_catalog, pg_temp`) e usa nomes qualificados no corpo. O `EXECUTE` é revogado de `PUBLIC` e concedido só aos papéis que precisam.
@@ -305,5 +311,7 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 `TenantContextIT` sobe a aplicação com a configuração automática real, como `app_api`, e confere as duas barreiras em testes separados: zero linhas sem contexto no banco e recusa do repositório de tenant sem escopo, antes do SQL. Confere também a conexão reaproveitada de um pool de uma conexão depois de commit, rollback e exceção, e depois de um repositório-isca que grava `app.*` na sessão; as validações do escopo e a recusa do banco; contas irmãs, organizações e ambientes; a recusa sem transação ativa e a leitura em transação somente leitura; a reabertura com o mesmo escopo e com escopo diferente; a `REQUIRES_NEW` com e sem o `TenantContext`; o método de repositório com `@Transactional` próprio em `REQUIRES_NEW` e `NOT_SUPPORTED`; os ganchos depois do commit e do rollback, por listener transacional e por sincronização, ordenados antes da marca; a transação nova aberta dentro desses ganchos, que não devolve a marca, e a aberta antes do commit, que devolve; o `TenantContext` chamado no `afterCompletion` depois de uma transação nova, que não abre contexto, não grava e não deixa outro tenant visível ao SQL direto; a thread reaproveitada, as tarefas assíncronas e as threads virtuais sem escopo; oito threads com quatro contas de duas organizações em 800 transações, conferidas por dado; e as mensagens e o log JSON dos caminhos de erro sem identificador de tenant nem SQL.
 
 `TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
+
+`EnvelopeTenantIsolationIT` cria uma linha em cada tabela do envelope na conta A pelos repositórios no `TenantContext`, como `app_api`, e confere, como `app_api` e `app_worker` com SQL direto, zero linhas lidas, mudadas e apagadas e o `INSERT` recusado pela política nos contextos da conta irmã, de outra organização e da conta A em `sandbox`, com o contexto de A em produção como controle.
 
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.

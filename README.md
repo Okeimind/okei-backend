@@ -283,6 +283,8 @@ A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de l
 
 A `V7__api_credential.sql` cria a tabela `api_credential`, com RLS forçada, só o hash do segredo e leitura por coluna para o `app_api`, sem o hash, e a função de bootstrap `resolve_credential`, que localiza a credencial pelo `key_id` sem contexto de tenant e só o `app_api` executa.
 
+A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`), com RLS forçada, chave composta para `account`, grants por coluna, gatilhos que impõem as máquinas de estado de envelope, documento, signatário e link e a imutabilidade do conteúdo depois da criação. As máquinas ficam em `envelopes.state`, em tipos puros, com o mesmo vocabulário no banco e na API. O guia está em `docs/dev/envelopes.md`.
+
 Os testes com banco abaixo guardam o isolamento:
 
 | Teste | O que confere |
@@ -298,6 +300,11 @@ Os testes com banco abaixo guardam o isolamento:
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
 | `TenantContextIT` | O banco devolve zero linhas sem contexto, e o repositório de tenant sem escopo falha antes do SQL; a conexão reaproveitada do pool não vê nada depois de commit, rollback, exceção ou `app.*` gravado na sessão; escopo incompleto e recusa do banco viram a exceção do contexto; contas irmãs, organizações e ambientes não se veem; o contexto não abre sem transação e abre em transação somente leitura; escopo diferente na mesma transação é recusado; `REQUIRES_NEW` só tem contexto aberta pelo `TenantContext`; o repositório com `@Transactional` próprio em `REQUIRES_NEW` ou `NOT_SUPPORTED` falha antes do SQL; o repositório chamado num gancho depois do commit ou do rollback falha, em vez de ler sem contexto; o escopo não passa para outra thread, tarefa assíncrona ou execução seguinte; mensagens e log sem identificador de tenant. |
 | `TenantJobIT` | O job roda no escopo `account` dele e não vê conta irmã nem outra organização; jobs em sequência na mesma conexão e thread não herdam contexto, nem depois de exceção do tratador; job com ambiente inválido não chega ao tratador; a reivindicação roda sem contexto. |
+| `SchemaConstraintsIT` | Colunas, tipos, índices únicos e de consulta e `CHECK` das tabelas do envelope contra listas fixas, com isca e controle; colunas de texto permitidas; trio de tenant incoerente recusado pela chave; falha de gravação sem a linha na exceção nem no log. |
+| `EnvelopeTenantIsolationIT` | Linhas criadas pelos repositórios no `TenantContext`; `app_api` e `app_worker` na conta irmã, em outra organização e em `sandbox` não leem, não mudam, não apagam e não gravam as linhas da conta. |
+| `EnvelopeTransitionIT` | Todos os pares das quatro máquinas por `UPDATE` direto; instantes incoerentes recusados; 16 transações concorrentes de cancelamento e conclusão por rodada, 200 rodadas, três execuções, com um vencedor por rodada. |
+| `TransitionParityIT` | A tabela de transições do Java, a função do banco e o `UPDATE` direto dão o mesmo veredito em cada par. |
+| `EnvelopeImmutabilityIT` | Matriz de grants por coluna; troca de documento, hash, signatário e campo recusada para `app_api`, `app_worker` e `app_seal`; contato do signatário congelado depois de `signed`; inserção tardia recusada. |
 | `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
