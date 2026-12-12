@@ -50,8 +50,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
  * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
- * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em exceções lançadas por filtro e
- * em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
+ * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em corpo recusado pela leitura
+ * estrita (campo desconhecido, nome repetido e tipo errado), em exceções lançadas por filtro e em
+ * exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
  * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
@@ -184,6 +185,24 @@ class LogPiiScanTest {
           "/test/log-scan/formats",
           Map.of(),
           JSON.writeValueAsString(rareFormats));
+      call(
+          "strict-unknown-field",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": \"ok\", \"note\": \"%s\", \"otp\": \"%s\"}".formatted(secret, otp));
+      call(
+          "strict-duplicate-field",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": \"%s\", \"text\": \"%s\"}".formatted(token, secret));
+      call(
+          "strict-wrong-type",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": %s}".formatted(phone.substring(1)));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
@@ -204,7 +223,9 @@ class LogPiiScanTest {
         .containsEntry("link-wrong-method", 405)
         .containsEntry("credentials-ok", 202)
         .containsEntry("credentials-server-error", 500)
-        .containsEntry("credentials-malformed", 400)
+        // O código sem aspas é número onde o corpo espera texto: a leitura estrita recusa com 422
+        // antes de chegar ao fim truncado do JSON.
+        .containsEntry("credentials-malformed", 422)
         .containsEntry("credentials-no-header", 400)
         .containsEntry("otp-ok", 200)
         .containsEntry("otp-type-mismatch", 422)
@@ -217,6 +238,9 @@ class LogPiiScanTest {
         .containsEntry("percent-encoded", 200)
         .containsEntry("concatenated-exception", 200)
         .containsEntry("rare-formats", 202)
+        .containsEntry("strict-unknown-field", 422)
+        .containsEntry("strict-duplicate-field", 422)
+        .containsEntry("strict-wrong-type", 422)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)

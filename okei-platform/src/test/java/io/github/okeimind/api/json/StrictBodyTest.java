@@ -1,0 +1,278 @@
+package io.github.okeimind.api.json;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+
+import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.json.StrictBodyTestController.Draft;
+import io.github.okeimind.ops.JobPayload;
+import io.github.okeimind.shared.RequestIdFilter;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.context.annotation.Import;
+import org.springframework.http.MediaType;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Corpo estrito pela aplicação real: o {@code MockMvc} sobe com o contexto, os conversores de
+ * mensagens de produção, a cadeia de segurança e o filtro de request id. Campo desconhecido, campo
+ * que o servidor define, nome repetido, caixa diferente e tipo errado são recusados com 422, sem
+ * eco do valor e sem chegar ao método.
+ */
+@SpringBootTest
+@Import({StrictBodyTestController.class, TestRoutesSecurity.class})
+class StrictBodyTest {
+
+  private static final String PATH = "/test/strict-body/drafts";
+  private static final JsonMapper READER = JsonMapper.builder().build();
+
+  @Autowired private WebApplicationContext context;
+  @Autowired private FilterRegistrationBean<RequestIdFilter> requestIdFilter;
+  @Autowired private JsonMapper applicationMapper;
+
+  private MockMvc mvc;
+  private String canary;
+
+  @BeforeEach
+  void setUp() {
+    mvc =
+        MockMvcBuilders.webAppContextSetup(context)
+            .addFilters(requestIdFilter.getFilter())
+            .apply(springSecurity())
+            .build();
+    StrictBodyTestController.RECEIVED.set(null);
+    canary = "canario-" + UUID.randomUUID();
+  }
+
+  @Test
+  void validBodyReachesTheMethod() throws Exception {
+    MockHttpServletResponse response =
+        post(
+            """
+            {"name": "a", "count": 2, "active": true, "nested": {"label": "b"},
+             "items": [{"label": "c"}]}
+            """);
+
+    assertThat(response.getStatus()).isEqualTo(200);
+    assertThat(StrictBodyTestController.RECEIVED.get())
+        .isEqualTo(
+            new Draft(
+                "a",
+                2,
+                true,
+                new StrictBodyTestController.Nested("b"),
+                List.of(new StrictBodyTestController.Item("c"))));
+  }
+
+  @Test
+  void unknownFieldAtTheRootIsRefusedWithoutEchoingTheValue() throws Exception {
+    MockHttpServletResponse response = post("{\"name\": \"a\", \"extra\": \"" + canary + "\"}");
+
+    assertRefused(response, List.of("extra:unknown_field"));
+  }
+
+  @Test
+  void unknownFieldInANestedObjectIsNamedWithItsPath() throws Exception {
+    MockHttpServletResponse response =
+        post("{\"nested\": {\"label\": \"b\", \"extra\": {\"deep\": \"" + canary + "\"}}}");
+
+    assertRefused(response, List.of("nested.extra:unknown_field"));
+  }
+
+  @Test
+  void unknownFieldInsideAListIsNamedWithTheIndex() throws Exception {
+    MockHttpServletResponse response =
+        post(
+            "{\"items\": [{\"label\": \"c\"}, {\"label\": \"d\", \"extra\": [\""
+                + canary
+                + "\"]}]}");
+
+    assertRefused(response, List.of("items[1].extra:unknown_field"));
+  }
+
+  @Test
+  void everyUnknownFieldHasItsOwnItem() throws Exception {
+    MockHttpServletResponse response =
+        post(
+            """
+            {"first": 1, "name": "a", "nested": {"second": "%s"},
+             "items": [{"third": true}], "fourth": null}
+            """
+                .formatted(canary));
+
+    assertRefused(
+        response,
+        List.of(
+            "first:unknown_field",
+            "nested.second:unknown_field",
+            "items[0].third:unknown_field",
+            "fourth:unknown_field"));
+  }
+
+  @Test
+  void fieldsThatTheServerDefinesAreUnknownAndNeverReachTheObject() throws Exception {
+    MockHttpServletResponse response =
+        post(
+            """
+            {"name": "a", "id": "%1$s", "organization_id": "%1$s", "account_id": "%1$s",
+             "environment": "production", "status": "completed", "created_at": "%1$s"}
+            """
+                .formatted(canary));
+
+    assertRefused(
+        response,
+        List.of(
+            "id:unknown_field",
+            "organization_id:unknown_field",
+            "account_id:unknown_field",
+            "environment:unknown_field",
+            "status:unknown_field",
+            "created_at:unknown_field"));
+  }
+
+  @Test
+  void repeatedNameInTheSameObjectIsRefused() throws Exception {
+    MockHttpServletResponse response = post("{\"name\": \"a\", \"name\": \"" + canary + "\"}");
+
+    assertRefused(response, List.of("name:duplicate_field"));
+  }
+
+  @Test
+  void repeatedNameInANestedObjectIsRefusedWithItsPath() throws Exception {
+    MockHttpServletResponse response =
+        post("{\"items\": [{\"label\": \"a\", \"label\": \"" + canary + "\"}]}");
+
+    assertRefused(response, List.of("items[0].label:duplicate_field"));
+  }
+
+  @Test
+  void nameWithAnotherCaseIsAnUnknownField() throws Exception {
+    MockHttpServletResponse response = post("{\"Name\": \"" + canary + "\"}");
+
+    assertRefused(response, List.of("Name:unknown_field"));
+  }
+
+  @Test
+  void unknownNameOutsideTheAlphabetOrTooLongIsNotEchoed() throws Exception {
+    String tooLong = "a".repeat(65);
+    MockHttpServletResponse response =
+        post(
+            "{\"%s\": 1, \"bad name\": 2, \"<script>\": 3, \"nomeé\": 4, \"line\\nbreak\": 5}"
+                .formatted(tooLong));
+
+    assertRefused(
+        response,
+        List.of(
+            "invalid_field_name:unknown_field",
+            "invalid_field_name:unknown_field",
+            "invalid_field_name:unknown_field",
+            "invalid_field_name:unknown_field",
+            "invalid_field_name:unknown_field"));
+    assertThat(response.getContentAsString()).doesNotContain(tooLong, "script", "bad name");
+  }
+
+  @Test
+  void nameOfSixtyFourCharactersFromTheAlphabetIsEchoed() throws Exception {
+    String name = "a_b.c[0]-" + "x".repeat(55);
+    MockHttpServletResponse response = post("{\"" + name + "\": 1}");
+
+    assertRefused(response, List.of(name + ":unknown_field"));
+  }
+
+  @Test
+  void textWhereANumberIsExpectedIsRefused() throws Exception {
+    assertRefused(post("{\"count\": \"" + canary + "\"}"), List.of("count:invalid_format"));
+    assertRefused(post("{\"count\": \"5\"}"), List.of("count:invalid_format"));
+  }
+
+  @Test
+  void numberOrBooleanWhereTextIsExpectedIsRefused() throws Exception {
+    assertRefused(post("{\"name\": 5}"), List.of("name:invalid_format"));
+    assertRefused(post("{\"name\": true}"), List.of("name:invalid_format"));
+    assertRefused(
+        post("{\"items\": [{\"label\": 1.5}]}"), List.of("items[0].label:invalid_format"));
+  }
+
+  @Test
+  void textWhereABooleanOrAnObjectIsExpectedIsRefused() throws Exception {
+    assertRefused(post("{\"active\": \"true\"}"), List.of("active:invalid_format"));
+    assertRefused(post("{\"nested\": \"" + canary + "\"}"), List.of("nested:invalid_format"));
+  }
+
+  @Test
+  void anotherContentTypeIsStillUnsupported() throws Exception {
+    MockHttpServletResponse response =
+        mvc.perform(
+                org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(PATH)
+                    .contentType(MediaType.TEXT_PLAIN)
+                    .content("{\"name\": \"a\"}"))
+            .andReturn()
+            .getResponse();
+
+    assertThat(response.getStatus()).isEqualTo(415);
+    assertThat(StrictBodyTestController.RECEIVED.get()).isNull();
+  }
+
+  @Test
+  void emptyBodyAndBodyOfAnotherShapeAreStillBadRequests() throws Exception {
+    assertThat(post("").getStatus()).isEqualTo(400);
+    assertThat(post("[]").getStatus()).isEqualTo(400);
+    assertThat(post("{\"name\": ").getStatus()).isEqualTo(400);
+    assertThat(StrictBodyTestController.RECEIVED.get()).isNull();
+  }
+
+  @Test
+  void theApplicationJsonMapperAndTheJobPayloadMapperStayLenient() {
+    assertThat(applicationMapper.isEnabled(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES))
+        .isFalse();
+    Draft draft =
+        applicationMapper.readValue("{\"name\": \"a\", \"extra\": 1, \"Name\": 2}", Draft.class);
+    assertThat(draft.name()).isEqualTo("a");
+    assertThat(
+            applicationMapper.readValue("{\"name\": \"a\", \"name\": \"b\"}", Draft.class).name())
+        .isEqualTo("b");
+    assertThat(applicationMapper.readValue("{\"count\": \"5\"}", Draft.class).count()).isEqualTo(5);
+
+    assertThat(JobPayload.fromJson("{\"attempt\": 1, \"attempt\": 2}").number("attempt"))
+        .isEqualTo(2);
+  }
+
+  private MockHttpServletResponse post(String body) throws Exception {
+    return mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(PATH)
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andReturn()
+        .getResponse();
+  }
+
+  private void assertRefused(MockHttpServletResponse response, List<String> expected)
+      throws Exception {
+    String body = response.getContentAsString();
+    assertThat(response.getStatus()).as(body).isEqualTo(422);
+    JsonNode error = READER.readTree(body).get("error");
+    assertThat(error.get("code").asString()).isEqualTo("validation_failed");
+    List<String> fields = new ArrayList<>();
+    error
+        .get("fields")
+        .forEach(field ->
+            fields.add(field.get("field").asString() + ":" + field.get("reason").asString()));
+    assertThat(fields).containsExactlyInAnyOrderElementsOf(expected);
+    assertThat(body).doesNotContain(canary);
+    assertThat(READER.readTree(body).get("request_id").asString())
+        .isEqualTo(response.getHeader("X-Request-Id"));
+    assertThat(StrictBodyTestController.RECEIVED.get()).isNull();
+  }
+}

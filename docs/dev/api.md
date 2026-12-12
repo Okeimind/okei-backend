@@ -38,6 +38,7 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. |
 | `OpenApiLintTest` | Nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
+| `StrictBodyTest` | Corpo estrito pela aplicação real, descrito abaixo. |
 
 Cada regra tem uma isca que precisa falhar. As iscas do contrato alteram uma cópia do contrato em memória. As iscas de rota são controllers do pacote `contractbaits`, em `okei-platform/src/test/java/contractbaits/`, fora de `io.github.okeimind`: nem a varredura de componentes da aplicação nem o `ArchitectureTest` as alcançam, e só o contexto à parte do `OpenApiConformanceTest` as registra. Elas cobrem rota sem entrada no contrato, método a mais num caminho documentado, variável de caminho com outro nome, mapeamento curinga (`/v1/.../**` e `{*path}`), rota sem método declarado, operação `planned` com rota, escopo diferente nos dois sentidos, alias por barra final e por extensão (`/v1/envelopes/` e `/v1/envelopes.json` respondem 404 pela aplicação) e resposta com campo fora do contrato.
 
@@ -65,11 +66,27 @@ O meta-esquema do OpenAPI 3.1 fica em `okei-platform/src/test/resources/openapi/
 
 A leitura do YAML usa o `jackson-dataformat-yaml` (versão do BOM do Spring Boot) e a validação usa o `com.networknt:json-schema-validator`, os dois em escopo `test`.
 
+## Corpo estrito
+
+O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `StrictJsonConfiguration`, em `api.json`, monta o conversor a partir do `JsonMapper` do Spring e o registra depois do que o Spring Boot registra. O `JsonMapper` do contexto e os outros leitores da aplicação, como o do payload de job, não mudam.
+
+| Corpo | Resposta |
+|---|---|
+| Campo desconhecido, na raiz, aninhado ou dentro de lista | 422 `validation_failed`, um item em `fields` por campo, com `reason` `unknown_field` e o caminho (`nested.extra`, `items[1].extra`) |
+| Campo que o servidor define (`id`, `organization_id`, `account_id`, `environment`, `status`, `created_at`) num corpo que não o declara | Campo desconhecido: 422, e o objeto do controller não recebe o valor |
+| Nome repetido no mesmo objeto (`{"a": 1, "a": 2}`) | 422, `reason` `duplicate_field`; não vale nem o primeiro nem o último |
+| Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
+| Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto | 422, `reason` `invalid_format` |
+| `Content-Type` diferente de `application/json` | 415 |
+| Corpo vazio, JSON malformado ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
+
+O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido e em valor de tipo errado, e confere que nada chega ao log.
+
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,RequestIdContractTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,StrictBodyTest,RequestIdContractTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.
