@@ -101,6 +101,11 @@ public final class KeyService {
     dataKeys.sweep();
   }
 
+  /** Quantas chaves de signatário estão no cache desta instância, vencidas ou não. */
+  int cachedSignerKeys() {
+    return signerKeys.size();
+  }
+
   /** Esvazia e zera os dois caches, como no fim da instância. */
   public void clearCaches() {
     signerKeys.clear();
