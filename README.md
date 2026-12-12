@@ -157,6 +157,8 @@ O `verify` roda os testes, confere a formatação (Spotless com google-java-form
 
 O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
 
+Dependência com mais de uma licença passa quando uma delas está em `allowed`, mesmo que outra esteja em `denied`. A isca `license-dual-one-denied` declara MIT ou GPL-2.0, nas duas ordens, e passa; o plugin registra que a GPL-2.0 fica aceita porque a dependência também tem a MIT. A isca `license-dual-both-denied`, com AGPL-3.0 ou GPL-3.0, falha.
+
 Para corrigir a formatação:
 
 ```sh
