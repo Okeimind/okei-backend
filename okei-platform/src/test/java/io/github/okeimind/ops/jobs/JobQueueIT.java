@@ -43,6 +43,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.sql.DataSource;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -54,6 +55,7 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -84,6 +86,8 @@ class JobQueueIT {
   private static final String ABANDONED = "test.abandoned";
   private static final String FAILING = "test.failing";
   private static final String EXHAUSTED = "test.exhausted";
+  private static final String FENCED = "test.fenced";
+  private static final String MARKER = "test.marker";
 
   // Dados gerados a cada execução: duas organizações, uma conta em cada.
   private static final JobTenant TENANT_A =
@@ -235,6 +239,55 @@ class JobQueueIT {
     assertThat(row.lastError()).isEqualTo("lease expired");
     rewind(id, Duration.ofHours(1));
     assertThat(runner.runOnce(EXHAUSTED)).isZero();
+  }
+
+  @Test
+  void workerWhoseLeaseExpiredCannotRecordTheResultOfTheNextAttempt() throws Exception {
+    // Dois jobs sem tratador servem de alvo para a escrita de cada tentativa no banco.
+    UUID firstMarker = enqueue(TENANT_A, MARKER);
+    UUID secondMarker = enqueue(TENANT_A, MARKER);
+    UUID id =
+        apiTransactions.execute(status -> {
+          openContext(TENANT_A);
+          return apiQueue.enqueue(
+              TENANT_A,
+              FENCED,
+              JobPayload.of(Map.of("firstMarker", firstMarker, "secondMarker", secondMarker)));
+        });
+    FencedHandler.reset();
+    ExecutorService workers = Executors.newFixedThreadPool(2);
+    try {
+      // Worker A pega a tentativa 1, escreve no banco e fica preso no tratador.
+      Future<Integer> workerA = workers.submit(() -> runner.runOnce(FENCED));
+      FencedHandler.await(FencedHandler.firstEntered);
+
+      // O lease de A vence e o worker B pega a tentativa 2, que fica em andamento.
+      rewind(id, LEASE);
+      Future<Integer> workerB = workers.submit(() -> runner.runOnce(FENCED));
+      FencedHandler.await(FencedHandler.secondEntered);
+
+      // A termina atrasado: a conclusão da tentativa 1 é recusada e a transação é desfeita.
+      FencedHandler.releaseFirst.countDown();
+      assertThat(workerA.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+      JobRow whileSecondRuns = row(id);
+      assertThat(whileSecondRuns.status()).isEqualTo("running");
+      assertThat(whileSecondRuns.attempts()).isEqualTo(2);
+      assertThat(row(firstMarker).lastError()).as("escrita da tentativa 1").isNull();
+
+      FencedHandler.releaseSecond.countDown();
+      assertThat(workerB.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+    } finally {
+      FencedHandler.releaseFirst.countDown();
+      FencedHandler.releaseSecond.countDown();
+      workers.shutdownNow();
+    }
+
+    JobRow row = row(id);
+    assertThat(row.status()).isEqualTo("done");
+    assertThat(row.attempts()).isEqualTo(2);
+    assertThat(row(firstMarker).lastError()).as("escrita da tentativa 1").isNull();
+    assertThat(row(secondMarker).lastError()).isEqualTo(FencedHandler.written(2));
+    assertThat(FencedHandler.attempts).containsExactly(1, 2);
   }
 
   // Retry
@@ -593,6 +646,68 @@ class JobQueueIT {
     @Bean
     JobHandler failingHandler() {
       return HANDLERS.handler(FAILING, true);
+    }
+
+    @Bean
+    JobHandler fencedHandler(DataSource dataSource) {
+      return new FencedHandler(new JdbcTemplate(dataSource));
+    }
+  }
+
+  /**
+   * Tratador do teste da cerca de tentativa. Cada tentativa grava no job marcador dela, na
+   * transação do job, e espera o teste liberar.
+   */
+  static final class FencedHandler implements JobHandler {
+
+    static volatile CountDownLatch firstEntered = new CountDownLatch(1);
+    static volatile CountDownLatch releaseFirst = new CountDownLatch(1);
+    static volatile CountDownLatch secondEntered = new CountDownLatch(1);
+    static volatile CountDownLatch releaseSecond = new CountDownLatch(1);
+    static final List<Integer> attempts = new CopyOnWriteArrayList<>();
+
+    private final JdbcTemplate jdbc;
+
+    FencedHandler(JdbcTemplate jdbc) {
+      this.jdbc = jdbc;
+    }
+
+    static void reset() {
+      firstEntered = new CountDownLatch(1);
+      releaseFirst = new CountDownLatch(1);
+      secondEntered = new CountDownLatch(1);
+      releaseSecond = new CountDownLatch(1);
+      attempts.clear();
+    }
+
+    static String written(int attempt) {
+      return "written by attempt " + attempt;
+    }
+
+    static void await(CountDownLatch latch) throws InterruptedException {
+      if (!latch.await(30, TimeUnit.SECONDS)) {
+        throw new IllegalStateException("the fenced handler did not reach the expected point");
+      }
+    }
+
+    @Override
+    public String type() {
+      return FENCED;
+    }
+
+    @Override
+    public void handle(Job job) throws InterruptedException {
+      attempts.add(job.attempt());
+      boolean first = job.attempt() == 1;
+      UUID marker = job.payload().uuid(first ? "firstMarker" : "secondMarker");
+      int updated =
+          jdbc.update(
+              "UPDATE public.job SET last_error = ? WHERE id = ?", written(job.attempt()), marker);
+      if (updated != 1) {
+        throw new IllegalStateException("marker job not visible in the job context");
+      }
+      (first ? firstEntered : secondEntered).countDown();
+      await(first ? releaseFirst : releaseSecond);
     }
   }
 
