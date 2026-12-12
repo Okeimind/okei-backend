@@ -92,6 +92,10 @@ public final class TrailDatabase {
     return container;
   }
 
+  public String jdbcUrl() {
+    return jdbcUrl;
+  }
+
   /** Conexão com o administrador do banco, que é superusuário e ignora a RLS. */
   public Connection admin() throws SQLException {
     return DriverManager.getConnection(jdbcUrl, container.getUsername(), container.getPassword());
