@@ -53,7 +53,8 @@ fi
 message="$(mktemp)"
 patterns="$(mktemp)"
 trap 'rm -f "$message" "$patterns"' EXIT
-sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" >"$message"
+# Com LC_ALL=C, uma mensagem fora do UTF-8 não derruba o sed.
+LC_ALL=C sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" >"$message"
 
 blocked=0
 
