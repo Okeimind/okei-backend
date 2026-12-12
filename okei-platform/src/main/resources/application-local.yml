@@ -36,6 +36,11 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: okei_keystore_admin
       password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
+  # WORM local (lápides e checkpoints): um diretório relativo ao diretório de trabalho, criado na
+  # primeira gravação. Fica fora do Compose; o bucket anchors do SeaweedFS não é usado como WORM.
+  worm:
+    local:
+      directory: .okei-local/worm
   # Endpoint, região e bucket de cada rota ficam em storage_location (db/local/afterMigrate.sql).
   storage:
     s3:

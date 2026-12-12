@@ -1,0 +1,326 @@
+package io.github.okeimind.shared.adapters.worm;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.okeimind.shared.InvalidWormKeyException;
+import io.github.okeimind.shared.LocalAdapter;
+import io.github.okeimind.shared.SharedConfiguration;
+import io.github.okeimind.shared.WormObjectExistsException;
+import io.github.okeimind.shared.WormPort;
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+
+/**
+ * Contrato da {@link WormPort}, que roda contra o adaptador local e contra um duplo de teste que
+ * acrescenta versões. Depois do contrato, o que só o adaptador local tem: a queda no meio da
+ * gravação, outra instância sobre o mesmo diretório, arquivos só para leitura, a assinatura pública
+ * sem método de apagar, de mudar retenção nem de configurar, e o bean só no modo local.
+ */
+class WormPortContractTest {
+
+  private static final byte[] FIRST = "primeiro".getBytes(StandardCharsets.UTF_8);
+  private static final byte[] SECOND = "segundo".getBytes(StandardCharsets.UTF_8);
+
+  /** Métodos que a porta e o adaptador podem ter, além dos de {@link Object}. Lista fixa. */
+  private static final Set<String> PUBLIC_METHODS =
+      Set.of("putIfAbsent", "read", "list", "versions", "requireValidKey");
+
+  /** Nome de método que apagaria, sobrescreveria, mudaria retenção ou configuraria o bucket. */
+  private static final Pattern FORBIDDEN_METHOD =
+      Pattern.compile(
+          "(?i).*(delete|remove|purge|erase|overwrite|replace|retention|retain|lock|hold|expire"
+              + "|lifecycle|configure|config|policy|^put$|^write$|update|truncate|clear).*");
+
+  abstract static class Contract {
+
+    abstract WormPort worm();
+
+    @Test
+    void writesOnceAndReturnsTheVersionThatReadsBack() {
+      String version = worm().putIfAbsent("tombstones/production/a1", FIRST);
+
+      assertThat(version).isNotBlank();
+      assertThat(worm().read("tombstones/production/a1", version)).hasValue(FIRST);
+      assertThat(worm().versions("tombstones/production/a1")).containsExactly(version);
+    }
+
+    @Test
+    void secondWriteIsRefusedAndTheFirstContentStays() {
+      String version = worm().putIfAbsent("tombstones/production/a1", FIRST);
+
+      assertThatThrownBy(() -> worm().putIfAbsent("tombstones/production/a1", SECOND))
+          .isInstanceOf(WormObjectExistsException.class)
+          .hasMessageNotContaining("a1")
+          .hasMessageNotContaining("segundo");
+      assertThat(worm().read("tombstones/production/a1", version)).hasValue(FIRST);
+      assertThat(worm().versions("tombstones/production/a1")).containsExactly(version);
+    }
+
+    @Test
+    void missingKeyOrVersionReadsAsEmpty() {
+      String version = worm().putIfAbsent("checkpoints/test/00000000000000000001", FIRST);
+
+      assertThat(worm().read("checkpoints/test/00000000000000000002", version)).isEmpty();
+      assertThat(worm().read("checkpoints/test/00000000000000000001", "99")).isEmpty();
+      assertThat(worm().versions("checkpoints/test/00000000000000000002")).isEmpty();
+    }
+
+    @Test
+    void listsByPrefixInOrder() {
+      worm().putIfAbsent("tombstones/sandbox/b", FIRST);
+      worm().putIfAbsent("tombstones/production/b", FIRST);
+      worm().putIfAbsent("tombstones/production/a", FIRST);
+      worm().putIfAbsent("checkpoints/production/1", FIRST);
+
+      assertThat(worm().list("tombstones/production/"))
+          .containsExactly("tombstones/production/a", "tombstones/production/b");
+      assertThat(worm().list("tombstones/"))
+          .containsExactly(
+              "tombstones/production/a", "tombstones/production/b", "tombstones/sandbox/b");
+      assertThat(worm().list(""))
+          .containsExactly(
+              "checkpoints/production/1",
+              "tombstones/production/a",
+              "tombstones/production/b",
+              "tombstones/sandbox/b");
+      assertThat(worm().list("nothing/")).isEmpty();
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+        strings = {
+          "",
+          "/tombstones/a",
+          "tombstones/a/",
+          "tombstones//a",
+          "Tombstones/a",
+          "tombstones/A",
+          "tombstones/../a",
+          "..",
+          "tombstones/..",
+          "a..b",
+          ".incoming/a",
+          "tombstones/.hidden",
+          "tombstones/a b",
+          "tombstones\\a",
+          "_a",
+          "tombstones/á"
+        })
+    void invalidKeysAreRefusedByEveryOperation(String key) {
+      assertThatThrownBy(() -> WormPort.requireValidKey(key))
+          .isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm().putIfAbsent(key, FIRST))
+          .isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm().read(key, "1")).isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm().versions(key)).isInstanceOf(InvalidWormKeyException.class);
+    }
+
+    @Test
+    void validKeysAndTheLengthLimit() {
+      WormPort.requireValidKey("tombstones/production/0f1e2d3c-0000-4000-8000-000000000001");
+      WormPort.requireValidKey("checkpoints/sandbox/00000000000000000042");
+      WormPort.requireValidKey("a/b.c_d-e");
+      WormPort.requireValidKey("a".repeat(WormPort.MAX_KEY_LENGTH));
+      assertThatThrownBy(() -> WormPort.requireValidKey("a".repeat(WormPort.MAX_KEY_LENGTH + 1)))
+          .isInstanceOf(InvalidWormKeyException.class);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"/tombstones", "../", "tombstones/../x"})
+    void invalidPrefixesAreRefused(String prefix) {
+      assertThatThrownBy(() -> worm().list(prefix)).isInstanceOf(InvalidWormKeyException.class);
+    }
+  }
+
+  @Nested
+  class LocalDirectory extends Contract {
+
+    @TempDir Path directory;
+
+    @Override
+    WormPort worm() {
+      return new LocalWormAdapter(directory);
+    }
+  }
+
+  @Nested
+  class TestDoubleWithVersions extends Contract {
+
+    private VersionAppendingWorm worm;
+
+    @BeforeEach
+    void create() {
+      worm = new VersionAppendingWorm();
+    }
+
+    @Override
+    WormPort worm() {
+      return worm;
+    }
+
+    @Test
+    void versionsAreListedFromTheOldestToTheNewestAndTheFirstStaysReadable() {
+      String first = worm.putIfAbsent("checkpoints/test/1", FIRST);
+      String second = worm.appendVersion("checkpoints/test/1", SECOND);
+      String third = worm.appendVersion("checkpoints/test/1", "terceiro".getBytes());
+
+      assertThat(worm.versions("checkpoints/test/1")).containsExactly(first, second, third);
+      assertThat(worm.read("checkpoints/test/1", first)).hasValue(FIRST);
+      assertThat(worm.read("checkpoints/test/1", second)).hasValue(SECOND);
+      assertThat(worm.list("checkpoints/")).containsExactly("checkpoints/test/1");
+    }
+  }
+
+  // Só o adaptador local
+
+  @Nested
+  class LocalAdapterOnly {
+
+    @TempDir Path directory;
+
+    @Test
+    void crashBetweenTheTemporaryFileAndTheLinkLeavesNoObjectUnderTheKey() throws Exception {
+      LocalWormAdapter crashing =
+          new LocalWormAdapter(
+              directory,
+              () -> {
+                throw new IllegalStateException("simulated crash");
+              });
+
+      assertThatThrownBy(() -> crashing.putIfAbsent("tombstones/production/a", FIRST))
+          .isInstanceOf(IllegalStateException.class);
+
+      LocalWormAdapter worm = new LocalWormAdapter(directory);
+      assertThat(worm.versions("tombstones/production/a")).isEmpty();
+      assertThat(worm.list("")).isEmpty();
+      assertThat(worm.putIfAbsent("tombstones/production/a", SECOND)).isEqualTo("1");
+      assertThat(worm.read("tombstones/production/a", "1")).hasValue(SECOND);
+    }
+
+    @Test
+    void leftoverTemporaryFilesAreNeverListed() throws Exception {
+      Path incoming =
+          Files.createDirectories(directory.resolve(LocalWormAdapter.TEMPORARY_DIRECTORY));
+      Files.write(incoming.resolve("object123.tmp"), FIRST);
+      LocalWormAdapter worm = new LocalWormAdapter(directory);
+      worm.putIfAbsent("tombstones/production/a", FIRST);
+
+      assertThat(worm.list("")).containsExactly("tombstones/production/a");
+    }
+
+    @Test
+    void anotherInstanceOnTheSameDirectorySeesTheObjectsAndAlsoRefusesTheOverwrite() {
+      new LocalWormAdapter(directory).putIfAbsent("tombstones/sandbox/a", FIRST);
+      LocalWormAdapter other = new LocalWormAdapter(directory);
+
+      assertThat(other.list("tombstones/")).containsExactly("tombstones/sandbox/a");
+      assertThatThrownBy(() -> other.putIfAbsent("tombstones/sandbox/a", SECOND))
+          .isInstanceOf(WormObjectExistsException.class);
+      assertThat(other.read("tombstones/sandbox/a", "1")).hasValue(FIRST);
+    }
+
+    @Test
+    void writtenFilesAreReadOnly() {
+      new LocalWormAdapter(directory).putIfAbsent("tombstones/sandbox/a", FIRST);
+
+      Path file = directory.resolve("tombstones/sandbox/a");
+      assertThat(Files.isWritable(file)).isFalse();
+    }
+
+    @Test
+    void theLocalAdapterHasOneVersionPerKey() {
+      LocalWormAdapter worm = new LocalWormAdapter(directory);
+      worm.putIfAbsent("tombstones/sandbox/a", FIRST);
+
+      assertThat(worm.versions("tombstones/sandbox/a")).containsExactly("1");
+    }
+  }
+
+  // Assinatura pública
+
+  @Test
+  void portAndLocalAdapterHaveNoMethodToDeleteChangeRetentionOrConfigure() {
+    assertThat(publicMethods(WormPort.class)).isEqualTo(PUBLIC_METHODS);
+    assertThat(publicMethods(LocalWormAdapter.class))
+        .isEqualTo(new TreeSet<>(Set.of("putIfAbsent", "read", "list", "versions")));
+    for (Class<?> type : List.of(WormPort.class, LocalWormAdapter.class)) {
+      assertThat(publicMethods(type))
+          .as(type.getSimpleName())
+          .noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+    }
+  }
+
+  @Test
+  void forbiddenMethodCheckFindsTheBaits() {
+    assertThat(
+            List.of(
+                "delete",
+                "deleteObject",
+                "removeVersion",
+                "setRetention",
+                "putObjectLockConfiguration",
+                "put",
+                "overwrite",
+                "configureBucket"))
+        .allMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+    assertThat(PUBLIC_METHODS).noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+  }
+
+  private static Set<String> publicMethods(Class<?> type) {
+    return Arrays.stream(type.getDeclaredMethods())
+        .filter(method -> Modifier.isPublic(method.getModifiers()))
+        .filter(method -> !method.isSynthetic() && !method.isBridge())
+        .map(Method::getName)
+        .filter(name -> !Set.of("toString", "equals", "hashCode").contains(name))
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
+
+  // Bean só no modo local
+
+  @Test
+  void theAdapterIsALocalAdapterThatExistsOnlyInTheLocalAndTestProfiles(@TempDir Path directory) {
+    assertThat(LocalWormAdapter.class.isAnnotationPresent(LocalAdapter.class)).isTrue();
+    ApplicationContextRunner runner =
+        new ApplicationContextRunner()
+            .withUserConfiguration(SharedConfiguration.class)
+            .withConfiguration(AutoConfigurations.of(LocalWormAutoConfiguration.class))
+            .withPropertyValues("okei.worm.local.directory=" + directory);
+
+    runner
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
+        .withPropertyValues("okei.environment=test")
+        .run(context -> {
+          assertThat(context).hasSingleBean(WormPort.class);
+          assertThat(context.getBeanNamesForAnnotation(LocalAdapter.class))
+              .containsExactly("localWormAdapter");
+        });
+    runner
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+        .run(context -> assertThat(context).doesNotHaveBean(WormPort.class));
+    runner
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
+        .withPropertyValues("okei.environment=production")
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .hasMessageContaining("Refusing to start: okei.environment is 'production'"));
+  }
+}
