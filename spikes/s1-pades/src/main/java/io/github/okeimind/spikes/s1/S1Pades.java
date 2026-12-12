@@ -1,5 +1,20 @@
 package io.github.okeimind.spikes.s1;
 
+import eu.europa.esig.dss.enumerations.CertificationPermission;
+import eu.europa.esig.dss.enumerations.DigestAlgorithm;
+import eu.europa.esig.dss.enumerations.SignatureAlgorithm;
+import eu.europa.esig.dss.enumerations.SignatureLevel;
+import eu.europa.esig.dss.model.DSSDocument;
+import eu.europa.esig.dss.model.InMemoryDocument;
+import eu.europa.esig.dss.model.SignatureValue;
+import eu.europa.esig.dss.model.ToBeSigned;
+import eu.europa.esig.dss.model.x509.CertificateToken;
+import eu.europa.esig.dss.pades.PAdESSignatureParameters;
+import eu.europa.esig.dss.pades.signature.PAdESService;
+import eu.europa.esig.dss.pdf.pdfbox.PdfBoxDefaultObjectFactory;
+import eu.europa.esig.dss.spi.DSSUtils;
+import eu.europa.esig.dss.spi.validation.CommonCertificateVerifier;
+import io.github.okeimind.spikes.s1.signer.SignatureAlgorithmId;
 import java.awt.BasicStroke;
 import java.awt.Color;
 import java.awt.Graphics2D;
@@ -11,9 +26,11 @@ import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.security.cert.X509Certificate;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.GregorianCalendar;
 import java.util.HexFormat;
 import java.util.List;
@@ -35,7 +52,7 @@ import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
 import org.apache.pdfbox.text.PDFTextStripper;
 
 /**
- * Fluxo do spike S1, parte 1: documento de teste, pré-selo e manifesto.
+ * Fluxo do spike S1, parte 1.
  *
  * <ol>
  *   <li>{@link #testDocument}: PDF de teste com texto e imagem fictícios.
@@ -43,6 +60,8 @@ import org.apache.pdfbox.text.PDFTextStripper;
  *       inteiro pelo PDFBox. O chamador grava esses bytes uma vez.
  *   <li>{@link #appendManifest}: a página de manifesto, que declara o SHA-256 do pré-selo, entra
  *       por gravação incremental do PDFBox. O pré-selo fica como prefixo exato do resultado.
+ *   <li>{@link #seal}: selo PAdES B-B com /DocMDP P=1 pelo DSS, por assinatura externa. O DSS
+ *       entrega os dados a assinar, o fluxo calcula o SHA-256 e o assinante recebe só esse digest.
  * </ol>
  */
 public final class S1Pades {
@@ -56,6 +75,12 @@ public final class S1Pades {
   private static final float MARGIN = 56;
 
   private S1Pades() {}
+
+  /** Assinatura de um digest pelo componente externo. */
+  @FunctionalInterface
+  public interface DigestSigning {
+    byte[] sign(byte[] digest, SignatureAlgorithmId algorithm);
+  }
 
   /** PDF de teste de uma página, com texto e uma imagem fictícia gerados por código. */
   public static byte[] testDocument(Instant createdAt) {
@@ -137,6 +162,50 @@ public final class S1Pades {
       throw new UncheckedIOException(e);
     }
   }
+
+  /** Parâmetros do selo: PAdES B-B, SHA-256, certificação sem alterações permitidas (P=1). */
+  public static PAdESSignatureParameters sealParameters(
+      List<X509Certificate> chain, Instant signingTime) {
+    PAdESSignatureParameters parameters = new PAdESSignatureParameters();
+    parameters.setSignatureLevel(SignatureLevel.PAdES_BASELINE_B);
+    parameters.setDigestAlgorithm(DigestAlgorithm.SHA256);
+    parameters.setSigningCertificate(new CertificateToken(chain.getFirst()));
+    parameters.setCertificateChain(chain.stream().map(CertificateToken::new).toList());
+    parameters.setPermission(CertificationPermission.NO_CHANGE_PERMITTED);
+    parameters.setReason("Selo de teste");
+    parameters.bLevel().setSigningDate(Date.from(signingTime));
+    return parameters;
+  }
+
+  /**
+   * Sela o PDF por assinatura externa: {@code getDataToSign}, SHA-256 dos dados a assinar,
+   * assinatura do digest pelo componente externo e {@code signDocument} com o valor devolvido.
+   */
+  public static SealResult seal(
+      byte[] pdf, List<X509Certificate> chain, Instant signingTime, DigestSigning signer) {
+    PAdESService service = new PAdESService(new CommonCertificateVerifier());
+    service.setPdfObjFactory(new PdfBoxDefaultObjectFactory());
+    PAdESSignatureParameters parameters = sealParameters(chain, signingTime);
+    DSSDocument document = new InMemoryDocument(pdf);
+
+    ToBeSigned dataToSign = service.getDataToSign(document, parameters);
+    byte[] digest = DSSUtils.digest(DigestAlgorithm.SHA256, dataToSign.getBytes());
+    byte[] signatureValue = signer.sign(digest.clone(), SignatureAlgorithmId.RSA_PKCS1_SHA256);
+    DSSDocument signed =
+        service.signDocument(
+            document,
+            parameters,
+            new SignatureValue(SignatureAlgorithm.RSA_SHA256, signatureValue));
+    return new SealResult(digest, DSSUtils.toByteArray(signed));
+  }
+
+  /**
+   * Resultado do selo.
+   *
+   * @param dataToSignDigest SHA-256 dos dados a assinar, o que foi enviado ao assinante
+   * @param sealed PDF selado
+   */
+  public record SealResult(byte[] dataToSignDigest, byte[] sealed) {}
 
   /** Lê o hash do pré-selo declarado na última página do PDF. */
   public static Optional<String> declaredPreSealHash(byte[] pdf) {
