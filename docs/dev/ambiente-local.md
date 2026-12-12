@@ -123,7 +123,7 @@ A TSA e a LCR rodam no Compose ou no host, nunca nos dois ao mesmo tempo, porque
 
 ```sh
 docker compose stop okei-devtools
-java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
+java -jar okei-devtools/target/okei-devtools-*.jar serve
 ```
 
 Os dois caminhos usam o mesmo material, e quem só precisa da TSA e da LCR não depende do Docker.
@@ -143,7 +143,7 @@ Esse material só resolve dentro da rede do Compose: ferramentas no host deixam 
 
 ### Depois de mudar o okei-devtools
 
-O Compose e o `dev-pki.sh` usam o jar que estiver em `okei-devtools/target/`. Depois de mudar o módulo, empacote antes de gerar o material e de subir o Compose:
+O Compose e o `dev-pki.sh` usam o jar que estiver em `okei-devtools/target/`. O `dev-pki.sh` recusa o jar mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo; o Compose não confere a data. Depois de mudar o módulo, empacote antes de gerar o material e de subir o Compose:
 
 ```sh
 ./mvnw -pl okei-devtools package

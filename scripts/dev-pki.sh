@@ -8,9 +8,9 @@
 # A URL da LCR gravada nos certificados é http://HOST:PORTA, com o host de
 # OKEI_DEVTOOLS_CRL_HOST (padrão localhost) e a porta de OKEI_DEVTOOLS_CRL_PORT
 # (padrão 18319). Se o jar do okei-devtools ainda não existir, o script o
-# empacota com o Maven Wrapper. Depois de mudar o módulo, rode
-# ./mvnw -pl okei-devtools package antes deste script, porque ele usa o jar que
-# estiver em okei-devtools/target/.
+# empacota com o Maven Wrapper. Se o jar for mais antigo que o pom.xml ou que
+# algum arquivo de src/main do módulo, o script recusa e pede
+# ./mvnw -pl okei-devtools package, em vez de gerar o material com código velho.
 set -euo pipefail
 
 if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--force" ]; }; then
@@ -39,6 +39,18 @@ if [ -z "$jar" ]; then
 fi
 if [ -z "$jar" ]; then
   echo "dev-pki: jar do okei-devtools não encontrado em okei-devtools/target/" >&2
+  exit 1
+fi
+
+sources=()
+for path in "$root/okei-devtools/pom.xml" "$root/okei-devtools/src/main"; do
+  if [ -e "$path" ]; then
+    sources+=("$path")
+  fi
+done
+if [ ${#sources[@]} -gt 0 ] && [ -n "$(find "${sources[@]}" -newer "$jar" -print -quit)" ]; then
+  echo "dev-pki: o jar em okei-devtools/target/ é mais antigo que os fontes do módulo." >&2
+  echo "dev-pki: rode ./mvnw -pl okei-devtools package e repita." >&2
   exit 1
 fi
 

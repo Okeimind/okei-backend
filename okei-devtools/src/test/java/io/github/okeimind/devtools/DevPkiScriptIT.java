@@ -7,6 +7,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.FileTime;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -147,6 +150,50 @@ class DevPkiScriptIT {
 
     assertThat(result.exit()).isEqualTo(2);
     assertThat(copy.resolve(".okei-local")).doesNotExist();
+  }
+
+  @Test
+  void jarOlderThanTheModuleSourcesIsRefused() throws Exception {
+    Path jar = packagedJarInCopy();
+    Path source = writeModuleSource();
+    Files.setLastModifiedTime(jar, FileTime.from(Instant.now().minus(Duration.ofHours(1))));
+    Files.setLastModifiedTime(source, FileTime.from(Instant.now()));
+
+    Result result = runScript(Map.of());
+
+    assertThat(result.exit()).isEqualTo(1);
+    assertThat(result.output())
+        .contains("mais antigo que os fontes do módulo")
+        .contains("./mvnw -pl okei-devtools package");
+    assertThat(copy.resolve(".okei-local")).doesNotExist();
+  }
+
+  @Test
+  void jarNewerThanTheModuleSourcesIsUsed() throws Exception {
+    Path jar = packagedJarInCopy();
+    Path source = writeModuleSource();
+    Files.setLastModifiedTime(source, FileTime.from(Instant.now().minus(Duration.ofHours(1))));
+    Files.setLastModifiedTime(jar, FileTime.from(Instant.now()));
+
+    Result result = runScript(Map.of());
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    assertThat(PkiStore.exists(copy.resolve(".okei-local/pki"))).isTrue();
+  }
+
+  private Path packagedJarInCopy() throws IOException {
+    try (Stream<Path> files = Files.list(copy.resolve("okei-devtools/target"))) {
+      return files
+          .filter(file -> file.getFileName().toString().endsWith(".jar"))
+          .findFirst()
+          .orElseThrow();
+    }
+  }
+
+  private Path writeModuleSource() throws IOException {
+    Path dir =
+        Files.createDirectories(copy.resolve("okei-devtools/src/main/java/io/github/okeimind"));
+    return Files.writeString(dir.resolve("Changed.java"), "class Changed {}\n");
   }
 
   @Test
