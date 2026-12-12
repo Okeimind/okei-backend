@@ -1,7 +1,9 @@
 package io.github.okeimind.ops;
 
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorStatus;
+import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -20,7 +22,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Controller usado só no {@link LogPiiScanTest}. Recebe valores sensíveis por caminho, cabeçalho,
  * corpo e parâmetro e os leva aos lugares por onde costumam vazar para o log: MDC, pares chave e
- * valor, mensagem de exceção e mensagem de log com e-mail e telefone.
+ * valor, mensagem de exceção e mensagem de log com e-mail, telefone, CPF e query string codificada.
  */
 @TestComponent
 @RestController
@@ -77,5 +79,24 @@ class LogScanTestController {
     } finally {
       MDC.remove("otp");
     }
+  }
+
+  @PostMapping("/test/log-scan/contacts")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  void contacts(@RequestBody Map<String, String> body) {
+    String phone = body.get("phone");
+    String cpf = body.get("cpf");
+    LOG.info(
+        "SMS to {} 2026, phone_{}, cpfx{} and {}",
+        phone,
+        phone.substring(1),
+        cpf,
+        LogTestData.formattedCpf(cpf));
+  }
+
+  @GetMapping("/test/log-scan/callback")
+  Map<String, String> callback(HttpServletRequest request) {
+    LOG.info("Callback received {}", request.getQueryString());
+    return Map.of("status", "ok");
   }
 }

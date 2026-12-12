@@ -7,7 +7,10 @@ import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
 import jakarta.servlet.Filter;
+import jakarta.servlet.ServletException;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -23,6 +26,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -40,12 +44,13 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
- * telefone e e-mail entram em requisições reais por caminho, cabeçalho, corpo e parâmetro,
- * inclusive em requisições que terminam em 4xx e 5xx, e nenhum deles aparece nas linhas de log
- * capturadas, nem literal, nem codificado em URL, nem em base64.
+ * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
+ * parâmetro, inclusive em requisições que terminam em 4xx e 5xx e em exceções lançadas por filtro,
+ * e nenhum deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em
+ * base64.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@Import({LogScanTestController.class, LogPiiScanTest.FailingFilter.class})
+@Import({LogScanTestController.class, LogPiiScanTest.FailingFilters.class})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LogPiiScanTest {
 
@@ -56,8 +61,11 @@ class LogPiiScanTest {
   private final String otp = LogTestData.otp();
   private final String phone = LogTestData.phone();
   private final String email = LogTestData.email();
+  private final String cpf = LogTestData.cpf();
 
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
+  private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
+  private final Map<String, String> returnedRequestIdByRequest = new LinkedHashMap<>();
 
   @LocalServerPort private int port;
 
@@ -105,7 +113,52 @@ class LogPiiScanTest {
           "/test/log-scan/filter?value=" + URLEncoder.encode(phone, StandardCharsets.UTF_8),
           Map.of(),
           null);
-      call(phone.substring(1), "GET", "/test/log-scan/otp?code=" + otp, Map.of(), null);
+      call(
+          "filter-servlet-exception",
+          "GET",
+          "/test/log-scan/servlet-filter?token=" + token + "&secret=" + secret,
+          Map.of(),
+          null);
+      call(
+          "filter-servlet-exception-cause",
+          "GET",
+          "/test/log-scan/servlet-filter-cause?token=" + token + "&secret=" + secret,
+          Map.of(),
+          null);
+      call(
+          "filter-servlet-exception-unrelated-cause",
+          "GET",
+          "/test/log-scan/servlet-filter-unrelated-cause?token=" + token + "&secret=" + secret,
+          Map.of(),
+          null);
+      call(
+          "invalid-cookie",
+          "GET",
+          "/test/log-scan/otp?code=" + otp,
+          // O Tomcat grava o cookie inválido inteiro: o token vem antes do segredo porque o
+          // segredo em hexadecimal pode ter 8 dígitos seguidos, que a máscara de número esconde.
+          Map.of("Cookie", "sid=" + token + "." + secret + "\"x; code=" + otp),
+          null);
+      call(
+          "numbers-stuck-together",
+          "POST",
+          "/test/log-scan/contacts",
+          Map.of(),
+          "{\"phone\": \"%s\", \"cpf\": \"%s\"}".formatted(phone, cpf));
+      call(
+          "percent-encoded",
+          "GET",
+          "/test/log-scan/callback?next=%2Fs%2F"
+              + token
+              + "&to="
+              + URLEncoder.encode(email, StandardCharsets.UTF_8),
+          Map.of(),
+          null);
+      rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
+      callWithRequestId("token-as-request-id", token);
+      callWithRequestId("secret-as-request-id", secret);
+      callWithRequestId("otp-as-request-id", otp);
+      callWithRequestId("phone-as-request-id", phone.substring(1));
       lines = captured.lines();
     }
   }
@@ -124,7 +177,18 @@ class LogPiiScanTest {
         .containsEntry("credentials-no-header", 400)
         .containsEntry("otp-ok", 200)
         .containsEntry("otp-type-mismatch", 422)
-        .containsEntry("filter-error", 500);
+        .containsEntry("filter-error", 500)
+        .containsEntry("filter-servlet-exception", 500)
+        .containsEntry("filter-servlet-exception-cause", 500)
+        .containsEntry("filter-servlet-exception-unrelated-cause", 500)
+        .containsEntry("invalid-cookie", 200)
+        .containsEntry("numbers-stuck-together", 202)
+        .containsEntry("percent-encoded", 200)
+        .containsEntry("invalid-percent-encoding", 400)
+        .containsEntry("token-as-request-id", 200)
+        .containsEntry("secret-as-request-id", 200)
+        .containsEntry("otp-as-request-id", 200)
+        .containsEntry("phone-as-request-id", 200);
   }
 
   @Test
@@ -140,6 +204,9 @@ class LogPiiScanTest {
     phoneForms.addAll(formsOf(phone.substring(1)));
     forms.put("phone", phoneForms);
     forms.put("email", formsOf(email));
+    Set<String> cpfForms = formsOf(cpf);
+    cpfForms.addAll(formsOf(LogTestData.formattedCpf(cpf)));
+    forms.put("cpf", cpfForms);
 
     List<String> found = new ArrayList<>();
     forms.forEach((name, values) ->
@@ -201,26 +268,61 @@ class LogPiiScanTest {
   }
 
   @Test
-  void phoneSentAsRequestIdIsMaskedInTheLogs() {
-    String digits = phone.substring(1);
-
-    JsonNode line =
+  void servletExceptionFromAFilterIsLoggedWithTheClassNameInsteadOfTheMessage() {
+    List<JsonNode> tomcatErrors =
         lines.stream()
             .map(JSON::readTree)
-            .filter(json -> json.path("message").asString().startsWith("Code checked"))
-            .filter(json -> json.path("request_id").asString().endsWith(digits.substring(11)))
-            .findFirst()
-            .orElseThrow();
-    assertThat(line.get("request_id").asString()).isEqualTo("***********" + digits.substring(11));
+            .filter(json -> json.path("message").asString().contains("threw exception ["))
+            .toList();
+
+    assertThat(tomcatErrors).hasSize(3);
+    assertThat(tomcatErrors)
+        .extracting(json -> json.get("message").asString())
+        .containsOnly(
+            "Servlet.service() for servlet [dispatcherServlet] in context with path [] threw"
+                + " exception [jakarta.servlet.ServletException] with root cause");
+    assertThat(tomcatErrors)
+        .extracting(json -> json.get("error_type").asString())
+        .containsExactlyInAnyOrder(
+            "jakarta.servlet.ServletException",
+            "java.lang.IllegalStateException",
+            "java.io.IOException");
   }
 
-  private JsonNode lineWithRequestId(String requestId, String messagePrefix) {
+  @Test
+  void stuckNumbersAndPercentEncodedValuesAreMasked() {
+    JsonNode contacts = lineWithRequestId("numbers-stuck-together", "SMS to");
+    JsonNode callback = lineWithRequestId("percent-encoded", "Callback received");
+
+    assertThat(contacts.get("message").asString())
+        .startsWith("SMS to +************* **26, phone_***********")
+        .contains("cpfx*********" + cpf.substring(9));
+    assertThat(callback.get("message").asString())
+        .isEqualTo("Callback received next=/s/{token}&to=s***@***.com");
+  }
+
+  @Test
+  void requestIdThatIsNotAUuidIsReplacedByAGeneratedOne() {
+    for (String name :
+        List.of(
+            "token-as-request-id",
+            "secret-as-request-id",
+            "otp-as-request-id",
+            "phone-as-request-id")) {
+      String returned = returnedRequestIdByRequest.get(name);
+      assertThat(returned).as(name).isNotEqualTo(requestIdByRequest.get(name));
+      assertThat(UUID.fromString(returned).version()).as(name).isEqualTo(7);
+    }
+  }
+
+  private JsonNode lineWithRequestId(String request, String messagePrefix) {
+    String requestId = requestIdByRequest.get(request);
     return lines.stream()
         .map(JSON::readTree)
         .filter(json -> requestId.equals(json.path("request_id").asString()))
         .filter(json -> json.path("message").asString().startsWith(messagePrefix))
         .findFirst()
-        .orElseThrow(() -> new AssertionError("no line for " + requestId + ": " + messagePrefix));
+        .orElseThrow(() -> new AssertionError("no line for " + request + ": " + messagePrefix));
   }
 
   /** Forma literal, codificada em URL e em base64 (padrão e URL, com e sem preenchimento). */
@@ -237,7 +339,22 @@ class LogPiiScanTest {
   }
 
   private void call(
-      String requestId, String method, String path, Map<String, String> headers, String body) {
+      String name, String method, String path, Map<String, String> headers, String body) {
+    send(name, UUID.randomUUID().toString(), method, path, headers, body);
+  }
+
+  private void callWithRequestId(String name, String requestId) {
+    send(name, requestId, "GET", "/test/log-scan/otp?code=" + otp, Map.of(), null);
+  }
+
+  private void send(
+      String name,
+      String requestId,
+      String method,
+      String path,
+      Map<String, String> headers,
+      String body) {
+    requestIdByRequest.put(name, requestId);
     BodyPublisher publisher =
         body == null ? BodyPublishers.noBody() : BodyPublishers.ofString(body);
     HttpRequest.Builder request =
@@ -251,7 +368,9 @@ class LogPiiScanTest {
     try (HttpClient client = HttpClient.newHttpClient()) {
       HttpResponse<String> response =
           client.send(request.build(), HttpResponse.BodyHandlers.ofString());
-      statusByRequest.put(requestId, response.statusCode());
+      statusByRequest.put(name, response.statusCode());
+      returnedRequestIdByRequest.put(
+          name, response.headers().firstValue("X-Request-Id").orElseThrow());
     } catch (IOException e) {
       throw new IllegalStateException("HTTP call failed", e);
     } catch (InterruptedException e) {
@@ -260,18 +379,79 @@ class LogPiiScanTest {
     }
   }
 
-  /** Filtro que falha com o valor recebido na mensagem da exceção. */
+  /** GET escrito direto no socket, para um alvo que o {@code HttpClient} recusa montar. */
+  private void rawCall(String name, String target) {
+    String requestId = UUID.randomUUID().toString();
+    requestIdByRequest.put(name, requestId);
+    try (Socket socket = new Socket("localhost", port)) {
+      socket.setSoTimeout(10_000);
+      OutputStream out = socket.getOutputStream();
+      out.write(
+          ("GET "
+                  + target
+                  + " HTTP/1.1\r\nHost: localhost\r\nX-Request-Id: "
+                  + requestId
+                  + "\r\nConnection: close\r\n\r\n")
+              .getBytes(StandardCharsets.US_ASCII));
+      out.flush();
+      String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      statusByRequest.put(name, Integer.parseInt(response.substring(9, 12)));
+    } catch (IOException e) {
+      throw new IllegalStateException("Raw HTTP call failed", e);
+    }
+  }
+
+  /** Filtros que falham com os valores recebidos na mensagem da exceção. */
   @TestConfiguration(proxyBeanMethods = false)
-  static class FailingFilter {
+  static class FailingFilters {
 
     @Bean
     FilterRegistrationBean<Filter> failingFilter() {
-      Filter filter =
+      return register(
+          "/test/log-scan/filter",
           (request, response, chain) -> {
             throw new IllegalStateException("Rejected value " + request.getParameter("value"));
-          };
+          });
+    }
+
+    @Bean
+    FilterRegistrationBean<Filter> servletExceptionFilter() {
+      return register(
+          "/test/log-scan/servlet-filter",
+          (request, response, chain) -> {
+            throw new ServletException(
+                "probe " + request.getParameter("token") + " " + request.getParameter("secret"));
+          });
+    }
+
+    @Bean
+    FilterRegistrationBean<Filter> servletExceptionWithCauseFilter() {
+      return register(
+          "/test/log-scan/servlet-filter-cause",
+          (request, response, chain) -> {
+            throw new ServletException(
+                new IllegalStateException(
+                    "token "
+                        + request.getParameter("token")
+                        + " secret "
+                        + request.getParameter("secret")));
+          });
+    }
+
+    @Bean
+    FilterRegistrationBean<Filter> servletExceptionWithUnrelatedCauseFilter() {
+      return register(
+          "/test/log-scan/servlet-filter-unrelated-cause",
+          (request, response, chain) -> {
+            throw new ServletException(
+                "token " + request.getParameter("token") + " " + request.getParameter("secret"),
+                new IOException("storage unavailable"));
+          });
+    }
+
+    private static FilterRegistrationBean<Filter> register(String path, Filter filter) {
       FilterRegistrationBean<Filter> registration = new FilterRegistrationBean<>(filter);
-      registration.addUrlPatterns("/test/log-scan/filter");
+      registration.addUrlPatterns(path);
       return registration;
     }
   }
