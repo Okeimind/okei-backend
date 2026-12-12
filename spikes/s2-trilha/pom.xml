@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <!-- Spike fora do reactor: o pom pai não lista este módulo. Herda o enforcer, o Spotless e o
+       perfil license-check pelo relativePath. -->
+  <parent>
+    <groupId>io.github.okeimind</groupId>
+    <artifactId>okei-backend</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+    <relativePath>../../pom.xml</relativePath>
+  </parent>
+
+  <artifactId>okei-spike-s2-trilha</artifactId>
+  <name>okei-spike-s2-trilha</name>
+  <description>Spike S2, parte 1: trilha encadeada concorrente, JCS e âncora carimbada.</description>
+
+  <properties>
+    <okei.devtools-ban.skip>false</okei.devtools-ban.skip>
+    <!-- Oráculo de números da JCS nos testes; fora da tabela de versões, a única publicada -->
+    <java-json-canonicalization.version>1.1</java-json-canonicalization.version>
+  </properties>
+
+  <dependencies>
+    <!-- Leitura do JSON gravado em jsonb para recalcular o hash -->
+    <dependency>
+      <groupId>tools.jackson.core</groupId>
+      <artifactId>jackson-databind</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>org.jspecify</groupId>
+      <artifactId>jspecify</artifactId>
+    </dependency>
+
+    <dependency>
+      <groupId>io.github.okeimind</groupId>
+      <artifactId>okei-devtools</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.erdtman</groupId>
+      <artifactId>java-json-canonicalization</artifactId>
+      <version>${java-json-canonicalization.version}</version>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <okei.spike.output>${project.build.directory}/s2-output</okei.spike.output>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>
