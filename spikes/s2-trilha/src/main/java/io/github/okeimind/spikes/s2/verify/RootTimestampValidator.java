@@ -3,11 +3,13 @@ package io.github.okeimind.spikes.s2.verify;
 import java.time.Instant;
 import org.jspecify.annotations.Nullable;
 
-/** Valida o carimbo de uma raiz de checkpoint contra o TrustStore. */
+/**
+ * Valida o carimbo de um checkpoint (os 32 bytes do {@code checkpoint_hash}) contra o TrustStore.
+ */
 @FunctionalInterface
 public interface RootTimestampValidator {
 
-  TimestampCheck check(byte[] token, byte[] root);
+  TimestampCheck check(byte[] token, byte[] stampedData);
 
   /**
    * Resultado da validação.

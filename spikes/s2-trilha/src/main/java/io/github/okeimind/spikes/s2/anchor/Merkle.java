@@ -34,10 +34,13 @@ public final class Merkle {
     return Sha256.digest(concat(new byte[] {NODE_PREFIX}, left, right));
   }
 
-  /** Raiz da árvore com os hashes de folha dados, na ordem dada. */
+  /**
+   * Raiz da árvore com os hashes de folha dados, na ordem dada. A lista vazia tem a raiz {@code
+   * SHA-256("")}, como na seção 2.1.1 da RFC 9162: é a raiz do checkpoint de batimento.
+   */
   public static byte[] root(List<byte[]> leafHashes) {
     if (leafHashes.isEmpty()) {
-      throw new IllegalArgumentException("a checkpoint tree needs at least one leaf");
+      return Sha256.digest(new byte[0]);
     }
     return subtreeRoot(leafHashes, 0, leafHashes.size());
   }
