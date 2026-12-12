@@ -36,6 +36,21 @@ final class LogEvents {
     return event;
   }
 
+  static LoggingEvent eventFrom(String loggerName, String message, Throwable throwable) {
+    LoggingEvent event =
+        new LoggingEvent(
+            LogEvents.class.getName(),
+            CONTEXT.getLogger(loggerName),
+            Level.ERROR,
+            message,
+            throwable,
+            null);
+    event.setInstant(INSTANT);
+    event.setThreadName("http-nio-auto-1-exec-1");
+    event.setMDCPropertyMap(Map.of());
+    return event;
+  }
+
   static LoggingEvent event(String message) {
     return event(message, null, Map.of("request_id", "req-1"));
   }

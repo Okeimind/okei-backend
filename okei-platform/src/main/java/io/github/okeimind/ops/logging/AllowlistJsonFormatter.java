@@ -5,10 +5,21 @@ import ch.qos.logback.classic.spi.IThrowableProxy;
 import ch.qos.logback.classic.spi.ThrowableProxy;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayDeque;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Deque;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.event.KeyValuePair;
 import org.springframework.boot.json.JsonWriter;
@@ -23,7 +34,10 @@ import org.springframework.core.env.Environment;
  *
  * <p>Todo valor de texto passa pelo {@link PiiMasker}. A mensagem de uma exceção pode trazer valor
  * de entrada, por isso a exceção sai só com a classe ({@code error_type}) e a pilha sem mensagens
- * ({@code error_stack}). Pares chave e valor do evento e chaves do MDC fora da allowlist não saem.
+ * ({@code error_stack}). Quando um logger põe a mensagem da exceção do evento no texto da mensagem,
+ * como o Tomcat faz com {@code e.getMessage()}, ela é trocada pelo nome da classe da exceção; isso
+ * vale para a exceção, as causas e as suprimidas, e para todo campo de texto. Pares chave e valor
+ * do evento e chaves do MDC fora da allowlist não saem.
  *
  * <p>O Spring Boot cria esta classe a partir do nome configurado no {@code StructuredLogEncoder} e
  * passa o {@link Environment}, de onde vem a allowlist.
@@ -37,6 +51,17 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
       StandardStackTracePrinter.rootLast()
           .withLineSeparator("\n")
           .withFormatter(throwable -> throwable.getClass().getName());
+
+  private static final String TOMCAT_LOGGERS = "org.apache.catalina.";
+
+  private static final String SERVLET_EXCEPTION = "jakarta.servlet.ServletException";
+
+  /** Texto {@code standardWrapper.serviceExceptionRoot} do {@code StandardWrapperValve}. */
+  private static final Pattern SERVLET_EXCEPTION_ROOT =
+      Pattern.compile(
+          "Servlet\\.service\\(\\) for servlet \\[.*?\\] in context with path \\[.*?\\]"
+              + " threw exception \\[(.*)\\] with root cause",
+          Pattern.DOTALL);
 
   private final List<String> allowedFields;
 
@@ -55,11 +80,12 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
 
   @Override
   public String format(ILoggingEvent event) {
+    ExceptionMessages messages = ExceptionMessages.of(event.getThrowableProxy());
     Map<String, Object> fields = new LinkedHashMap<>();
     for (String name : allowedFields) {
       String value = valueOf(name, event);
       if (value != null) {
-        fields.put(name, value);
+        fields.put(name, isTrusted(name) ? value : PiiMasker.mask(messages.replaceIn(value)));
       }
     }
     return JSON.writeToString(fields);
@@ -70,16 +96,45 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
       case LogFields.TIMESTAMP ->
           DateTimeFormatter.ISO_INSTANT.format(event.getInstant().truncatedTo(ChronoUnit.MILLIS));
       case LogFields.LEVEL -> event.getLevel().toString();
-      case LogFields.LOGGER -> masked(event.getLoggerName());
-      case LogFields.THREAD -> masked(event.getThreadName());
-      case LogFields.MESSAGE -> masked(event.getFormattedMessage());
+      case LogFields.LOGGER -> event.getLoggerName();
+      case LogFields.THREAD -> event.getThreadName();
+      case LogFields.MESSAGE -> withoutServletExceptionMessage(event);
       case LogFields.ERROR_TYPE -> {
         IThrowableProxy proxy = event.getThrowableProxy();
         yield proxy == null ? null : proxy.getClassName();
       }
-      case LogFields.ERROR_STACK -> masked(stackWithoutMessages(event.getThrowableProxy()));
-      default -> masked(contextValue(name, event));
+      case LogFields.ERROR_STACK -> stackWithoutMessages(event.getThrowableProxy());
+      default -> contextValue(name, event);
     };
+  }
+
+  /**
+   * O Tomcat registra a {@code ServletException} que sai da cadeia de filtros e do servlet com a
+   * mensagem dela no texto e só a causa raiz como exceção do evento. Quando a mensagem não vem da
+   * causa raiz, ela não está na cadeia do evento; por isso o trecho entre colchetes desse texto
+   * vira o nome da classe.
+   */
+  private static String withoutServletExceptionMessage(ILoggingEvent event) {
+    String message = event.getFormattedMessage();
+    if (message == null || !event.getLoggerName().startsWith(TOMCAT_LOGGERS)) {
+      return message;
+    }
+    Matcher matcher = SERVLET_EXCEPTION_ROOT.matcher(message);
+    if (!matcher.matches()) {
+      return message;
+    }
+    return message.substring(0, matcher.start(1))
+        + SERVLET_EXCEPTION
+        + message.substring(matcher.end(1));
+  }
+
+  /**
+   * Campos que saem sem máscara: instante, nível e classe da exceção não levam valor de entrada.
+   */
+  private static boolean isTrusted(String name) {
+    return LogFields.TIMESTAMP.equals(name)
+        || LogFields.LEVEL.equals(name)
+        || LogFields.ERROR_TYPE.equals(name);
   }
 
   private static @Nullable String stackWithoutMessages(@Nullable IThrowableProxy proxy) {
@@ -107,7 +162,70 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
     return mdc == null ? null : mdc.get(name);
   }
 
-  private static @Nullable String masked(@Nullable String value) {
-    return value == null ? null : PiiMasker.mask(value);
+  /**
+   * Mensagens da exceção do evento, das causas e das suprimidas, cada uma ligada ao nome da classe
+   * que a substitui no texto.
+   */
+  private record ExceptionMessages(@Nullable Pattern pattern, Map<String, String> classByMessage) {
+
+    static ExceptionMessages of(@Nullable IThrowableProxy proxy) {
+      if (proxy == null) {
+        return new ExceptionMessages(null, Map.of());
+      }
+      Map<String, String> classByMessage = new HashMap<>();
+      Set<IThrowableProxy> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+      Deque<IThrowableProxy> pending = new ArrayDeque<>();
+      pending.add(proxy);
+      while (!pending.isEmpty()) {
+        IThrowableProxy current = pending.poll();
+        if (!seen.add(current)) {
+          continue;
+        }
+        add(classByMessage, current.getMessage(), current.getClassName());
+        if (current instanceof ThrowableProxy live) {
+          add(classByMessage, live.getThrowable().getLocalizedMessage(), current.getClassName());
+        }
+        if (current.getCause() != null) {
+          pending.add(current.getCause());
+        }
+        IThrowableProxy[] suppressed = current.getSuppressed();
+        if (suppressed != null) {
+          pending.addAll(Arrays.asList(suppressed));
+        }
+      }
+      return new ExceptionMessages(patternOf(classByMessage), classByMessage);
+    }
+
+    /** Troca, numa passada só, cada mensagem achada no texto pelo nome da classe. */
+    String replaceIn(String value) {
+      if (pattern == null) {
+        return value;
+      }
+      return pattern
+          .matcher(value)
+          .replaceAll(match -> Matcher.quoteReplacement(classByMessage.get(match.group())));
+    }
+
+    private static void add(
+        Map<String, String> classByMessage, @Nullable String message, String className) {
+      if (message != null && !message.isBlank()) {
+        classByMessage.putIfAbsent(message, className);
+      }
+    }
+
+    /**
+     * A mais longa vem antes porque pode conter outra, como a mensagem {@code causa.toString()} de
+     * uma exceção criada só com a causa.
+     */
+    private static @Nullable Pattern patternOf(Map<String, String> classByMessage) {
+      if (classByMessage.isEmpty()) {
+        return null;
+      }
+      return Pattern.compile(
+          classByMessage.keySet().stream()
+              .sorted(Comparator.comparingInt(String::length).reversed())
+              .map(Pattern::quote)
+              .collect(Collectors.joining("|")));
+    }
   }
 }

@@ -1,11 +1,14 @@
 package io.github.okeimind.ops.logging;
 
 import static io.github.okeimind.ops.logging.LogEvents.event;
+import static io.github.okeimind.ops.logging.LogEvents.eventFrom;
 import static io.github.okeimind.ops.logging.LogEvents.parse;
 import static io.github.okeimind.ops.logging.LogEvents.withPair;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.qos.logback.classic.spi.LoggingEvent;
+import jakarta.servlet.ServletException;
+import java.io.IOException;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
@@ -135,5 +138,97 @@ class AllowlistJsonFormatterTest {
 
     assertThat(json.has("error_type")).isFalse();
     assertThat(json.has("error_stack")).isFalse();
+  }
+
+  @Test
+  void exceptionMessageInsideTheLogMessageIsReplacedByTheClassName() {
+    String token = LogTestData.linkToken();
+    String secret = LogTestData.credentialSecret();
+    IllegalStateException failure = new IllegalStateException("probe " + token + " " + secret);
+
+    String line =
+        formatter.format(
+            event(
+                "Servlet.service() threw exception [{}] with root cause",
+                failure,
+                Map.of(),
+                failure.getMessage()));
+
+    assertThat(parse(line).get("message").asString())
+        .isEqualTo(
+            "Servlet.service() threw exception [java.lang.IllegalStateException] with root cause");
+    assertThat(line).doesNotContain(token).doesNotContain(secret);
+  }
+
+  @Test
+  void messagesOfCausesAndSuppressedAreReplacedToo() {
+    String token = LogTestData.linkToken();
+    String secret = LogTestData.credentialSecret();
+    String otp = LogTestData.otp();
+    IllegalArgumentException cause = new IllegalArgumentException("secret " + secret);
+    IllegalStateException wrapper = new IllegalStateException(cause);
+    wrapper.addSuppressed(new UnsupportedOperationException("otp " + otp));
+    RuntimeException top = new RuntimeException("token " + token, wrapper);
+
+    String line =
+        formatter.format(
+            event(
+                "failed: {} | {} | {} | otp {}",
+                top,
+                Map.of(),
+                top.getMessage(),
+                wrapper.getMessage(),
+                cause.getMessage(),
+                otp));
+
+    assertThat(parse(line).get("message").asString())
+        .isEqualTo(
+            "failed: java.lang.RuntimeException | java.lang.IllegalStateException"
+                + " | java.lang.IllegalArgumentException | java.lang.UnsupportedOperationException");
+    assertThat(line).doesNotContain(token).doesNotContain(secret).doesNotContain(otp);
+  }
+
+  @Test
+  void messageEqualToTheExceptionMessageBecomesTheClassName() {
+    String secret = LogTestData.credentialSecret();
+    IllegalStateException failure = new IllegalStateException(secret);
+
+    String line = formatter.format(event(failure.getMessage(), failure, Map.of()));
+
+    assertThat(parse(line).get("message").asString()).isEqualTo("java.lang.IllegalStateException");
+    assertThat(line).doesNotContain(secret);
+  }
+
+  @Test
+  void servletExceptionMessageLoggedByTomcatWithAnUnrelatedRootCauseIsReplaced() {
+    String token = LogTestData.linkToken();
+    String secret = LogTestData.credentialSecret();
+    IOException rootCause = new IOException("disk full");
+    ServletException failure = new ServletException("token " + token + " " + secret, rootCause);
+
+    String line =
+        formatter.format(
+            eventFrom(
+                "org.apache.catalina.core.ContainerBase.[Tomcat].[localhost].[/].[dispatcherServlet]",
+                "Servlet.service() for servlet [dispatcherServlet] in context with path [] threw"
+                    + " exception ["
+                    + failure.getMessage()
+                    + "] with root cause",
+                rootCause));
+
+    assertThat(parse(line).get("message").asString())
+        .isEqualTo(
+            "Servlet.service() for servlet [dispatcherServlet] in context with path [] threw"
+                + " exception [jakarta.servlet.ServletException] with root cause");
+    assertThat(line).doesNotContain(token).doesNotContain(secret).doesNotContain("disk full");
+  }
+
+  @Test
+  void sameTextFromAnApplicationLoggerIsNotRewritten() {
+    String text =
+        "Servlet.service() for servlet [a] in context with path [] threw exception [x] with root"
+            + " cause";
+
+    assertThat(parse(formatter.format(event(text))).get("message").asString()).isEqualTo(text);
   }
 }
