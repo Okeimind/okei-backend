@@ -22,7 +22,8 @@ info:
     Corpo de requisição: só os campos documentados. Campo desconhecido,
     inclusive campo que o servidor define (como `id`, `status` ou
     `created_at`), recebe 422 `validation_failed` com o motivo
-    `unknown_field`. Nome repetido no mesmo objeto também recebe 422.
+    `unknown_field`. Nome repetido no mesmo objeto recebe 422 com
+    `duplicate_field`, e valor de tipo errado, 422 com `invalid_format`.
 servers:
   - url: /v1
 security:
@@ -140,7 +141,7 @@ paths:
               refusal_allowed: false
               documents:
                 - file_id: 0193b8a0-0000-7000-8000-000000000001
-                  name: Checklist de vistoria
+                  name: Contrato de prestação de serviço
               signers:
                 - external_reference: locatario:987
                   name: Pessoa Exemplo
@@ -242,7 +243,7 @@ paths:
                 documents:
                   - id: 0193b8a0-0000-7000-8000-000000000011
                     file_id: 0193b8a0-0000-7000-8000-000000000001
-                    name: Checklist de vistoria
+                    name: Contrato de prestação de serviço
                 signers:
                   - id: 0193b8a0-0000-7000-8000-000000000012
                     external_reference: locatario:987
@@ -1359,8 +1360,11 @@ components:
     ValidationFailed:
       description: |
         Corpo ou parâmetro inválido: `validation_failed`, com um item em
-        `fields` por campo. Campo desconhecido no corpo sai com o motivo
-        `unknown_field`, e o valor enviado nunca volta na resposta.
+        `fields` por campo. No corpo, o motivo é `unknown_field` para campo
+        desconhecido, `duplicate_field` para nome repetido no mesmo objeto e
+        `invalid_format` para valor de tipo errado, inclusive número com
+        fração em campo inteiro e número fora da faixa do tipo. O valor
+        enviado nunca volta na resposta.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'

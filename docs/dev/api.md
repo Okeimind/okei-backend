@@ -78,9 +78,12 @@ O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `Stri
 | Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
 | Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto, número com fração onde se espera inteiro (sem truncar) e número fora da faixa do tipo | 422, `reason` `invalid_format` |
 | `Content-Type` diferente de `application/json` | 415 |
-| Corpo vazio, JSON malformado ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
+| Corpo vazio ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
+| JSON malformado | 400 `bad_request`, a não ser que a leitura encontre antes um campo recusado (desconhecido, repetido ou de tipo errado), que sai 422 |
 
-O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido e em valor de tipo errado, e confere que nada chega ao log.
+O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. As regras valem para corpo lido como objeto (record ou classe), mapa e lista. Corpo lido como `JsonNode` fica fora da recusa de campo desconhecido e dá 400, e não 422, para nome repetido; nenhuma rota lê `JsonNode` hoje, e a rota nova recebe o corpo num record.
+
+O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido e em valor de tipo errado, e confere que nada chega ao log.
 
 ## Comandos
 
