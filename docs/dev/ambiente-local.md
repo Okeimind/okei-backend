@@ -104,8 +104,11 @@ O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicaç
 
 ```sh
 ./mvnw -pl okei-platform -am package -DskipTests
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local
 ```
+
+O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.environment` é recusada em qualquer perfil, e nenhum `application*.yml` do artefato define a propriedade: o perfil `local` sozinho não liga o modo local. O `scripts/dev-credentials.sh` não grava `OKEI_ENVIRONMENT` no `compose.env`, porque o perfil `local` importa esse arquivo e voltaria a ligar o modo local sozinho.
 
 O `application-local.yml` importa `.okei-local/compose.env` como arquivo de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. O perfil:
 
@@ -114,16 +117,16 @@ O `application-local.yml` importa `.okei-local/compose.env` como arquivo de prop
 - aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS em `http://localhost:18333`, região `us-east-1`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
-- manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
-- define `okei.environment: local`.
+- manda e-mail pelo SMTP do Mailpit em `localhost:11025`.
 
-Nenhum outro perfil define `okei.environment`. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização em toda combinação parcial:
+O perfil não define `okei.environment`, e nenhum outro perfil define. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização sem `okei.environment`, com uma mensagem que diz a propriedade e não traz valor, e em toda combinação parcial:
 
-- perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`, ou sem valor: `--spring.profiles.active=local --okei.environment=production` não sobe;
+- sem `okei.environment`, em qualquer perfil: `--spring.profiles.active=local` sem `OKEI_ENVIRONMENT` e `--spring.profiles.active=worker` sem a propriedade não sobem;
+- perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`: `--spring.profiles.active=local --okei.environment=production` não sobe;
 - `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
 - bean anotado com `@LocalAdapter` fora do modo local.
 
-Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`.
+Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`. Todo teste que sobe a aplicação declara `okei.environment` (constantes em `TestEnvironments`, só no classpath de teste): `production` fora do modo local, `local` com o perfil `local` e `test` com o perfil `test`.
 
 ## TSA e LCR
 

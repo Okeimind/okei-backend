@@ -255,8 +255,11 @@ O gitleaks usado é o 8.30.1, o mesmo do CI.
 O `okei-platform` escolhe o papel pelo perfil do Spring:
 
 ```sh
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=api
+OKEI_ENVIRONMENT=production java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=api
 ```
+
+Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda; sem ela, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
 
 | Perfil | Papel |
 |---|---|
@@ -424,7 +427,8 @@ scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
 

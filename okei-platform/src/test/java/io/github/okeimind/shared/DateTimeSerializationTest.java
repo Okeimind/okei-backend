@@ -35,7 +35,9 @@ import tools.jackson.databind.json.JsonMapper;
  * Datas saem em UTC com {@code Z}, mesmo com o {@link Clock} ou a JVM em outra zona. O relógio do
  * contexto é trocado por um relógio fixo na zona de São Paulo.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({
   KernelTestController.class,
   TestRoutesSecurity.class,

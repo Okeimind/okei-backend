@@ -466,4 +466,91 @@ class LocalEnvironmentFilesTest {
 
     assertThat(exec(copy, "bash", "scripts/dev-credentials.sh", "--dir")).isEqualTo(2);
   }
+
+  // okei.environment fora dos arquivos do artefato
+
+  private static final Path MAIN_RESOURCES = ROOT.resolve("okei-platform/src/main/resources");
+
+  /**
+   * Arquivos {@code application*} do diretório que definem {@code okei.environment}, em YAML
+   * aninhado, em chave com ponto ou em {@code .properties}.
+   */
+  private static List<String> filesDefiningTheEnvironment(Path directory) throws IOException {
+    List<String> found = new ArrayList<>();
+    try (var files = Files.list(directory)) {
+      for (Path file : files.sorted().toList()) {
+        String name = file.getFileName().toString();
+        if (!name.startsWith("application")) {
+          continue;
+        }
+        Set<String> keys = new TreeSet<>();
+        if (name.endsWith(".yml") || name.endsWith(".yaml")) {
+          try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            for (Object document :
+                new Yaml(new SafeConstructor(new LoaderOptions())).loadAll(reader)) {
+              scalars(document, "", new LinkedHashMap<>()).keySet().stream()
+                  .map(path -> path.substring(1))
+                  .forEach(keys::add);
+            }
+          }
+        } else if (name.endsWith(".properties")) {
+          java.util.Properties properties = new java.util.Properties();
+          try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            properties.load(reader);
+          }
+          keys.addAll(properties.stringPropertyNames());
+        }
+        if (keys.stream().anyMatch(key -> key.equalsIgnoreCase("okei.environment"))) {
+          found.add(name);
+        }
+      }
+    }
+    return found;
+  }
+
+  @Test
+  void noApplicationFileOfTheArtifactDefinesTheEnvironment() throws Exception {
+    assertThat(filesDefiningTheEnvironment(MAIN_RESOURCES)).isEmpty();
+    assertThat(MAIN_RESOURCES.resolve("application-local.yml")).exists();
+  }
+
+  @Test
+  void environmentCheckFindsTheBaitInEveryForm() throws Exception {
+    Path bait = Files.createDirectories(copy.resolve("bait"));
+    Files.writeString(bait.resolve("application-nested.yml"), "okei:\n  environment: local\n");
+    Files.writeString(bait.resolve("application-dotted.yml"), "okei.environment: local\n");
+    Files.writeString(
+        bait.resolve("application-second.yml"),
+        "spring:\n  main:\n    banner-mode: off\n---\n" + "okei:\n  environment: local\n");
+    Files.writeString(bait.resolve("application-flat.properties"), "okei.environment=local\n");
+    Files.writeString(bait.resolve("application-clean.yml"), "okei:\n  role: api\n");
+    Files.writeString(bait.resolve("other.yml"), "okei:\n  environment: local\n");
+
+    assertThat(filesDefiningTheEnvironment(bait))
+        .containsExactly(
+            "application-dotted.yml",
+            "application-flat.properties",
+            "application-nested.yml",
+            "application-second.yml");
+  }
+
+  @Test
+  void credentialsScriptDoesNotWriteTheEnvironment() throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+
+    try (var generated = Files.walk(copy.resolve(".okei-local"))) {
+      for (Path file : generated.filter(Files::isRegularFile).toList()) {
+        if (file.getFileName().toString().endsWith(".env")) {
+          assertThat(Files.readString(file))
+              .as(file.getFileName().toString())
+              .doesNotContainIgnoringCase("OKEI_ENVIRONMENT")
+              .doesNotContainIgnoringCase("okei.environment");
+        }
+      }
+    }
+    assertThat(envKeys(ROOT.resolve(".env.example"))).doesNotContain("OKEI_ENVIRONMENT");
+  }
 }

@@ -11,6 +11,7 @@ import io.github.okeimind.files.StoragePort;
 import io.github.okeimind.files.StorageRouteNotFoundException;
 import io.github.okeimind.files.StoredObject;
 import io.github.okeimind.files.StoredObjectNotFoundException;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -134,6 +135,7 @@ class StorageRoutingIT {
 
     application =
         new SpringApplicationBuilder(StorageApplication.class)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run(

@@ -27,8 +27,9 @@ spring:
     host: localhost
     port: 11025
 
+# okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
+# subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:
-  environment: local
   # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
   # administrador do keystore, porque a V1 cria os papéis.
   keystore:

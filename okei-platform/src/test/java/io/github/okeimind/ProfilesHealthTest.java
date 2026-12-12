@@ -8,6 +8,7 @@ import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.privacy.internal.keys.KeystoreDatabase;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import java.math.BigInteger;
 import java.net.URI;
@@ -123,6 +124,7 @@ class ProfilesHealthTest {
 
   private static SpringApplicationBuilder roleApplication(String profile) {
     return new SpringApplicationBuilder(OkeiApplication.class)
+        .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .profiles(profile)
         .web(WebApplicationType.NONE)
         .properties(
@@ -217,7 +219,7 @@ class ProfilesHealthTest {
 
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = "server.address=" + HealthCheck.LOOPBACK)
+      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "server.address=" + HealthCheck.LOOPBACK})
   abstract static class HealthCheck {
 
     static final String LOOPBACK = "127.0.0.1";

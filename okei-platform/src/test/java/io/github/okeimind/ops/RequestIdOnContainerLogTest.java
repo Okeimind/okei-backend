@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.shared.TestEnvironments;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -34,7 +35,11 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = {"server.tomcat.threads.max=1", "server.tomcat.threads.min-spare=1"})
+    properties = {
+      TestEnvironments.OUTSIDE_LOCAL_MODE,
+      "server.tomcat.threads.max=1",
+      "server.tomcat.threads.min-spare=1"
+    })
 @Import({
   LogScanTestController.class,
   LogPiiScanTest.FailingFilters.class,

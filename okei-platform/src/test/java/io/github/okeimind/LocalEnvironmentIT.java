@@ -10,6 +10,7 @@ import io.github.okeimind.files.StoragePort;
 import io.github.okeimind.privacy.KeyEnvironment;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.SignerSubkeys;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
@@ -77,10 +78,15 @@ import tools.jackson.databind.json.JsonMapper;
  * Ambiente do {@code compose.yaml} de ponta a ponta, com a aplicação no perfil {@code local}
  * rodando no host.
  *
+ * <p>O valor de {@code okei.environment} vem do teste, como o {@code OKEI_ENVIRONMENT=local} do
+ * comando de execução: nenhum {@code application*.yml} o define.
+ *
  * <p>Precisa do Compose de pé ({@code docker compose up -d --wait}). Sem ele, o teste é pulado com
  * aviso; com {@code -Dokei.local.required=true}, falha.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.NONE,
+    properties = TestEnvironments.LOCAL)
 @ActiveProfiles("local")
 class LocalEnvironmentIT {
 

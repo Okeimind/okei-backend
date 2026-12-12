@@ -7,6 +7,7 @@ import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
 import java.io.ByteArrayOutputStream;
@@ -54,7 +55,9 @@ import tools.jackson.databind.json.JsonMapper;
  * em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
  * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({
   LogScanTestController.class,
   LogPiiScanTest.FailingFilters.class,
