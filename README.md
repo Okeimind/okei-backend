@@ -314,6 +314,8 @@ Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHtt
 
 O `DevPkiJarIT` roda o jar como processo e confere as opções `--bind` e `--crl-host`.
 
+Os testes de integração do módulo rodam com `./mvnw -B -pl okei-devtools -am verify -Dit.test='Dev*IT'`. O `IntegrationTestNamesTest` falha se alguma classe `*IT` do módulo não casar com `Dev*IT` e ficar fora desse comando.
+
 O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pem` com chave privada, estiver versionado. A lista vem de `git ls-files`; fora de um checkout git, o teste percorre a árvore sem `.git/`, `.okei-local/` e `target/`.
 
 ## Ambiente local
