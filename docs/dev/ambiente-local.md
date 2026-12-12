@@ -18,7 +18,7 @@ scripts/dev-pki.sh
 docker compose up -d --wait
 ```
 
-1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
+1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). Gera também a chave mestra do KMS local (ver "Chave mestra do KMS local"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
 2. `scripts/dev-pki.sh` gera a AC de teste em `.okei-local/pki/` e empacota o `okei-devtools` se o jar ainda não existir.
 3. `docker compose up -d --wait` sobe os serviços e espera todos ficarem saudáveis.
 
@@ -77,6 +77,10 @@ A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente loc
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 
+## Chave mestra do KMS local
+
+O `scripts/dev-credentials.sh` grava 32 bytes aleatórios em `.okei-local/kms/master.key`, com o diretório em 700 e o arquivo em 600. A chave que já existe nunca é refeita, nem com `--force`: outra chave mestra deixa ilegíveis as KEKs já gravadas no keystore local. Se a chave for apagada, o script gera outra e avisa que o volume do keystore precisa ser recriado (`docker compose down -v`). A chave não entra no `compose.env` nem em nenhum `compose/<serviço>.env`, porque nenhum contêiner a usa; só o processo da aplicação a lê, pelo caminho de `okei.kms.local.master-key-file` do perfil `local`. O adaptador recusa subir com o arquivo fora de `.okei-local/kms/master.key`, ausente, com tamanho diferente de 32 bytes ou com permissão para grupo ou outros (`docs/dev/keystore.md`).
+
 ## Papéis do keystore
 
 O keystore tem migrações próprias em `db/keystore`, com histórico do Flyway separado do banco principal. A `V1__keystore.sql` cria os papéis `ks_migrator`, dono das tabelas, e `ks_app`, o runtime, sem senha. No ambiente local, o PostgreSQL do keystore roda `scripts/compose/postgres-keystore-roles.sh` na primeira subida, que cria os dois papéis com as senhas de `.okei-local/compose/postgres-keystore.env`; as migrações rodam com o administrador `okei_keystore_admin`, e a aplicação conecta como `ks_app`. O esquema e os grants estão em `docs/dev/keystore.md`.
@@ -107,6 +111,7 @@ O `application-local.yml` importa `.okei-local/compose.env` como arquivo de prop
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost:15432`;
 - define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`, papel `ks_app`);
+- aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS em `http://localhost:18333`, região `us-east-1`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
 - manda e-mail pelo SMTP do Mailpit em `localhost:11025`;

@@ -4,3 +4,4 @@ io.github.okeimind.files.adapters.s3.S3StorageAutoConfiguration
 io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration
 io.github.okeimind.tenancy.internal.TenancyAutoConfiguration
 io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration
+io.github.okeimind.privacy.adapters.kms.LocalKmsAutoConfiguration

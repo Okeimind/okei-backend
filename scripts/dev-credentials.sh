@@ -9,6 +9,12 @@
 # arquivo próprio em .okei-local/compose/<serviço>.env. Esses arquivos saem do
 # compose.env a cada execução, também quando ele já existia.
 #
+# Gera também a chave mestra do KMS local, 32 bytes aleatórios em
+# .okei-local/kms/master.key (diretório 700, arquivo 600). Nenhum contêiner a
+# usa, e ela não entra no compose.env nem nos arquivos dos serviços. A chave que
+# já existe nunca é refeita, nem com --force: outra chave mestra deixa ilegíveis
+# as chaves já gravadas no keystore local.
+#
 # Uso: scripts/dev-credentials.sh [--force]
 #
 # Sem --force, não refaz o compose.env existente; só acrescenta as variáveis que
@@ -109,3 +115,19 @@ service_env postgres-keystore OKEI_KEYSTORE_DB_ADMIN_PASSWORD OKEI_KEYSTORE_DB_M
   OKEI_KEYSTORE_DB_APP_PASSWORD
 service_env seaweedfs OKEI_S3_ACCESS_KEY OKEI_S3_SECRET_KEY
 echo "Variáveis de cada serviço do Compose em $services/."
+
+kms="$dir/kms"
+master="$kms/master.key"
+mkdir -p "$kms"
+chmod 700 "$kms"
+if [ -e "$master" ]; then
+  echo "Chave mestra do KMS local já existe em $master; o arquivo não muda."
+else
+  tmp="$(mktemp "$kms/master.key.XXXXXX")"
+  head -c 32 /dev/urandom >"$tmp"
+  chmod 600 "$tmp"
+  mv "$tmp" "$master"
+  tmp=""
+  echo "Chave mestra do KMS local gerada em $master."
+  echo "Se o volume do keystore já tinha chaves, recrie-o (docker compose down -v): elas não abrem com outra chave mestra."
+fi

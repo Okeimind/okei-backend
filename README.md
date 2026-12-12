@@ -410,6 +410,8 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
+O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator` e `ks_app`), criados na primeira subida do volume; o esquema, o KMS local e a WORM local estão em `docs/dev/keystore.md`.
+
 O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 
 Todos os direitos reservados.

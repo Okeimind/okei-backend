@@ -27,6 +27,21 @@ O `KeystoreMigrationIT` confere, com listas fixas no teste, as colunas e os tipo
 
 Os adaptadores locais deste guia (KMS e WORM) só existem no modo local: perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`). Os dois são `@LocalAdapter` e `@Profile({"local", "test"})` e não repetem a regra. O `LocalEnvironmentGuard` recusa a subida em toda combinação parcial; a lista está em `docs/dev/ambiente-local.md`.
 
+## KMS
+
+A `KmsPort` fica em `privacy`, com duas operações: `generateDataKey(contexto)` gera a KEK de dados (32 bytes) e devolve a forma em claro e a embrulhada pela chave mestra; `unwrapDataKey(embrulho, contexto)` desembrulha. O contexto é a AAD do embrulho e liga a KEK à versão dela. A chave mestra fica dentro do KMS: nenhum método a devolve, e o `toString` e as exceções (`KmsException`) não mostram bytes. Perfil `api`, `worker` ou `seal` sem nenhum `KmsPort` não sobe. O adaptador do provedor chega com a configuração de produção.
+
+### KMS local e chave mestra
+
+O `LocalKmsAdapter`, em `privacy.adapters.kms`, embrulha com AES-256-GCM a chave mestra de desenvolvimento, que o `scripts/dev-credentials.sh` gera em `.okei-local/kms/master.key` (32 bytes aleatórios, diretório 700, arquivo 600, nunca refeita). Ela não entra em nenhum `compose/<serviço>.env`, porque nenhum contêiner a usa. O caminho vem de `okei.kms.local.master-key-file`, uma lista separada por vírgula em que vale o primeiro arquivo que existe; o perfil `local` aponta a raiz do repositório e o diretório do módulo. O adaptador recusa subir quando o arquivo:
+
+- está fora de `.okei-local/kms/master.key`;
+- falta ou é link simbólico;
+- não tem exatamente 32 bytes;
+- ou o diretório `kms` dá permissão a grupo ou a outros, onde o sistema de arquivos é POSIX.
+
+O bean existe só no modo local e só nos perfis `api`, `worker` e `seal`. Nos testes, a chave mestra nasce em código a cada execução num diretório temporário, e o `.okei-local/` do repositório nunca é lido.
+
 ## WORM
 
 A `WormPort` fica na raiz de `shared` e o adaptador local em `shared.adapters.worm`. A porta tem:

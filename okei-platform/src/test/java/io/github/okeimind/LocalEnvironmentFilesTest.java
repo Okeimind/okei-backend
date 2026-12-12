@@ -298,6 +298,49 @@ class LocalEnvironmentFilesTest {
   }
 
   @Test
+  void masterKeyIsGeneratedOnceWithOwnerOnlyPermissionsAndStaysOutOfTheServiceFiles()
+      throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+    Path master = copy.resolve(".okei-local/kms/master.key");
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+
+    byte[] key = Files.readAllBytes(master);
+    assertThat(key).hasSize(32);
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(master)))
+        .isEqualTo("rw-------");
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(master.getParent())))
+        .isEqualTo("rwx------");
+    try (var leftovers = Files.list(master.getParent())) {
+      assertThat(leftovers).containsExactly(master);
+    }
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+    assertThat(Files.readAllBytes(master)).isEqualTo(key);
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh", "--force")).isZero();
+    assertThat(Files.readAllBytes(master)).isEqualTo(key);
+
+    List<String> forms =
+        List.of(
+            java.util.HexFormat.of().formatHex(key),
+            java.util.HexFormat.of().withUpperCase().formatHex(key),
+            java.util.Base64.getEncoder().encodeToString(key),
+            new String(key, StandardCharsets.ISO_8859_1));
+    List<Path> envFiles = new ArrayList<>();
+    envFiles.add(copy.resolve(".okei-local/compose.env"));
+    try (var files = Files.list(copy.resolve(".okei-local/compose"))) {
+      files.forEach(envFiles::add);
+    }
+    for (Path file : envFiles) {
+      String text = Files.readString(file, StandardCharsets.ISO_8859_1);
+      assertThat(text).as(file.getFileName().toString()).doesNotContain(forms);
+      assertThat(text).as(file.getFileName().toString()).doesNotContainIgnoringCase("master");
+    }
+    assertThat(Files.readString(ROOT.resolve("compose.yaml"))).doesNotContain("kms");
+  }
+
+  @Test
   void everyPublishedPortIsBoundToLoopback() throws Exception {
     List<String> ports = new ArrayList<>();
     services()

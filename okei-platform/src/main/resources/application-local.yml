@@ -36,6 +36,12 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: ks_app
       password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
+  # Chave mestra do KMS local, gerada por scripts/dev-credentials.sh. Os dois caminhos cobrem a raiz
+  # do repositório e o diretório do módulo; vale o primeiro que existe. Só os perfis api, worker e
+  # seal leem.
+  kms:
+    local:
+      master-key-file: .okei-local/kms/master.key,../.okei-local/kms/master.key
   # WORM local (lápides e checkpoints): um diretório relativo ao diretório de trabalho, criado na
   # primeira gravação. Fica fora do Compose; o bucket anchors do SeaweedFS não é usado como WORM.
   worm:
