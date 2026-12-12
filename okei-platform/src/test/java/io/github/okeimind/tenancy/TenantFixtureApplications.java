@@ -267,6 +267,9 @@ final class TenantFixtureApplications {
 
   public record BeforeCommitEvent(AtomicReference<Object> outcome) {}
 
+  /** Evento que roda uma ação no listener {@code AFTER_COMMIT} de ordem padrão. */
+  public record AfterCommitAction(Runnable action) {}
+
   /**
    * Listeners de evento transacional ordenados antes de tudo, inclusive da marca do contexto, que
    * lêem a isca pelo repositório de tenant.
@@ -289,6 +292,11 @@ final class TenantFixtureApplications {
     @Order(Ordered.HIGHEST_PRECEDENCE)
     public void afterRollback(AfterRollbackEvent event) {
       event.outcome().set(attempt(bait::labels));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    public void afterCommitAction(AfterCommitAction event) {
+      event.action().run();
     }
 
     @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)

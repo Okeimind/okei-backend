@@ -21,7 +21,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Declara o escopo na execução ({@link DeclaredScope}) e roda o trabalho num {@link
  * TransactionTemplate}. Numa transação física nova, o primeiro comando é a abertura do contexto, e
  * a transação recebe a marca do escopo ({@link OpenedContexts}). Ao entrar numa transação que já
- * existe, confere a marca antes de qualquer coisa, sem desfazer nem marcar a transação externa.
+ * existe, confere a marca antes de qualquer coisa, sem desfazer nem marcar a transação externa. Uma
+ * transação participante sem marca nunca abre contexto, nem quando o Spring já não a vê como ativa,
+ * como depois de uma {@code REQUIRES_NEW} dentro de um {@code afterCompletion}.
  */
 public final class JdbcTenantContext implements TenantContext {
 
@@ -69,6 +71,12 @@ public final class JdbcTenantContext implements TenantContext {
         () ->
             template.execute(status -> {
               if (OpenedContexts.current().isEmpty()) {
+                // Só uma transação física nova abre o contexto. A participante sem marca é a de
+                // quem começou sem contexto ou a que já terminou e segue ligada até o cleanup,
+                // como num afterCompletion depois de uma REQUIRES_NEW.
+                if (status.hasTransaction() && !status.isNewTransaction()) {
+                  throw new TenantContextException(Reason.NOT_OPENED);
+                }
                 opener.open(scope);
                 OpenedContexts.bind(scope);
               }

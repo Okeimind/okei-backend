@@ -11,6 +11,7 @@ import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContextException.Reason;
+import io.github.okeimind.tenancy.TenantFixtureApplications.AfterCommitAction;
 import io.github.okeimind.tenancy.TenantFixtureApplications.AfterCommitEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.AfterRollbackEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.BaitRepository;
@@ -43,6 +44,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
@@ -460,6 +462,116 @@ class TenantContextIT {
 
     assertThat(afterAnnotated.get()).isEqualTo(List.of("x1-a", "x1-b"));
     assertThat(afterTenantContext.get()).isEqualTo(List.of("x1-a", "x1-b"));
+  }
+
+  // Transação que já terminou, depois de uma transação nova no afterCompletion
+
+  static Stream<Arguments> scopesAfterTheEnd() {
+    return Stream.of(
+        Arguments.of("mesmo escopo", SCOPE_X1), Arguments.of("outro tenant", SCOPE_Y1));
+  }
+
+  /**
+   * Depois de uma transação nova dentro do afterCompletion, o Spring já não vê a transação que
+   * terminou como ativa, mas a conexão dela segue ligada. O TenantContext não abre contexto nela, e
+   * o SQL direto do gancho seguinte, sem e com transação, continua sem contexto.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("scopesAfterTheEnd")
+  void tenantContextDoesNotOpenAContextInTheFinishedTransactionAfterANewOne(
+      String description, TenantScope other) {
+    AtomicReference<Object> joined = new AtomicReference<>();
+    AtomicReference<Object> nextHookRaw = new AtomicReference<>();
+    AtomicReference<Object> nextHookPlain = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status -> {
+              afterCompletion(() -> {
+                pooled.newTransactions().touch();
+                joined.set(
+                    outcomeOf(() -> pooled.tenants().call(other, inside -> pooled.rawLabels())));
+              });
+              afterCompletion(() -> {
+                nextHookRaw.set(outcomeOf(pooled::rawLabels));
+                nextHookPlain.set(
+                    outcomeOf(() -> pooled.plain().execute(inside -> pooled.rawLabels())));
+              });
+            });
+
+    assertRefusedOutcome(joined, Reason.NOT_OPENED);
+    assertThat(nextHookRaw.get()).isEqualTo(List.of());
+    assertThat(nextHookPlain.get()).isEqualTo(List.of());
+  }
+
+  @Test
+  void writeInTheFinishedTransactionIsRefusedEvenWithExceptionOrRollbackOnly() throws SQLException {
+    AtomicReference<Object> withException = new AtomicReference<>();
+    AtomicReference<Object> withRollbackOnly = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                afterCompletion(() -> {
+                  pooled
+                      .tenants()
+                      .call(SCOPE_Y1, newTransaction(), inside -> pooled.bait().labels());
+                  withException.set(
+                      outcomeOf(() ->
+                          pooled
+                              .tenants()
+                              .call(
+                                  SCOPE_X1,
+                                  inside -> {
+                                    insertRaw("after-end-exception");
+                                    throw new IllegalStateException("failure after the write");
+                                  })));
+                  withRollbackOnly.set(
+                      outcomeOf(() ->
+                          pooled
+                              .tenants()
+                              .call(
+                                  SCOPE_X1,
+                                  inside -> {
+                                    insertRaw("after-end-rollback-only");
+                                    inside.setRollbackOnly();
+                                    return null;
+                                  })));
+                }));
+
+    assertRefusedOutcome(withException, Reason.NOT_OPENED);
+    assertRefusedOutcome(withRollbackOnly, Reason.NOT_OPENED);
+    assertThat(countAsAdmin("after-end-%")).isZero();
+  }
+
+  @Test
+  void afterCommitListenerWithANewTransactionCannotOpenAnotherTenantInTheFinishedOne() {
+    AtomicReference<Object> joined = new AtomicReference<>();
+    AtomicReference<Object> nextHookRaw = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status -> {
+              pooled
+                  .context()
+                  .publishEvent(
+                      new AfterCommitAction(() -> {
+                        pooled.newTransactions().touch();
+                        joined.set(
+                            outcomeOf(() ->
+                                pooled.tenants().call(SCOPE_Y1, inside -> pooled.rawLabels())));
+                      }));
+              afterCompletion(() -> nextHookRaw.set(outcomeOf(pooled::rawLabels)));
+            });
+
+    assertRefusedOutcome(joined, Reason.NOT_OPENED);
+    assertThat(nextHookRaw.get()).isEqualTo(List.of());
   }
 
   // Conexão reaproveitada do pool
@@ -1100,6 +1212,58 @@ class TenantContextIT {
 
   private static List<String> labelsIn(TenantScope scope) {
     return single.tenants().call(scope, status -> single.bait().labels());
+  }
+
+  /** Registra uma ação no afterCompletion da transação corrente, com a ordem padrão. */
+  private static void afterCompletion(Runnable action) {
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public void afterCompletion(int status) {
+            action.run();
+          }
+        });
+  }
+
+  /** Resultado da chamada ou a exceção que ela lançou, para o teste conferir fora do gancho. */
+  private static Object outcomeOf(Supplier<?> call) {
+    try {
+      return call.get();
+    } catch (RuntimeException error) {
+      return error;
+    }
+  }
+
+  private static DefaultTransactionDefinition newTransaction() {
+    return new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+  }
+
+  /** Grava na isca por SQL direto, na conta X1. */
+  private static void insertRaw(String label) {
+    pooled
+        .jdbc()
+        .update(
+            "INSERT INTO rls_test.tenant_bait (id, organization_id, account_id, environment, label)"
+                + " VALUES (?, ?, ?, ?, ?)",
+            UUID.randomUUID(),
+            ORG_X,
+            X1,
+            PRODUCTION,
+            label);
+  }
+
+  /** Linhas da isca com o rótulo, contadas pelo administrador, que ignora a RLS. */
+  private static int countAsAdmin(String labelPattern) throws SQLException {
+    try (Connection admin = database.admin();
+        java.sql.PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT count(*) FROM rls_test.tenant_bait WHERE label LIKE ?")) {
+      statement.setString(1, labelPattern);
+      try (java.sql.ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getInt(1);
+      }
+    }
   }
 
   /** Registra a sincronização com a ordem pedida. */
