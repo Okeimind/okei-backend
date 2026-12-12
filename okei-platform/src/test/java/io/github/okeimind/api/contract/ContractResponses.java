@@ -3,7 +3,9 @@ package io.github.okeimind.api.contract;
 import com.networknt.schema.Error;
 import com.networknt.schema.Schema;
 import com.networknt.schema.SchemaRegistry;
-import com.networknt.schema.SpecificationVersion;
+import com.networknt.schema.dialect.Dialect;
+import com.networknt.schema.dialect.Dialects;
+import com.networknt.schema.keyword.AnnotationKeyword;
 import io.github.okeimind.api.contract.OpenApiContract.Operation;
 import java.util.List;
 import java.util.Map;
@@ -21,6 +23,15 @@ final class ContractResponses {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
+  /**
+   * JSON Schema 2020-12 em que palavra desconhecida ({@code components}, {@code x-resource}, {@code
+   * example}) é só anotação, sem aviso no log a cada validação.
+   */
+  private static final Dialect DIALECT =
+      Dialect.builder(Dialects.getDraft202012())
+          .unknownKeywordFactory((keyword, context) -> new AnnotationKeyword(keyword))
+          .build();
+
   private ContractResponses() {}
 
   /**
@@ -36,11 +47,9 @@ final class ContractResponses {
       return List.of("no application/json schema for " + operation + " " + status);
     }
     ObjectNode document = JSON.createObjectNode();
-    document.put("$schema", "https://json-schema.org/draft/2020-12/schema");
     document.set("components", closed(contract.root().path("components").deepCopy()));
     document.setAll((ObjectNode) closed(schema.deepCopy()));
-    Schema validator =
-        SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12).getSchema(document);
+    Schema validator = SchemaRegistry.withDefaultDialect(DIALECT).getSchema(document);
     List<Error> errors = validator.validate(JSON.readTree(body));
     return errors.stream()
         .map(error -> error.getInstanceLocation() + " " + error.getMessage())
