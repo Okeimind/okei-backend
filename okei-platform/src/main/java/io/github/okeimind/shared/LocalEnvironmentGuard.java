@@ -33,6 +33,17 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     return okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment);
   }
 
+  /**
+   * Indica se a aplicação roda em modo local: o perfil {@code local} ou {@code test} está ativo e,
+   * junto, {@code okei.environment} é {@code local} ou {@code test}. Só nesse modo uma guarda pode
+   * ser desligada; qualquer outra combinação mantém as guardas de produção. A combinação inversa
+   * (perfil local com outro ambiente) já é recusada na subida por esta classe.
+   */
+  public static boolean isLocalMode(Environment environment) {
+    return isLocalEnvironment(environment.getProperty(ENVIRONMENT_PROPERTY))
+        && Arrays.stream(environment.getActiveProfiles()).anyMatch(LOCAL_ENVIRONMENTS::contains);
+  }
+
   @Override
   public void setEnvironment(Environment environment) {
     this.environment = environment;

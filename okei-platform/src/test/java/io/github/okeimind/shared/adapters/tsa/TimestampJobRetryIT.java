@@ -101,7 +101,7 @@ class TimestampJobRetryIT {
     }
     worker =
         new SpringApplicationBuilder(WorkerApplication.class)
-            .profiles("worker")
+            .profiles("worker", "test")
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run(

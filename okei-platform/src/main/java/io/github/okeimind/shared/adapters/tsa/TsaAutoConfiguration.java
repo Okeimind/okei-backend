@@ -13,8 +13,10 @@ import org.springframework.core.env.Environment;
  * Liga a {@code TimestampPort} só nos perfis {@code worker} (âncora) e {@code seal} (selo). Nos
  * perfis {@code api} e {@code validator} não há bean da porta nem leitura de {@code okei.tsa.*}.
  *
- * <p>Fora dos ambientes local e de teste ({@code okei.environment}), a aplicação não sobe sem ao
- * menos um ambiente configurado nem com URL que não seja {@code https} pública.
+ * <p>As guardas de URL e de endereço só ficam desligadas no modo local: perfil {@code local} ou
+ * {@code test} ativo e {@code okei.environment} {@code local} ou {@code test}, os dois juntos
+ * ({@link LocalEnvironmentGuard#isLocalMode}). Fora dele, a aplicação não sobe sem ao menos um
+ * ambiente configurado nem com URL que não seja {@code https} pública.
  */
 @AutoConfiguration
 @Profile({"worker", "seal"})
@@ -24,9 +26,7 @@ public class TsaAutoConfiguration {
   @Bean
   TsaTimestampAdapter timestampPort(
       TsaProperties properties, Clock clock, MeterRegistry meterRegistry, Environment environment) {
-    boolean localOrTest =
-        LocalEnvironmentGuard.isLocalEnvironment(
-            environment.getProperty(LocalEnvironmentGuard.ENVIRONMENT_PROPERTY));
+    boolean localOrTest = LocalEnvironmentGuard.isLocalMode(environment);
     return TsaTimestampAdapter.create(properties, clock, meterRegistry, localOrTest);
   }
 }

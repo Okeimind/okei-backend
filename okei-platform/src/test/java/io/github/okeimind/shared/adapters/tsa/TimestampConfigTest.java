@@ -22,6 +22,7 @@ import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -72,7 +73,7 @@ class TimestampConfigTest {
         .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
         .withBean(Clock.class, () -> CLOCK)
         .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
-        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
         .withPropertyValues(
             "okei.environment=test",
             "okei.tsa.production.url=http://localhost:18318/tsa",
@@ -367,7 +368,79 @@ class TimestampConfigTest {
         .hasMessageContaining("configure okei.tsa.production or okei.tsa.sandbox");
   }
 
+  // Modo local: perfil local ou test e okei.environment local ou test, os dois juntos
+
+  @ParameterizedTest(name = "okei.environment={0}, perfis {1}")
+  @CsvSource({
+    "local, worker local",
+    "test, worker test",
+    "local, worker test",
+    "test, worker local",
+    "local, seal local",
+    "test, seal test"
+  })
+  void httpOnTheLoopbackStartsOnlyInLocalMode(String okeiEnvironment, String profiles) {
+    localModeRunner(okeiEnvironment, profiles.split(" "))
+        .run(context -> assertThat(context).hasSingleBean(TimestampPort.class));
+  }
+
+  @ParameterizedTest(name = "okei.environment={0}, perfis {1}")
+  @CsvSource({
+    "local, worker",
+    "test, worker",
+    "local, seal",
+    "test, seal",
+    "production, worker",
+    "production, worker local",
+    "production, worker test",
+    "sandbox, seal test",
+    ", worker",
+    ", worker local",
+    ", seal test"
+  })
+  void anyOtherCombinationKeepsTheGuardsAndRefusesToStart(String okeiEnvironment, String profiles) {
+    localModeRunner(okeiEnvironment, profiles.split(" "))
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .rootCause()
+                .hasMessageContaining("must use https outside the local and test environments"));
+  }
+
+  @Test
+  void theApplicationInTheWorkerProfileWithEnvironmentLocalButWithoutTheLocalProfileRefusesHttp() {
+    SpringApplicationBuilder application =
+        new SpringApplicationBuilder(OkeiApplication.class)
+            .profiles("worker")
+            .web(WebApplicationType.NONE);
+    assertThatThrownBy(() ->
+            application
+                .run(
+                    "--okei.environment=local",
+                    "--okei.tsa.production.url=http://127.0.0.1:1/tsa",
+                    "--okei.tsa.production.trust-anchors=" + anchor)
+                .close())
+        .rootCause()
+        .hasMessageContaining("must use https outside the local and test environments");
+  }
+
   // Apoio
+
+  private static ApplicationContextRunner localModeRunner(
+      String okeiEnvironment, String... profiles) {
+    ApplicationContextRunner runner =
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+            .withBean(Clock.class, () -> CLOCK)
+            .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+            .withInitializer(context -> context.getEnvironment().setActiveProfiles(profiles))
+            .withPropertyValues(
+                "okei.tsa.production.url=http://127.0.0.1:1/tsa",
+                "okei.tsa.production.trust-anchors=" + anchor);
+    return okeiEnvironment == null
+        ? runner
+        : runner.withPropertyValues("okei.environment=" + okeiEnvironment);
+  }
 
   private static ApplicationContextRunner runner(String profile) {
     return new ApplicationContextRunner()
