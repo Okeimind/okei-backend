@@ -461,9 +461,10 @@ class ArchitectureTest {
   }
 
   /**
-   * Regra 9: repositório de tenant fora do {@code tenancy} não abre transação por código. Ele não
-   * depende de {@code TransactionTemplate} (nem de outro {@code TransactionOperations}) nem de
-   * {@code PlatformTransactionManager} (nem de outro {@code TransactionManager}). Uma transação
+   * Regra 9: repositório de tenant fora do {@code tenancy} não abre transação por código. Nem ele,
+   * nem as classes do mesmo módulo que ele alcança, direto ou por outras (classe aninhada,
+   * ajudante), dependem de {@code TransactionTemplate} (ou outro {@code TransactionOperations}) ou
+   * de {@code PlatformTransactionManager} (ou outro {@code TransactionManager}). Uma transação
    * aberta assim dentro do método não passa pelo interceptor, roda sem contexto e devolve vazio. A
    * transação por anotação passa pelo interceptor, que a confere.
    */
@@ -475,15 +476,39 @@ class ArchitectureTest {
         .resideOutsideOfPackage(root + ".tenancy..")
         .and()
         .areAssignableTo(TenantScoped.class)
-        .should()
-        .onlyDependOnClassesThat(
-            describe(
-                "are not TransactionOperations or TransactionManager",
-                (JavaClass type) -> {
-                  JavaClass base = type.getBaseComponentType();
-                  return !base.isAssignableTo(TransactionOperations.class)
-                      && !base.isAssignableTo(TransactionManager.class);
-                }));
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through classes of the same module, "
+                    + "TransactionOperations or TransactionManager") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Optional<String> module = moduleOf(root, origin.getPackageName());
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (target.isAssignableTo(TransactionOperations.class)
+                        || target.isAssignableTo(TransactionManager.class)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (module.isPresent()
+                        && moduleOf(root, target.getPackageName()).equals(module)
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
   }
 
   // Predicados
@@ -975,7 +1000,15 @@ class ArchitectureTest {
         fixtures("tenanttx"),
         List.of(
             base + "envelopes.internal.TemplateEnvelopeRepository",
-            base + "envelopes.internal.ManagerEnvelopeRepository"),
+            base + "envelopes.internal.ManagerEnvelopeRepository",
+            base
+                + "envelopes.internal.NestedTransactionEnvelopeRepository> via <"
+                + base
+                + "envelopes.internal.NestedTransactionEnvelopeRepository$Transactions",
+            base
+                + "envelopes.internal.HelperTransactionEnvelopeRepository> via <"
+                + base
+                + "envelopes.internal.EnvelopeTransactions"),
         List.of(
             base + "envelopes.internal.PlainEnvelopeRepository",
             base + "envelopes.EnvelopeService",
