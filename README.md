@@ -174,13 +174,40 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 | Workflow | O que faz |
 |---|---|
 | `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
-| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e passa. |
+| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
 
 ## Hooks de pre-commit e commit-msg
 
 O `scripts/install-hooks.sh` instala os dois hooks; num worktree, eles vão para o diretório de hooks comum do repositório.
 
 O hook de pre-commit roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. O hook de commit-msg procura os mesmos termos na mensagem do commit, antes de o commit existir, e mostra só o campo e o número de linhas com ocorrência, nunca o termo nem a linha. O diff do `git commit -v`, abaixo da linha de corte, fica de fora da varredura da mensagem.
+
+Antes da lista de termos, o hook de commit-msg recusa atribuição a IA na mensagem, no autor e no committer. As regras ficam em `scripts/check-ai-attribution.sh`. As ferramentas são Claude, Anthropic, ChatGPT, GPT com versão (GPT-4, GPT-5), OpenAI, Copilot, Gemini, Cursor AI, Cursor IDE, `cursor.com`, `cursor.sh`, OpenAI Codex, Devin AI e `devin.ai`. O nome conta no começo de uma palavra, colado em camelCase antes ou depois de outra palavra ("ClaudeCode", "GitHubCopilot") e com 1 e 0 no lugar de l e o ("C1aude"). "Claudette" passa. GPT, Cursor, Codex e Devin sozinhos não contam: "partição GPT", "Paginação: usar cursor opaco" e um coautor Devin Souza passam.
+
+| Regra | O que pega |
+|---|---|
+| trailer de IA | linha `Chave: valor` ou `Chave Qualquer: valor`, talvez depois de um marcador de Markdown (`-`, `*`, `>`, negrito). Recusa quando a chave cita uma ferramenta (o trailer de sessão do Claude); quando o valor é `Nome <e-mail>` e cai na regra de nome ou e-mail; quando o valor sem e-mail cita uma ferramenta (`Signed-off-by: Claude`); e, se a chave termina em by ou por ou é de coautoria, quando o valor traz IA ou AI em maiúsculas (`Co-authored-by: AI <...>`) |
+| frase de autoria de IA | gerado, escrito, feito, criado, desenvolvido ou implementado (no masculino ou no feminino), generated, written, created, made, assisted, authored, implemented ou pair-programmed, seguido de por, pelo, pela, com, by, with, using, via ou usando; ou "com ajuda de", "com auxílio de" e "with help of". A ferramenta, ou IA ou AI em maiúsculas, precisa vir até duas palavras depois, sem contar artigos nem de, do, da e of ("Gerado por um modelo de IA"). Também "Claude escreveu" e "Claude gerou" |
+| link de IA | endereço em claude.ai, claude.com, anthropic.com, openai.com ou chatgpt.com |
+| emoji de robô | o emoji de robô dos rodapés de geração |
+| nome ou e-mail de IA | autor e committer lidos com `git var`, ou coautor de trailer: e-mail com `[bot]` ou de domínio de IA (anthropic.com, openai.com, chatgpt.com, claude.ai, claude.com, cursor.com, cursor.sh, devin.ai e subdomínios); nome com `[bot]` ou com o emoji de robô; nome IA ou AI; ou nome que é só o da ferramenta, com palavras de produto e versão ("Claude Opus 4.5", "GitHub Copilot") |
+
+Antes das regras, a mensagem passa por uma normalização: CR vira quebra de linha, aplica-se o NFKC, caem os caracteres de largura zero e os de controle, e os homóglifos cirílicos e gregos comuns viram a letra latina. Assim "Có-authored-by" e um "Claude" com letra cirílica, grega ou de largura total também são recusados. Para comparar nomes, os acentos caem e tudo vai para minúsculas. Para IA e AI vale o texto original, em maiúsculas e com acento, então "feito por aí" passa. Também passam "feito com o worker que ia falhar" (a ferramenta fica longe da preposição), "IAM", "mídia", `ia.silva@example.com`, e os coautores Jean-Claude Silva e Ana Gemini, que têm e-mail fora dos domínios de IA e nome que não é só o da ferramenta.
+
+Há limites de tamanho: uma mensagem com mais de 64 KiB é recusada pelo hook, com o motivo na saída, e um nome ou e-mail de autor ou committer com mais de 256 caracteres também. No CI, um commit acima desses limites é acusado como achado, sem análise do conteúdo. Nenhuma mensagem real chega perto deles. No hook, o limite vale para o texto antes da linha de corte do `git commit -v`; depois dela, só os primeiros 64 KiB são lidos, porque com `-m`, `-F` ou `--cleanup=whitespace` o git grava esse trecho, e o que passar disso deixa a mensagem gravada acima do limite, que o CI acusa. Dentro dos limites, nenhuma expressão tem quantificador aninhado e as posições são contadas em texto ASCII: a checagem fica abaixo de 2 s no limite de 64 KiB, inclusive na forma do hook, com 64 KiB antes da linha de corte e 64 KiB depois, e um teste exige isso em cada forma de entrada no limite. Um nome ou e-mail de autor tem o tamanho conferido antes de qualquer outra operação, então um autor de 1 MB, até de espaços, é recusado em menos de 2 s, no hook e no CI. A regra de trailer lê a linha inteira, então enchimento antes do nome não esconde o coautor. A saída diz qual regra pegou e em quantas linhas, sem repetir a linha.
+
+Falsos positivos aceitos: como a chave do trailer pode ser qualquer uma, um assunto como `docs: ...` que cite uma ferramenta é recusado, e um trailer sem e-mail que cite Jean-Claude também; IA em maiúsculas logo depois de "gerado por" e afins é recusada mesmo como sigla do domínio ("documento gerado pela IA do envelope"); com `git commit -v`, um diff que cite uma ferramenta nos primeiros 64 KiB barra o commit; um autor `[bot]`, como o do Dependabot, é recusado.
+
+O hook e o job do CI são uma rede de segurança contra o rastro que as ferramentas de IA deixam por padrão ou por descuido, não uma garantia contra quem quer esconder a autoria. Passam de propósito, porque exigem ofuscação deliberada ou fogem da lista combinada:
+
+- o nome ou o trailer em base64 ou noutra codificação;
+- letras separadas ("C l a u d e", "C.l.a.u.d.e", "C-l-a-u-d-e") e trocas além de 1 e 0 ("Cl4ude");
+- chave de trailer com sublinhado, ponto, U+2010, meia-risca ou "=" no lugar dos dois-pontos, e chave em alfabeto sem homóglifo latino (japonês, chinês, árabe);
+- domínios parecidos fora da lista, como anthropicai.com;
+- o emoji de robô sozinho como autor ou fora da mensagem;
+- "ia" ou "ai" em minúsculas na frase, a frase quebrada em duas linhas e verbos fora da lista ("Feito em pareamento com o Claude");
+- ferramentas fora da lista, como Llama, Grok, DeepSeek, Windsurf, Codeium e Amazon Q;
+- uma mensagem com NUL montada por plumbing, que o git corta na leitura.
 
 A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável ou sem a lista, os dois hooks recusam o commit; sem o gitleaks no PATH, o pre-commit recusa.
 
