@@ -239,7 +239,7 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
-O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
 
 ## Storage de objetos
 

@@ -2,6 +2,7 @@ package io.github.okeimind.ops.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -89,6 +90,8 @@ class JobQueueIT {
   private static final String EXHAUSTED = "test.exhausted";
   private static final String FENCED = "test.fenced";
   private static final String MARKER = "test.marker";
+  private static final String LATE_RESCHEDULE = "test.late-reschedule";
+  private static final String LATE_FAIL = "test.late-fail";
 
   // Dados gerados a cada execução: duas organizações, uma conta em cada.
   private static final JobTenant TENANT_A =
@@ -292,6 +295,71 @@ class JobQueueIT {
     assertThat(row(firstMarker).lastError()).as("escrita da tentativa 1").isNull();
     assertThat(row(secondMarker).lastError()).isEqualTo(FencedHandler.written(2));
     assertThat(FencedHandler.attempts).containsExactly(1, 2);
+  }
+
+  /**
+   * O tratador de A falha depois que o lease venceu e B já reivindicou a tentativa 2. O
+   * reagendamento da tentativa 1 não pode devolver à fila o job que B está rodando.
+   */
+  @Test
+  void workerWhoseLeaseExpiredCannotRescheduleTheNextAttempt() throws Exception {
+    UUID id = enqueue(TENANT_A, LATE_RESCHEDULE);
+
+    JobRow row = failLateWhileTheNextAttemptRuns(id, LATE_RESCHEDULE);
+
+    assertThat(row.status()).isEqualTo("running");
+    assertThat(row.attempts()).isEqualTo(2);
+    assertThat(row.lastError()).isNull();
+    assertThat(row.leaseUntil()).isNotNull();
+  }
+
+  /**
+   * Como o anterior, com a tentativa 1 sendo a última: o registro da falha final da tentativa 1 não
+   * pode encerrar o job que B está rodando.
+   */
+  @Test
+  void workerWhoseLeaseExpiredCannotFailTheNextAttempt() throws Exception {
+    JdbcJobQueue singleAttempt =
+        new JdbcJobQueue(new JobStore(apiDataSource), new UuidV7Generator(CLOCK), CLOCK, 1);
+    UUID id =
+        apiTransactions.execute(status -> {
+          openContext(TENANT_B);
+          return singleAttempt.enqueue(
+              TENANT_B, LATE_FAIL, JobPayload.of(Map.of("accountId", TENANT_B.accountId())));
+        });
+
+    JobRow row = failLateWhileTheNextAttemptRuns(id, LATE_FAIL);
+
+    assertThat(row.status()).isEqualTo("running");
+    assertThat(row.attempts()).isEqualTo(2);
+    assertThat(row.lastError()).isNull();
+    assertThat(row.finishedAt()).isNull();
+  }
+
+  /**
+   * Worker A pega a tentativa 1 e fica preso no tratador; o lease vence e B reivindica a tentativa
+   * 2; A é liberado e o tratador lança exceção. Devolve a linha depois que A registrou a falha.
+   */
+  private static JobRow failLateWhileTheNextAttemptRuns(UUID id, String type) throws Exception {
+    LateFailingHandler.reset();
+    ExecutorService workers = Executors.newSingleThreadExecutor();
+    try {
+      Future<Integer> workerA = workers.submit(() -> runner.runOnce(type));
+      FencedHandler.await(LateFailingHandler.entered);
+
+      rewind(id, LEASE);
+      assertThat(workerStore.claim(type, 10, LEASE))
+          .extracting(ClaimedJob::id, ClaimedJob::attempt)
+          .containsExactly(tuple(id, 2));
+
+      LateFailingHandler.release.countDown();
+      assertThat(workerA.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+    } finally {
+      LateFailingHandler.release.countDown();
+      workers.shutdownNow();
+    }
+    assertThat(LateFailingHandler.attempts).containsExactly(1);
+    return row(id);
   }
 
   // Retry
@@ -676,6 +744,52 @@ class JobQueueIT {
     @Bean
     JobHandler fencedHandler(DataSource dataSource) {
       return new FencedHandler(new JdbcTemplate(dataSource));
+    }
+
+    @Bean
+    JobHandler lateRescheduleHandler() {
+      return new LateFailingHandler(LATE_RESCHEDULE);
+    }
+
+    @Bean
+    JobHandler lateFailHandler() {
+      return new LateFailingHandler(LATE_FAIL);
+    }
+  }
+
+  /**
+   * Tratador dos testes da cerca no reagendamento e na falha final: avisa que entrou, espera o
+   * teste liberar e lança exceção.
+   */
+  static final class LateFailingHandler implements JobHandler {
+
+    static volatile CountDownLatch entered = new CountDownLatch(1);
+    static volatile CountDownLatch release = new CountDownLatch(1);
+    static final List<Integer> attempts = new CopyOnWriteArrayList<>();
+
+    private final String type;
+
+    LateFailingHandler(String type) {
+      this.type = type;
+    }
+
+    static void reset() {
+      entered = new CountDownLatch(1);
+      release = new CountDownLatch(1);
+      attempts.clear();
+    }
+
+    @Override
+    public String type() {
+      return type;
+    }
+
+    @Override
+    public void handle(Job job) throws InterruptedException {
+      attempts.add(job.attempt());
+      entered.countDown();
+      FencedHandler.await(release);
+      throw new IllegalStateException("handler failed after its lease expired");
     }
   }
 
