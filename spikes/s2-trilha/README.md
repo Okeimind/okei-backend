@@ -5,7 +5,7 @@ Prova, com código e testes, o desenho da trilha de auditoria antes do código d
 1. o hash de cada evento é o SHA-256 da forma canônica JCS (RFC 8785) do evento sem o campo `hash`;
 2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant;
 3. o checkpoint monta uma árvore de Merkle (RFC 9162) com as cabeças `(escopo, seq, hash)` que avançaram, pede o carimbo RFC 3161 à TSA local pelo `OnlineTSPSource` e grava checkpoint, folhas, provas e carimbo; desde a parte 2b, o carimbo é do cabeçalho encadeado ao checkpoint anterior, o objeto vai primeiro à WORM do spike e há um checkpoint de batimento por hora;
-4. a verificação recalcula a cadeia, confere cada checkpoint (raiz, carimbo contra o TrustStore de teste, prova de inclusão) e compara a cabeça recalculada no `seq` ancorado com a folha, o que pega a reescrita completa e consistente da cadeia.
+4. a verificação recalcula a cadeia, confere cada checkpoint (raiz, carimbo contra o TrustStore de teste, prova de inclusão) e compara a cabeça recalculada no `seq` ancorado com a folha, o que pega a reescrita completa e consistente da cadeia; desde a parte 2b, a verificação completa parte da WORM do spike e compara cada linha com o objeto gravado antes.
 
 A parte 2a prova o keystore e a destruição de chaves:
 
@@ -67,7 +67,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/java/.../s2/anchor/CheckpointWorm.java` | Objeto do checkpoint na WORM, em `checkpoints/{ambiente}/{id com 20 dígitos}`: forma JCS, leitura e comparação com a linha. |
 | `src/main/java/.../s2/anchor/TspRootStamper.java` | Carimbo pelo `OnlineTSPSource` (na parte 1, da raiz; na parte 2b, do `checkpoint_hash`). |
 | `src/main/java/.../s2/anchor/CheckpointStore.java` | Leitura e gravação das linhas de checkpoint. |
-| `src/main/java/.../s2/verify/TrailVerifier.java` | Verificação da cadeia e contra os checkpoints, com a situação de cada evento. |
+| `src/main/java/.../s2/verify/TrailVerifier.java` | Verificação da cadeia e contra os checkpoints, com a situação de cada evento. Dois modos: a verificação completa, que parte da listagem da WORM e exige igualdade nos dois sentidos, e o modo só com o banco, que declara o que não cobre. |
 | `src/main/java/.../s2/verify/DssRootTimestampValidator.java` | Validação do carimbo da raiz pelo DSS contra o TrustStore. |
 | `src/main/resources/s2/trail-schema.sql` | Tabelas `audit_chain` e `audit_event` com RLS forçada e a política `tenant_isolation` do guia. |
 | `src/test/java/.../s2/jcs/JcsTest.java` | Vetores da RFC 8785 e conferência diferencial dos números contra outra implementação. |
@@ -75,6 +75,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/resources/s2/anchor-schema.sql` | Tabelas de checkpoint sem tenant e as funções `list_advanced_heads()` e `event_hash_at(scope, seq)` com dono `app_bootstrap`. |
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
 | `src/test/java/.../s2/anchor/AnchorFixture.java` | Montagem dos testes da âncora: banco novo, trilha, WORM, checkpointer, verificadores e atacante. |
+| `src/test/java/.../s2/anchor/WormVerificationIT.java` | Verificação completa: linha que falta no banco, linha sem chave na WORM, chaves fora de sequência, segunda versão. |
 | `src/test/java/.../s2/anchor/ChainedCheckpointIT.java` | Encadeamento, objeto na WORM antes da linha, batimento e o job diante da WORM (queda, cauda apagada, último diferente, só o último apagado). |
 | `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever e falsificar checkpoint. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |

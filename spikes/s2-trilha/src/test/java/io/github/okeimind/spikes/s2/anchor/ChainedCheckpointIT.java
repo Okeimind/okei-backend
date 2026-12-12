@@ -190,6 +190,7 @@ class ChainedCheckpointIT {
     assertThat(f.worm.matches(rows.get(1), 2, f.worm.versions(2).getFirst())).isTrue();
     assertSingleVersionEach(f.worm, List.of(1L, 2L, 3L));
     assertThat(f.verify(f.verifier, scope).passed()).isTrue();
+    assertThat(f.verifyFull(scope).passed()).isTrue();
   }
 
   /** Cauda de dois checkpoints apagada do banco, e também todos, com um evento coberto alterado. */
@@ -248,6 +249,8 @@ class ChainedCheckpointIT {
     f.append(scope, 1);
     // Sem o último, a verificação só com o banco passa: os eventos 3 e 4 ficam sem âncora
     assertThat(f.verify(f.verifier, scope).passed()).isTrue();
+    // A verificação completa feita antes da rodada reprova
+    assertThat(f.verifyFull(scope).passed()).isFalse();
 
     Checkpointer.Run run = f.run();
 
@@ -284,6 +287,7 @@ class ChainedCheckpointIT {
     Checkpoint deleted = f.checkpoints().getLast();
     f.attacker.deleteCheckpoint(2);
     f.append(scope, 1);
+    assertThat(f.verifyFull(scope).passed()).isFalse();
 
     Checkpointer.Run run = f.run();
 
@@ -297,5 +301,6 @@ class ChainedCheckpointIT {
     assertThat(run.written().prevCheckpointHash()).isEqualTo(deleted.checkpointHash());
     assertThat(f.checkpoints()).extracting(Checkpoint::id).containsExactly(1L, 2L, 3L);
     assertThat(f.verify(f.verifier, scope).passed()).isTrue();
+    assertThat(f.verifyFull(scope).passed()).isTrue();
   }
 }

@@ -153,6 +153,11 @@ final class AnchorFixture {
     }
   }
 
+  /** Verificação completa, a partir da WORM. */
+  VerificationReport verifyFull(String... scopes) throws SQLException {
+    return verifier.verifyAgainstWorm(events(scopes), checkpoints(), worm);
+  }
+
   /** Verificação só com o banco. */
   VerificationReport verify(TrailVerifier with, String... scopes) throws SQLException {
     return with.verify(events(scopes), checkpoints());

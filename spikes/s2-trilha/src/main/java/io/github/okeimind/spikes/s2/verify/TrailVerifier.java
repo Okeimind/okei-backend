@@ -1,6 +1,7 @@
 package io.github.okeimind.spikes.s2.verify;
 
 import io.github.okeimind.spikes.s2.anchor.Checkpoint;
+import io.github.okeimind.spikes.s2.anchor.CheckpointWorm;
 import io.github.okeimind.spikes.s2.anchor.Merkle;
 import io.github.okeimind.spikes.s2.trail.AuditEvent;
 import io.github.okeimind.spikes.s2.verify.Issue.Kind;
@@ -15,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -59,11 +61,78 @@ public final class TrailVerifier {
     this.options = Objects.requireNonNull(options, "options");
   }
 
-  /** Verifica os escopos dados contra todos os checkpoints. */
+  /**
+   * Modo só com o banco: verifica os escopos dados contra os checkpoints do banco. Serve ao
+   * diagnóstico; o relatório diz o que este modo não cobre.
+   */
   public VerificationReport verify(
       Map<String, List<AuditEvent>> eventsByScope, List<Checkpoint> checkpoints) {
-    List<Issue> checkpointIssues = new ArrayList<>();
-    Map<Long, List<Kind>> failuresById = new HashMap<>();
+    return check(
+        eventsByScope,
+        checkpoints,
+        new ArrayList<>(),
+        new HashMap<>(),
+        VerificationReport.Mode.DATABASE_ONLY);
+  }
+
+  /**
+   * Verificação completa: parte da listagem da WORM e exige igualdade nos dois sentidos antes das
+   * conferências do modo só com o banco.
+   *
+   * <ul>
+   *   <li>os ids das chaves de {@code checkpoints/} são contíguos, de 1 até a última chave;
+   *   <li>toda chave tem uma só versão, e vale a mais antiga;
+   *   <li>toda chave tem linha no banco, igual à versão mais antiga da chave;
+   *   <li>toda linha do banco tem chave na WORM.
+   * </ul>
+   */
+  public VerificationReport verifyAgainstWorm(
+      Map<String, List<AuditEvent>> eventsByScope,
+      List<Checkpoint> checkpoints,
+      CheckpointWorm worm) {
+    List<Issue> issues = new ArrayList<>();
+    Map<Long, List<Kind>> failuresById = new TreeMap<>();
+    Map<Long, Checkpoint> rows = new HashMap<>();
+    checkpoints.forEach(row -> rows.put(row.id(), row));
+
+    List<Long> wormIds = worm.ids();
+    long expectedId = 1;
+    for (long id : wormIds) {
+      for (; expectedId < id; expectedId++) {
+        issues.add(new Issue(Kind.WORM_KEY_MISSING, null, 0, expectedId));
+      }
+      expectedId = id + 1;
+      List<CheckpointWorm.StoredVersion> versions = worm.versions(id);
+      if (versions.size() > 1) {
+        fail(failuresById, id, Kind.WORM_EXTRA_VERSION);
+      }
+      Checkpoint row = rows.get(id);
+      if (row == null) {
+        issues.add(new Issue(Kind.CHECKPOINT_MISSING_IN_DATABASE, null, 0, id));
+      } else if (!worm.matches(row, id, versions.getFirst())) {
+        fail(failuresById, id, Kind.CHECKPOINT_DIFFERS_FROM_WORM);
+      }
+    }
+    for (Checkpoint row : checkpoints) {
+      if (!wormIds.contains(row.id())) {
+        fail(failuresById, row.id(), Kind.CHECKPOINT_MISSING_IN_WORM);
+      }
+    }
+    failuresById.forEach(
+        (id, kinds) -> kinds.forEach(kind -> issues.add(new Issue(kind, null, 0, id))));
+    return check(eventsByScope, checkpoints, issues, failuresById, VerificationReport.Mode.FULL);
+  }
+
+  private static void fail(Map<Long, List<Kind>> failuresById, long id, Kind kind) {
+    failuresById.computeIfAbsent(id, key -> new ArrayList<>()).add(kind);
+  }
+
+  private VerificationReport check(
+      Map<String, List<AuditEvent>> eventsByScope,
+      List<Checkpoint> checkpoints,
+      List<Issue> checkpointIssues,
+      Map<Long, List<Kind>> failuresById,
+      VerificationReport.Mode mode) {
     long expectedId = 1;
     @Nullable Checkpoint previous = null;
     for (Checkpoint checkpoint : checkpoints) {
@@ -77,14 +146,14 @@ public final class TrailVerifier {
         failures.add(Kind.PREVIOUS_CHECKPOINT_MISMATCH);
       }
       previous = checkpoint;
-      failuresById.put(checkpoint.id(), failures);
       failures.forEach(kind -> checkpointIssues.add(new Issue(kind, null, 0, checkpoint.id())));
+      failuresById.computeIfAbsent(checkpoint.id(), key -> new ArrayList<>()).addAll(failures);
     }
 
     Map<String, ScopeReport> scopes = new LinkedHashMap<>();
     eventsByScope.forEach((scope, events) ->
         scopes.put(scope, verifyScope(scope, events, checkpoints, failuresById)));
-    return new VerificationReport(checkpointIssues, scopes);
+    return new VerificationReport(mode, checkpointIssues, scopes);
   }
 
   /** O encadeamento: o primeiro não tem anterior; os demais apontam o hash do anterior. */

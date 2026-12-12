@@ -250,6 +250,18 @@ public final class DatabaseAttacker {
     }
   }
 
+  /** Troca a versão da WORM apontada pela linha do checkpoint. */
+  public void setWormVersionId(long checkpointId, String versionId) throws SQLException {
+    try (Connection admin = db.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "UPDATE audit_checkpoint SET worm_version_id = ? WHERE id = ?")) {
+      statement.setString(1, versionId);
+      statement.setLong(2, checkpointId);
+      statement.executeUpdate();
+    }
+  }
+
   /** Apaga os checkpoints de {@code fromId} em diante, com as folhas. */
   public void deleteCheckpointsFrom(long fromId) throws SQLException {
     try (Connection admin = db.admin()) {

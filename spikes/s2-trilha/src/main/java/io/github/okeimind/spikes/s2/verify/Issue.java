@@ -18,6 +18,12 @@ public record Issue(Kind kind, @Nullable String scope, long seq, long checkpoint
     SEQ_GAP(true),
     BROKEN_LINK(true),
     HASH_MISMATCH(true),
+    // Âncora conferida contra a WORM (verificação completa)
+    WORM_KEY_MISSING(false),
+    WORM_EXTRA_VERSION(false),
+    CHECKPOINT_MISSING_IN_DATABASE(false),
+    CHECKPOINT_MISSING_IN_WORM(false),
+    CHECKPOINT_DIFFERS_FROM_WORM(false),
     // Âncora
     CHECKPOINT_MISSING(false),
     CHECKPOINT_HASH_MISMATCH(false),
