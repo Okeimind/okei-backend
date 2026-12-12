@@ -139,14 +139,14 @@ class SealTest {
 
     Reports control = pki.validate(sealed);
     Reports changed = pki.validate(annotated);
-    Reports strictControl = pki.validateWithDocMdpAsFailure(sealed);
-    Reports strictChanged = pki.validateWithDocMdpAsFailure(annotated);
+    Reports strictControl = pki.validateWithPlatformPolicy(sealed);
+    Reports strictChanged = pki.validateWithPlatformPolicy(annotated);
     Files.writeString(
         SpikeOutput.dir().resolve("validacao-anotacao.txt"),
         summary("controle sem anotação, política padrão", control)
             + summary("com anotação, política padrão", changed)
-            + summary("controle sem anotação, DocMDP como falha", strictControl)
-            + summary("com anotação, DocMDP como falha", strictChanged));
+            + summary("controle sem anotação, política da plataforma", strictControl)
+            + summary("com anotação, política da plataforma", strictChanged));
 
     PDFRevisionWrapper controlRevision = onlySignature(control).getPDFRevision();
     assertThat(controlRevision.arePdfObjectModificationsDetected()).isFalse();

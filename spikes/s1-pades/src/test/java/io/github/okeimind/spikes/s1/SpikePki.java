@@ -27,6 +27,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import java.util.List;
 
 /**
  * AC de teste do okei-devtools para o spike: material gravado por {@link PkiStore} num diretório
@@ -36,8 +37,14 @@ import java.util.Date;
 final class SpikePki implements AutoCloseable {
 
   private static final String DEFAULT_POLICY = "/policy/constraint.xml";
-  private static final String DOC_MDP_WARN = "<DocMDP Level=\"WARN\" />";
-  private static final String DOC_MDP_FAIL = "<DocMDP Level=\"FAIL\" />";
+  private static final String PLATFORM_POLICY = "/pades/validation-policy.xml";
+
+  /**
+   * Restrições de alteração de PDF que a política da plataforma passa de WARN para FAIL, nas
+   * restrições da assinatura e nas do carimbo.
+   */
+  static final List<String> FAILING_PDF_CONSTRAINTS =
+      List.of("DocMDP", "FieldMDP", "SigFieldLock", "UndefinedChanges", "ByteRangeCollision");
 
   final SimulatedClock clock;
   final TestPki pki;
@@ -89,26 +96,37 @@ final class SpikePki implements AutoCloseable {
     return validator(pdf).validateDocument();
   }
 
+  /** Como {@link #validate}, com a {@link #platformPolicy() política da plataforma}. */
+  Reports validateWithPlatformPolicy(byte[] pdf) {
+    return validator(pdf)
+        .validateDocument(
+            new ByteArrayInputStream(platformPolicy().getBytes(StandardCharsets.UTF_8)));
+  }
+
   /**
-   * Como {@link #validate}, com a política padrão do DSS alterada para que alteração restrita pelo
-   * /DocMDP reprove a assinatura. A política padrão trata essa alteração como aviso.
+   * Política de validação da plataforma, em {@code src/test/resources/pades/validation-policy.xml}:
+   * cópia do {@code policy/constraint.xml} do {@code dss-policy-jaxb} 6.5.1 com as {@link
+   * #FAILING_PDF_CONSTRAINTS restrições de alteração de PDF} em FAIL. O resto é igual ao padrão; o
+   * {@code ValidationPolicyTest} confere a diferença.
    */
-  Reports validateWithDocMdpAsFailure(byte[] pdf) {
-    String policy;
-    try (InputStream in = SpikePki.class.getResourceAsStream(DEFAULT_POLICY)) {
+  static String platformPolicy() {
+    return resource(PLATFORM_POLICY);
+  }
+
+  /** Política padrão do DSS 6.5.1, lida do classpath. */
+  static String defaultPolicy() {
+    return resource(DEFAULT_POLICY);
+  }
+
+  private static String resource(String name) {
+    try (InputStream in = SpikePki.class.getResourceAsStream(name)) {
       if (in == null) {
-        throw new IllegalStateException("DSS default policy not found: " + DEFAULT_POLICY);
+        throw new IllegalStateException("Resource not found: " + name);
       }
-      policy = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+      return new String(in.readAllBytes(), StandardCharsets.UTF_8);
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    String strict = policy.replace(DOC_MDP_WARN, DOC_MDP_FAIL);
-    if (strict.equals(policy)) {
-      throw new IllegalStateException("DocMDP constraint not found in the default policy");
-    }
-    return validator(pdf)
-        .validateDocument(new ByteArrayInputStream(strict.getBytes(StandardCharsets.UTF_8)));
   }
 
   private SignedDocumentValidator validator(byte[] pdf) {

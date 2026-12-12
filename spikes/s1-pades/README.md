@@ -37,7 +37,12 @@ Todos os comandos rodam na raiz do repositório, no JDK 25. Nenhum teste sobe Do
 | `src/test/java/.../PreSealTest.java` | Pré-selo gravado uma vez, manifesto com o hash, regeração do pré-selo. |
 | `src/test/java/.../signer/DigestSignerTest.java` | Tamanho do digest, equivalência com `SHA256withRSA` e com o `signDigest` do DSS, isolamento de classes. |
 | `src/test/java/.../SealTest.java` | Selo, validação pelo DSS, /DocMDP P=1, anotação depois do selo, recuperação do pré-selo. |
+| `src/test/java/.../ValidationPolicyTest.java` | Diferença entre a política de validação do spike e a padrão do DSS. |
 | `src/test/java/archfixtures/leakysigner/` | Classe-isca que abre PDF, para provar que a regra de isolamento do assinante falha. |
+
+## Política de validação
+
+`src/test/resources/pades/validation-policy.xml` é a política de validação usada pelos testes: cópia do `policy/constraint.xml` do `dss-policy-jaxb` 6.5.1 (LGPL-2.1, como o resto do DSS) com `DocMDP`, `FieldMDP`, `SigFieldLock`, `UndefinedChanges` e `ByteRangeCollision` em `FAIL` nas restrições da assinatura e nas do carimbo. O resto é igual ao padrão. O `ValidationPolicyTest` compara o arquivo com a política padrão do DSS no classpath e falha se a diferença passar dessas dez linhas.
 
 ## Dependências
 
