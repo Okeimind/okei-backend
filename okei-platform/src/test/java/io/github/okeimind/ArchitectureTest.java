@@ -169,7 +169,11 @@ class ArchitectureTest {
           "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
           "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
           "io.github.okeimind.files.internal.StorageLocationRepository",
-          "tabela sem tenant: rotas de storage em storage_location");
+          "tabela sem tenant: rotas de storage em storage_location",
+          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
+          "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
+          "porta do repositório do keystore separado, sem tenant");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -392,8 +396,8 @@ class ArchitectureTest {
   /**
    * Regra 6, transitiva: nenhuma classe que o validator alcança, direto ou por outras classes da
    * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, da porta do carimbo
-   * do tempo e do adaptador da TSA, de socket ou cliente HTTP, nem chama {@code URL.openStream} ou
-   * {@code URL.openConnection}.
+   * do tempo e do adaptador da TSA, da porta da WORM e do adaptador dela, de socket ou cliente
+   * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
    */
   static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
     DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
@@ -943,6 +947,7 @@ class ArchitectureTest {
             root + ".webhooks..",
             "..keystore..",
             root + ".shared.adapters.tsa..",
+            root + ".shared.adapters.worm..",
             "software.amazon.awssdk..",
             "java.net.http..",
             "javax.net..",
@@ -960,7 +965,7 @@ class ArchitectureTest {
         .or(assignableTo(AsynchronousSocketChannel.class))
         .or(
             assignableToTypeNamed(
-                "KmsPort", "StoragePort", "TimestampPort", "NativeHTTPDataLoader"));
+                "KmsPort", "StoragePort", "TimestampPort", "WormPort", "NativeHTTPDataLoader"));
   }
 
   private static boolean opensUrl(JavaCodeUnitAccess<?> access) {
@@ -987,6 +992,87 @@ class ArchitectureTest {
                 .anyMatch(supertype -> names.contains(supertype.getSimpleName())));
   }
 
+  /**
+   * Regra 12: só a {@code privacy} acessa o keystore. Nenhuma classe fora dela depende de classe de
+   * um pacote {@code keystore}, do pacote interno de chaves da {@code privacy} ou de tipo com
+   * {@code Keystore} no nome; e nenhuma classe assim fica fora da {@code privacy}.
+   */
+  static ArchRule onlyPrivacyAccessesTheKeystore(String root) {
+    DescribedPredicate<JavaClass> keystore = keystoreClasses(root);
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "access the keystore only from module privacy, and keep keystore classes there") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (isUnder(root + ".privacy", origin.getPackageName())) {
+                  return;
+                }
+                if (keystore.test(origin)) {
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          origin, origin.getName() + " is keystore code outside module privacy"));
+                }
+                for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                  JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                  if (keystore.test(target)) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            dependency,
+                            dependency.getDescription() + " (keystore outside module privacy)"));
+                  }
+                }
+              }
+            });
+  }
+
+  private static DescribedPredicate<JavaClass> keystoreClasses(String root) {
+    return resideInAnyPackage("..keystore..", root + ".privacy.internal.keys..")
+        .or(
+            describe(
+                "have Keystore in the name",
+                (JavaClass type) -> type.getSimpleName().contains("Keystore")));
+  }
+
+  /**
+   * Regra 13: a {@code WormPort} e a {@code Jcs} ficam na raiz de {@code shared}, e toda
+   * implementação da {@code WormPort} fica em {@code shared.adapters.worm}.
+   */
+  static ArchRule wormPortAndJcsLiveInShared(String root) {
+    String shared = root + ".shared";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "keep WormPort and Jcs at the root of shared and the WormPort adapters in "
+                    + "shared.adapters.worm") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                String name = origin.getSimpleName();
+                if ((name.equals("WormPort") || name.equals("Jcs"))
+                    && !origin.getPackageName().equals(shared)) {
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          origin, origin.getName() + " is outside the root of shared"));
+                }
+                boolean implementsTheSharedPort =
+                    !origin.isInterface()
+                        && origin.getAllRawInterfaces().stream()
+                            .anyMatch(type -> type.getName().equals(shared + ".WormPort"));
+                if (implementsTheSharedPort
+                    && !origin.getPackageName().equals(shared + ".adapters.worm")) {
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          origin,
+                          origin.getName() + " implements WormPort outside shared.adapters.worm"));
+                }
+              }
+            });
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1002,6 +1088,8 @@ class ArchitectureTest {
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
+        Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
+        Named.of("WORM and JCS in shared", wormPortAndJcsLiveInShared(ROOT)),
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
         Named.of(
             "tenant repositories without programmatic transactions",
@@ -1174,14 +1262,17 @@ class ArchitectureTest {
             base + "SignerKeysValidator",
             base + "SocketOpeningValidator",
             base + "EnvelopeLookupValidator",
-            base + "TimestampingValidator"),
+            base + "TimestampingValidator",
+            base + "WormReadingValidator",
+            base + "WormAdapterValidator"),
         List.of(
             base + "DocumentValidator",
             base + "web.ValidationPageController",
             base + "UrlOpeningValidator",
             base + "StoredDocumentsValidator",
             base + "RemoteDocumentsValidator",
-            base + "StampedDocumentsValidator"));
+            base + "StampedDocumentsValidator",
+            base + "KeyHoldingValidator"));
   }
 
   @Test
@@ -1209,6 +1300,12 @@ class ArchitectureTest {
                 + FIXTURES
                 + ".validatordeps.shared.RemoteDocuments",
             base + "TimestampingValidator",
+            base + "WormReadingValidator",
+            base + "WormAdapterValidator",
+            base
+                + "KeyHoldingValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.SignerKeyLookup",
             base
                 + "StampedDocumentsValidator> via <"
                 + FIXTURES
@@ -1291,6 +1388,32 @@ class ArchitectureTest {
             base + "envelopes.internal.PlainEnvelopeRepository",
             base + "envelopes.EnvelopeService",
             base + "tenancy.internal.ScopedTransactions"));
+  }
+
+  @Test
+  void keystoreAccessedOutsidePrivacyIsRejected() {
+    String base = FIXTURES + ".keystoreaccess.";
+    assertViolations(
+        onlyPrivacyAccessesTheKeystore(FIXTURES + ".keystoreaccess"),
+        fixtures("keystoreaccess"),
+        List.of(base + "envelopes.KeystoreShortcut", base + "audit.keystore.AuditKeystoreReader"),
+        List.of(base + "envelopes.EnvelopeKeys", base + "privacy.KeyService"));
+  }
+
+  @Test
+  void wormPortJcsOrWormAdapterOutsideSharedIsRejected() {
+    String base = FIXTURES + ".placement.";
+    assertViolations(
+        wormPortAndJcsLiveInShared(FIXTURES + ".placement"),
+        fixtures("placement"),
+        List.of(
+            base + "audit.WormPort",
+            base + "audit.adapters.worm.AuditWorm",
+            base + "envelopes.Jcs"),
+        List.of(
+            base + "shared.WormPort",
+            base + "shared.Jcs",
+            base + "shared.adapters.worm.DirectoryWorm"));
   }
 
   @Test

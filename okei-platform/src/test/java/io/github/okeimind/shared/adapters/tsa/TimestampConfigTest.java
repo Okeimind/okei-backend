@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.OkeiApplication;
+import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.TimestampPort;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -362,6 +363,8 @@ class TimestampConfigTest {
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
             .profiles("worker")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
             .web(WebApplicationType.NONE);
     assertThatThrownBy(() -> application.run().close())
         .rootCause()
@@ -465,6 +468,10 @@ class TimestampConfigTest {
                 .hasMessageContaining("must use https outside the local and test environments"));
   }
 
+  /**
+   * O perfil {@code worker} com {@code okei.environment=local} e sem o perfil {@code local} é uma
+   * combinação parcial: a guarda global recusa a subida antes de a TSA ser lida.
+   */
   @Test
   void theApplicationInTheWorkerProfileWithEnvironmentLocalButWithoutTheLocalProfileRefusesHttp() {
     SpringApplicationBuilder application =
@@ -478,8 +485,9 @@ class TimestampConfigTest {
                     "--okei.tsa.production.url=http://127.0.0.1:1/tsa",
                     "--okei.tsa.production.trust-anchors=" + anchor)
                 .close())
-        .rootCause()
-        .hasMessageContaining("must use https outside the local and test environments");
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            "okei.environment is 'local', but neither the local nor the test profile is active");
   }
 
   // Apoio

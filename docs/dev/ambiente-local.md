@@ -18,7 +18,7 @@ scripts/dev-pki.sh
 docker compose up -d --wait
 ```
 
-1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
+1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). Gera também a chave mestra do KMS local (ver "Chave mestra do KMS local"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
 2. `scripts/dev-pki.sh` gera a AC de teste em `.okei-local/pki/` e empacota o `okei-devtools` se o jar ainda não existir.
 3. `docker compose up -d --wait` sobe os serviços e espera todos ficarem saudáveis.
 
@@ -53,7 +53,8 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 |---|---|
 | `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
 | `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
-| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore |
+| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore; as migrações de `db/keystore` rodam com ele |
+| `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
 
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
@@ -61,12 +62,12 @@ Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/comp
 | Arquivo | Variáveis |
 |---|---|
 | `postgres.env` | `OKEI_DB_ADMIN_PASSWORD` e as quatro senhas dos papéis de runtime |
-| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` |
+| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` e as senhas de `ks_migrator` e `ks_app` |
 | `seaweedfs.env` | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
 
 O Mailpit e o `okei-devtools` não recebem credencial. O `LocalEnvironmentFilesTest` confere que o arquivo de cada serviço tem exatamente as variáveis citadas na definição dele e nos scripts que ele monta. O perfil `local` da aplicação continua lendo o `compose.env` inteiro. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
 
-Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo.
+Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo. Sem `--force`, o script acrescenta ao `compose.env` as variáveis que faltam, como as senhas dos papéis do keystore, e mantém as que já existem; quando ele avisa que acrescentou alguma, recrie os volumes, porque o PostgreSQL só cria os papéis com o volume vazio.
 
 ## Papéis do banco principal
 
@@ -76,7 +77,15 @@ A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente loc
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 
-O banco do keystore ainda não tem migração nem papel próprio; o perfil `local` o acessa com o administrador do keystore até a migração dele existir.
+## Chave mestra do KMS local
+
+O `scripts/dev-credentials.sh` grava 32 bytes aleatórios em `.okei-local/kms/master.key`, com o diretório em 700 e o arquivo em 600. A chave que já existe nunca é refeita, nem com `--force`: outra chave mestra deixa ilegíveis as KEKs já gravadas no keystore local. Se a chave for apagada, o script gera outra e avisa que o volume do keystore precisa ser recriado (`docker compose down -v`). A chave não entra no `compose.env` nem em nenhum `compose/<serviço>.env`, porque nenhum contêiner a usa; só o processo da aplicação a lê, pelo caminho de `okei.kms.local.master-key-file` do perfil `local`. O adaptador recusa subir com o arquivo fora de `.okei-local/kms/master.key`, ausente, com tamanho diferente de 32 bytes ou com permissão para grupo ou outros (`docs/dev/keystore.md`).
+
+## Papéis do keystore
+
+O keystore tem migrações próprias em `db/keystore`, com histórico do Flyway separado do banco principal. A `V1__keystore.sql` cria os papéis `ks_migrator`, dono das tabelas, e `ks_app`, o runtime, sem senha. No ambiente local, o PostgreSQL do keystore roda `scripts/compose/postgres-keystore-roles.sh` na primeira subida, que cria os dois papéis com as senhas de `.okei-local/compose/postgres-keystore.env`; as migrações rodam com o administrador `okei_keystore_admin`, e a aplicação conecta como `ks_app`. O esquema e os grants estão em `docs/dev/keystore.md`.
+
+Quem já tinha o volume do keystore de antes dos papéis recria o volume: `docker compose down -v`, ou só `docker volume rm` do volume `postgres-keystore-data` do projeto.
 
 ## Buckets do S3
 
@@ -101,13 +110,20 @@ java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profile
 O `application-local.yml` importa `.okei-local/compose.env` como arquivo de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. O perfil:
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost:15432`;
-- define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`);
+- define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`, papel `ks_app`);
+- aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS em `http://localhost:18333`, região `us-east-1`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
 - manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
 - define `okei.environment: local`.
 
-Nenhum outro perfil define `okei.environment`. O `LocalEnvironmentGuard` recusa a inicialização quando o perfil `local` ou `test` está ativo, ou há algum bean anotado com `@LocalAdapter`, e `okei.environment` não é `local` nem `test`. Assim, `--spring.profiles.active=local --okei.environment=production` não sobe. Todo adaptador local que chegar depois leva `@Profile({"local", "test"})` e `@LocalAdapter`.
+Nenhum outro perfil define `okei.environment`. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização em toda combinação parcial:
+
+- perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`, ou sem valor: `--spring.profiles.active=local --okei.environment=production` não sobe;
+- `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
+- bean anotado com `@LocalAdapter` fora do modo local.
+
+Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`.
 
 ## TSA e LCR
 

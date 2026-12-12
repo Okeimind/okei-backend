@@ -15,6 +15,7 @@ import io.github.okeimind.ops.PermanentJobFailureException;
 import io.github.okeimind.ops.internal.jobs.JdbcJobQueue;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
+import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.InvalidTimestampException;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.TimestampEnvironment;
@@ -105,6 +106,8 @@ class TimestampJobRetryIT {
     worker =
         new SpringApplicationBuilder(WorkerApplication.class)
             .profiles("worker", "test")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run(

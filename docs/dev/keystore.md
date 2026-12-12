@@ -1,0 +1,100 @@
+# Keystore, KMS local e WORM
+
+Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort` e o que cada adaptador local prova e não prova. A destruição de chave e as lápides chegam depois e completam este guia.
+
+## Keystore
+
+O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador da instância, porque a V1 cria os papéis.
+
+| Tabela | Colunas |
+|---|---|
+| `kek` | `version` (chave primária, a partir de 1), `wrapped_data_key`, `created_at`, `retired_at` |
+| `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment` (`production` ou `sandbox`), `wrapped_key` (60 bytes), `kek_version`, `created_at` |
+| `tombstone_log` | `key_ref`, `destroyed_at`, `reason` |
+
+Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+
+| Papel | Uso | Grants |
+|---|---|---|
+| `ks_migrator` | Dono das tabelas; nunca usado em runtime | Dono |
+| `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek` e `tombstone_log`; `SELECT`, `INSERT` e `DELETE` em `signer_key`; nenhum `UPDATE` |
+
+Os dois papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as duas. Só os dois papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
+
+O `KeystoreMigrationIT` confere, com listas fixas no teste, as colunas e os tipos, a matriz de grants, os atributos dos papéis, a separação entre os dois bancos e o gatilho do `tombstone_log`.
+
+### Perfis e configuração
+
+O keystore e o `KeyService` existem só nos perfis `api`, `worker` e `seal`, que importam o `application-keystore.yml` (tamanho do pool e prazo de conexão). O pool vem de `okei.keystore.datasource.url`, `.username` e `.password`, com o papel `ks_app`; ele nunca é o `DataSource` primário, não entra no health e só abre conexão na primeira consulta. Sem URL, usuário e senha, sem nenhum `KmsPort`, ou com a URL igual à do banco principal, esses perfis não sobem. No perfil `validator` não há bean nem leitura de `okei.keystore.*`, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`, o keystore, a `KmsPort`, a `WormPort` ou o pacote `shared.adapters.worm`.
+
+Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador da instância.
+
+## Chave do signatário
+
+O `KeyService` (`privacy`) gera, embrulha, desembrulha e deriva:
+
+- `create(conta, ambiente)` gera a chave com 32 bytes de `SecureRandom` e um `key_ref` UUID aleatório (versão 4), nunca derivado de dado do signatário, embrulha com a KEK de dados ativa e grava a linha em `signer_key`;
+- `subkeys(key_ref)` devolve as três subchaves, da chave em cache ou desembrulhada da linha;
+- `evict(key_ref)` retira a chave do cache da instância na hora.
+
+O embrulho é AES-256-GCM com nonce aleatório de 12 bytes e tag de 16; a coluna guarda `nonce || cifrado || tag`, 60 bytes. A AAD é `key_ref || account_id || ambiente`: os 16 bytes de cada UUID e 1 byte fixo do ambiente (`0x01` para `production`, `0x02` para `sandbox`), sem separador. Uma linha copiada para outro `key_ref` ou outra conta, com a conta ou o ambiente trocados, com `key_ref` e conta trocados de lugar, com a `wrapped_key` de outro signatário ou apontando para outra KEK não abre: sai `KeyUnwrapException`, e linha ausente sai `SignerKeyNotFoundException`. As mensagens não trazem byte de chave, de `wrapped_key` nem de AAD. Falha do JDBC no keystore sai como `KeystoreAccessException`, só com a operação e o SQLSTATE e sem a causa, porque o detalhe do PostgreSQL numa violação de restrição traz a linha inteira; o pool também liga `logServerErrorDetail=false`.
+
+A KEK de dados é gerada pelo KMS na primeira chave e guardada embrulhada em `kek`, com o contexto `okei-kek-v<versão>`; a ativa é a de maior versão sem `retired_at`. KEK aberta por outro KMS (outra chave mestra) sai `KeyUnwrapException` na etapa da KEK.
+
+### Subchaves
+
+HKDF-SHA256 (RFC 5869) sem sal, com o rótulo como `info` e 32 bytes de saída: `trail-hmac-v1` (HMAC da trilha), `field-enc-v1` (cifra de campo) e `image-enc-v1` (cifra de imagem). O `KeyMaterialTest` roda os casos 1 e 3 da RFC e confere que as três subchaves são diferentes entre si e da chave.
+
+### Cache de 60 s
+
+Dois caches em memória, com validade de 60 s contada da gravação pelo `Clock` injetado, sem renovação na leitura: a chave do signatário por `key_ref` e a KEK de dados por versão. A entrada vale em 59,999 s e some em 60 s; com a chave em cache, a leitura não vai ao keystore nem ao KMS. Uma varredura num agendador próprio, a cada segundo, remove as entradas vencidas sem esperar alguém pedir o mesmo `key_ref`. O array guardado é zerado no vencimento, na retirada, quando outra gravação o substitui e no fim da instância. Zerar é higiene de melhor esforço: a JVM pode ter copiado os bytes antes, e a cópia devolvida a quem chamou é responsabilidade de quem chamou. Cada entrada tem a própria trava: a cópia que a leitura devolve e a zeragem acontecem sob ela, e uma leitura que encontra a entrada já zerada por outra thread (substituída, retirada, varrida ou vencida) volta vazia e lê de novo do keystore. Nenhuma leitura devolve bytes zerados nem meio zerados; o `KeyCacheConcurrencyTest` e o `KeyServiceConcurrencyTest` conferem isso com leitores, gravadores, varredura e o relógio pulando o limite dos 60 s ao mesmo tempo. `toString`, exceções e log nunca trazem byte de chave, de `wrapped_key`, de AAD nem da chave mestra.
+
+## KMS
+
+A `KmsPort` fica em `privacy`, com duas operações: `generateDataKey(contexto)` gera a KEK de dados (32 bytes) e devolve a forma em claro e a embrulhada pela chave mestra; `unwrapDataKey(embrulho, contexto)` desembrulha. O contexto é a AAD do embrulho e liga a KEK à versão dela. A chave mestra fica dentro do KMS: nenhum método a devolve, e o `toString` e as exceções (`KmsException`) não mostram bytes. Perfil `api`, `worker` ou `seal` sem nenhum `KmsPort` não sobe. O adaptador do provedor chega com a configuração de produção.
+
+### KMS local e chave mestra
+
+O `LocalKmsAdapter`, em `privacy.adapters.kms`, embrulha com AES-256-GCM a chave mestra de desenvolvimento, que o `scripts/dev-credentials.sh` gera em `.okei-local/kms/master.key` (32 bytes aleatórios, diretório 700, arquivo 600, nunca refeita). Ela não entra em nenhum `compose/<serviço>.env`, porque nenhum contêiner a usa. O caminho vem de `okei.kms.local.master-key-file`, uma lista separada por vírgula em que vale o primeiro arquivo que existe; o perfil `local` aponta a raiz do repositório e o diretório do módulo. O adaptador recusa subir quando o arquivo:
+
+- está fora de `.okei-local/kms/master.key`;
+- falta ou é link simbólico;
+- não tem exatamente 32 bytes;
+- ou o diretório `kms` dá permissão a grupo ou a outros, onde o sistema de arquivos é POSIX.
+
+O bean existe só no modo local e só nos perfis `api`, `worker` e `seal`. Nos testes, a chave mestra nasce em código a cada execução num diretório temporário, e o `.okei-local/` do repositório nunca é lido.
+
+## Modo local
+
+Os adaptadores locais deste guia (KMS e WORM) só existem no modo local: perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`). Os dois são `@LocalAdapter` e `@Profile({"local", "test"})` e não repetem a regra. O `LocalEnvironmentGuard` recusa a subida em toda combinação parcial; a lista está em `docs/dev/ambiente-local.md`.
+
+## WORM
+
+A `WormPort` fica na raiz de `shared` e o adaptador local em `shared.adapters.worm`. A porta tem:
+
+| Operação | O que faz |
+|---|---|
+| `putIfAbsent(chave, conteúdo)` | Grava só se a chave não existir e devolve o identificador da versão. A segunda gravação sai com `WormObjectExistsException`, e o primeiro conteúdo fica. |
+| `read(chave, versão)` | Conteúdo de uma versão; vazio se a chave ou a versão não existe. |
+| `list(prefixo)` | Chaves que começam pelo prefixo, em ordem, sem temporários. |
+| `versions(chave)` | Versões da chave, da mais antiga para a mais nova. |
+| `requireValidKey(chave)` | Recusa a chave fora da regra com `InvalidWormKeyException`. |
+
+A chave tem segmentos separados por `/`, cada um com letras minúsculas, dígitos, `.`, `_` e `-`, começando por letra ou dígito, até 512 caracteres. Barra no início ou no fim, segmento vazio, `..` e maiúsculas são recusados. A porta não tem método de apagar, de mudar retenção nem de configurar o bucket; o `WormPortContractTest` confere a assinatura pública da interface e do adaptador local contra uma lista fixa.
+
+Quem lê a WORM para provar algo usa a versão mais antiga de cada chave e trata mais de uma versão como adulteração. Cada módulo monta só as chaves do próprio prefixo: `tombstones/{ambiente}/{key_ref}` na `privacy` e `checkpoints/` na `audit`.
+
+### Adaptador local
+
+O `LocalWormAdapter` grava num diretório: escreve um arquivo temporário em `.incoming` e cria a chave com um link físico, que falha se a chave existe. Uma queda no meio não deixa objeto parcial na chave, outra instância sobre o mesmo diretório vê os objetos e também recusa a sobrescrita, e o arquivo gravado fica só para leitura. Cada chave tem uma versão, `1`. O bean existe só no modo local e só nos perfis `api`, `worker` e `seal`; no `validator` não há bean da WORM. O diretório vem de `okei.worm.local.directory`: `.okei-local/worm` no perfil `local`, relativo ao diretório de trabalho e criado na primeira gravação; nos testes, um diretório temporário.
+
+O mesmo teste de contrato roda contra o adaptador local e contra um duplo de teste, só em `src/test`, que acrescenta versões a uma chave como uma gravação sem condição num bucket versionado.
+
+O adaptador local não prova:
+
+- imutabilidade diante de quem tem acesso ao sistema de arquivos, que apaga ou troca os arquivos;
+- Object Lock em modo compliance e a retenção de cada versão;
+- escrita condicional do provedor, nem a versão nova criada por gravação sem condição;
+- separação por identidade, em que cada módulo só grava no próprio prefixo.
+
+Esses pontos são conferidos no provedor real.

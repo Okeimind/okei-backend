@@ -22,6 +22,7 @@ import java.net.http.HttpRequest.BodyPublisher;
 import java.net.http.HttpRequest.BodyPublishers;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.LinkedHashMap;
@@ -33,6 +34,7 @@ import java.util.UUID;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.api.io.TempDir;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.logging.logback.StructuredLogEncoder;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -246,6 +248,30 @@ class LogPiiScanTest {
             .filter(output::contains)
             .forEach(value -> found.add(name + " as " + value)));
     assertThat(found).as("injected values found in the logs").isEmpty();
+  }
+
+  /**
+   * Caminhos de falha do material de chave: nenhuma linha de log nem texto de exceção traz a chave
+   * mestra de teste, a KEK de dados, a chave do signatário, a {@code wrapped_key} nem a AAD, em
+   * hexadecimal, Base64 ou como lista de bytes.
+   */
+  @Test
+  void keyMaterialFailurePathsLeaveNoKeyBytesInLogsOrExceptions(@TempDir Path directory)
+      throws Exception {
+    KeyMaterialLogScan scan = KeyMaterialLogScan.run(directory);
+
+    assertThat(scan.lines).isNotEmpty();
+    assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(10);
+    assertThat(scan.canaries)
+        .containsOnlyKeys("master key", "data key", "signer key", "aad", "wrapped key");
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("key material found in logs or exceptions").isEmpty();
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
   }
 
   @Test

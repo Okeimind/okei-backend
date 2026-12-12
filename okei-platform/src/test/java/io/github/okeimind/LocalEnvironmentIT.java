@@ -7,6 +7,9 @@ import static org.junit.jupiter.api.Assumptions.abort;
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.StorageEnvironment;
 import io.github.okeimind.files.StoragePort;
+import io.github.okeimind.privacy.KeyEnvironment;
+import io.github.okeimind.privacy.KeyService;
+import io.github.okeimind.privacy.SignerSubkeys;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
@@ -50,6 +53,7 @@ import org.bouncycastle.tsp.TimeStampRequestGenerator;
 import org.bouncycastle.tsp.TimeStampResponse;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.properties.bind.Binder;
@@ -121,6 +125,9 @@ class LocalEnvironmentIT {
     if (!Files.isRegularFile(LOCAL_DIR.resolve("pki/pki.properties"))) {
       missing.add(".okei-local/pki");
     }
+    if (!Files.isRegularFile(LOCAL_DIR.resolve("kms/master.key"))) {
+      missing.add(".okei-local/kms/master.key");
+    }
     for (int port : PUBLISHED_PORTS) {
       try (Socket socket = new Socket()) {
         socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
@@ -179,9 +186,52 @@ class LocalEnvironmentIT {
                 environment.getRequiredProperty("okei.keystore.datasource.username"),
                 environment.getRequiredProperty("okei.keystore.datasource.password"));
         Statement statement = connection.createStatement();
-        ResultSet result = statement.executeQuery("SELECT current_database()")) {
+        ResultSet result = statement.executeQuery("SELECT current_database(), current_user")) {
       assertThat(result.next()).isTrue();
       assertThat(result.getString(1)).isEqualTo("okei_keystore");
+      assertThat(result.getString(2)).isEqualTo("ks_app");
+    }
+  }
+
+  /**
+   * Com o perfil {@code api} junto do {@code local}, a aplicação aplica as migrações de {@code
+   * db/keystore} no {@code postgres-keystore} e o {@code KeyService} gera e desembrulha uma chave
+   * com o KMS local e a chave mestra gerada pelo {@code scripts/dev-credentials.sh}.
+   */
+  @Nested
+  @ActiveProfiles("api")
+  class KeystoreWithTheApiRole {
+
+    @Autowired private KeyService keys;
+    @Autowired private Environment roleEnvironment;
+
+    @Test
+    void generatesAndUnwrapsASignerKeyInTheComposeKeystore() throws Exception {
+      assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "api");
+      UUID account = UUID.randomUUID();
+
+      UUID keyRef = keys.create(account, KeyEnvironment.SANDBOX);
+      keys.evict(keyRef);
+      SignerSubkeys subkeys = keys.subkeys(keyRef);
+
+      assertThat(subkeys.trailHmac()).hasSize(32);
+      try (Connection connection =
+              DriverManager.getConnection(
+                  roleEnvironment.getRequiredProperty("okei.keystore.datasource.url"),
+                  roleEnvironment.getRequiredProperty("okei.keystore.datasource.username"),
+                  roleEnvironment.getRequiredProperty("okei.keystore.datasource.password"));
+          java.sql.PreparedStatement statement =
+              connection.prepareStatement(
+                  "SELECT account_id, environment, octet_length(wrapped_key) FROM signer_key"
+                      + " WHERE key_ref = ?")) {
+        statement.setObject(1, keyRef);
+        try (ResultSet result = statement.executeQuery()) {
+          assertThat(result.next()).isTrue();
+          assertThat(result.getObject(1, UUID.class)).isEqualTo(account);
+          assertThat(result.getString(2)).isEqualTo("sandbox");
+          assertThat(result.getInt(3)).isEqualTo(60);
+        }
+      }
     }
   }
 

@@ -58,6 +58,12 @@ services:
       - "127.0.0.1:15433:5432"
     volumes:
       - postgres-keystore-data:/var/lib/postgresql
+      - type: bind
+        source: ./scripts/compose/postgres-keystore-roles.sh
+        target: /docker-entrypoint-initdb.d/10-keystore-roles.sh
+        read_only: true
+        bind:
+          create_host_path: false
     healthcheck:
       test:
         ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "okei_keystore_admin", "-d", "okei_keystore"]
