@@ -2,14 +2,30 @@ package io.github.okeimind.ops.internal.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
+import io.github.okeimind.ops.JobPayload;
+import io.github.okeimind.ops.JobTenant;
+import io.github.okeimind.ops.PermanentJobFailureException;
+import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
+import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.AbstractPlatformTransactionManager;
+import org.springframework.transaction.support.DefaultTransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
 
 class JobRunnerTest {
@@ -40,6 +56,89 @@ class JobRunnerTest {
 
     assertThatThrownBy(() -> runner.runOnce("sealing.seal"))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void permanentFailureFailsTheJobAtOnceWithTheClassOfTheCause() {
+    JobStore store = storeWithOneRunningJob("anchors.stamp", 1, 3);
+    JobRunner runner =
+        runner(
+            store,
+            failing(
+                "anchors.stamp",
+                new PermanentJobFailureException(new IllegalStateException("tsa body"))));
+
+    runner.runOnce("anchors.stamp");
+
+    verify(store).fail(eq(JOB), eq(1), any(), eq(IllegalStateException.class.getName()));
+    verify(store, never()).reschedule(any(), anyInt(), any(), any());
+  }
+
+  @Test
+  void ordinaryFailureIsRescheduledWhileAttemptsRemain() {
+    JobStore store = storeWithOneRunningJob("anchors.stamp", 1, 3);
+    JobRunner runner = runner(store, failing("anchors.stamp", new IllegalStateException("x")));
+
+    runner.runOnce("anchors.stamp");
+
+    verify(store).reschedule(eq(JOB), eq(1), any(), eq(IllegalStateException.class.getName()));
+    verify(store, never()).fail(any(), anyInt(), any(), any());
+  }
+
+  private static final UUID JOB = UUID.randomUUID();
+
+  private static JobStore storeWithOneRunningJob(String type, int attempt, int maxAttempts) {
+    JobStore store = mock(JobStore.class);
+    JobTenant tenant = new JobTenant(UUID.randomUUID(), UUID.randomUUID(), "production");
+    when(store.claim(eq(type), anyInt(), any()))
+        .thenReturn(List.of(new ClaimedJob(JOB, type, tenant, attempt)));
+    when(store.find(JOB))
+        .thenReturn(
+            Optional.of(new StoredJob(type, JobPayload.empty(), "running", attempt, maxAttempts)));
+    when(store.complete(any(), anyInt(), any())).thenReturn(true);
+    return store;
+  }
+
+  private static JobRunner runner(JobStore store, JobHandler handler) {
+    return new JobRunner(
+        store,
+        new TransactionTemplate(new NoOpTransactionManager()),
+        List.of(handler),
+        Clock.systemUTC(),
+        new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
+        10,
+        Duration.ofMinutes(1));
+  }
+
+  private static JobHandler failing(String type, RuntimeException failure) {
+    return new JobHandler() {
+      @Override
+      public String type() {
+        return type;
+      }
+
+      @Override
+      public void handle(Job job) {
+        throw failure;
+      }
+    };
+  }
+
+  /** Gerenciador de transação sem banco: só abre e fecha o escopo. */
+  private static final class NoOpTransactionManager extends AbstractPlatformTransactionManager {
+    @Override
+    protected Object doGetTransaction() {
+      return new Object();
+    }
+
+    @Override
+    protected void doBegin(Object transaction, TransactionDefinition definition) {}
+
+    @Override
+    protected void doCommit(DefaultTransactionStatus status) {}
+
+    @Override
+    protected void doRollback(DefaultTransactionStatus status) {}
   }
 
   private static JobRunner runner(JobHandler... handlers) {

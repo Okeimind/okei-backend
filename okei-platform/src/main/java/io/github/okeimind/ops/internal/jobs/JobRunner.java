@@ -3,6 +3,7 @@ package io.github.okeimind.ops.internal.jobs;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobQueue;
+import io.github.okeimind.ops.PermanentJobFailureException;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import java.time.Clock;
@@ -18,7 +19,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Laço de execução: reivindica um lote por tipo, abre o contexto {@code account} de cada job, chama
  * o tratador e conclui o job na mesma transação. Em falha, desfaz a transação e, numa nova,
- * reagenda o job com backoff ou o deixa em {@code failed} quando as tentativas acabam.
+ * reagenda o job com backoff ou o deixa em {@code failed} quando as tentativas acabam. Com {@link
+ * PermanentJobFailureException}, o job vai a {@code failed} na hora, com a classe da causa.
  */
 public class JobRunner {
 
@@ -125,7 +127,9 @@ public class JobRunner {
   }
 
   private void recordFailure(ClaimedJob claimed, Throwable failure) {
-    String error = failure.getClass().getName();
+    boolean permanent = failure instanceof PermanentJobFailureException;
+    Throwable recorded = permanent && failure.getCause() != null ? failure.getCause() : failure;
+    String error = recorded.getClass().getName();
     try {
       transactions.executeWithoutResult(status -> {
         store.openAccountContext(claimed.tenant());
@@ -133,7 +137,7 @@ public class JobRunner {
         if (stored == null) {
           return;
         }
-        if (claimed.attempt() >= stored.maxAttempts()) {
+        if (permanent || claimed.attempt() >= stored.maxAttempts()) {
           store.fail(claimed.id(), claimed.attempt(), clock.instant(), error);
           LOG.warn(
               "job {} of type {} failed after {} attempts: {}",
