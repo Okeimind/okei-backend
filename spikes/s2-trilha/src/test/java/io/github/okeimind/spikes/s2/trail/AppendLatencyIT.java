@@ -26,7 +26,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestMethodOrder;
 
 /**
  * Mede a latência do append. Não há limite de aprovação: os números vão para {@code
@@ -37,6 +39,7 @@ import org.junit.jupiter.api.Test;
  * escritores usam conexões próprias, abertas antes da medição, e começam cada rodada juntos numa
  * barreira. A primeira rodada de cada cenário aquece a JVM e o banco e fica fora das amostras.
  */
+@TestMethodOrder(MethodOrderer.MethodName.class)
 class AppendLatencyIT {
 
   private static final int WRITERS = 50;
@@ -124,9 +127,25 @@ class AppendLatencyIT {
     String scope = newEnvelopeScope();
     openScope(tenant, scope);
 
-    long[] samples = run(1, round -> i -> scope, tenant, WRITERS * ROUNDS, WRITERS);
+    long[] samples = run("app_api", 1, round -> i -> scope, tenant, WRITERS * ROUNDS, WRITERS);
 
     record("1 escritor, mesmo escopo, em sequência", samples);
+    assertThat(samples).hasSize(WRITERS * ROUNDS);
+  }
+
+  /**
+   * Comparação: o mesmo append em sequência com o administrador, que ignora a RLS. A diferença para
+   * o cenário anterior é o custo da política e do papel de runtime.
+   */
+  @Test
+  void measuresSequentialAppendsInOneScopeWithoutRls() throws Exception {
+    TenantRef tenant = newTenant();
+    String scope = newEnvelopeScope();
+    openScope(tenant, scope);
+
+    long[] samples = run("admin", 1, round -> i -> scope, tenant, WRITERS * ROUNDS, WRITERS);
+
+    record("1 escritor, mesmo escopo, em sequência, administrador sem RLS", samples);
     assertThat(samples).hasSize(WRITERS * ROUNDS);
   }
 
@@ -139,7 +158,7 @@ class AppendLatencyIT {
   }
 
   private static long[] run(int writers, ScopeChoice choice, TenantRef tenant) throws Exception {
-    return run(writers, choice, tenant, ROUNDS, WARMUP_ROUNDS);
+    return run("app_api", writers, choice, tenant, ROUNDS, WARMUP_ROUNDS);
   }
 
   /**
@@ -147,11 +166,12 @@ class AppendLatencyIT {
    * só, {@code rounds} e {@code warmup} contam appends em sequência.
    */
   private static long[] run(
-      int writers, ScopeChoice choice, TenantRef tenant, int rounds, int warmup) throws Exception {
+      String role, int writers, ScopeChoice choice, TenantRef tenant, int rounds, int warmup)
+      throws Exception {
     List<Connection> connections = new ArrayList<>();
     try {
       for (int i = 0; i < writers; i++) {
-        Connection connection = db.connectAs("app_api");
+        Connection connection = "admin".equals(role) ? db.admin() : db.connectAs(role);
         connection.setAutoCommit(false);
         connections.add(connection);
       }
