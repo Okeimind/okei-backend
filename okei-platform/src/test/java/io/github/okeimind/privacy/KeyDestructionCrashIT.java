@@ -124,6 +124,38 @@ class KeyDestructionCrashIT {
     assertThat(fixture.keyService(CLOCK).subkeys(bystander)).isNotNull();
   }
 
+  @Test
+  void crashAfterTheWormFollowedByTheUnionDeletesTheKeyAndTheCompletionWritesTheMain()
+      throws Exception {
+    KeyService keys = fixture.keyService(CLOCK);
+    UUID account = UUID.randomUUID();
+    UUID keyRef = keys.create(account, KeyEnvironment.PRODUCTION);
+    UUID bystander = keys.create(account, KeyEnvironment.PRODUCTION);
+    assertThatThrownBy(() ->
+            destroy(
+                destruction(keys, crashAfter(KeyDestruction.Step.WORM_WRITTEN, keyRef)), keyRef))
+        .isInstanceOf(Crash.class);
+
+    withDatabaseDown(
+        MAIN,
+        "okei",
+        () -> {
+          TombstoneUnion.UnionReport report =
+              new TombstoneUnion(fixture.destruction(keys)).apply(DestructionActor.platform());
+          assertThat(report.unavailableSources()).containsExactly("main");
+          assertThat(report.mainPending()).contains(keyRef);
+          assertThat(report.deletedFromKeystore()).contains(keyRef);
+        });
+    assertThat(state(keyRef)).as("chave apagada, principal sem lápide").isEqualTo("W-L-");
+
+    TombstoneUnion.UnionReport completed =
+        new TombstoneUnion(fixture.destruction(keys)).apply(DestructionActor.platform());
+    assertThat(completed.mainCompleted()).contains(keyRef);
+    assertThat(completed.complete()).isTrue();
+    assertThat(state(keyRef)).isEqualTo("WML-");
+    assertThat(fixture.keyService(CLOCK).subkeys(bystander)).isNotNull();
+  }
+
   // Falhas reais
 
   @Test

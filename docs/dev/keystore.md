@@ -1,6 +1,6 @@
 # Keystore, KMS local e WORM
 
-Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort`, a destruição de chave com as lápides em três fontes e o que cada adaptador local prova e não prova.
+Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort`, a destruição de chave com as lápides em três fontes, a união das lápides, o verificador de destruição e o que cada adaptador local prova e não prova.
 
 ## Keystore
 
@@ -129,3 +129,23 @@ O `ks_app` não tem `DELETE` na `signer_key`. A linha sai só pela função `des
 ### Cache e chave destruída
 
 A instância que destrói retira a chave do cache depois do `COMMIT` do keystore. Outra instância que tinha a chave em cache ainda a serve por até 60 s contados da gravação no cache, e deixa de servir em 60 s. Na instância que destrói há uma corrida aceita: um desembrulho que leu a linha antes do `COMMIT` e grava no cache depois da retirada serve a chave por até 60 s, o mesmo limite das outras instâncias.
+
+## União das lápides
+
+A `TombstoneUnion` é a operação de completar que o runbook de restauração chama. Ela lê as três fontes (`signer_key_tombstone` do principal, `tombstone_log` do keystore e `tombstones/` da WORM) e, para cada `key_ref` da união, usa o instante mais antigo entre as fontes e o motivo da WORM, do principal ou do `tombstone_log`, nessa ordem. Primeiro apaga do keystore, numa transação, toda chave com lápide em qualquer fonte, pela mesma função do passo 3, que grava o `tombstone_log` que falta; depois completa a WORM e o principal repetindo os passos 1 e 2, com o gancho. A chave restaurada sai antes, para não depender da WORM nem do principal no ar.
+
+O relatório traz os `key_ref` apagados, as lápides completadas em cada fonte, os `key_ref` sem signatário no principal, os que não puderam ir à WORM por falta de ambiente e as gravações pendentes. A WORM ou o principal fora do ar não impedem a chave de sair; repetir a união completa o resto. Uma lápide que só sobreviveu no `tombstone_log` reconstrói o motivo nas outras duas.
+
+Testes: `TombstoneUnionIT` (só o principal, só o `tombstone_log` e só a WORM sobrevivendo) e `DestructionRestoreIT`, com PITR de verdade nas duas instâncias (backup-base, WAL arquivado e ponto nomeado): o principal restaurado para antes da destruição traz o HMAC e o texto cifrado com os mesmos bytes e não traz a chave; na restauração combinada a chave volta e decifra o dado de teste até a união rodar.
+
+## Verificador de destruição
+
+O `DestructionVerifier` (`privacy`, sem tenant) cobra:
+
+| Item | Alerta | O que confere | Correção |
+|---|---|---|---|
+| 1 | `destroyed_key_present` | Nenhum `key_ref` com lápide em qualquer fonte existe em `signer_key` | Repetir a destruição |
+| 2 | `key_destruction_incomplete` | As três fontes têm o mesmo conjunto de `key_ref`, com o mesmo motivo, e o instante do principal e do `tombstone_log` é igual ao da WORM | Repetir a destruição |
+| 4 | `anchor_extra_version` | Cada chave de `tombstones/` tem uma única versão | Não se corrige; investigação |
+
+O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check`, que soma achados sem mudar os outros itens. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result` e uma linha de log por alerta com o nome e a contagem. Quem chama o roda ao fim de cada lote do expurgo e no fim do runbook.

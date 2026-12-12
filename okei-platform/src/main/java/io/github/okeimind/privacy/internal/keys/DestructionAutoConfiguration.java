@@ -1,11 +1,16 @@
 package io.github.okeimind.privacy.internal.keys;
 
 import io.github.okeimind.privacy.DestructionScopeResolver;
+import io.github.okeimind.privacy.DestructionVerifier;
 import io.github.okeimind.privacy.KeyDestruction;
 import io.github.okeimind.privacy.KeyDestructionHook;
 import io.github.okeimind.privacy.KeyService;
+import io.github.okeimind.privacy.TombstoneUnion;
 import io.github.okeimind.shared.WormPort;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
@@ -14,9 +19,9 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Profile;
 
 /**
- * Destruição de chave, só no perfil {@code worker}. Precisa do banco principal ({@code
- * signer_key_tombstone}, papel {@code app_worker}), do keystore e da {@link WormPort}; sem algum
- * deles, os beans não existem.
+ * Destruição de chave, união das lápides e verificador, só no perfil {@code worker}. Precisa do
+ * banco principal ({@code signer_key_tombstone}, papel {@code app_worker}), do keystore e da {@link
+ * WormPort}; sem algum deles, os beans não existem.
  */
 @AutoConfiguration(
     after = KeysAutoConfiguration.class,
@@ -56,5 +61,25 @@ public class DestructionAutoConfiguration {
       DestructionScopeResolver resolver,
       KeyDestructionHook hook) {
     return new KeyDestruction(keys, keystore, mainTombstones, worm, main, resolver, hook);
+  }
+
+  @Bean
+  TombstoneUnion tombstoneUnion(KeyDestruction destruction) {
+    return new TombstoneUnion(destruction);
+  }
+
+  @Bean
+  DestructionVerifier destructionVerifier(
+      JdbcSignerKeyRepository keystore,
+      JdbcSignerKeyTombstoneRepository mainTombstones,
+      WormPort worm,
+      ObjectProvider<MeterRegistry> registry,
+      ObjectProvider<DestructionVerifier.Check> checks) {
+    return new DestructionVerifier(
+        keystore,
+        mainTombstones,
+        worm,
+        registry.getIfAvailable(SimpleMeterRegistry::new),
+        checks.orderedStream().toList());
   }
 }
