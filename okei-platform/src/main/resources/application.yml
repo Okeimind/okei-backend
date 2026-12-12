@@ -1,6 +1,9 @@
 spring:
   application:
     name: okei-platform
+  main:
+    # A saída padrão leva só o log JSON, um objeto por linha.
+    banner-mode: off
   # Os perfis api, worker, seal e validator ainda não têm configuração de banco.
   # Enquanto ela não existir, o DataSource e o Flyway ficam desligados e a aplicação sobe
   # sem banco. O perfil que trouxer a conexão limpa esta lista.
@@ -8,6 +11,15 @@ spring:
     exclude:
       - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
       - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
+
+server:
+  tomcat:
+    accesslog:
+      # O log de acesso grava a URL concreta, e o caminho /s/<token> leva o token do link.
+      enabled: false
+
+# A allowlist do log JSON fica em okei.logging.allowed-fields. Sem a propriedade,
+# vale a lista padrão de io.github.okeimind.ops.logging.LogFields.
 
 management:
   endpoints:
