@@ -12,6 +12,7 @@ import eu.europa.esig.dss.simplereport.SimpleReport;
 import eu.europa.esig.dss.validation.reports.Reports;
 import io.github.okeimind.spikes.s1.signer.DigestSigner;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -66,6 +67,9 @@ class SealTest {
     sealed = result.sealed();
     digestSentToTheSigner = result.dataToSignDigest();
     Files.write(SpikeOutput.dir().resolve("selado.pdf"), sealed);
+    // O hash gravado é o do pré-selo contido no selado.pdf, para a conferência manual.
+    Files.writeString(
+        SpikeOutput.dir().resolve("pre-selo.sha256"), S1Pades.sha256Hex(storedPreSeal) + "\n");
 
     // A LCR é emitida no instante da validação, depois da assinatura.
     pki.clock.advance(Duration.ofHours(1));
@@ -178,6 +182,18 @@ class SealTest {
     assertThat(declared).isEqualTo(S1Pades.sha256Hex(storedPreSeal));
     assertThat(S1Pades.recoverPreSeal(sealed, declared))
         .hasValueSatisfying(recovered -> assertThat(recovered).isEqualTo(storedPreSeal));
+  }
+
+  @Test
+  void recordedPreSealHashIsTheOneDeclaredInTheSealedPdfWrittenForManualCheck() throws Exception {
+    byte[] written = Files.readAllBytes(SpikeOutput.dir().resolve("selado.pdf"));
+    String recorded =
+        Files.readString(SpikeOutput.dir().resolve("pre-selo.sha256"), StandardCharsets.US_ASCII)
+            .strip();
+
+    assertThat(written).isEqualTo(sealed);
+    assertThat(S1Pades.declaredPreSealHash(written)).hasValue(recorded);
+    assertThat(S1Pades.recoverPreSeal(written, recorded)).isPresent();
   }
 
   @Test

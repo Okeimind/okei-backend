@@ -49,4 +49,4 @@ Todos os comandos rodam na raiz do repositório, no JDK 25. Nenhum teste sobe Do
 
 A AC de teste é gerada a cada execução pelo `okei-devtools`, num diretório temporário do teste, com o `seal.p12` gravado pelo `PkiStore`. Nenhuma chave nem `.p12` vai para o repositório.
 
-Os testes gravam em `target/s1-output/` o PDF selado (`selado.pdf`), a cópia com uma anotação acrescentada depois do selo (`selado-com-anotacao.pdf`), o SHA-256 do pré-selo e os resumos das validações do DSS. Esses arquivos servem para a verificação manual no Adobe Reader e no validador do ITI. Capturas de tela e relatórios baixados dos validadores ficam fora do repositório.
+Os testes gravam em `target/s1-output/` o PDF selado (`selado.pdf`), a cópia com uma anotação acrescentada depois do selo (`selado-com-anotacao.pdf`), o SHA-256 do pré-selo contido no `selado.pdf` (`pre-selo.sha256`, gravado pelo `SealTest` junto com o PDF) e os resumos das validações do DSS. Esses arquivos servem para a verificação manual no Adobe Reader e no validador do ITI. Capturas de tela e relatórios baixados dos validadores ficam fora do repositório.
