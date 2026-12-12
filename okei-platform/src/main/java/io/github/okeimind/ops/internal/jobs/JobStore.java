@@ -24,8 +24,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * mesmo relógio que a {@code claim_jobs} usa para decidir quais jobs estão livres. Os instantes que
  * só registram, {@code created_at} e {@code finished_at}, vêm do {@code Clock} da aplicação.
  *
- * <p>As mudanças de estado exigem o job em execução com o mesmo número de tentativa que o worker
- * reivindicou. Se o lease venceu e outro worker pegou o job, a atualização não acha a linha.
+ * <p>As mudanças de estado passam pelas funções {@code complete_job}, {@code reschedule_job} e
+ * {@code fail_job}, que exigem o job em execução e o token de lease da reivindicação. Cada
+ * reivindicação grava outro token; se o lease venceu e outro worker pegou o job, a função não muda
+ * a linha e devolve {@code false}. O token não vai para log, erro nem mensagem de exceção.
  */
 public class JobStore implements TenantScoped {
 
@@ -75,7 +77,7 @@ public class JobStore implements TenantScoped {
   public List<ClaimedJob> claim(String type, int limit, Duration lease) {
     return jdbc.query(
         """
-        SELECT job_id, organization_id, account_id, environment, attempt
+        SELECT job_id, organization_id, account_id, environment, attempt, lease_token
           FROM public.claim_jobs(?, ?, make_interval(secs => ?))
         """,
         (result, row) ->
@@ -86,7 +88,8 @@ public class JobStore implements TenantScoped {
                     result.getObject("organization_id", UUID.class),
                     result.getObject("account_id", UUID.class),
                     result.getString("environment")),
-                result.getInt("attempt")),
+                result.getInt("attempt"),
+                result.getObject("lease_token", UUID.class)),
         type,
         limit,
         seconds(lease));
@@ -107,47 +110,29 @@ public class JobStore implements TenantScoped {
         .findFirst();
   }
 
-  public boolean complete(UUID id, int attempt, Instant now) {
-    return jdbc.update(
-            """
-            UPDATE public.job
-               SET status = 'done', lease_until = NULL, last_error = NULL, finished_at = ?
-             WHERE id = ? AND status = 'running' AND attempts = ?
-            """,
-            utc(now),
-            id,
-            attempt)
-        == 1;
+  /** Conclui o job reivindicado. Devolve {@code false} se o job já não pertence a este worker. */
+  public boolean complete(ClaimedJob job, Instant now) {
+    return transition("SELECT public.complete_job(?, ?, ?)", job.id(), job.leaseToken(), utc(now));
   }
 
   /** Devolve o job à fila, para rodar depois de {@code delay} pelo relógio do banco. */
-  public boolean reschedule(UUID id, int attempt, Duration delay, String error) {
-    return jdbc.update(
-            """
-            UPDATE public.job
-               SET status = 'pending', lease_until = NULL,
-                   run_at = clock_timestamp() + make_interval(secs => ?), last_error = ?
-             WHERE id = ? AND status = 'running' AND attempts = ?
-            """,
-            seconds(delay),
-            error,
-            id,
-            attempt)
-        == 1;
+  public boolean reschedule(ClaimedJob job, Duration delay, String error) {
+    return transition(
+        "SELECT public.reschedule_job(?, ?, make_interval(secs => ?), ?)",
+        job.id(),
+        job.leaseToken(),
+        seconds(delay),
+        error);
   }
 
-  public boolean fail(UUID id, int attempt, Instant now, String error) {
-    return jdbc.update(
-            """
-            UPDATE public.job
-               SET status = 'failed', lease_until = NULL, last_error = ?, finished_at = ?
-             WHERE id = ? AND status = 'running' AND attempts = ?
-            """,
-            error,
-            utc(now),
-            id,
-            attempt)
-        == 1;
+  /** Encerra o job como falha definitiva. */
+  public boolean fail(ClaimedJob job, Instant now, String error) {
+    return transition(
+        "SELECT public.fail_job(?, ?, ?, ?)", job.id(), job.leaseToken(), utc(now), error);
+  }
+
+  private boolean transition(String sql, Object... arguments) {
+    return Boolean.TRUE.equals(jdbc.queryForObject(sql, Boolean.class, arguments));
   }
 
   private static StoredJob storedJob(ResultSet result, int row) throws SQLException {
@@ -167,8 +152,17 @@ public class JobStore implements TenantScoped {
     return instant.atOffset(ZoneOffset.UTC);
   }
 
-  /** Job reivindicado: id, tenant e o número da tentativa que coube a este worker. */
-  public record ClaimedJob(UUID id, String type, JobTenant tenant, int attempt) {}
+  /**
+   * Job reivindicado: id, tenant, o número da tentativa que coube a este worker e o token de lease
+   * da reivindicação. O {@link #toString()} deixa o token de fora.
+   */
+  public record ClaimedJob(UUID id, String type, JobTenant tenant, int attempt, UUID leaseToken) {
+
+    @Override
+    public String toString() {
+      return "ClaimedJob[id=" + id + ", type=" + type + ", attempt=" + attempt + "]";
+    }
+  }
 
   /** Linha do job lida no contexto do tenant. */
   public record StoredJob(

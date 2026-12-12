@@ -190,6 +190,26 @@ class CiWorkflowTest {
         });
   }
 
+  @Test
+  void separateJobChecksAiAttributionOverTheFullHistoryWithoutTheSecretAndAShortTimeout()
+      throws IOException {
+    Map<Object, Object> workflow = load("forbidden-terms.yml");
+    Map<String, Object> job = map(map(workflow.get("jobs")).get("ai-attribution"));
+
+    assertThat(((Number) job.get("timeout-minutes")).intValue()).isBetween(1, 5);
+    assertThat(stepsUsing(workflow, "ai-attribution", "actions/checkout"))
+        .singleElement()
+        .satisfies(step ->
+            assertThat(map(step.get("with")))
+                .containsEntry("fetch-depth", 0)
+                .containsEntry("persist-credentials", false));
+    assertThat(steps(workflow, "ai-attribution"))
+        .filteredOn(step -> "./scripts/check-ai-attribution.sh --history".equals(step.get("run")))
+        .singleElement()
+        .satisfies(step -> assertThat(step).doesNotContainKey("env").doesNotContainKey("if"));
+    assertThat(job).doesNotContainKey("needs").doesNotContainKey("if");
+  }
+
   private static int indexOf(List<String> runs, String prefix) {
     for (int i = 0; i < runs.size(); i++) {
       if (runs.get(i).startsWith(prefix)) {

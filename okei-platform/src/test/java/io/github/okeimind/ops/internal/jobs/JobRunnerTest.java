@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -70,8 +71,9 @@ class JobRunnerTest {
 
     runner.runOnce("anchors.stamp");
 
-    verify(store).fail(eq(JOB), eq(1), any(), eq(IllegalStateException.class.getName()));
-    verify(store, never()).reschedule(any(), anyInt(), any(), any());
+    verify(store)
+        .fail(argThat(JobRunnerTest::isTheJob), any(), eq(IllegalStateException.class.getName()));
+    verify(store, never()).reschedule(any(), any(), any());
   }
 
   @Test
@@ -81,21 +83,29 @@ class JobRunnerTest {
 
     runner.runOnce("anchors.stamp");
 
-    verify(store).reschedule(eq(JOB), eq(1), any(), eq(IllegalStateException.class.getName()));
-    verify(store, never()).fail(any(), anyInt(), any(), any());
+    verify(store)
+        .reschedule(
+            argThat(JobRunnerTest::isTheJob), any(), eq(IllegalStateException.class.getName()));
+    verify(store, never()).fail(any(), any(), any());
   }
 
   private static final UUID JOB = UUID.randomUUID();
+  private static final UUID TOKEN = UUID.randomUUID();
+
+  /** O job reivindicado, com o token de lease da reivindicação. */
+  private static boolean isTheJob(ClaimedJob job) {
+    return job.id().equals(JOB) && job.attempt() == 1 && job.leaseToken().equals(TOKEN);
+  }
 
   private static JobStore storeWithOneRunningJob(String type, int attempt, int maxAttempts) {
     JobStore store = mock(JobStore.class);
     JobTenant tenant = new JobTenant(UUID.randomUUID(), UUID.randomUUID(), "production");
     when(store.claim(eq(type), anyInt(), any()))
-        .thenReturn(List.of(new ClaimedJob(JOB, type, tenant, attempt)));
+        .thenReturn(List.of(new ClaimedJob(JOB, type, tenant, attempt, TOKEN)));
     when(store.find(JOB))
         .thenReturn(
             Optional.of(new StoredJob(type, JobPayload.empty(), "running", attempt, maxAttempts)));
-    when(store.complete(any(), anyInt(), any())).thenReturn(true);
+    when(store.complete(any(), any())).thenReturn(true);
     return store;
   }
 

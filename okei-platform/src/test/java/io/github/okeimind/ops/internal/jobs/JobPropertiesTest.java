@@ -36,6 +36,9 @@ class JobPropertiesTest {
             Map.of("okei.jobs.batch-size", "0"),
             Map.of("okei.jobs.batch-size", "1001"),
             Map.of("okei.jobs.backoff-max", "1s"),
+            Map.of("okei.jobs.backoff-max", "PT24H0.001S"),
+            Map.of("okei.jobs.backoff-max", "2d"),
+            Map.of("okei.jobs.backoff-base", "PT0.0005S"),
             Map.of("okei.jobs.backoff-jitter", "1.5"),
             Map.of("okei.jobs.max-attempts", "0"));
     for (Map<String, String> invalid : invalidValues) {
@@ -45,6 +48,13 @@ class JobPropertiesTest {
           .rootCause()
           .isInstanceOf(IllegalArgumentException.class);
     }
+  }
+
+  @Test
+  void acceptsABackoffCeilingOfExactlyOneDay() {
+    JobProperties properties = bind(Map.of("okei.jobs.backoff-max", "1d"));
+
+    assertThat(properties.backoffMax()).isEqualTo(Duration.ofDays(1));
   }
 
   private static JobProperties bind(Map<String, String> values) {
