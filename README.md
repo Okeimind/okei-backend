@@ -21,19 +21,27 @@ Dentro de um módulo:
 - repositórios e entidades ficam em `<módulo>.internal`;
 - cada adaptador de uma dependência externa fica em `<módulo>.adapters.<nome>`, e a porta que ele implementa tem nome terminado em `Port`.
 
-O `ArchitectureTest` confere as regras de fronteira a cada build:
+O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, repositório é a classe anotada com `@Repository`, com nome terminado em `Repository` ou que usa `JdbcTemplate`, `JdbcClient` ou `EntityManager`; entidade é a classe anotada com `@Entity` (Jakarta Persistence) ou `@Table` (Spring Data); adaptador é a classe em `adapters` ou a classe concreta que implementa um tipo com nome terminado em `Port`.
 
 | Regra | O que o teste recusa |
 |---|---|
-| Fronteira entre módulos | Classe de um módulo que usa uma classe de `internal` de outro módulo. |
+| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. |
+| Repositórios e entidades em `internal` | Repositório ou entidade fora de `<módulo>.internal`. |
 | Controllers | `@Controller` ou `@RestController` fora de `api`, `signing..web` e `validator..web`. |
-| Repositórios de tenant | Repositório (anotado com `@Repository` ou com nome terminado em `Repository`) que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
-| Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`. |
-| Validator | Classe do `validator` que depende de KMS, keystore, storage, `webhooks` ou cliente HTTP de saída. |
+| Repositórios de tenant | Repositório que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
+| Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`, ou com `@Transactional(propagation = NEVER)` ou `NOT_SUPPORTED`. O `@Transactional` do método vale sobre o da classe. Também recusa a autochamada: o método transacional que faz a chamada é chamado por outro método da mesma classe que não roda em transação. |
+| Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
+| Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
 O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
+
+### Limitações conhecidas do ArchitectureTest
+
+- O ArchUnit lê bytecode e não vê SQL. Uma consulta que lê ou grava a tabela de outro módulo passa pelo teste. Essa parte da fronteira fica com os papéis do banco e com a revisão de código.
+- A regra de transação pega a autochamada só quando o método transacional é chamado por outro método da mesma classe, e esse outro método não roda em transação. Não pega a cadeia que passa por várias classes, a chamada por uma referência a si mesmo obtida do contexto do Spring, o método privado anotado nem o código que roda em outra thread. A regra também só reconhece `append` e `outbox` chamados direto numa classe de `audit` ou `webhooks`; a chamada por uma interface declarada em outro módulo passa.
+- A regra transitiva do validator segue só as classes do `okei-platform`. O que acontece dentro de uma biblioteca permitida, como o DSS, fica com a lista de proibidos e com a configuração do perfil `validator`.
 
 ## Requisitos
 

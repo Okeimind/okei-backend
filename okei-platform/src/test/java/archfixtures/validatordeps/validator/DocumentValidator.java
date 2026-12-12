@@ -1,11 +1,11 @@
 package archfixtures.validatordeps.validator;
 
-import java.security.MessageDigest;
+import archfixtures.validatordeps.shared.Hashing;
 import java.security.NoSuchAlgorithmException;
 
 public class DocumentValidator {
 
   public byte[] digest(byte[] document) throws NoSuchAlgorithmException {
-    return MessageDigest.getInstance("SHA-256").digest(document);
+    return Hashing.sha256(document);
   }
 }

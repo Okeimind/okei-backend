@@ -3,16 +3,20 @@ package io.github.okeimind;
 import static com.tngtech.archunit.base.DescribedPredicate.describe;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo;
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
+import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
-import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.Dependency;
+import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.domain.JavaEnumConstant;
+import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.ArchCondition;
@@ -20,9 +24,19 @@ import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import io.github.okeimind.tenancy.TenantScoped;
-import java.net.HttpURLConnection;
+import java.net.DatagramSocket;
+import java.net.Socket;
+import java.net.URL;
+import java.net.URLConnection;
+import java.nio.channels.AsynchronousSocketChannel;
+import java.nio.channels.DatagramChannel;
+import java.nio.channels.SocketChannel;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Deque;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -37,6 +51,7 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
@@ -71,6 +86,46 @@ class ArchitectureTest {
           "api",
           "ops");
 
+  /** Tipos de acesso a banco: a classe que usa um deles é um repositório (DAO). */
+  private static final Set<String> DATA_ACCESS_TYPES =
+      Set.of(
+          "org.springframework.jdbc.core.JdbcTemplate",
+          "org.springframework.jdbc.core.simple.JdbcClient",
+          "jakarta.persistence.EntityManager");
+
+  private static final Set<String> ENTITY_ANNOTATIONS =
+      Set.of(
+          "jakarta.persistence.Entity", "org.springframework.data.relational.core.mapping.Table");
+
+  /** Propagações com que o método roda sem transação mesmo anotado com {@code @Transactional}. */
+  private static final Set<String> NO_TRANSACTION =
+      Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
+
+  private static final Set<String> URL_OPENING_METHODS = Set.of("openStream", "openConnection");
+
+  /**
+   * Bibliotecas que o validator pode usar, além dos próprios pacotes e de {@code shared}: o JDK, as
+   * anotações JSpecify, o DSS para a validação offline, o Spring web e o Thymeleaf para as páginas,
+   * e o Spring JDBC para ler a projeção mascarada, que é tabela do próprio validator. Os pacotes de
+   * rede, de cliente HTTP e as fontes online do DSS ficam de fora pela lista de proibidos.
+   */
+  private static final List<String> VALIDATOR_ALLOWED_LIBRARIES =
+      List.of(
+          "java..",
+          "javax..",
+          "org.jspecify..",
+          "eu.europa.esig.dss..",
+          "org.springframework.web..",
+          "org.springframework.http..",
+          "org.springframework.ui..",
+          "org.springframework.stereotype..",
+          "org.springframework.validation..",
+          "org.springframework.context.annotation..",
+          "org.springframework.beans.factory.annotation..",
+          "org.thymeleaf..",
+          "org.springframework.jdbc..",
+          "org.springframework.dao..");
+
   /**
    * Repositórios de tabela sem tenant, dispensados de implementar {@link TenantScoped}. Chave: nome
    * completo da classe. Valor: o motivo da dispensa. Quem acrescenta um repositório sem tenant
@@ -94,26 +149,60 @@ class ArchitectureTest {
 
   // Regras
 
-  /** Regra 1: as classes {@code internal} de um módulo só são usadas pelo próprio módulo. */
-  static ArchRule internalsStayInsideTheirModule(String root) {
+  /**
+   * Regra 1: um módulo usa outro só pelos tipos da raiz do pacote dele, e nunca pelos repositórios,
+   * entidades e adaptadores, onde quer que estejam.
+   */
+  static ArchRule modulesUseOnlyThePublicInterfaceOfOtherModules(String root) {
     return classes()
         .should(
             new ArchCondition<JavaClass>(
-                "use the internal classes of another module only through its public interface") {
+                "use another module only through the public types at the root of its package, "
+                    + "never through its repositories, entities or adapters") {
               @Override
               public void check(JavaClass origin, ConditionEvents events) {
                 Optional<String> originModule = moduleOf(root, origin.getPackageName());
                 for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
-                  String target =
-                      dependency.getTargetClass().getBaseComponentType().getPackageName();
-                  Optional<String> targetModule = moduleOf(root, target);
-                  if (isInternal(root, target) && !targetModule.equals(originModule)) {
-                    events.add(
-                        SimpleConditionEvent.violated(dependency, dependency.getDescription()));
+                  JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                  Optional<String> targetModule = moduleOf(root, target.getPackageName());
+                  if (targetModule.isEmpty() || targetModule.equals(originModule)) {
+                    continue;
                   }
+                  String module = targetModule.get();
+                  String reason;
+                  if (!target.getPackageName().equals(root + "." + module)) {
+                    reason = "outside the root package of module " + module;
+                  } else if (isRepository(target)) {
+                    reason = "repository of module " + module;
+                  } else if (isEntity(target)) {
+                    reason = "entity of module " + module;
+                  } else if (isAdapter(target)) {
+                    reason = "adapter of module " + module;
+                  } else {
+                    continue;
+                  }
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          dependency, dependency.getDescription() + " (" + reason + ")"));
                 }
               }
             });
+  }
+
+  /** Regra 1, complemento: repositórios e entidades ficam em {@code <módulo>.internal}. */
+  static ArchRule repositoriesAndEntitiesStayInternal(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and(
+            describe(
+                "are repositories or entities",
+                (JavaClass type) -> isRepository(type) || isEntity(type)))
+        .should(
+            be(
+                describe(
+                    "in the internal package of their module",
+                    (JavaClass type) -> isInInternalOfItsModule(root, type))));
   }
 
   /** Regra 2: controllers só em {@code api} e no submódulo {@code web} de signing e validator. */
@@ -132,13 +221,7 @@ class ArchitectureTest {
     return classes()
         .that()
         .resideInAPackage(root + "..")
-        .and(
-            describe(
-                "are repositories",
-                (JavaClass type) ->
-                    type.isAnnotatedWith(Repository.class)
-                        || type.isMetaAnnotatedWith(Repository.class)
-                        || type.getSimpleName().endsWith("Repository")))
+        .and(describe("are repositories", ArchitectureTest::isRepository))
         .and(
             describe(
                 "are not listed as repositories of tables without tenant",
@@ -147,46 +230,129 @@ class ArchitectureTest {
         .beAssignableTo(TenantScoped.class);
   }
 
-  /** Regra 4: quem chama audit.append e webhooks.outbox é método ou classe transacional. */
+  /**
+   * Regra 4: quem chama audit.append e webhooks.outbox roda em transação. O método ou a classe
+   * precisa de {@code @Transactional} sem {@code NEVER} nem {@code NOT_SUPPORTED}, e o método
+   * transacional que faz a chamada não pode ser chamado pela própria classe a partir de um método
+   * sem transação, porque a autochamada não passa pelo proxy do Spring.
+   */
   static ArchRule auditAndOutboxRunInsideATransaction(String root) {
     return classes()
         .should(
             new ArchCondition<JavaClass>(
-                "call audit append and webhooks outbox only from a @Transactional method or class") {
+                "call audit append and webhooks outbox only from a @Transactional method or class "
+                    + "that opens or joins a transaction, and not through a self-invocation") {
               @Override
               public void check(JavaClass origin, ConditionEvents events) {
                 List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
                 accesses.addAll(origin.getMethodCallsFromSelf());
                 accesses.addAll(origin.getMethodReferencesFromSelf());
+                Set<JavaCodeUnitAccess<?>> reported = new HashSet<>();
                 for (JavaCodeUnitAccess<?> access : accesses) {
-                  if (needsTransaction(root, access) && !insideTransaction(access)) {
-                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  if (!needsTransaction(root, access)) {
+                    continue;
+                  }
+                  JavaCodeUnit caller = access.getOrigin();
+                  if (!runsInTransaction(caller)) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            access,
+                            access.getDescription()
+                                + " (no @Transactional that opens or joins a transaction)"));
+                    continue;
+                  }
+                  for (JavaCodeUnitAccess<?> selfCall : selfInvocations(caller)) {
+                    if (!runsInTransaction(selfCall.getOrigin()) && reported.add(selfCall)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              selfCall,
+                              selfCall.getDescription()
+                                  + " (self-invocation skips the transactional proxy)"));
+                    }
                   }
                 }
               }
             });
   }
 
-  /** Regra 6: o validator não depende de KMS, keystore, storage, webhooks nem HTTP de saída. */
-  static ArchRule validatorStaysAwayFromSecretsStorageAndOutboundCalls(String root) {
-    DescribedPredicate<JavaClass> forbidden =
+  /**
+   * Regra 6, lista branca: o validator depende só de si, de {@code shared}, do JDK, do DSS, do
+   * Spring web e do Thymeleaf, e do JDBC para ler a própria projeção mascarada.
+   */
+  static ArchRule validatorDependsOnlyOnAllowedClasses(String root) {
+    DescribedPredicate<JavaClass> inAllowedPackage =
         resideInAnyPackage(
-                root + ".webhooks..",
-                "..keystore..",
-                "software.amazon.awssdk.services.kms..",
-                "software.amazon.awssdk.services.s3..",
-                "java.net.http..",
-                "org.apache.hc.client5..",
-                "org.springframework.web.client..",
-                "org.springframework.web.reactive.function.client..")
-            .or(assignableTo(HttpURLConnection.class))
-            .or(assignableToTypeNamed("KmsPort", "StoragePort"));
-    return noClasses()
+            Stream.concat(
+                    Stream.of(root + ".validator..", root + ".shared.."),
+                    VALIDATOR_ALLOWED_LIBRARIES.stream())
+                .toArray(String[]::new));
+    DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
+    return classes()
         .that()
         .resideInAPackage(root + ".validator..")
         .should()
-        .dependOnClassesThat(forbidden);
+        .onlyDependOnClassesThat(
+            describe(
+                "are in validator, shared, the JDK, DSS, Spring web, Thymeleaf or Spring JDBC, "
+                    + "and are not forbidden for the validator",
+                (JavaClass type) -> {
+                  JavaClass base = type.getBaseComponentType();
+                  return base.isPrimitive() || inAllowedPackage.test(base) && !forbidden.test(base);
+                }));
   }
+
+  /**
+   * Regra 6, transitiva: nenhuma classe que o validator alcança, direto ou por outras classes da
+   * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, socket ou cliente
+   * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
+   */
+  static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
+    DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
+    return classes()
+        .that()
+        .resideInAPackage(root + ".validator..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through other classes, privacy, files, sealing, "
+                    + "webhooks, KMS, keystore, storage, sockets, URL.openStream, "
+                    + "URL.openConnection or HTTP clients") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  String path = pathTo(origin, current, reachedFrom);
+                  List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                  accesses.addAll(current.getMethodCallsFromSelf());
+                  accesses.addAll(current.getMethodReferencesFromSelf());
+                  for (JavaCodeUnitAccess<?> access : accesses) {
+                    if (opensUrl(access)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin, path + ": " + access.getDescription()));
+                    }
+                  }
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (forbidden.test(target)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin, path + ": " + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  // Predicados
 
   private static Optional<String> moduleOf(String root, String packageName) {
     if (!packageName.startsWith(root + ".")) {
@@ -197,10 +363,46 @@ class ArchitectureTest {
     return Optional.of(dot < 0 ? rest : rest.substring(0, dot));
   }
 
-  private static boolean isInternal(String root, String packageName) {
-    return packageName.startsWith(root + ".")
-        && Arrays.asList(packageName.substring(root.length() + 1).split("\\."))
-            .contains("internal");
+  private static boolean isUnder(String root, String packageName) {
+    return packageName.equals(root) || packageName.startsWith(root + ".");
+  }
+
+  private static boolean isInInternalOfItsModule(String root, JavaClass type) {
+    return moduleOf(root, type.getPackageName())
+        .map(module -> isUnder(root + "." + module + ".internal", type.getPackageName()))
+        .orElse(false);
+  }
+
+  /**
+   * Repositório: anotado com {@code @Repository}, com nome terminado em {@code Repository} ou que
+   * usa um tipo de acesso a banco (DAO).
+   */
+  static boolean isRepository(JavaClass type) {
+    return type.isAnnotatedWith(Repository.class)
+        || type.isMetaAnnotatedWith(Repository.class)
+        || type.getSimpleName().endsWith("Repository")
+        || type.getDirectDependenciesFromSelf().stream()
+            .map(dependency -> dependency.getTargetClass().getBaseComponentType())
+            .anyMatch(target -> DATA_ACCESS_TYPES.stream().anyMatch(target::isAssignableTo));
+  }
+
+  /**
+   * Entidade: anotada com {@code @Entity} (Jakarta Persistence) ou {@code @Table} (Spring Data).
+   */
+  static boolean isEntity(JavaClass type) {
+    return ENTITY_ANNOTATIONS.stream()
+        .anyMatch(name -> type.isAnnotatedWith(name) || type.isMetaAnnotatedWith(name));
+  }
+
+  /**
+   * Adaptador: classe em {@code adapters} ou classe concreta que implementa uma porta, ou seja, um
+   * tipo com nome terminado em {@code Port}.
+   */
+  static boolean isAdapter(JavaClass type) {
+    return Arrays.asList(type.getPackageName().split("\\.")).contains("adapters")
+        || !type.isInterface()
+            && type.getAllClassesSelfIsAssignableTo().stream()
+                .anyMatch(supertype -> supertype.getSimpleName().endsWith("Port"));
   }
 
   private static boolean needsTransaction(String root, JavaCodeUnitAccess<?> access) {
@@ -213,11 +415,96 @@ class ArchitectureTest {
         && !targetModule.equals(moduleOf(root, access.getOriginOwner().getPackageName()));
   }
 
-  private static boolean insideTransaction(JavaCodeUnitAccess<?> access) {
-    return access.getOrigin().isAnnotatedWith(Transactional.class)
-        || access.getOrigin().isMetaAnnotatedWith(Transactional.class)
-        || access.getOriginOwner().isAnnotatedWith(Transactional.class)
-        || access.getOriginOwner().isMetaAnnotatedWith(Transactional.class);
+  /**
+   * O {@code @Transactional} do método vale sobre o da classe. Sem nenhum dos dois, ou com {@code
+   * NEVER} ou {@code NOT_SUPPORTED}, o código roda sem transação.
+   */
+  private static boolean runsInTransaction(JavaCodeUnit codeUnit) {
+    Optional<JavaAnnotation<?>> transactional =
+        transactionalOn(codeUnit.getAnnotations(), new HashSet<>())
+            .or(() -> transactionalOn(codeUnit.getOwner().getAnnotations(), new HashSet<>()));
+    return transactional
+        .map(annotation -> annotation.get("propagation").map(ArchitectureTest::enumName))
+        .map(propagation -> propagation.map(name -> !NO_TRANSACTION.contains(name)).orElse(true))
+        .orElse(false);
+  }
+
+  /** Procura {@code @Transactional} direto ou como meta-anotação. */
+  private static Optional<JavaAnnotation<?>> transactionalOn(
+      Set<? extends JavaAnnotation<?>> annotations, Set<String> visited) {
+    for (JavaAnnotation<?> annotation : annotations) {
+      if (annotation.getRawType().getName().equals(Transactional.class.getName())) {
+        return Optional.of(annotation);
+      }
+    }
+    for (JavaAnnotation<?> annotation : annotations) {
+      JavaClass type = annotation.getRawType();
+      if (visited.add(type.getName())) {
+        Optional<JavaAnnotation<?>> meta = transactionalOn(type.getAnnotations(), visited);
+        if (meta.isPresent()) {
+          return meta;
+        }
+      }
+    }
+    return Optional.empty();
+  }
+
+  private static String enumName(Object value) {
+    return value instanceof JavaEnumConstant constant ? constant.name() : String.valueOf(value);
+  }
+
+  /** Chamadas e referências ao método vindas de outro método da mesma classe. */
+  private static List<JavaCodeUnitAccess<?>> selfInvocations(JavaCodeUnit codeUnit) {
+    if (!(codeUnit instanceof JavaMethod method)) {
+      return List.of();
+    }
+    List<JavaCodeUnitAccess<?>> calls = new ArrayList<>();
+    calls.addAll(method.getCallsOfSelf());
+    calls.addAll(method.getReferencesToSelf());
+    return calls.stream()
+        .filter(call -> call.getOriginOwner().equals(method.getOwner()))
+        .filter(call -> !call.getOrigin().equals(method))
+        .toList();
+  }
+
+  private static DescribedPredicate<JavaClass> validatorForbiddenClasses(String root) {
+    return resideInAnyPackage(
+            root + ".privacy..",
+            root + ".files..",
+            root + ".sealing..",
+            root + ".webhooks..",
+            "..keystore..",
+            "software.amazon.awssdk..",
+            "java.net.http..",
+            "javax.net..",
+            "org.apache.hc..",
+            "org.apache.http..",
+            "okhttp3..",
+            "org.springframework..client..",
+            "org.springframework.web.service..",
+            "eu.europa.esig.dss.service..")
+        .or(assignableTo(Socket.class))
+        .or(assignableTo(DatagramSocket.class))
+        .or(assignableTo(URLConnection.class))
+        .or(assignableTo(SocketChannel.class))
+        .or(assignableTo(DatagramChannel.class))
+        .or(assignableTo(AsynchronousSocketChannel.class))
+        .or(assignableToTypeNamed("KmsPort", "StoragePort", "NativeHTTPDataLoader"));
+  }
+
+  private static boolean opensUrl(JavaCodeUnitAccess<?> access) {
+    return access.getTargetOwner().getName().equals(URL.class.getName())
+        && URL_OPENING_METHODS.contains(access.getName());
+  }
+
+  private static String pathTo(
+      JavaClass origin, JavaClass current, Map<JavaClass, JavaClass> reachedFrom) {
+    Deque<String> names = new ArrayDeque<>();
+    for (JavaClass step = current; !step.equals(origin); step = reachedFrom.get(step)) {
+      names.addFirst(step.getName());
+    }
+    names.addFirst(origin.getName());
+    return "Class <" + String.join("> via <", names) + ">";
   }
 
   private static DescribedPredicate<JavaClass> assignableToTypeNamed(String... simpleNames) {
@@ -233,13 +520,16 @@ class ArchitectureTest {
 
   static Stream<Named<ArchRule>> productionRules() {
     return Stream.of(
-        Named.of("module boundaries", internalsStayInsideTheirModule(ROOT)),
+        Named.of("module boundaries", modulesUseOnlyThePublicInterfaceOfOtherModules(ROOT)),
+        Named.of(
+            "repositories and entities in internal", repositoriesAndEntitiesStayInternal(ROOT)),
         Named.of("controllers", controllersOnlyInApiAndWebPackages(ROOT)),
         Named.of(
             "tenant repositories",
             repositoriesAreTenantScoped(ROOT, NON_TENANT_REPOSITORIES.keySet())),
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
-        Named.of("validator", validatorStaysAwayFromSecretsStorageAndOutboundCalls(ROOT)));
+        Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
+        Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -270,10 +560,36 @@ class ArchitectureTest {
   void envelopesUsingAnAuditRepositoryBreaksTheModuleBoundary() {
     String base = FIXTURES + ".boundary.";
     assertViolations(
-        internalsStayInsideTheirModule(FIXTURES + ".boundary"),
+        modulesUseOnlyThePublicInterfaceOfOtherModules(FIXTURES + ".boundary"),
         fixtures("boundary"),
-        List.of(base + "envelopes.AuditShortcut"),
-        List.of(base + "envelopes.EnvelopeService", base + "audit.AuditLog"));
+        List.of(
+            base + "envelopes.AuditShortcut",
+            base + "envelopes.RepositoryShortcut",
+            base + "envelopes.EntityShortcut",
+            base + "envelopes.AdapterShortcut",
+            base + "envelopes.AdaptersPackageShortcut"),
+        List.of(
+            base + "envelopes.EnvelopeService",
+            base + "envelopes.AnchorClient",
+            base + "envelopes.EnvelopeQueries",
+            base + "audit.AuditLog"));
+  }
+
+  @Test
+  void repositoryOrEntityOutsideInternalIsRejected() {
+    String base = FIXTURES + ".boundary.";
+    assertViolations(
+        repositoriesAndEntitiesStayInternal(FIXTURES + ".boundary"),
+        fixtures("boundary"),
+        List.of(
+            base + "audit.AuditRecordRepository",
+            base + "audit.AuditCheckpoint",
+            base + "envelopes.EnvelopeQueries"),
+        List.of(
+            base + "audit.internal.AuditEventRepository",
+            base + "audit.internal.AuditEventEntity",
+            base + "audit.AuditLog",
+            base + "audit.QueueAnchorAdapter"));
   }
 
   @Test
@@ -297,8 +613,12 @@ class ArchitectureTest {
         fixtures("tenant"),
         List.of(
             base + "audit.internal.AuditEventRepository",
-            base + "files.internal.StoredObjectStore"),
-        List.of(base + "envelopes.internal.EnvelopeRepository"));
+            base + "files.internal.StoredObjectStore",
+            base + "envelopes.internal.EnvelopeDao",
+            base + "signing.internal.ConsentDao",
+            base + "privacy.internal.SubjectRequestDao"),
+        List.of(
+            base + "envelopes.internal.EnvelopeRepository", base + "iam.internal.CredentialDao"));
   }
 
   @Test
@@ -308,7 +628,7 @@ class ArchitectureTest {
         repositoriesAreTenantScoped(
             FIXTURES + ".tenant", Set.of(base + "audit.internal.AuditEventRepository")),
         fixtures("tenant"),
-        List.of(base + "files.internal.StoredObjectStore"),
+        List.of(base + "files.internal.StoredObjectStore", base + "envelopes.internal.EnvelopeDao"),
         List.of(base + "audit.internal.AuditEventRepository"));
   }
 
@@ -318,23 +638,67 @@ class ArchitectureTest {
     assertViolations(
         auditAndOutboxRunInsideATransaction(FIXTURES + ".transaction"),
         fixtures("transaction"),
-        List.of(base + "UntransactionalAuditCaller", base + "UntransactionalOutboxCaller"),
+        List.of(
+            base + "UntransactionalAuditCaller",
+            base + "UntransactionalOutboxCaller",
+            base + "NeverPropagationCaller",
+            base + "NotSupportedClassCaller",
+            base + "SelfInvokingCaller.send()"),
         List.of(base + "TransactionalMethodCaller", base + "TransactionalClassCaller"));
   }
 
   @Test
-  void validatorDependingOnKmsKeystoreStorageWebhooksOrHttpClientIsRejected() {
+  void validatorDependingOnClassesOutsideTheAllowlistIsRejected() {
     String base = FIXTURES + ".validatordeps.validator.";
     assertViolations(
-        validatorStaysAwayFromSecretsStorageAndOutboundCalls(FIXTURES + ".validatordeps"),
+        validatorDependsOnlyOnAllowedClasses(FIXTURES + ".validatordeps"),
         fixtures("validatordeps"),
         List.of(
             base + "KmsSigningValidator",
             base + "KeystoreReadingValidator",
             base + "StorageReadingValidator",
             base + "WebhookNotifyingValidator",
-            base + "HttpCallingValidator"),
-        List.of(base + "DocumentValidator", base + "web.ValidationPageController"));
+            base + "HttpCallingValidator",
+            base + "FileReadingValidator",
+            base + "SignerKeysValidator",
+            base + "SocketOpeningValidator",
+            base + "EnvelopeLookupValidator"),
+        List.of(
+            base + "DocumentValidator",
+            base + "web.ValidationPageController",
+            base + "UrlOpeningValidator",
+            base + "StoredDocumentsValidator",
+            base + "RemoteDocumentsValidator"));
+  }
+
+  @Test
+  void validatorReachingSecretsStorageOrNetworkIsRejected() {
+    String base = FIXTURES + ".validatordeps.validator.";
+    assertViolations(
+        validatorDoesNotReachSecretsStorageOrNetwork(FIXTURES + ".validatordeps"),
+        fixtures("validatordeps"),
+        List.of(
+            base + "KmsSigningValidator",
+            base + "KeystoreReadingValidator",
+            base + "StorageReadingValidator",
+            base + "WebhookNotifyingValidator",
+            base + "HttpCallingValidator",
+            base + "FileReadingValidator",
+            base + "SignerKeysValidator",
+            base + "SocketOpeningValidator",
+            base + "UrlOpeningValidator",
+            base
+                + "StoredDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.StoredDocuments",
+            base
+                + "RemoteDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.RemoteDocuments"),
+        List.of(
+            base + "DocumentValidator",
+            base + "web.ValidationPageController",
+            base + "EnvelopeLookupValidator"));
   }
 
   /**

@@ -20,4 +20,10 @@ public class TransactionalMethodCaller {
   public void sendAll(List<String> events) {
     events.forEach(event -> auditLog.append(event));
   }
+
+  @Transactional
+  public void sendTwice() {
+    send();
+    send();
+  }
 }
