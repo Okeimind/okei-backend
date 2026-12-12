@@ -1,0 +1,68 @@
+package io.github.okeimind.api.contract;
+
+import com.networknt.schema.Error;
+import com.networknt.schema.Schema;
+import com.networknt.schema.SchemaRegistry;
+import com.networknt.schema.SpecificationVersion;
+import io.github.okeimind.api.contract.OpenApiContract.Operation;
+import java.util.List;
+import java.util.Map;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Valida o corpo de uma resposta real contra o esquema da operação no contrato. A validação é de
+ * mundo fechado: objeto sem {@code additionalProperties} nem {@code unevaluatedProperties}
+ * explícito recusa campo que o contrato não declara. Quem quer objeto aberto declara {@code
+ * additionalProperties: true}, como o {@code data} do evento.
+ */
+final class ContractResponses {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+
+  private ContractResponses() {}
+
+  /**
+   * Problemas do corpo {@code body} na resposta {@code status} da operação; vazio quando valida.
+   */
+  static List<String> problems(
+      OpenApiContract contract, String operationId, int status, String body) {
+    Operation operation = contract.operation(operationId);
+    JsonNode response =
+        contract.resolve(operation.node().path("responses").path(Integer.toString(status)));
+    JsonNode schema = response.path("content").path("application/json").path("schema");
+    if (schema.isMissingNode()) {
+      return List.of("no application/json schema for " + operation + " " + status);
+    }
+    ObjectNode document = JSON.createObjectNode();
+    document.put("$schema", "https://json-schema.org/draft/2020-12/schema");
+    document.set("components", closed(contract.root().path("components").deepCopy()));
+    document.setAll((ObjectNode) closed(schema.deepCopy()));
+    Schema validator =
+        SchemaRegistry.withDefaultDialect(SpecificationVersion.DRAFT_2020_12).getSchema(document);
+    List<Error> errors = validator.validate(JSON.readTree(body));
+    return errors.stream()
+        .map(error -> error.getInstanceLocation() + " " + error.getMessage())
+        .toList();
+  }
+
+  /** Fecha todo objeto de esquema sem regra explícita para campos não declarados. */
+  private static JsonNode closed(JsonNode node) {
+    if (node instanceof ObjectNode object) {
+      boolean schemaObject =
+          object.has("properties") || "object".equals(object.path("type").asString(""));
+      if (schemaObject
+          && !object.has("additionalProperties")
+          && !object.has("unevaluatedProperties")) {
+        object.put("unevaluatedProperties", false);
+      }
+      for (Map.Entry<String, JsonNode> entry : object.properties()) {
+        closed(entry.getValue());
+      }
+    } else if (node.isArray()) {
+      node.forEach(ContractResponses::closed);
+    }
+    return node;
+  }
+}

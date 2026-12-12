@@ -1,0 +1,1960 @@
+openapi: 3.1.1
+info:
+  title: API Okeimind
+  version: 0.1.0
+  description: |
+    API de integração da plataforma de assinatura eletrônica, versão 1.
+
+    Este contrato é escrito à mão e é a fonte do que a API faz. Um teste do
+    build compara as rotas do servidor com as operações daqui, nos dois
+    sentidos.
+
+    Operação marcada com `x-availability: planned` está documentada e ainda
+    não tem rota no servidor. Operação sem o marcador, ou com
+    `x-availability: implemented`, tem rota.
+
+    Cada operação declara em `x-scopes` o escopo de API que a credencial
+    precisa ter.
+
+    Autenticação: chave de API no cabeçalho `Authorization`, com o esquema
+    `Bearer`. A chave não vale em query string nem no corpo.
+
+    Corpo de requisição: só os campos documentados. Campo desconhecido,
+    inclusive campo que o servidor define (como `id`, `status` ou
+    `created_at`), recebe 422 `validation_failed` com o motivo
+    `unknown_field`. Nome repetido no mesmo objeto também recebe 422.
+servers:
+  - url: /v1
+security:
+  - bearer: []
+tags:
+  - name: Arquivos
+  - name: Envelopes
+  - name: Signatários
+  - name: Documentos
+  - name: Eventos
+  - name: Webhooks
+  - name: Contas
+  - name: Credenciais
+  - name: Uso
+paths:
+  /files:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      operationId: createFile
+      tags: [Arquivos]
+      summary: Pedir a URL de envio de um arquivo
+      description: |
+        Cria o registro do arquivo e devolve uma URL pré-assinada para o
+        envio do conteúdo. Depois do envio, conclua com
+        `POST /files/{id}/complete`. O `id` do arquivo entra na criação do
+        envelope.
+      x-scopes: [files:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FileCreate'
+      responses:
+        '201':
+          description: Arquivo registrado, com a URL de envio.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/File'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /files/{id}/complete:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: completeFile
+      tags: [Arquivos]
+      summary: Concluir o envio de um arquivo
+      description: Confirma que o conteúdo foi enviado pela URL pré-assinada.
+      x-scopes: [files:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Envio concluído.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/File'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /envelopes:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      operationId: createEnvelope
+      tags: [Envelopes]
+      summary: Criar um envelope
+      description: |
+        Cria o envelope com os documentos já enviados e os signatários. A
+        resposta traz o `id` do envelope, dos documentos e dos signatários, e
+        o link de assinatura de cada signatário. O link só aparece nesta
+        resposta e na reemissão; guarde-o cifrado, fora de log.
+      x-scopes: [envelopes:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvelopeCreate'
+            example:
+              external_reference: vistoria:123
+              signing_order: parallel
+              deadline: '2026-12-14T23:59:59-03:00'
+              refusal_allowed: false
+              documents:
+                - file_id: 0193b8a0-0000-7000-8000-000000000001
+                  name: Checklist de vistoria
+              signers:
+                - external_reference: locatario:987
+                  name: Pessoa Exemplo
+                  phone: '+5500900000001'
+                  role: party
+                  evidence:
+                    otp: true
+                    selfie: false
+                    document_photo: false
+                  platform_notifications: false
+                  fields:
+                    - document_index: 0
+                      page: 3
+                      x: 72
+                      y: 140
+                      width: 180
+                      height: 48
+      responses:
+        '201':
+          description: Envelope criado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    get:
+      operationId: listEnvelopes
+      tags: [Envelopes]
+      summary: Buscar envelopes pela referência externa
+      description: |
+        Filtro exato por `external_reference`. Um valor que não existe
+        devolve lista vazia.
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/ExternalReference'
+      responses:
+        '200':
+          description: Envelopes encontrados.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EnvelopeList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /envelopes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getEnvelope
+      tags: [Envelopes]
+      summary: Consultar um envelope
+      description: |
+        Devolve o envelope com os documentos e os signatários, com o
+        histórico de transições e o status de entrega das notificações. O
+        link de assinatura não aparece aqui.
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          description: O envelope.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+              example:
+                id: 0193b8a0-0000-7000-8000-000000000010
+                external_reference: vistoria:123
+                status: pending
+                signing_order: parallel
+                deadline: '2026-12-14T23:59:59-03:00'
+                refusal_allowed: false
+                created_at: '2026-12-11T13:15:30Z'
+                documents:
+                  - id: 0193b8a0-0000-7000-8000-000000000011
+                    file_id: 0193b8a0-0000-7000-8000-000000000001
+                    name: Checklist de vistoria
+                signers:
+                  - id: 0193b8a0-0000-7000-8000-000000000012
+                    external_reference: locatario:987
+                    name: Pessoa Exemplo
+                    role: party
+                    status: pending
+                    transitions:
+                      - status: pending
+                        occurred_at: '2026-12-11T13:15:30Z'
+                    deliveries:
+                      - channel: sms
+                        destination: '+55009****0001'
+                        status: delivered
+                        occurred_at: '2026-12-11T13:15:40Z'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /envelopes/{id}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: cancelEnvelope
+      tags: [Envelopes]
+      summary: Cancelar um envelope
+      description: Cancela um envelope não concluído, com o motivo.
+      x-scopes: [envelopes:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/EnvelopeCancel'
+      responses:
+        '200':
+          description: Envelope cancelado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Envelope'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /envelopes/{id}/signers/{signer_id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/SignerId'
+    get:
+      operationId: getSigner
+      tags: [Signatários]
+      summary: Consultar um signatário
+      description: |
+        Status, transições e entregas do signatário, com o canal, o destino
+        mascarado e o status de entrega do código de confirmação. O código
+        não é exposto, e o link de assinatura também não.
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          description: O signatário.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Signer'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /envelopes/{id}/signers/{signer_id}/remind:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/SignerId'
+    post:
+      operationId: remindSigner
+      tags: [Signatários]
+      summary: Registrar um lembrete ao signatário
+      description: |
+        Registra o lembrete na trilha sem invalidar o link já enviado. Esta
+        operação não devolve link nem token: quem precisa reenviar o link usa
+        o da criação do envelope, guardado cifrado, ou pede a reemissão.
+      x-scopes: [envelopes:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Lembrete registrado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SignerReminder'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /envelopes/{id}/signers/{signer_id}/resend:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/SignerId'
+    post:
+      operationId: resendSignerInvitation
+      tags: [Signatários]
+      summary: Reenviar o convite ao signatário
+      description: |
+        Reenvia o convite, com a opção de corrigir o telefone ou o e-mail. O
+        reenvio gera um link novo, que invalida o anterior, e a plataforma o
+        entrega ao signatário. A resposta não traz o link.
+      x-scopes: [envelopes:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SignerResend'
+      responses:
+        '202':
+          description: Convite reenviado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Signer'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /envelopes/{id}/signers/{signer_id}/reissue-link:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+      - $ref: '#/components/parameters/SignerId'
+    post:
+      operationId: reissueSigningLink
+      tags: [Signatários]
+      summary: Reemitir o link de assinatura
+      description: |
+        Para link perdido ou revogado. Gera um link novo, que invalida o
+        anterior, e o devolve nesta resposta. Guarde-o cifrado, fora de log.
+      x-scopes: [envelopes:write]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Link reemitido.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SigningLinkReissued'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /documents/{id}/signed:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: downloadSignedDocument
+      tags: [Documentos]
+      summary: Baixar o documento assinado
+      description: PDF final, selado. Documento ainda não concluído recebe 409.
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          $ref: '#/components/responses/Pdf'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /documents/{id}/original:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: downloadOriginalDocument
+      tags: [Documentos]
+      summary: Baixar o documento original
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          $ref: '#/components/responses/Pdf'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /documents/{id}/pre-seal:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: downloadPreSealDocument
+      tags: [Documentos]
+      summary: Baixar o documento antes do selo
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          $ref: '#/components/responses/Pdf'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /documents/{id}/manifest:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: downloadDocumentManifest
+      tags: [Documentos]
+      summary: Baixar o manifesto avulso
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          $ref: '#/components/responses/Pdf'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /events/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getEvent
+      tags: [Eventos]
+      summary: Consultar um evento
+      description: |
+        O evento é um recurso com id, o mesmo `event_id` das entregas de
+        webhook. Não existe operação para apagar evento.
+      x-scopes: [envelopes:read]
+      x-availability: planned
+      responses:
+        '200':
+          description: O evento.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Event'
+              example:
+                id: 0193b8a0-0000-7000-8000-000000000020
+                type: signer.signed
+                sequence: 4
+                occurred_at: '2026-12-11T17:03:22Z'
+                account_id: 0193b8a0-0000-7000-8000-000000000030
+                envelope_id: 0193b8a0-0000-7000-8000-000000000010
+                external_reference: vistoria:123
+                data:
+                  signer_id: 0193b8a0-0000-7000-8000-000000000012
+                  signer_external_reference: locatario:987
+                  status: signed
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /webhook-endpoints:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      operationId: createWebhookEndpoint
+      tags: [Webhooks]
+      summary: Cadastrar um endpoint de webhook
+      description: |
+        A URL precisa ser HTTPS. A resposta traz o segredo de assinatura do
+        endpoint uma única vez.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEndpointCreate'
+      responses:
+        '201':
+          description: Endpoint cadastrado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    get:
+      operationId: listWebhookEndpoints
+      tags: [Webhooks]
+      summary: Listar os endpoints de webhook
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: Endpoints cadastrados, sem o segredo.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpointList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /webhook-endpoints/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getWebhookEndpoint
+      tags: [Webhooks]
+      summary: Consultar um endpoint de webhook
+      description: Inclui o status e o motivo, quando o endpoint foi desligado por falhas.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: O endpoint, sem o segredo.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateWebhookEndpoint
+      tags: [Webhooks]
+      summary: Alterar um endpoint de webhook
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEndpointUpdate'
+      responses:
+        '200':
+          description: Endpoint alterado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    delete:
+      operationId: deleteWebhookEndpoint
+      tags: [Webhooks]
+      summary: Remover um endpoint de webhook
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      responses:
+        '204':
+          description: Endpoint removido.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /webhook-endpoints/{id}/rotate-secret:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: rotateWebhookSecret
+      tags: [Webhooks]
+      summary: Rotacionar o segredo do endpoint
+      description: |
+        Gera um segredo novo. Durante a convivência, cada entrega leva a
+        assinatura com o segredo antigo e com o novo. O segredo novo aparece
+        só nesta resposta.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Segredo rotacionado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookSecretRotated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /webhook-endpoints/{id}/deliveries:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: listWebhookDeliveries
+      tags: [Webhooks]
+      summary: Consultar o log de entregas
+      description: Cada tentativa de entrega, com o status HTTP e a latência.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: Tentativas de entrega.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookDeliveryList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /webhook-endpoints/{id}/redeliveries:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: redeliverWebhookEvents
+      tags: [Webhooks]
+      summary: Reentregar um evento ou um intervalo
+      description: |
+        Reentrega um evento, pelo `event_id`, ou os eventos de um intervalo.
+        A reentrega leva o mesmo `event_id`, para o receptor deduplicar.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookRedelivery'
+      responses:
+        '202':
+          description: Reentrega aceita.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /webhook-endpoints/{id}/test:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: sendWebhookTestEvent
+      tags: [Webhooks]
+      summary: Enviar um evento de teste
+      description: Evento assinado como os demais e marcado como teste.
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '202':
+          description: Evento de teste enviado para entrega.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /webhook-endpoints/{id}/reactivate:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: reactivateWebhookEndpoint
+      tags: [Webhooks]
+      summary: Reativar um endpoint desligado por falhas
+      x-scopes: [webhooks:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Endpoint reativado.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WebhookEndpoint'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /accounts:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      operationId: createAccount
+      tags: [Contas]
+      summary: Criar uma subconta
+      description: Exclusiva da credencial de organização.
+      x-scopes: [accounts:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountCreate'
+      responses:
+        '201':
+          description: Subconta criada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    get:
+      operationId: listAccounts
+      tags: [Contas]
+      summary: Listar as subcontas
+      description: Exclusiva da credencial de organização.
+      x-scopes: [accounts:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: Subcontas da organização.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AccountList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /accounts/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getAccount
+      tags: [Contas]
+      summary: Consultar uma subconta
+      description: Exclusiva da credencial de organização.
+      x-scopes: [accounts:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: A subconta.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    patch:
+      operationId: updateAccount
+      tags: [Contas]
+      summary: Alterar uma subconta
+      description: Exclusiva da credencial de organização.
+      x-scopes: [accounts:manage]
+      x-availability: planned
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AccountUpdate'
+      responses:
+        '200':
+          description: Subconta alterada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+  /accounts/{id}/deactivate:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: deactivateAccount
+      tags: [Contas]
+      summary: Desativar uma subconta
+      description: |
+        Exclusiva da credencial de organização. Credencial da conta
+        desativada recebe 403.
+      x-scopes: [accounts:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Subconta desativada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /credentials:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    post:
+      operationId: createCredential
+      tags: [Credenciais]
+      summary: Criar uma credencial
+      description: A chave de API aparece só nesta resposta. O servidor guarda apenas o resumo.
+      x-scopes: [credentials:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CredentialCreate'
+      responses:
+        '201':
+          description: Credencial criada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreated'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+    get:
+      operationId: listCredentials
+      tags: [Credenciais]
+      summary: Listar as credenciais
+      description: Nome, escopos, expiração e último uso, nunca o segredo.
+      x-scopes: [credentials:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: Credenciais da conta ou da organização.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialList'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /credentials/{id}:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    get:
+      operationId: getCredential
+      tags: [Credenciais]
+      summary: Consultar uma credencial
+      description: Sem o segredo.
+      x-scopes: [credentials:manage]
+      x-availability: planned
+      responses:
+        '200':
+          description: A credencial.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /credentials/{id}/rotate:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: rotateCredential
+      tags: [Credenciais]
+      summary: Rotacionar uma credencial
+      description: |
+        Cria a credencial nova com o mesmo nome e os mesmos escopos. As duas
+        valem até a revogação explícita da antiga. A chave nova aparece só
+        nesta resposta.
+      x-scopes: [credentials:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '201':
+          description: Credencial nova criada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CredentialCreated'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /credentials/{id}/revoke:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+      - $ref: '#/components/parameters/Id'
+    post:
+      operationId: revokeCredential
+      tags: [Credenciais]
+      summary: Revogar uma credencial
+      description: A credencial revogada recebe 401 em até 60 segundos.
+      x-scopes: [credentials:manage]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: Credencial revogada.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Credential'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+  /usage:
+    parameters:
+      - $ref: '#/components/parameters/RequestId'
+    get:
+      operationId: getUsage
+      tags: [Uso]
+      summary: Consultar o uso de um período
+      description: |
+        Uso de uma conta num mês. Com a credencial de organização e sem
+        `account_id`, a lista traz o uso de cada subconta.
+      x-scopes: [usage:read]
+      x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/UsageAccountId'
+        - $ref: '#/components/parameters/Period'
+      responses:
+        '200':
+          description: Uso do período.
+          headers:
+            X-Request-Id:
+              $ref: '#/components/headers/RequestId'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UsageList'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+components:
+  securitySchemes:
+    bearer:
+      type: http
+      scheme: bearer
+      description: |
+        Chave de API no cabeçalho `Authorization: Bearer <chave>`. A chave
+        aparece uma única vez, na criação ou na rotação da credencial.
+  parameters:
+    RequestId:
+      name: X-Request-Id
+      in: header
+      required: false
+      description: |
+        Identificador de correlação da requisição. Aceito só no formato
+        textual de UUID (8-4-4-4-12 em hexadecimal, qualquer versão,
+        maiúsculas ou minúsculas). Qualquer outro valor é trocado sem aviso
+        por um identificador gerado pelo servidor, e a resposta traz o valor
+        usado. Não use token, segredo nem código como identificador de
+        correlação.
+      schema:
+        type: string
+        pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: false
+      description: |
+        Chave de idempotência, opcional. Sem a chave, a requisição segue sem
+        idempotência.
+      schema:
+        type: string
+    Id:
+      name: id
+      in: path
+      required: true
+      description: Identificador do recurso.
+      schema:
+        type: string
+    SignerId:
+      name: signer_id
+      in: path
+      required: true
+      description: Identificador do signatário no envelope.
+      schema:
+        type: string
+    ExternalReference:
+      name: external_reference
+      in: query
+      required: true
+      description: Referência definida pelo integrador. Filtro exato.
+      schema:
+        type: string
+    UsageAccountId:
+      name: account_id
+      in: query
+      required: false
+      description: Conta cujo uso é consultado.
+      schema:
+        type: string
+    Period:
+      name: period
+      in: query
+      required: true
+      description: Mês consultado, no formato AAAA-MM.
+      schema:
+        type: string
+        pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$'
+  headers:
+    RequestId:
+      description: |
+        Identificador da requisição, em toda resposta, de sucesso e de erro:
+        o recebido em `X-Request-Id`, quando aceito, ou um gerado pelo
+        servidor.
+      schema:
+        type: string
+        pattern: '^[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}$'
+    WwwAuthenticate:
+      description: Esquema de autenticação esperado.
+      schema:
+        type: string
+        const: Bearer
+  responses:
+    Pdf:
+      description: Conteúdo em PDF.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/pdf:
+          schema:
+            type: string
+            contentMediaType: application/pdf
+    BadRequest:
+      description: Requisição malformada, como JSON inválido ou corpo vazio.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Credencial ausente, inválida, revogada ou expirada.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticate'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: |
+        Organização ou conta desativada, ou credencial sem o escopo da
+        operação.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: |
+        Recurso inexistente, de outra conta ou do outro ambiente. A resposta
+        não diz qual dos casos.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: A operação não vale no estado atual do recurso.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Corpo com `Content-Type` diferente de `application/json`.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationFailed:
+      description: |
+        Corpo ou parâmetro inválido: `validation_failed`, com um item em
+        `fields` por campo. Campo desconhecido no corpo sai com o motivo
+        `unknown_field`, e o valor enviado nunca volta na resposta.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+  schemas:
+    Error:
+      type: object
+      required: [error, request_id]
+      properties:
+        error:
+          type: object
+          required: [code, message, fields]
+          properties:
+            code:
+              type: string
+              description: Código estável, em snake_case.
+              pattern: '^[a-z][a-z0-9]*(_[a-z0-9]+)*$'
+            message:
+              type: string
+              description: Texto para pessoas, em português. Pode mudar entre versões.
+            fields:
+              type: array
+              items:
+                type: object
+                required: [field, reason]
+                properties:
+                  field:
+                    type: string
+                  reason:
+                    type: string
+        request_id:
+          type: string
+          description: O mesmo valor do cabeçalho `X-Request-Id` da resposta.
+    FileCreate:
+      type: object
+      additionalProperties: false
+      required: [content_type, size_bytes]
+      properties:
+        content_type:
+          type: string
+          const: application/pdf
+        size_bytes:
+          type: integer
+          minimum: 1
+    File:
+      x-resource: file
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        status:
+          type: string
+        upload_url:
+          type: string
+          format: uri
+          description: URL pré-assinada para o envio do conteúdo.
+        upload_expires_at:
+          type: string
+          format: date-time
+    EnvelopeCreate:
+      type: object
+      additionalProperties: false
+      required: [documents, signers]
+      properties:
+        external_reference:
+          type: string
+        signing_order:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+        refusal_allowed:
+          type: boolean
+        documents:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/DocumentInput'
+        signers:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/SignerInput'
+    DocumentInput:
+      type: object
+      additionalProperties: false
+      required: [file_id, name]
+      properties:
+        file_id:
+          type: string
+        name:
+          type: string
+    SignerInput:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        external_reference:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+        role:
+          type: string
+        evidence:
+          $ref: '#/components/schemas/EvidenceInput'
+        platform_notifications:
+          type: boolean
+        fields:
+          type: array
+          items:
+            $ref: '#/components/schemas/FieldPlacement'
+    EvidenceInput:
+      type: object
+      additionalProperties: false
+      properties:
+        otp:
+          type: boolean
+        selfie:
+          type: boolean
+        document_photo:
+          type: boolean
+    FieldPlacement:
+      type: object
+      additionalProperties: false
+      required: [document_index, page, x, y, width, height]
+      properties:
+        document_index:
+          type: integer
+          minimum: 0
+        page:
+          type: integer
+          minimum: 1
+        x:
+          type: number
+        y:
+          type: number
+        width:
+          type: number
+        height:
+          type: number
+    EnvelopeCancel:
+      type: object
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+    Envelope:
+      x-resource: envelope
+      type: object
+      required: [id, status, documents, signers]
+      properties:
+        id:
+          type: string
+        external_reference:
+          type: string
+        status:
+          type: string
+        signing_order:
+          type: string
+        deadline:
+          type: string
+          format: date-time
+        refusal_allowed:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        signers:
+          type: array
+          items:
+            $ref: '#/components/schemas/Signer'
+    EnvelopeCreated:
+      x-resource: envelope
+      type: object
+      required: [id, documents, signers]
+      properties:
+        id:
+          type: string
+        external_reference:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        documents:
+          type: array
+          items:
+            $ref: '#/components/schemas/Document'
+        signers:
+          type: array
+          items:
+            $ref: '#/components/schemas/CreatedSigner'
+    EnvelopeList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Envelope'
+    Document:
+      x-resource: document
+      type: object
+      required: [id, name]
+      properties:
+        id:
+          type: string
+        file_id:
+          type: string
+        name:
+          type: string
+    Signer:
+      x-resource: signer
+      type: object
+      required: [id, status]
+      properties:
+        id:
+          type: string
+        external_reference:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+        status:
+          type: string
+        transitions:
+          type: array
+          items:
+            $ref: '#/components/schemas/SignerTransition'
+        deliveries:
+          type: array
+          items:
+            $ref: '#/components/schemas/NotificationDelivery'
+    SignerTransition:
+      type: object
+      required: [status, occurred_at]
+      properties:
+        status:
+          type: string
+        occurred_at:
+          type: string
+          format: date-time
+    NotificationDelivery:
+      type: object
+      required: [channel, status]
+      properties:
+        channel:
+          type: string
+        destination:
+          type: string
+          description: Destino mascarado.
+        status:
+          type: string
+          description: Retorno do provedor, como enviado, entregue ou falhou.
+        occurred_at:
+          type: string
+          format: date-time
+    CreatedSigner:
+      x-resource: signer
+      type: object
+      required: [id, signing_url]
+      properties:
+        id:
+          type: string
+        external_reference:
+          type: string
+        signing_url:
+          type: string
+          format: uri
+          description: Link de assinatura. Guarde cifrado, fora de log.
+    SignerReminder:
+      type: object
+      required: [signer_id, reminded_at]
+      properties:
+        signer_id:
+          type: string
+        reminded_at:
+          type: string
+          format: date-time
+    SignerResend:
+      type: object
+      additionalProperties: false
+      properties:
+        email:
+          type: string
+          format: email
+        phone:
+          type: string
+    SigningLinkReissued:
+      type: object
+      required: [signer_id, signing_url]
+      properties:
+        signer_id:
+          type: string
+        signing_url:
+          type: string
+          format: uri
+          description: Link de assinatura novo. Guarde cifrado, fora de log.
+    Event:
+      x-resource: event
+      type: object
+      required: [id, type, sequence, occurred_at]
+      properties:
+        id:
+          type: string
+        type:
+          type: string
+        sequence:
+          type: integer
+          description: Número do evento na trilha do envelope. Crescente, sem ser contíguo.
+        occurred_at:
+          type: string
+          format: date-time
+        account_id:
+          type: string
+        envelope_id:
+          type: string
+        external_reference:
+          type: string
+        data:
+          type: object
+          additionalProperties: true
+    WebhookEndpointCreate:
+      type: object
+      additionalProperties: false
+      required: [url, events]
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    WebhookEndpointUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        url:
+          type: string
+          format: uri
+          pattern: '^https://'
+        events:
+          type: array
+          minItems: 1
+          items:
+            type: string
+    WebhookEndpoint:
+      x-resource: webhook_endpoint
+      type: object
+      required: [id, url, events, status]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+        status_reason:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    WebhookEndpointCreated:
+      x-resource: webhook_endpoint
+      type: object
+      required: [id, url, events, status, secret]
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          format: uri
+        events:
+          type: array
+          items:
+            type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        secret:
+          type: string
+          description: Segredo de assinatura do endpoint. Aparece só aqui.
+    WebhookSecretRotated:
+      x-resource: webhook_endpoint
+      type: object
+      required: [id, secret]
+      properties:
+        id:
+          type: string
+        secret:
+          type: string
+          description: Segredo novo. Aparece só aqui.
+    WebhookEndpointList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookEndpoint'
+    WebhookDelivery:
+      x-resource: webhook_delivery
+      type: object
+      required: [id, event_id, attempted_at]
+      properties:
+        id:
+          type: string
+        event_id:
+          type: string
+        attempted_at:
+          type: string
+          format: date-time
+        response_status:
+          type: integer
+          description: Status HTTP devolvido pelo receptor.
+        latency_ms:
+          type: integer
+        result:
+          type: string
+    WebhookDeliveryList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/WebhookDelivery'
+    WebhookRedelivery:
+      type: object
+      additionalProperties: false
+      properties:
+        event_id:
+          type: string
+        from:
+          type: string
+          format: date-time
+        to:
+          type: string
+          format: date-time
+    AccountCreate:
+      type: object
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+    AccountUpdate:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+    Account:
+      x-resource: account
+      type: object
+      required: [id, name, status]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        status:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+    AccountList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Account'
+    CredentialCreate:
+      type: object
+      additionalProperties: false
+      required: [name, scopes]
+      properties:
+        name:
+          type: string
+        scopes:
+          type: array
+          minItems: 1
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+    Credential:
+      x-resource: credential
+      type: object
+      required: [id, name, scopes]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        last_used_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+    CredentialCreated:
+      x-resource: credential
+      type: object
+      required: [id, name, scopes, api_key]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        scopes:
+          type: array
+          items:
+            type: string
+        expires_at:
+          type: string
+          format: date-time
+        created_at:
+          type: string
+          format: date-time
+        api_key:
+          type: string
+          description: Chave de API. Aparece só nesta resposta.
+    CredentialList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Credential'
+    Usage:
+      type: object
+      required: [account_id, period]
+      properties:
+        account_id:
+          type: string
+        period:
+          type: string
+        envelopes_created:
+          type: integer
+        envelopes_completed:
+          type: integer
+        signers:
+          type: integer
+        image_evidences:
+          type: integer
+        otps_sent:
+          type: integer
+        notifications_sent:
+          type: integer
+        storage_bytes:
+          type: integer
+    UsageList:
+      type: object
+      required: [data]
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Usage'

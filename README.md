@@ -76,6 +76,16 @@ A ordem das checagens é: formato, comparação do hash (sempre uma, contra um r
 
 O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
+## Contrato da API
+
+O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3.1, escrito à mão, com o servidor `/v1`. Cada operação declara o escopo de API em `x-scopes`, e a operação documentada que ainda não tem rota leva `x-availability: planned`. Hoje todas as operações estão planejadas.
+
+| Teste | O que confere |
+|---|---|
+| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, e o escopo de cada método contra o `x-scopes`. |
+
+Como atualizar o contrato, a lista de exceções do teste de conformidade e as iscas estão em `docs/dev/api.md`.
+
 ## Kernel compartilhado
 
 O módulo `shared` reúne o que os outros módulos usam para identificador, tempo e erro.
