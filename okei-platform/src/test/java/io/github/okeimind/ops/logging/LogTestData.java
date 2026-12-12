@@ -1,0 +1,55 @@
+package io.github.okeimind.ops.logging;
+
+import java.security.SecureRandom;
+import java.util.Base64;
+import java.util.HexFormat;
+
+/** Valores sensíveis de teste, gerados a cada execução. Nenhum valor fixo vai para o código. */
+public final class LogTestData {
+
+  private static final SecureRandom RANDOM = new SecureRandom();
+
+  private LogTestData() {}
+
+  /** Token de link: 256 bits aleatórios em base64url, sem preenchimento. */
+  public static String linkToken() {
+    byte[] bytes = new byte[32];
+    RANDOM.nextBytes(bytes);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+  }
+
+  /** Segredo de credencial: 256 bits aleatórios em hexadecimal. */
+  public static String credentialSecret() {
+    byte[] bytes = new byte[32];
+    RANDOM.nextBytes(bytes);
+    return HexFormat.of().formatHex(bytes);
+  }
+
+  /** Código de uso único com 6 dígitos, sem zero à esquerda. */
+  public static String otp() {
+    return Integer.toString(100_000 + RANDOM.nextInt(900_000));
+  }
+
+  /** Telefone fictício em E.164: {@code +55}, DDD, 9 e oito dígitos aleatórios. */
+  public static String phone() {
+    return "+55" + (11 + RANDOM.nextInt(89)) + "9" + digits(8);
+  }
+
+  /** Telefone fictício com DDD entre parênteses e hífen. */
+  public static String formattedPhone() {
+    return "(" + (11 + RANDOM.nextInt(89)) + ") 9" + digits(4) + "-" + digits(4);
+  }
+
+  /** E-mail fictício no domínio reservado {@code example.com}. */
+  public static String email() {
+    return "signer" + digits(6) + "@example.com";
+  }
+
+  private static String digits(int count) {
+    StringBuilder digits = new StringBuilder(count);
+    for (int i = 0; i < count; i++) {
+      digits.append(RANDOM.nextInt(10));
+    }
+    return digits.toString();
+  }
+}
