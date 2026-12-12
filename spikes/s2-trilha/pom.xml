@@ -15,7 +15,7 @@
 
   <artifactId>okei-spike-s2-trilha</artifactId>
   <name>okei-spike-s2-trilha</name>
-  <description>Spike S2, parte 1: trilha encadeada concorrente, JCS e âncora carimbada.</description>
+  <description>Spike S2: trilha encadeada concorrente, JCS, âncora carimbada, keystore separado e crypto-shredding.</description>
 
   <properties>
     <okei.devtools-ban.skip>false</okei.devtools-ban.skip>

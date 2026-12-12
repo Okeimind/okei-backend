@@ -1,6 +1,12 @@
-# Resultado do spike S2, parte 1
+# Resultado do spike S2
 
-Escopo desta parte: trilha encadeada com apêndices concorrentes sob a RLS de tenant, hash do evento por JCS e SHA-256, checkpoint Merkle das cabeças carimbado pela TSA local e verificação contra a âncora, com a latência de append medida. Keystore, chaves de signatário, crypto-shredding e restaurações ficam para a parte 2, que completa este arquivo.
+O arquivo tem três partes: a parte 1 (OKEI-2.3), a parte 2a (OKEI-2.4a), que começa na seção 13, e a parte 2b (OKEI-2.4b), que completa o arquivo.
+
+## Parte 1: trilha concorrente, JCS e âncora carimbada
+
+OKEI-2.3, escrita pelo @dev em 2026-12-12.
+
+Escopo desta parte: trilha encadeada com apêndices concorrentes sob a RLS de tenant, hash do evento por JCS e SHA-256, checkpoint Merkle das cabeças carimbado pela TSA local e verificação contra a âncora, com a latência de append medida. Keystore, chaves de signatário, crypto-shredding e restaurações ficam para a parte 2.
 
 Os testes citados estão em `src/test/java/io/github/okeimind/spikes/s2/` e rodam com `./mvnw -B -f spikes/s2-trilha/pom.xml verify` (ver o [README](README.md)).
 
@@ -212,7 +218,7 @@ Leitura:
 
 `./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify` passa. A AC e as TSAs de teste são geradas em memória a cada execução; nenhuma chave nem `.p12` é gravado em disco. Os arquivos de `target/s2-output/` têm só certificados públicos, a raiz e o carimbo. O `PrivateKeyFilesTest` roda no `./mvnw -B -Plicense-check verify` da raiz.
 
-## Decisões tomadas no spike
+## Decisões tomadas na parte 1
 
 - Regra da árvore de Merkle da seção 7.
 - JCS própria, com as regras da seção 6, em vez de biblioteca.
@@ -221,3 +227,199 @@ Leitura:
 - Ids de checkpoint contíguos, atribuídos sob trava consultiva.
 - O pedido do carimbo acontece dentro da transação do checkpoint, com a trava consultiva segura; em produção o tempo de resposta da ACT entra nessa transação.
 - O achado da seção 9 sobre o novo carimbo com instante forjado.
+
+## Parte 2a: keystore separado, crypto-shredding e restaurações
+
+OKEI-2.4a, escrita pelo @dev em 2026-12-12. A parte 2b (âncora conferida contra a WORM) completa este arquivo.
+
+Escopo: keystore PostgreSQL numa segunda instância, com chaves de signatário embrulhadas; subchaves por HKDF; destruição da chave com lápides em três fontes; força bruta sem a chave; restauração do banco principal depois da destruição; restauração combinada com a união das lápides; queda no meio da destruição; latência de unwrap.
+
+Os testes desta parte estão em `src/test/java/io/github/okeimind/spikes/s2/keystore/`, `.../worm/` e `.../shred/` e rodam no mesmo `./mvnw -B -f spikes/s2-trilha/pom.xml verify`. O ambiente é o da parte 1, com uma segunda instância `postgres:18` pelo Testcontainers para o keystore e, nos testes de restauração, um par novo de instâncias com arquivamento de WAL.
+
+### 13. Keystore numa segunda instância
+
+O keystore roda noutro contêiner `postgres:18`, com administrador próprio (`okei_keystore_admin`), banco `okei_keystore` e dois papéis do próprio cluster: `ks_migrator`, dono das tabelas, e `ks_app`, o runtime. As senhas são geradas a cada execução. O esquema fica em `src/main/resources/s2/keystore/keystore-schema.sql`, diretório próprio, fora das migrações do banco principal.
+
+| Tabela | Colunas |
+|---|---|
+| `kek` | `version`, `wrapped_data_key`, `created_at`, `retired_at` |
+| `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment`, `wrapped_key`, `kek_version`, `created_at` |
+| `tombstone_log` | `key_ref`, `destroyed_at` |
+
+O `ks_app` tem `SELECT` e `INSERT` em `kek` e `tombstone_log` e `SELECT`, `INSERT` e `DELETE` em `signer_key`. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log`, inclusive para o administrador.
+
+Testes em `keystore/KeystoreIT`:
+
+- os dois contêineres são diferentes, com administradores diferentes; os papéis `app_*` não existem no cluster do keystore e os `ks_*` não existem no cluster do principal; a credencial do `ks_app` não abre o banco principal;
+- as colunas das três tabelas são exatamente as da tabela acima: `signer_key` não tem dado pessoal;
+- `tombstone_log` aceita `INSERT` e recusa `UPDATE`, `DELETE` e `TRUNCATE`, do `ks_app` e do administrador.
+
+### 14. Embrulho, subchaves e KMS
+
+A chave do signatário tem 32 bytes de `SecureRandom`. O embrulho é AES-256-GCM com nonce aleatório de 12 bytes e tag de 16 bytes; a coluna `wrapped_key` guarda `nonce || cifrado || tag`, 60 bytes. A AAD é `key_ref || account_id`, os 16 bytes de cada UUID, sem separador, porque os dois têm tamanho fixo. Ao desembrulhar, a AAD sai do `key_ref` pedido e do `account_id` da linha.
+
+A KEK de dados (versão 1) é gerada pelo "KMS" do spike e guardada em `kek` embrulhada por ele. O KMS é uma chave mestra AES-256 gerada na construção do objeto, só em memória: nenhum método a devolve, nada a grava, e cada execução gera outra. Ele embrulha a KEK de dados com AES-256-GCM e AAD `okei-s2-kek-v<versão>`.
+
+Subchaves: HKDF-SHA256 (RFC 5869) sem sal, com o rótulo como `info` e 32 bytes de saída: `trail-hmac-v1`, `field-enc-v1` e `image-enc-v1`. A implementação é do próprio spike, sobre o `HmacSHA256` do JDK.
+
+Testes:
+
+- `KeyMaterialTest`: os casos 1 e 3 da RFC 5869; as três subchaves são diferentes entre si e da chave, iguais em duas derivações e diferentes para outra chave; o embrulho volta à chave só com a mesma AAD (`key_ref` trocado, conta trocada, os dois trocados de lugar e outra KEK falham); a KEK de dados só abre com a mesma versão e a mesma chave mestra; nenhum dos objetos de chave mostra bytes no `toString`;
+- `KeystoreIT`: o ciclo pelo banco, inclusive por outra instância; a coluna não contém a chave em claro; a linha copiada para outro `key_ref` da mesma conta, para outra conta, ou a própria linha com a conta trocada, falham ao desembrulhar; com outro KMS, a KEK de dados não abre.
+
+### 15. Caches de 60 segundos
+
+Há dois caches em memória, com validade de 60 s contada da gravação pelo `Clock` injetado: a chave do signatário desembrulhada, por `key_ref`, e a KEK de dados, por versão. A leitura não renova a validade. Com o relógio em gravação + 60 s, a entrada já não vale.
+
+- `TtlCacheTest`: a entrada vale em 59,999 s e some em 60 s; leituras a cada 11 s não estendem a validade.
+- `KeystoreIT.cachedKeyIsServedForSixtySecondsAndThenUnwrappedAgain`: em 59,999 s a chave vem do cache, sem leitura no keystore e sem ida ao KMS; em 60 s, a chave e a KEK de dados são desembrulhadas de novo.
+- `ShreddingIT.anotherInstanceKeepsTheDestroyedKeyInCacheForAtMostSixtySeconds`: outra instância que tinha a chave em cache ainda a serve 59,999 s depois de ter lido, mesmo depois da destruição, e deixa de servir em 60 s. A instância que destrói tira a chave do próprio cache na hora.
+
+### 16. Destruição e ordem dos passos
+
+A destruição (`shred/KeyShredder`) tem três passos, nesta ordem:
+
+1. objeto de lápide no WORM, `tombstones/<key_ref>.json`, com o JSON canônico (JCS) de `key_ref`, `destroyed_at` e `reason`;
+2. linha em `signer_key_tombstone` no banco principal (`key_ref`, `destroyed_at`, `reason`), gravada pelo `app_worker`;
+3. no keystore, numa transação: `DELETE` da linha de `signer_key` e `INSERT` em `tombstone_log`.
+
+As duas lápides fora do keystore vêm antes da destruição. Entre elas, o WORM vem primeiro: é a única fonte que nenhuma restauração dos dois bancos desfaz, então a intenção de destruir fica registrada nela antes de qualquer outro efeito. Com o principal primeiro, uma queda depois desse passo seguida de uma restauração combinada perderia a única lápide, e o expurgo seria esquecido.
+
+Cada passo é idempotente: o objeto do WORM só é gravado se a chave ainda não existe (a WORM recusa a sobrescrita), e as duas tabelas usam `ON CONFLICT (key_ref) DO NOTHING`. Repetir a destruição completa o que falta e mantém a primeira lápide de cada fonte. O `signer_key_tombstone` não tem tenant nem RLS; só guarda o identificador opaco.
+
+Testes em `shred/ShreddingIT`:
+
+- depois da destruição, as três lápides existem, a linha de `signer_key` não, o objeto do WORM tem só `key_ref`, `destroyed_at` e `reason`, a chave não abre nem na instância que a tinha em cache nem numa nova, e as outras duas chaves da conta continuam abrindo;
+- os campos cifrados do signatário abrem com a subchave de campo antes da destruição, e a chave não existe depois;
+- repetir a destruição com outro motivo e uma hora depois, e reaplicar a primeira lápide, não muda nada: as três fontes têm a lápide original, o objeto do WORM tem os mesmos bytes, e aplicar a união depois não apaga nada;
+- destruir um `key_ref` que não existe só grava as lápides.
+
+O spike não grava o evento de destruição na trilha.
+
+### 17. Força bruta sem a chave
+
+O signatário de teste tem o telefone cifrado em `signer.phone_enc` e o HMAC dele, com a subchave `trail-hmac-v1`, no evento `signer.created` da trilha. Os telefones de teste são gerados por código com o DDD 00, que não existe: o espaço da busca são os 10 mil números de `+5500900000000` a `+5500900009999`, e o telefone verdadeiro está nele.
+
+O atacante tem o banco principal (lê o HMAC do evento), o keystore inteiro e o KMS: para cada chave da conta que ele consegue desembrulhar, calcula o HMAC de cada telefone do espaço e compara.
+
+`ShreddingIT.bruteForceOverTheSmallPhoneSpaceFindsTheValueOnlyWhileTheKeyExists`: antes da destruição, a busca acha o telefone verdadeiro (controle positivo). Depois, com as duas chaves que restam na conta, nenhum dos 10 mil telefones confere. Sem o controle positivo, o teste não distinguiria a chave destruída de uma busca errada; a mutação da busca errada, na seção 23, mostra que ele pega esse caso.
+
+### 18. Restaurações
+
+Método: PITR de verdade, com backup-base e WAL arquivado, para os dois bancos. Cada instância sobe com `archive_mode=on` e copia cada segmento de WAL completo para um diretório do contêiner. O teste tira o backup-base com `pg_basebackup`, grava mais dados, marca o ponto `before_purge` com `pg_create_restore_point`, destrói a chave e arquiva o WAL corrente. "Restaurar para antes do expurgo" sobe um segundo servidor no mesmo contêiner, noutra porta, a partir de uma cópia do backup-base, com `restore_command` lendo o arquivo de WAL e `recovery_target_name = 'before_purge'`, e espera a promoção. O servidor original continua no ar com o estado atual. Um signatário criado depois do backup-base e antes do ponto aparece no servidor restaurado, o que mostra que o WAL foi reaplicado até o ponto (`test/.../Pitr.java`, `shred/RestoreIT`).
+
+O WORM fica num diretório fora dos dois bancos, e nenhuma restauração o toca. Cada caso usa um par novo de contêineres.
+
+| Caso | Teste | Resultado |
+|---|---|---|
+| Principal restaurado para antes da destruição, keystore intacto | `mainRestoredToBeforeThePurgeBringsCiphertextAndHmacButNotTheKey` | O principal restaurado não tem a lápide dele e traz o `key_ref`, o HMAC e as colunas cifradas com os mesmos bytes de antes. A chave não existe no keystore; a subchave de outra chave não decifra o telefone; a força bruta com as chaves que restam não acha nada. A verificação nomeada (`destroyedKeysStillInKeystore`, vazia) passa, com a lápide vinda do `tombstone_log` e do WORM. Reaplicar a lápide do WORM devolve a lápide ao principal restaurado. |
+| Restauração combinada: principal e keystore para antes da destruição | `combinedRestoreBringsTheKeyBackAndOnlyTheWormTombstoneRemovesItAgain` | A chave volta ao keystore, decifra o telefone, e a força bruta volta a achá-lo. Só o WORM tem a lápide. Sem aplicar a união, a verificação de invariante falha e aponta a chave (controle negativo). Com a união aplicada, a chave é apagada, o `tombstone_log` ganha a lápide, a verificação passa, a força bruta não acha mais nada e as outras chaves continuam iguais. |
+| Só o principal sobrevive com a lápide | `onlyTheMainTombstoneSurvivesAndTheUnionStillRemovesTheKey` | Keystore restaurado para antes, principal atual, WORM sem as lápides. A união, só com a lápide do principal, apaga a chave. |
+| Só o `tombstone_log` do keystore sobrevive com a lápide | `onlyTheKeystoreTombstoneLogSurvivesAndTheUnionStillRemovesTheKey` | Principal restaurado para antes, WORM sem as lápides, e no keystore só a linha de `signer_key` volta de uma cópia lógica tirada antes da destruição (restauração parcial de tabela). A união, só com o `tombstone_log`, apaga a chave. |
+| Só o WORM sobrevive com a lápide | o caso combinado acima | As duas bases voltam para antes da destruição; a lápide vem só do WORM, e a união apaga a chave. |
+
+Nos dois casos de fonte única com o WORM vazio, o WORM do teste é outro diretório: a estrutura do spike não perde objetos, e o caso serve para mostrar que cada fonte basta sozinha. O caso do `tombstone_log` sozinho não acontece com PITR do keystore inteiro, porque a linha da chave e a lápide estão na mesma transação; por isso ele usa a restauração parcial de tabela.
+
+A união (`shred/TombstoneUnion`) lê as três fontes, calcula a verificação de invariante (os `key_ref` de qualquer lápide que ainda estão em `signer_key`) e, ao ser aplicada, apaga de novo essas chaves e grava no `tombstone_log` as lápides que faltam, com o instante mais antigo entre as fontes, numa transação. Ela não grava no principal nem no WORM; repetir a destruição a partir da lápide faz isso (seção 19).
+
+### 19. Queda no meio da destruição
+
+`shred/ShredCrashIT` injeta uma falha logo depois de cada passo, em dois signatários por caso. Estado final de cada caso, gerado pelo teste em `target/s2-output/shred-crash.md`:
+
+| Queda depois de | Lápide no WORM | Lápide no principal | tombstone_log | Chave no keystore | Invariante aponta | Repetir a destruição | Aplicar a união |
+|---|---|---|---|---|---|---|---|
+| lápide no WORM (`WORM_TOMBSTONE_WRITTEN`) | sim | não | não | sim | sim | apaga; as três lápides ficam completas | apaga e grava o tombstone_log; a lápide do principal continua faltando |
+| lápide no principal (`MAIN_TOMBSTONE_WRITTEN`) | sim | sim | não | sim | sim | apaga; as três lápides ficam completas | apaga e grava o tombstone_log |
+| `DELETE` e `tombstone_log`, antes do `COMMIT` (`KEYSTORE_BEFORE_COMMIT`) | sim | sim | não | sim | sim | apaga; as três lápides ficam completas | apaga e grava o tombstone_log |
+| `COMMIT` do keystore (`KEYSTORE_COMMITTED`) | sim | sim | sim | não | não (nada pendente) | nada a fazer | nada a fazer |
+
+Em nenhum caso há chave apagada sem a lápide no WORM. O estado intermediário é sempre o admitido: lápide gravada com a chave ainda no keystore. A queda antes do `COMMIT` do keystore desfaz o `DELETE` e a lápide do `tombstone_log` juntos. Nos casos intermediários, a verificação de invariante aponta as duas chaves; repetir a destruição apaga uma e completa as três lápides; aplicar a união apaga a outra. A outra chave da conta continua abrindo em todos os casos.
+
+Uma falha ao gravar no WORM, antes do primeiro passo, não muda nada: a destruição não começa e precisa ser repetida.
+
+A ordem fixada satisfaz o critério. A queda depois do primeiro passo, seguida da união, deixa a chave apagada e o `tombstone_log` gravado, mas o principal sem a lápide até a destruição ser repetida (seção "Achados").
+
+### 20. O que a simulação prova e o que só o ambiente real prova
+
+A simulação prova, com PostgreSQL 18 de verdade e o mecanismo de PITR do próprio PostgreSQL:
+
+- que um backup do principal anterior à destruição traz os dados cifrados e o HMAC, sem a chave, e que eles ficam ilegíveis com o keystore atual;
+- que uma restauração combinada dos dois bancos traz a chave de volta, que a chave volta a abrir os dados até a união ser aplicada, e que a união das três fontes a apaga de novo;
+- que cada fonte de lápide basta sozinha para a união;
+- que a ordem dos passos e a transação do keystore deixam um estado seguro numa queda depois de qualquer um dos passos.
+
+Só o ambiente real prova a retenção de 7 dias de WAL, backups-base e snapshots do keystore; o bloqueio de snapshot manual e de cópia entre regiões por IAM; o PITR gerenciado do provedor; a imutabilidade do WORM (Object Lock em modo compliance); a alta disponibilidade do keystore. O WORM do spike é um diretório com a regra no código, e quem tem acesso ao sistema de arquivos apaga os objetos. O backup-base e o arquivo de WAL do spike ficam no mesmo contêiner do servidor.
+
+### 21. Latência de unwrap
+
+Método (`keystore/UnwrapLatencyIT`): o mesmo da seção 11. Massa de 10 mil chaves de contas diferentes num banco novo do keystore, depois de `VACUUM ANALYZE`. Cada amostra é uma chamada do unwrap por uma conexão do `ks_app` aberta antes, medida com `System.nanoTime()`. Cada cenário tem 500 amostras, depois de 50 chamadas de aquecimento fora da conta. Percentis pelo posto mais próximo. Cenários:
+
+- cache frio da chave e da KEK: caches esvaziados antes de cada chamada; inclui a leitura da linha, a leitura da KEK, o KMS e o AES-GCM;
+- cache frio da chave, KEK em cache: uma chave diferente por chamada; inclui a leitura da linha e o AES-GCM;
+- cache quente: 100 chaves já desembrulhadas, lidas em rodízio, sem ida ao keystore.
+
+Resultado de três execuções, em microssegundos (mediana / p95 / p99):
+
+| Cenário | Execução 1 | Execução 2 | Execução 3 |
+|---|---|---|---|
+| Cache frio da chave e da KEK | 465,3 / 767,0 / 1635,0 | 357,0 / 529,6 / 589,1 | 530,3 / 665,0 / 701,6 |
+| Cache frio da chave, KEK em cache | 217,1 / 256,9 / 297,8 | 175,2 / 220,6 / 254,6 | 260,6 / 331,0 / 358,3 |
+| Cache quente da chave | 0,1 / 0,3 / 0,4 | 0,1 / 0,1 / 0,2 | 0,1 / 0,2 / 0,3 |
+
+A carga média da máquina ficou entre 7 e 14 nos 10 núcleos durante as execuções.
+
+Leitura: com a KEK em cache, o custo da chave fria é a ida ao keystore, uma consulta pela chave primária numa conexão aberta, no mesmo computador. Em produção entra a latência de rede até a instância do keystore. A ida ao KMS do spike é local; um KMS gerenciado custa uma chamada de rede a cada 60 s por versão de KEK e por instância. O cache quente fica abaixo de 1 µs.
+
+Tamanho: com 10 mil chaves, `signer_key` com o índice da chave primária ocupa cerca de 195 bytes por chave (193 a 195 nas três execuções), acima da estimativa de cerca de 120 bytes por chave usada no dimensionamento do keystore. Para 10 milhões de chaves, a mesma proporção dá cerca de 1,9 GB.
+
+### 22. Estrutura WORM do spike
+
+`worm/WormStore`: um diretório local; a regra fica no código. `put` grava um arquivo temporário e cria a chave com link físico, que falha se a chave existe: a sobrescrita é recusada e uma queda no meio não deixa objeto parcial na chave. `delete` sempre recusa. Os arquivos ficam só para leitura. A chave é validada (segmentos com letras minúsculas, dígitos, `.`, `_` e `-`, sem sair do diretório). A classe não conhece lápides; `shred/WormTombstones` a usa com o prefixo `tombstones/`. A parte 2b reusa a mesma classe para os checkpoints e acrescenta o que falta (gravação condicional e versões). Forma escolhida: diretório, sem o SeaweedFS.
+
+`WormStoreTest`: grava e lê; recusa sobrescrita e mantém o primeiro conteúdo; recusa remoção; outra instância sobre o mesmo diretório vê os objetos e também recusa sobrescrita; a listagem por prefixo não mostra temporários; chaves que saem do diretório são recusadas.
+
+### 23. Controles negativos por mutação
+
+Cada controle foi desligado à mão, um de cada vez, e os testes do controle rodaram contra a mutação. Todas as mutações foram revertidas.
+
+| Mutação | Testes que reprovam |
+|---|---|
+| Embrulho e desembrulho sem AAD | `KeystoreIT.wrappedKeyCopiedToAnotherKeyRefOrAccountIsRefused` |
+| Cache sem validade (a entrada nunca vence) | `TtlCacheTest` (2 testes); `KeystoreIT.cachedKeyIsServedForSixtySecondsAndThenUnwrappedAgain`; `ShreddingIT.anotherInstanceKeepsTheDestroyedKeyInCacheForAtMostSixtySeconds` |
+| Destruição sem tirar a chave do cache da instância | `ShreddingIT.destructionWritesTheThreeTombstonesAndOnlyThatKeyStopsUnwrapping` |
+| Ordem invertida: keystore primeiro, WORM por último | `ShredCrashIT.crashAfterEachStepNeverLeavesAKeyDestroyedWithoutTheWormTombstone` |
+| `DELETE` e `tombstone_log` fora da mesma transação (autocommit) | `ShredCrashIT.crashAfterEachStepNeverLeavesAKeyDestroyedWithoutTheWormTombstone` |
+| União sem a fonte WORM | `RestoreIT.combinedRestoreBringsTheKeyBackAndOnlyTheWormTombstoneRemovesItAgain` |
+| União lida, mas não aplicada no keystore | `RestoreIT` (3 testes); `ShredCrashIT.crashAfterEachStepNeverLeavesAKeyDestroyedWithoutTheWormTombstone` |
+| HMAC da trilha com a subchave de campo (busca errada) | `ShreddingIT.bruteForceOverTheSmallPhoneSpaceFindsTheValueOnlyWhileTheKeyExists` |
+| Destruição sem o `DELETE` da chave | `ShreddingIT` (5 testes) |
+| WORM aceita sobrescrita | `WormStoreTest` (2 testes) |
+| WORM aceita remoção | `WormStoreTest.refusesDelete` |
+| Lápide do principal sem `ON CONFLICT` (repetição não idempotente) | `ShredCrashIT.crashAfterEachStepNeverLeavesAKeyDestroyedWithoutTheWormTombstone`; `ShreddingIT.repeatingTheDestructionCompletesNothingNewAndKeepsTheFirstTombstones` |
+| Mesmo rótulo de HKDF para HMAC e campo | `KeyMaterialTest.subkeysAreDistinctPerLabelAndReproducible` |
+| `tombstone_log` sem o gatilho de só inserção | `KeystoreIT.tombstoneLogOnlyAcceptsInserts` |
+| Destruição sem a lápide no WORM | `RestoreIT` (2 testes); `ShredCrashIT.crashAfterEachStepNeverLeavesAKeyDestroyedWithoutTheWormTombstone` |
+
+Na primeira rodada, a mutação de tirar o evict da destruição passou: o teste avançava o relógio depois de pôr a chave em cache, e a validade já tinha acabado na destruição. O teste foi corrigido para ler a chave logo antes, e a mutação passou a reprovar. A mutação do cache sem validade foi rodada duas vezes: na primeira, o `TtlCacheTest` reprovou antes dos testes de integração; na segunda, só com eles.
+
+### 24. Licenças, chaves e logs
+
+Nenhuma dependência nova: o embrulho, o HKDF e o HMAC usam o JCE do JDK; os testes usam o Testcontainers já declarado. `./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify` passa. Nenhuma chave, senha ou `.p12` é gravado ou versionado: a chave mestra do KMS, as chaves de signatário e as senhas dos bancos são geradas em memória a cada execução, e o WORM do teste fica em `target/`. Os objetos de chave (`SignerSubkeys`, `InMemoryKms`, `DataKey`) não mostram bytes no `toString`, as falhas de AES-GCM não levam bytes de entrada, e as asserções sobre chaves e HMAC comparam por igualdade sem imprimir os valores. Os arquivos de `target/s2-output/` desta parte têm só latências e o estado das quedas. Os testes da parte 1 continuam verdes no mesmo `verify`.
+
+## Decisões tomadas na parte 2a
+
+- Ordem da destruição: WORM, principal, keystore (seção 16).
+- AAD do embrulho com os 16 bytes de cada UUID, sem separador.
+- HKDF sem sal, com o rótulo como `info`.
+- Validade dos caches contada da gravação, sem renovação na leitura.
+- WORM do spike em diretório local, numa classe própria.
+- Restauração por PITR real com backup-base e WAL, em vez de cópia lógica ou clone de banco.
+
+## Achados da parte 2a
+
+- A ordem fixada (lápides antes, keystore por último) satisfaz o critério nas quatro quedas testadas, sem passo de reconciliação na subida. A queda logo depois da lápide do WORM deixa o principal sem a lápide até a destruição ser repetida; a união sozinha apaga a chave e completa só o `tombstone_log`. Repetir a destruição a partir das lápides do WORM completa o principal, como o caso do principal restaurado mostra.
+- O `tombstone_log` não tem coluna de motivo. Uma lápide que sobrevive só no `tombstone_log` apaga a chave, mas não reconstrói o motivo no principal nem no WORM.
+- Na restauração combinada, a chave restaurada abre os dados até a união ser aplicada. Reabrir o serviço só depois de aplicar a união é o que impede o uso nesse intervalo.
+- A destruição depende do WORM disponível: sem ele, nada é gravado e a destruição não começa.
+- Outra instância serve uma chave destruída por até 60 s a partir da leitura que a pôs em cache.
+- Tamanho medido de cerca de 195 bytes por chave com o índice, acima da estimativa de cerca de 120 bytes usada no dimensionamento.

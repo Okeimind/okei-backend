@@ -1,4 +1,4 @@
-# Spike S2, parte 1: trilha concorrente, JCS e âncora carimbada
+# Spike S2: trilha, âncora, keystore e crypto-shredding
 
 Prova, com código e testes, o desenho da trilha de auditoria antes do código de produção:
 
@@ -6,6 +6,12 @@ Prova, com código e testes, o desenho da trilha de auditoria antes do código d
 2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant;
 3. o checkpoint monta uma árvore de Merkle (RFC 9162) com as cabeças `(escopo, seq, hash)` que avançaram, pede o carimbo RFC 3161 da raiz à TSA local pelo `OnlineTSPSource` e grava checkpoint, folhas, provas e carimbo;
 4. a verificação recalcula a cadeia, confere cada checkpoint (raiz, carimbo contra o TrustStore de teste, prova de inclusão) e compara a cabeça recalculada no `seq` ancorado com a folha, o que pega a reescrita completa e consistente da cadeia.
+
+A parte 2a prova o keystore e a destruição de chaves:
+
+5. o keystore roda numa segunda instância PostgreSQL, com credenciais próprias; a chave de cada signatário é embrulhada com AES-256-GCM por uma KEK de dados, com AAD `key_ref || account_id`, e a KEK de dados é embrulhada por um KMS em processo, só em memória; as subchaves saem por HKDF-SHA256;
+6. a destruição grava a lápide no WORM, depois no banco principal e, por último, apaga a chave e grava o `tombstone_log` numa transação do keystore; uma queda entre os passos nunca deixa chave apagada sem a lápide no WORM;
+7. depois da destruição, a força bruta sobre 10 mil telefones não acha o HMAC; uma restauração por PITR do principal não traz a chave; uma restauração combinada dos dois bancos traz a chave, e a união das lápides das três fontes a apaga de novo.
 
 As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
 
@@ -26,13 +32,21 @@ O spike resolve o `okei-devtools` pelo repositório Maven local. Antes de cada e
 ./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify
 ```
 
-Todos os comandos rodam na raiz do repositório, no JDK 25. Os testes `*IT` sobem um PostgreSQL 18 (`postgres:18`, a imagem do Compose) pelo Testcontainers e precisam do Docker. Nenhum teste acessa rede externa.
+Todos os comandos rodam na raiz do repositório, no JDK 25. Os testes `*IT` sobem PostgreSQL 18 (`postgres:18`, a imagem do Compose) pelo Testcontainers e precisam do Docker: uma instância para o banco principal, outra para o keystore e, no `RestoreIT`, um par novo com arquivamento de WAL por teste. Nenhum teste acessa rede externa.
 
 ## Banco
 
 - A V1 (`okei-platform/src/main/resources/db/migration/V1__baseline_roles.sql`) é lida da árvore do repositório, sem cópia. O Failsafe recebe o caminho em `okei.v1.migration`, montado a partir de `okei.root`. O superusuário da imagem aplica a V1, como no guia `docs/dev/tenant-isolation.md`.
 - Em seguida o mesmo administrador aplica `src/main/resources/s2/trail-schema.sql` e `src/main/resources/s2/anchor-schema.sql`, o esquema do spike, que troca para o `app_migrator` e cria as tabelas no padrão do guia. Não é migração do `okei-platform` e não usa número de versão.
 - O contêiner sobe uma vez por execução, com `max_connections=200` para os 50 escritores simultâneos com folga. Os testes da âncora criam um banco novo no mesmo cluster para cada teste, porque os checkpoints não têm tenant; a V1 roda em mais de um banco do mesmo cluster.
+
+## Keystore
+
+- Segunda instância `postgres:18`, com administrador próprio e os papéis `ks_migrator` (dono) e `ks_app` (runtime), que não existem no cluster do banco principal. O esquema é `src/main/resources/s2/keystore/keystore-schema.sql`, aplicado pelo administrador do keystore; as senhas são geradas a cada execução.
+- O banco principal ganha `src/main/resources/s2/signer-schema.sql`: a tabela `signer`, com os campos pessoais cifrados e a RLS de tenant, e `signer_key_tombstone`.
+- O "KMS" é uma chave mestra AES-256 gerada em memória a cada execução, sem forma de sair do objeto.
+- O WORM do spike é um diretório em `target/s2-worm/`, com a regra de gravar uma vez no código de `WormStore`.
+- Restauração: `Pitr` (teste) tira o backup-base com `pg_basebackup`, marca um ponto com `pg_create_restore_point`, arquiva o WAL e sobe, no mesmo contêiner, um segundo servidor restaurado até o ponto.
 
 ## AC e TSA de teste
 
@@ -61,6 +75,19 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever e falsificar checkpoint. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
 | `src/test/java/.../s2/trail/AppendLatencyIT.java` | Medição da latência do append, sem limite de aprovação. |
+| `src/main/java/.../s2/keystore/Keystore.java` | Criação, embrulho e desembrulho das chaves de signatário, com os caches de 60 s. |
+| `src/main/java/.../s2/keystore/InMemoryKms.java` | KMS do spike: chave mestra só em memória que embrulha a KEK de dados. |
+| `src/main/java/.../s2/keystore/Aead.java`, `Hkdf.java`, `SignerSubkeys.java`, `TtlCache.java` | AES-256-GCM, HKDF-SHA256, subchaves por rótulo e cache com validade pelo relógio. |
+| `src/main/java/.../s2/worm/WormStore.java` | Estrutura WORM em diretório: grava uma vez, recusa sobrescrita e remoção. |
+| `src/main/java/.../s2/signer/` | Signatário com campos cifrados pela subchave de campo e HMAC do telefone na trilha. |
+| `src/main/java/.../s2/shred/KeyShredder.java` | Destruição em três passos, na ordem WORM, principal e keystore. |
+| `src/main/java/.../s2/shred/TombstoneUnion.java` | União das lápides das três fontes, verificação de invariante e reaplicação no keystore. |
+| `src/main/resources/s2/keystore/keystore-schema.sql` | Tabelas `kek`, `signer_key` e `tombstone_log` do keystore. |
+| `src/main/resources/s2/signer-schema.sql` | Tabelas `signer` e `signer_key_tombstone` do banco principal. |
+| `src/test/java/.../s2/KeystoreDatabase.java`, `Pitr.java` | Instância do keystore e restauração por backup-base e WAL. |
+| `src/test/java/.../s2/keystore/` | `KeyMaterialTest`, `TtlCacheTest`, `KeystoreIT` e `UnwrapLatencyIT`. |
+| `src/test/java/.../s2/worm/WormStoreTest.java` | Regras da estrutura WORM. |
+| `src/test/java/.../s2/shred/` | `ShreddingIT` (destruição e força bruta), `ShredCrashIT` (queda em cada passo) e `RestoreIT` (restaurações). |
 
 ## Material gerado
 
@@ -69,6 +96,8 @@ Os testes gravam em `target/s2-output/`:
 - `latency.md`: a tabela da medição de latência e a descrição do ambiente;
 - `event-sample.json` e `event-sample.sha256`: um evento de amostra com as chaves fora de ordem e o hash calculado pelo spike, para a conferência com outra implementação de JCS;
 - `checkpoint-root.bin`, `checkpoint-token.der`, `ca-root.pem` e `ca-intermediate.pem`: a raiz de um checkpoint, o carimbo dela e os certificados públicos da AC de teste, para conferir o carimbo com `openssl ts -verify`.
+- `unwrap-latency.md`: a tabela da medição de latência de unwrap e o tamanho da tabela de chaves;
+- `shred-crash.md`: o estado que fica depois de uma queda em cada passo da destruição.
 
 Nenhum desses arquivos tem chave privada. O `RESULTADO.md` descreve as duas conferências.
 
