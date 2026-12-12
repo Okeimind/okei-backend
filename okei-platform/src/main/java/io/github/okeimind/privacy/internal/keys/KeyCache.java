@@ -8,6 +8,7 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * Cache de material de chave em memória, com validade de 60 s contada da gravação pelo {@link
@@ -23,13 +24,26 @@ import java.util.concurrent.ConcurrentHashMap;
  * acontecem sob ela. Uma leitura que encontra a entrada já zerada (substituída, retirada ou vencida
  * por outra thread entre a busca no mapa e a cópia) devolve vazio, como se a entrada não existisse,
  * e quem chamou lê de novo da origem. Nenhuma leitura devolve bytes zerados nem meio zerados.
+ *
+ * <p>Retirada definitiva ({@link #retire}): quem lê da origem pega um {@link #ticket} antes e grava
+ * com ele ({@link #put(Object, byte[], long)}). Depois de {@code retire}, uma gravação com tíquete
+ * anterior é recusada e o valor zerado: a leitura que pegou a linha antes da destruição não põe a
+ * chave de volta no cache. A marca dura {@link #RETIRED_MARK} e sai na varredura.
  */
 public final class KeyCache<K> {
 
   public static final Duration TTL = Duration.ofSeconds(60);
 
+  /** Quanto a marca da retirada definitiva dura, muito acima do tempo de uma leitura da origem. */
+  public static final Duration RETIRED_MARK = Duration.ofMinutes(10);
+
   private final Clock clock;
   private final Map<K, Entry> entries = new ConcurrentHashMap<>();
+  private final Map<K, Retired> retired = new ConcurrentHashMap<>();
+  private final AtomicLong generation = new AtomicLong();
+
+  /** Marca de uma retirada definitiva: a geração em que aconteceu e o instante. */
+  private record Retired(long generation, Instant at) {}
 
   public KeyCache(Clock clock) {
     this.clock = clock;
@@ -58,6 +72,53 @@ public final class KeyCache<K> {
     }
   }
 
+  /** Tíquete de leitura: pegue antes de ler da origem e grave com ele. */
+  public long ticket() {
+    return generation.get();
+  }
+
+  /**
+   * Grava como {@link #put(Object, byte[])}, a não ser que a chave tenha sido retirada de vez
+   * depois do tíquete: nesse caso o valor é zerado e nada entra.
+   *
+   * @return true quando gravou
+   */
+  public boolean put(K key, byte[] value, long ticket) {
+    boolean[] stored = {false};
+    entries.compute(
+        key,
+        (k, previous) -> {
+          Retired mark = retired.get(k);
+          if (mark != null && ticket < mark.generation()) {
+            return previous;
+          }
+          if (previous != null && !previous.holds(value)) {
+            previous.zero();
+          }
+          stored[0] = true;
+          return new Entry(value, clock.instant().plus(TTL));
+        });
+    if (!stored[0]) {
+      Arrays.fill(value, (byte) 0);
+    }
+    return stored[0];
+  }
+
+  /**
+   * Retira de vez: tira e zera a entrada e recusa as gravações com tíquete anterior a esta chamada.
+   */
+  public void retire(K key) {
+    entries.compute(
+        key,
+        (k, previous) -> {
+          retired.put(k, new Retired(generation.incrementAndGet(), clock.instant()));
+          if (previous != null) {
+            previous.zero();
+          }
+          return null;
+        });
+  }
+
   /** Retira a entrada e zera o array guardado. */
   public void remove(K key) {
     Entry removed = entries.remove(key);
@@ -66,9 +127,10 @@ public final class KeyCache<K> {
     }
   }
 
-  /** Remove e zera as entradas vencidas. Devolve quantas saíram. */
+  /** Remove e zera as entradas vencidas e as marcas de retirada antigas. Devolve quantas saíram. */
   public int sweep() {
     Instant now = clock.instant();
+    retired.values().removeIf(mark -> !now.isBefore(mark.at().plus(RETIRED_MARK)));
     int removed = 0;
     for (Iterator<Map.Entry<K, Entry>> it = entries.entrySet().iterator(); it.hasNext(); ) {
       Map.Entry<K, Entry> current = it.next();

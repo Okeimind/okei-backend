@@ -84,7 +84,7 @@ public final class TombstoneUnion {
     Map<UUID, KeyEnvironment> present = destruction.keystore().presentKeys(union.keySet());
 
     Set<UUID> deleted = destruction.keystore().destroyAll(union.values());
-    deleted.forEach(destruction.keys()::evict);
+    deleted.forEach(destruction.keys()::retire);
     Set<UUID> logCompleted = new LinkedHashSet<>(union.keySet());
     logCompleted.removeAll(log.keySet());
 

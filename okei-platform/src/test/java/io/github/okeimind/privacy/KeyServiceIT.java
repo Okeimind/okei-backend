@@ -852,6 +852,66 @@ class KeyServiceIT {
     assertThat(hook.calls).hasSize(1);
   }
 
+  // Destruição concorrente da mesma chave
+
+  @Test
+  void concurrentDestructionsOfTheSameKeyLeaveOneTombstonePerSourceAndCallTheHookOnce()
+      throws Exception {
+    KeyService keys = service();
+    UUID keyRef = keys.create(UUID.randomUUID(), KeyEnvironment.PRODUCTION);
+    DecoyHook hook = new DecoyHook(false);
+    KeyDestruction destruction =
+        fixture.destruction(
+            keys,
+            fixture.worm(),
+            ref -> java.util.Optional.of(scopeOf(ref)),
+            hook,
+            KeyDestruction.Probe.NONE);
+    int threads = 16;
+    java.util.concurrent.CyclicBarrier start = new java.util.concurrent.CyclicBarrier(threads);
+    java.util.concurrent.ExecutorService pool =
+        java.util.concurrent.Executors.newFixedThreadPool(threads);
+    List<java.util.concurrent.Future<DestructionReport>> results = new ArrayList<>();
+    for (int i = 0; i < threads; i++) {
+      DestructionReason reason = DestructionReason.values()[i % 3];
+      Instant at = Instant.parse("2026-12-12T20:30:00Z").plusMillis(i * 7L);
+      results.add(
+          pool.submit(() -> {
+            start.await();
+            return destruction.destroy(keyRef, KeyEnvironment.PRODUCTION, reason, at, null);
+          }));
+    }
+    List<DestructionReport> reports = new ArrayList<>();
+    for (var result : results) {
+      reports.add(result.get(60, java.util.concurrent.TimeUnit.SECONDS));
+    }
+    pool.shutdown();
+
+    Tombstone first = reports.getFirst().tombstone();
+    assertThat(reports).allSatisfy(report -> assertThat(report.tombstone()).isEqualTo(first));
+    assertThat(reports.stream().filter(DestructionReport::wormWritten)).hasSize(1);
+    assertThat(reports.stream().filter(DestructionReport::mainInserted)).hasSize(1);
+    assertThat(reports.stream().filter(DestructionReport::keyDeleted)).hasSize(1);
+    assertThat(hook.calls).hasSize(1);
+    assertThat(
+            fixture
+                .worm()
+                .versions(
+                    io.github.okeimind.privacy.internal.keys.TombstoneWormKeys.of(
+                        KeyEnvironment.PRODUCTION, keyRef)))
+        .hasSize(1);
+    String expected =
+        java.time.format.DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'000Z'")
+                .withZone(ZoneOffset.UTC)
+                .format(first.destroyedAt())
+            + " "
+            + first.reason().value();
+    assertThat(fixture.mainTombstone(keyRef)).contains(expected);
+    assertThat(fixture.logTombstone(keyRef)).contains(expected);
+    assertThat(fixture.keyPresent(keyRef)).isFalse();
+    assertThatThrownBy(() -> keys.subkeys(keyRef)).isInstanceOf(SignerKeyNotFoundException.class);
+  }
+
   // Chave apagada só pela destruição
 
   @Test

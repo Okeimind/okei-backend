@@ -33,8 +33,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * confirmaria no fim da transação de quem chama, depois do keystore.
  *
  * <p>Outra instância que tinha a chave em cache ainda a serve por até 60 s. Na instância que
- * destrói, um desembrulho que leu a linha antes do {@code COMMIT} e grava no cache depois da
- * retirada também serve a chave por até 60 s; os dois casos têm o mesmo limite.
+ * destrói, a retirada é definitiva: um desembrulho que leu a linha antes do {@code COMMIT} não
+ * grava a chave no cache depois da retirada.
  */
 public final class KeyDestruction {
 
@@ -121,7 +121,7 @@ public final class KeyDestruction {
 
     boolean deleted =
         keystore.destroy(tombstone, () -> probe.after(Step.KEYSTORE_BEFORE_COMMIT, keyRef));
-    keys.evict(keyRef);
+    keys.retire(keyRef);
     probe.after(Step.KEYSTORE_COMMITTED, keyRef);
 
     return new DestructionReport(

@@ -36,7 +36,8 @@ O `KeyService` (`privacy`) gera, embrulha, desembrulha e deriva:
 
 - `create(conta, ambiente)` gera a chave com 32 bytes de `SecureRandom` e um `key_ref` UUID aleatório (versão 4), nunca derivado de dado do signatário, embrulha com a KEK de dados ativa e grava a linha em `signer_key`;
 - `subkeys(key_ref)` devolve as três subchaves, da chave em cache ou desembrulhada da linha;
-- `evict(key_ref)` retira a chave do cache da instância na hora.
+- `evict(key_ref)` retira a chave do cache da instância na hora;
+- `retire(key_ref)` retira de vez, usado pela destruição: depois dele, uma leitura do keystore que começou antes não grava a chave no cache.
 
 O embrulho é AES-256-GCM com nonce aleatório de 12 bytes e tag de 16; a coluna guarda `nonce || cifrado || tag`, 60 bytes. A AAD é `key_ref || account_id || ambiente`: os 16 bytes de cada UUID e 1 byte fixo do ambiente (`0x01` para `production`, `0x02` para `sandbox`), sem separador. Uma linha copiada para outro `key_ref` ou outra conta, com a conta ou o ambiente trocados, com `key_ref` e conta trocados de lugar, com a `wrapped_key` de outro signatário ou apontando para outra KEK não abre: sai `KeyUnwrapException`, e linha ausente sai `SignerKeyNotFoundException`. As mensagens não trazem byte de chave, de `wrapped_key` nem de AAD. Falha do JDBC no keystore sai como `KeystoreAccessException`, só com a operação e o SQLSTATE e sem a causa, porque o detalhe do PostgreSQL numa violação de restrição traz a linha inteira; o pool também liga `logServerErrorDetail=false`.
 
@@ -129,7 +130,7 @@ O `ks_app` não tem `DELETE` na `signer_key`. A linha sai só pela função `des
 
 ### Cache e chave destruída
 
-A instância que destrói retira a chave do cache depois do `COMMIT` do keystore. Outra instância que tinha a chave em cache ainda a serve por até 60 s contados da gravação no cache, e deixa de servir em 60 s. Na instância que destrói há uma corrida aceita: um desembrulho que leu a linha antes do `COMMIT` e grava no cache depois da retirada serve a chave por até 60 s, o mesmo limite das outras instâncias.
+A instância que destrói retira a chave do cache de vez depois do `COMMIT` do keystore. Outra instância que tinha a chave em cache ainda a serve por até 60 s contados da gravação no cache, e deixa de servir em 60 s. Na instância que destrói não há corrida: quem lê do keystore pega um tíquete do cache antes da leitura, e a retirada definitiva recusa a gravação de toda leitura com tíquete anterior a ela, zerando o valor. Um desembrulho que leu a linha antes do `COMMIT` devolve a chave a quem o chamou, porque começou antes da destruição, mas não a põe de volta no cache. A marca da retirada dura 10 minutos e sai na varredura. O `KeyDestructionCacheTest` segura uma leitura entre a linha lida e a gravação no cache durante a destruição inteira e roda leitores contra a destruição de 200 chaves; nenhuma leitura que começa depois da destruição devolve a chave.
 
 ## União das lápides
 
