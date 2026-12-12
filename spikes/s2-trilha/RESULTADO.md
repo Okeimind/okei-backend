@@ -354,6 +354,8 @@ A simulação prova, com PostgreSQL 18 de verdade e o mecanismo de PITR do próp
 
 Só o ambiente real prova a retenção de 7 dias de WAL, backups-base e snapshots do keystore; o bloqueio de snapshot manual e de cópia entre regiões por IAM; o PITR gerenciado do provedor; a imutabilidade do WORM (Object Lock em modo compliance); a alta disponibilidade do keystore. O WORM do spike é um diretório com a regra no código, e quem tem acesso ao sistema de arquivos apaga os objetos. O backup-base e o arquivo de WAL do spike ficam no mesmo contêiner do servidor.
 
+Até a retenção vencer (até 8 dias depois da destruição), a chave destruída é recuperável por quem tem o WAL arquivado, o backup ou os arquivos do keystore e o `Decrypt` no KMS; a união das lápides não protege desse caso.
+
 ### 21. Latência de unwrap
 
 Método (`keystore/UnwrapLatencyIT`): o mesmo da seção 11. Massa de 10 mil chaves de contas diferentes num banco novo do keystore, depois de `VACUUM ANALYZE`. Cada amostra é uma chamada do unwrap por uma conexão do `ks_app` aberta antes, medida com `System.nanoTime()`. Cada cenário tem 500 amostras, depois de 50 chamadas de aquecimento fora da conta. Percentis pelo posto mais próximo. Cenários:
@@ -427,3 +429,165 @@ Nenhuma dependência nova: o embrulho, o HKDF e o HMAC usam o JCE do JDK; os tes
 - A destruição depende do WORM disponível: sem ele, nada é gravado e a destruição não começa.
 - Outra instância serve uma chave destruída por até 60 s a partir da leitura que a pôs em cache.
 - Tamanho medido de cerca de 195 bytes por chave com o índice, acima da estimativa de cerca de 120 bytes usada no dimensionamento.
+
+## Parte 2b: âncora conferida contra a WORM
+
+OKEI-2.4b, escrita pelo @dev em 2026-12-12.
+
+Escopo: checkpoints encadeados com o carimbo sobre o cabeçalho, objeto gravado primeiro na WORM do spike, anterior lido da WORM antes de montar o próximo, checkpoint de batimento sem folhas, verificação completa que parte da listagem da WORM, segunda versão numa chave, os ataques à âncora que a parte 1 deixou passar e o sinal do `genTime` sem a WORM.
+
+Todos os testes desta parte usam o relógio simulado, o PostgreSQL 18 da parte 1, um banco novo por teste e um diretório da WORM por teste. Rodam no mesmo `./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify`.
+
+### 25. O que mudou em relação à parte 1
+
+Carimbo sobre o cabeçalho. O cabeçalho do checkpoint N é `{"created_at", "id", "leaf_count", "merkle_root", "prev_checkpoint_hash"}`, com `created_at` em ISO-8601 UTC até microssegundos. `checkpoint_hash = SHA-256(JCS(cabeçalho))`, com a JCS da seção 6, e a TSA carimba esses 32 bytes: o message imprint do pedido é `SHA-256(checkpoint_hash)`. `prev_checkpoint_hash` é o `checkpoint_hash` do N-1, nulo só no primeiro. Na parte 1, o carimbo era da raiz.
+
+Conferência com ferramenta comum: o `AnchorIT` grava agora `checkpoint-hash.bin` no lugar de `checkpoint-root.bin`. Com o OpenSSL 4.1.1, `openssl ts -verify -data checkpoint-hash.bin -in checkpoint-token.der -token_in -CAfile ca-root.pem -untrusted ca-intermediate.pem` respondeu `Verification: OK`; com outro arquivo em `-data`, `message imprint mismatch` e `Verification: FAILED`.
+
+Checkpoint de batimento. Sem cabeça que avançou, o job grava um checkpoint com zero folhas e a raiz da lista vazia da RFC 9162, `SHA-256("")` = `e3b0c442...b855`, quando o último checkpoint tem 1 h ou mais pelo relógio simulado. Antes de 1 h, não grava. Sem nenhum checkpoint, não há batimento. `leaf_count` aceita zero, e `Merkle.root` da lista vazia devolve essa raiz.
+
+Esquema (`anchor-schema.sql`): `audit_checkpoint` ganhou `prev_checkpoint_hash`, `checkpoint_hash`, `worm_key` e `worm_version_id`, e `leaf_count >= 0`. A função `event_hash_at(scope, seq)`, `SECURITY DEFINER` com dono `app_bootstrap`, devolve só o hash gravado do evento; o `app_worker` a executa e o `app_api` não (`42501`). O job a usa para conferir as folhas de um checkpoint regravado da WORM.
+
+Ordem WORM antes do banco. O job da parte 1 pede o carimbo dentro da transação do checkpoint, com a trava consultiva. A gravação na WORM entrou no mesmo lugar: o job monta o checkpoint, carimba, grava o objeto na WORM e só então insere a linha e faz o `COMMIT`. Uma falha na gravação da WORM desfaz a transação sem deixar nada. Uma queda depois da WORM e antes do `COMMIT` deixa o objeto sem a linha, o estado que a rodada seguinte trata (seção 26). A regravação a partir da WORM faz o próprio `COMMIT` antes de o job montar o checkpoint seguinte, para que uma queda depois dela não deixe dois checkpoints faltando no banco. A transação aberta durante a TSA e a WORM continua sendo uma simplificação do spike.
+
+### 26. Estrutura WORM com versões e o job diante da WORM
+
+Como a WORM foi simulada. A mesma `worm/WormStore` da parte 2a, um diretório local com a regra no código, ganhou:
+
+- `putIfAbsent`: grava só se a chave não existir (link físico, que falha se a chave existe) e devolve o identificador da versão;
+- `versions`: lista as versões da chave, da mais antiga para a mais nova, cada uma com identificador;
+- `appendVersionWithoutCondition`, visível só no pacote e chamado pelos testes por `WormTestAccess`: acrescenta uma versão a uma chave que existe, como uma gravação sem a condição num bucket versionado.
+
+A primeira versão é o arquivo da chave, com identificador `"1"`; as seguintes ficam em `.versions/<chave>/<n>`, com identificador `"<n>"`. Nenhuma chave válida começa por ponto, e a listagem por prefixo não mostra as versões. No provedor, o identificador é opaco. `WormStoreTest`: a segunda escrita condicional é recusada e a listagem devolve uma versão; a remoção continua recusada; o caminho de teste acrescenta versões em ordem e a chave continua lendo a primeira. Os testes das lápides da parte 2a continuam verdes sobre a mesma classe.
+
+Objeto do checkpoint (`anchor/CheckpointWorm`): chave `checkpoints/{ambiente}/{id com 20 dígitos}`, com o ambiente fixo `test` nos testes. O conteúdo é a forma JCS de `{"checkpoint_hash", "header", "leaves", "tsa_gen_time", "tsa_token"}`, com o carimbo em Base64 e, em cada folha, índice, escopo, `seq`, cabeça e prova. Não há dado de tenant: o escopo é um id opaco. A linha do banco é igual ao objeto quando a forma JCS dela é igual aos bytes da versão e ela aponta a chave e a versão.
+
+Antes de montar o N, o job lê a última chave da WORM e a compara com o último checkpoint do banco (`ChainedCheckpointIT`):
+
+| Estado | Rodada | Teste |
+|---|---|---|
+| Último do banco igual à última chave | segue | todos os testes que gravam |
+| Queda simulada entre a WORM e o banco (objeto do N gravado, linha não) | grava a linha a partir do objeto, registra `anchor_restored_from_worm`, confere as folhas e grava o seguinte | `crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn` |
+| Cauda de dois checkpoints apagada do banco, e também todos, com um evento coberto alterado | não grava; `anchor_divergence`; a escrita condicional recusa reusar o id que sobrou livre | `deletedTailStopsWithDivergenceAndTheConditionalWriteRefusesToReuseAnId` (2 casos) |
+| Último do banco diferente do objeto da mesma chave (carimbo novo 4 minutos depois) | não grava; `anchor_divergence` | `lastCheckpointDifferentFromItsWormObjectStopsWithDivergence` |
+| Só o último apagado, com um evento coberto alterado | regrava a linha, registra `anchor_restored_from_worm`; a folha não confere com o hash gravado do evento; `anchor_divergence`; não grava o seguinte | `onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence` |
+| Só o último apagado, com os eventos intactos | regrava a linha, registra `anchor_restored_from_worm` e grava o seguinte na mesma rodada | `onlyTheLastDeletedWithTheEventsIntactIsRestoredAndTheNextIsWritten` |
+
+Nos dois casos do último apagado, a verificação completa feita antes da rodada reprova (seção 27). Com o evento alterado, a verificação só com o banco feita depois da rodada reprova, porque a linha regravada volta a cobrir os eventos. Em toda rodada que grava depois de regravar, o resultado traz o registro da restauração antes do checkpoint seguinte.
+
+Os nomes `anchor_restored_from_worm` e `anchor_divergence` são valores do resultado da rodada (`Checkpointer.Signal`), com o motivo da divergência em `Checkpointer.Divergence`. Métrica, log e alerta não fazem parte do spike.
+
+### 27. Verificação completa
+
+`TrailVerifier.verifyAgainstWorm` parte da listagem de `checkpoints/{ambiente}/` e, antes das conferências da parte 1:
+
+- confere que os ids das chaves são contíguos de 1 até a última (`WORM_KEY_MISSING`);
+- reprova chave com mais de uma versão (`WORM_EXTRA_VERSION`) e compara cada linha com a versão mais antiga;
+- reprova chave sem linha no banco (`CHECKPOINT_MISSING_IN_DATABASE`), linha diferente da versão mais antiga (`CHECKPOINT_DIFFERS_FROM_WORM`) e linha sem chave na WORM (`CHECKPOINT_MISSING_IN_WORM`).
+
+Depois valem as conferências da parte 1 sobre o cabeçalho encadeado: ids contíguos no banco, `checkpoint_hash` recalculado do cabeçalho, encadeamento, conjunto de folhas, raiz recalculada com todas as folhas, carimbo do `checkpoint_hash` recalculado contra o TrustStore, janela do `genTime`, ordem do `genTime`, cabeças contra as folhas e provas de inclusão.
+
+O modo só com o banco (`verify`) continua para diagnóstico. O relatório traz o modo e, nele, `notCovered` com `RESTAMPED_CHECKPOINT` e `DELETED_LAST_CHECKPOINTS`: esse modo não cobre a troca do checkpoint por um carimbado de novo nem os checkpoints apagados do fim.
+
+Testes (`WormVerificationIT`, sobre três checkpoints com eventos e um de batimento):
+
+| Caso | Resultado |
+|---|---|
+| Trilha e checkpoints intactos | passa nos dois modos; só o modo do banco declara o que não cobre |
+| Linha do último apagada; depois, também a do 2 | `CHECKPOINT_MISSING_IN_DATABASE` em cada id; o modo do banco passa com o último apagado |
+| Linha gravada sem a WORM, pelo checkpointer de controle | `CHECKPOINT_MISSING_IN_WORM` |
+| Chave fora da sequência gravada sem passar pelo job | `WORM_KEY_MISSING` e `CHECKPOINT_MISSING_IN_DATABASE` |
+| Segunda versão numa chave, linha igual à primeira | `WORM_EXTRA_VERSION` |
+| Cadeia reescrita, checkpoints refeitos e carimbados de novo, cada objeto refeito como segunda versão e a linha apontando para ela | `WORM_EXTRA_VERSION` e `CHECKPOINT_DIFFERS_FROM_WORM` em cada id; o modo do banco passa |
+
+### 28. Ataques à âncora
+
+Mesmo atacante da parte 1: o administrador do banco, que ignora a RLS (`DatabaseAttacker`), com acesso à mesma TSA e sem acesso de remoção à WORM; ele nunca chama a WORM. `forgeCheckpoints` refaz um intervalo de checkpoints para a cadeia como está gravada (cabeças, provas, raiz, encadeamento e `checkpoint_hash`) e pede um carimbo novo de cada um com o relógio simulado no instante escolhido. Cadeia com três checkpoints; o evento 5 é coberto só pelo 3. Antes de cada ataque, a cadeia intacta passa nos dois modos.
+
+| Ataque | Verificação completa | Modo só com o banco | Teste |
+|---|---|---|---|
+| (a) Evento alterado, checkpoint 3 refeito com carimbo novo da mesma TSA três dias depois, instante do checkpoint trocado pelo `genTime` novo | reprova: `CHECKPOINT_DIFFERS_FROM_WORM` no 3 | passa; lacuna entre 2 e 3 como sinal | `AnchorAttackIT.rewriteWithANewStampFromTheSameTsaFailsTheFullVerification` |
+| (a) Idem, 4 minutos depois, instante mantido, dentro da tolerância | reprova: `CHECKPOINT_DIFFERS_FROM_WORM` no 3 | passa, sem lacuna | idem |
+| (b) Evento alterado e último checkpoint apagado | reprova: `CHECKPOINT_MISSING_IN_DATABASE` no 3 | passa; eventos 5 e 6 sem âncora | `deletedLastCheckpointFailsTheFullVerification` |
+| (c) Cauda apagada (2 e 3) e evento alterado; o job rodado em seguida | o job para com divergência; reprova: chaves 2 e 3 sem linha | passa | `deletedTailReanchoredByTheJobFailsTheFullVerification` |
+| (c) Idem, com todos os checkpoints apagados | o job para com divergência; reprova: chaves 1 a 3 sem linha | passa | idem |
+| (c) Depois da divergência, a cadeia reescrita reancorada pelo job sem a WORM, com carimbos legítimos | reprova: linha do id reusado diferente da WORM e as demais chaves sem linha | passa, com todos os eventos aprovados | idem |
+| Segunda versão na chave | reprova (seção 27) | não se aplica | `WormVerificationIT` |
+| `genTime` fora de ordem | reprova | reprova | `GenTimeSignalIT.genTimeOutOfOrderFails` |
+| Checkpoint do meio trocado e os seguintes carimbados de novo | reprova | lacuna, sem reprovar | `GenTimeSignalIT.middleCheckpointReplacedAndRestampedToTheEndShowsAGapWithoutFailing` |
+
+O job normal, que lê o anterior da WORM, não reancora a cauda apagada: ele para com `anchor_divergence`. A reancoragem do ataque (c), como o gate da parte 1 a descreveu, só acontece com o job sem a WORM (`Checkpointer.withoutWorm`, o comportamento da parte 1 com o encadeamento), que existe só como controle dos testes. Mesmo nesse caso a verificação completa reprova, porque o id reusado já está na WORM com outro conteúdo.
+
+Os dois testes da parte 1 que mostram os ataques passando (`restampWithForgedCheckpointTimeIsNotCaughtFromTheDatabaseAlone` e `deletedCheckpointInTheMiddleIsCaughtAndTheLastOneLeavesEventsUnanchored`) continuam no `AnchorIT` como controle negativo do modo só com o banco; o primeiro confere também que o objeto da WORM ainda tem a raiz original.
+
+### 29. Sinal do `genTime` sem a WORM
+
+O verificador confere, em cada checkpoint, nos dois modos:
+
+- `genTime` entre o `created_at` e 5 minutos depois; fora disso, `STAMP_TIME_MISMATCH`. Na parte 1, a regra era a distância absoluta; agora o `created_at` entra no cabeçalho carimbado e é lido antes do pedido;
+- `genTime` crescente com o id; fora de ordem, `GEN_TIME_OUT_OF_ORDER`;
+- intervalo entre `genTime` consecutivos acima de 1 h + 15 min: lacuna (`anchor_gap`), no relatório com os dois ids e o intervalo, sem reprovar.
+
+A tolerância e o limite da lacuna ficam em `TrailVerifier.Options` (padrão 5 min e 75 min).
+
+Testes (`GenTimeSignalIT`, cinco checkpoints com 1 h entre um e outro, dois com eventos e três de batimento, no modo só com o banco):
+
+| Cenário | Resultado |
+|---|---|
+| Cadeia intacta com batimento | intervalos de exatamente 1 h; sem lacuna; passa |
+| Último checkpoint refeito com instante e carimbo 10 minutos antes do `genTime` do anterior | reprova: `GEN_TIME_OUT_OF_ORDER` no 5 |
+| Evento coberto pelo 3 alterado, 3 a 5 refeitos e carimbados 10 minutos depois do último | passa; lacuna entre 2 e 3 com o intervalo; a verificação completa reprova |
+| Tolerância de 3 minutos e carimbos novos 4 minutos depois | reprova com `STAMP_TIME_MISMATCH` nos três; com a tolerância padrão, passa |
+
+Esse sinal sozinho não basta. A variante de 4 minutos do ataque (a) cabe na tolerância e não deixa lacuna. Uma queda da TSA, da WORM ou do job produz a mesma lacuna que a troca de um checkpoint do meio. A lacuna é sinal para conferir contra a WORM, que decide.
+
+### 30. Controles negativos por mutação
+
+Cada controle foi desligado, um de cada vez, por um script local que troca o trecho, roda os testes das classes do controle e devolve o arquivo original. Todas compilaram, todas foram revertidas e todas fizeram pelo menos um teste reprovar. Na mutação da comparação com a WORM, os cinco testes de ataque reprovam na asserção de que a verificação completa não passa.
+
+| Mutação | Testes que reprovam |
+|---|---|
+| Comparação com a WORM desligada na verificação completa (a verificação completa passa a deixar os três ataques passarem) | `AnchorAttackIT.deletedLastCheckpointFailsTheFullVerification`; `AnchorAttackIT.deletedTailReanchoredByTheJobFailsTheFullVerification` (2 casos); `AnchorAttackIT.rewriteWithANewStampFromTheSameTsaFailsTheFullVerification` (2 casos); `WormVerificationIT.keysThatAreNotContiguousFail`; `WormVerificationIT.rowEqualToTheSecondVersionAndDifferentFromTheFirstFails`; `WormVerificationIT.rowMissingInTheDatabaseFails`; `WormVerificationIT.rowWithoutAKeyInTheWormFails`; `WormVerificationIT.secondVersionInACheckpointKeyFailsEvenWithTheRowEqualToTheOldest` |
+| Sem o sentido "banco contido na WORM" (linha sem chave aceita) | `WormVerificationIT.rowWithoutAKeyInTheWormFails` |
+| Sem o sentido "WORM contida no banco" (chave sem linha aceita) | `AnchorAttackIT.deletedLastCheckpointFailsTheFullVerification`; `AnchorAttackIT.deletedTailReanchoredByTheJobFailsTheFullVerification` (2 casos); `WormVerificationIT.keysThatAreNotContiguousFail`; `WormVerificationIT.rowMissingInTheDatabaseFails` |
+| Linha comparada com a versão mais nova da chave | `WormVerificationIT.rowEqualToTheSecondVersionAndDifferentFromTheFirstFails`; `WormVerificationIT.secondVersionInACheckpointKeyFailsEvenWithTheRowEqualToTheOldest` |
+| Segunda versão aceita | `WormVerificationIT.rowEqualToTheSecondVersionAndDifferentFromTheFirstFails`; `WormVerificationIT.secondVersionInACheckpointKeyFailsEvenWithTheRowEqualToTheOldest` |
+| Ids das chaves sem a conferência de contiguidade | `WormVerificationIT.keysThatAreNotContiguousFail` |
+| Encadeamento não conferido no verificador | `ChainedCheckpointIT.checkpointsAreChainedAndAlteringThePreviousAfterTheNextIsStampedFailsTheNext` |
+| `genTime` fora de ordem aceito | `GenTimeSignalIT.genTimeOutOfOrderFails` |
+| Lacuna não apontada | `AnchorAttackIT.rewriteWithANewStampFromTheSameTsaFailsTheFullVerification`; `GenTimeSignalIT.middleCheckpointReplacedAndRestampedToTheEndShowsAGapWithoutFailing` |
+| Tolerância fixa em 5 minutos, sem ler a opção | `GenTimeSignalIT.stampToleranceIsConfigurable` |
+| Job sem ler o anterior da WORM | `AnchorAttackIT.deletedTailReanchoredByTheJobFailsTheFullVerification` (2 casos); `ChainedCheckpointIT.crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn`; `ChainedCheckpointIT.deletedTailStopsWithDivergenceAndTheConditionalWriteRefusesToReuseAnId` (2 casos); `ChainedCheckpointIT.lastCheckpointDifferentFromItsWormObjectStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithTheEventsIntactIsRestoredAndTheNextIsWritten` |
+| Job sem conferir as folhas regravadas contra os eventos | `ChainedCheckpointIT.onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence` |
+| Regravação da WORM sem o registro da restauração | `ChainedCheckpointIT.crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn`; `ChainedCheckpointIT.onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithTheEventsIntactIsRestoredAndTheNextIsWritten` |
+| Linha gravada e confirmada no banco antes do objeto na WORM | `ChainedCheckpointIT.crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn` |
+| Sem checkpoint de batimento | `ChainedCheckpointIT.heartbeatWritesAnEmptyCheckpointWhenTheLastIsOneHourOldAndNothingAdvanced`; `GenTimeSignalIT.genTimeOutOfOrderFails`; `GenTimeSignalIT.intactChainWithHeartbeatHasNoGap`; `GenTimeSignalIT.middleCheckpointReplacedAndRestampedToTheEndShowsAGapWithoutFailing`; `GenTimeSignalIT.stampToleranceIsConfigurable` |
+| Carimbo sobre a raiz em vez do `checkpoint_hash` | `AnchorIT.checkpointStampsTheAdvancedHeadsAndAnIntactTrailVerifies`; `AnchorIT.consistentRewriteOfTheWholeChainIsCaughtOnlyByTheStampedCheckpoint` (4 casos); `AnchorIT.deletedCheckpointInTheMiddleIsCaughtAndTheLastOneLeavesEventsUnanchored`; `AnchorIT.eventsAfterTheLastCheckpointAreUnanchoredUntilTheNextCheckpoint`; `AnchorIT.forgingTheCheckpointForTheRewrittenChainIsCaught`; `ChainedCheckpointIT.checkpointsAreChainedAndAlteringThePreviousAfterTheNextIsStampedFailsTheNext`; `ChainedCheckpointIT.crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn`; `ChainedCheckpointIT.heartbeatWritesAnEmptyCheckpointWhenTheLastIsOneHourOldAndNothingAdvanced`; `ChainedCheckpointIT.lastCheckpointDifferentFromItsWormObjectStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithTheEventsIntactIsRestoredAndTheNextIsWritten` |
+| Escrita da WORM sem a condição (a chave existente ganha versão) | `WormStoreTest` (3 testes, numa primeira rodada); `ChainedCheckpointIT.deletedTailStopsWithDivergenceAndTheConditionalWriteRefusesToReuseAnId` (2 casos) |
+
+### 31. O que só o provedor real prova
+
+A simulação prova a lógica de quem usa a WORM: a ordem WORM antes do banco, a comparação nos dois sentidos, a versão mais antiga como referência, a escrita condicional como guarda do id e os casos do job. Ela não prova a imutabilidade: quem tem acesso ao sistema de arquivos apaga ou troca os arquivos do diretório, e o identificador de versão é um número sequencial.
+
+Só o provedor real prova (OKEI-12.8): o modo compliance do Object Lock; que apagar uma versão e encurtar a retenção são recusados, inclusive para a administração da conta; a escrita condicional (gravar só se a chave não existir) e a listagem de versões pela API; as permissões da identidade que grava em `checkpoints/`, sem apagar objeto ou versão, sem mudar retenção e sem configurar o bucket; e que a credencial de administração do banco não escreve nesse prefixo. No spike, a separação é só de modelo: o atacante não chama a WORM.
+
+### 32. Licenças, chaves e logs
+
+Nenhuma dependência nova. `./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify` passa. Nenhuma chave, senha ou `.p12` é gravado ou versionado; a WORM dos testes fica em `target/s2-worm/`. Os objetos de checkpoint têm o carimbo, que é público, e nenhum dado de tenant. As comparações entre linha e objeto são de bytes e devolvem só verdadeiro ou falso; nenhum teste escreve o carimbo inteiro em log ou relatório, e as asserções sobre objetos e carimbos comparam por igualdade de bytes sem imprimir os valores. Os testes da parte 1 e da parte 2a continuam verdes no mesmo `verify`.
+
+## Decisões tomadas na parte 2b
+
+- Versões da WORM do spike no mesmo diretório, com a primeira versão no arquivo da chave e as seguintes em `.versions/`.
+- Objeto do checkpoint como JCS, com a comparação entre linha e objeto feita pela forma JCS da linha.
+- Gravação na WORM dentro da transação do checkpoint, antes do `INSERT`, e regravação a partir da WORM em transação própria.
+- Janela do `genTime` contada do `created_at` para frente (até 5 minutos depois), no lugar da distância absoluta.
+- Leitura do hash gravado do evento pelo job por `event_hash_at(scope, seq)`, como a leitura das cabeças.
+- Checkpointer sem a WORM mantido só como controle dos testes.
+
+## Achados da parte 2b
+
+- A parada do job vale para a rodada. Depois de regravar o último checkpoint da WORM e achar uma folha que não confere, a rodada para com `anchor_divergence`; a rodada seguinte já encontra o banco igual à WORM e grava o próximo checkpoint sobre a cadeia reescrita. A verificação continua reprovando no checkpoint regravado (`onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence`). Se a parada precisar durar até alguém agir, o estado tem de ficar guardado fora da rodada, o que o spike não faz.
+- O carimbo cobre o cabeçalho, sem o próprio carimbo. O mesmo cabeçalho pode receber outro carimbo mais tarde sem mudar o `checkpoint_hash` nem quebrar o encadeamento; a janela do `genTime` reprova se o carimbo novo passar de 5 minutos, e a WORM reprova porque o objeto tem o carimbo original.
+- A leitura de JSON da parte 1 (`JsonText`) devolve número inteiro como `Double`, embora o comentário dela diga `Long`. O hash não muda, porque a JCS formata os dois do mesmo jeito; a leitura do objeto do checkpoint aceita número inteiro em qualquer dos dois.
+- O job não reancora a cauda apagada; o ataque (c) com reancoragem só existe com o job sem a WORM. O que a WORM impede no job é reusar um id: a escrita condicional recusa a chave que já existe.
+- Uma chave fora da sequência na WORM só aparece por gravação fora do job; a verificação aponta o id que falta e a chave sem linha.
