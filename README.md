@@ -78,6 +78,31 @@ O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é te
 
 O `ContainerErrorController` responde no caminho `/error` do container, no lugar do controller padrão do Spring Boot, e usa o mesmo modelo para o erro que não passa pelo Spring MVC, como o `sendError` e a exceção lançada num filtro. Nesse caminho, o 503 tem o código `service_unavailable` e os outros 5xx, `internal_error`.
 
+## Log de aplicação
+
+O `okei-platform` escreve o log na saída padrão em JSON, um objeto por linha. O `logback-spring.xml` usa o encoder de log estruturado do Spring Boot com o `AllowlistJsonFormatter`, do pacote `ops.logging`. O banner do Spring Boot e o log de acesso do Tomcat ficam desligados.
+
+Só saem os campos da allowlist. A lista padrão fica em `LogFields`:
+
+| Campo | Conteúdo |
+|---|---|
+| `timestamp` | Instante do evento em UTC, ISO-8601 com `Z`, em milissegundos. |
+| `level` | Nível do evento. |
+| `logger` | Nome do logger. |
+| `thread` | Nome da thread. |
+| `message` | Mensagem formatada, com e-mail e telefone mascarados. |
+| `request_id` | Request id do MDC, gravado pelo `RequestIdFilter`. |
+| `error_type` | Classe da exceção. |
+| `error_stack` | Pilha da exceção, das causas e das suprimidas, sem as mensagens delas. |
+
+A propriedade `okei.logging.allowed-fields` troca a lista inteira, por exemplo `okei.logging.allowed-fields=timestamp,level,logger,message,request_id,error_type,error_stack`. Um nome fora dos campos acima sai com o valor do par chave e valor do evento (`LOG.atInfo().addKeyValue(...)`) ou, sem ele, da chave do MDC. Chave do MDC e par chave e valor fora da lista não saem. Acrescentar um campo é mudança de configuração revisada.
+
+O `PiiMasker` passa por todo valor de texto que sai. E-mail vira `a***@***.com`. Telefone, ou qualquer número de 8 a 15 dígitos, fica só com os dois últimos dígitos (`+***********21`). O caminho `/s/<valor>` vira o template `/s/{token}`. A mensagem de exceção não sai, porque pode trazer valor de entrada.
+
+O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone e e-mail em requisições reais, por caminho, cabeçalho, corpo e parâmetro, inclusive em requisições que terminam em 4xx e 5xx, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, telefone e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
+
+Limitação conhecida: a exceção lançada num filtro é registrada pelo Tomcat depois que o `RequestIdFilter` já limpou o MDC, e essa linha sai sem `request_id`.
+
 ## Requisitos
 
 - JDK 25. O enforcer recusa outra versão.
