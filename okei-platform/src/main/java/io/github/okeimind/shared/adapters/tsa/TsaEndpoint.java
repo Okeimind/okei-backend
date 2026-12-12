@@ -250,7 +250,14 @@ final class TsaEndpoint {
     return host.contains(":") || host.matches("[0-9.]+");
   }
 
-  /** Loopback, link local, faixa privada (IPv4 e IPv6), qualquer interface, multicast e CGNAT. */
+  /**
+   * Loopback, link local, faixa privada (IPv4 e IPv6), qualquer interface, multicast, CGNAT, as
+   * faixas reservadas 192.0.0.0/24, 198.18.0.0/15 e 240.0.0.0/4, e todo endereço IPv6 que embute um
+   * IPv4: mapeado ({@code ::ffff:0:0/96}), IPv4-compatível ({@code ::/96}), NAT64 ({@code
+   * 64:ff9b::/96}), 6to4 ({@code 2002::/16}) e Teredo ({@code 2001::/32}, servidor e cliente). O
+   * IPv4 embutido passa pela mesma regra. O NAT64 de uso local ({@code 64:ff9b:1::/48}) é sempre
+   * interno: o tamanho do prefixo é escolha da rede, e a tradução é para a rede local.
+   */
   static boolean isInternal(InetAddress address) {
     if (address.isLoopbackAddress()
         || address.isLinkLocalAddress()
@@ -261,30 +268,80 @@ final class TsaEndpoint {
     }
     byte[] bytes = address.getAddress();
     if (address instanceof Inet6Address) {
-      // fc00::/7, endereços locais únicos
-      if ((bytes[0] & 0xfe) == 0xfc) {
-        return true;
-      }
-      // ::ffff:a.b.c.d, IPv4 mapeado
-      boolean mapped = true;
-      for (int i = 0; i < 10; i++) {
-        mapped &= bytes[i] == 0;
-      }
-      mapped &= (bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff;
-      if (mapped) {
-        try {
-          return isInternal(
-              InetAddress.getByAddress(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]}));
-        } catch (UnknownHostException e) {
-          return true;
-        }
-      }
-      return false;
+      return isInternalIpv6(bytes);
     }
     int first = bytes[0] & 0xff;
     int second = bytes[1] & 0xff;
-    // 0.0.0.0/8 e 100.64.0.0/10
-    return first == 0 || first == 100 && second >= 64 && second <= 127;
+    int third = bytes[2] & 0xff;
+    return first == 0
+        // 100.64.0.0/10, CGNAT
+        || first == 100 && second >= 64 && second <= 127
+        // 192.0.0.0/24, atribuições do protocolo
+        || first == 192 && second == 0 && third == 0
+        // 198.18.0.0/15, testes de rede
+        || first == 198 && (second == 18 || second == 19)
+        // 240.0.0.0/4, reservado, com o 255.255.255.255
+        || first >= 240;
+  }
+
+  private static boolean isInternalIpv6(byte[] bytes) {
+    // fc00::/7, endereços locais únicos; fec0::/10, site local antigo
+    if ((bytes[0] & 0xfe) == 0xfc || (bytes[0] & 0xff) == 0xfe && (bytes[1] & 0xc0) == 0xc0) {
+      return true;
+    }
+    // ::ffff:a.b.c.d (mapeado) e ::a.b.c.d (IPv4-compatível)
+    if (zero(bytes, 0, 10)
+        && ((bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff
+            || bytes[10] == 0 && bytes[11] == 0)) {
+      return embeddedIsInternal(bytes, 12, false);
+    }
+    // 64:ff9b::/96, NAT64 bem conhecido
+    if (startsWith(bytes, 0x00, 0x64, 0xff, 0x9b) && zero(bytes, 4, 12)) {
+      return embeddedIsInternal(bytes, 12, false);
+    }
+    // 64:ff9b:1::/48, NAT64 de uso local
+    if (startsWith(bytes, 0x00, 0x64, 0xff, 0x9b, 0x00, 0x01)) {
+      return true;
+    }
+    // 2002::/16, 6to4: o IPv4 vem logo depois do prefixo
+    if (startsWith(bytes, 0x20, 0x02)) {
+      return embeddedIsInternal(bytes, 2, false);
+    }
+    // 2001::/32, Teredo: servidor nos bytes 4 a 7, cliente invertido nos bytes 12 a 15
+    if (startsWith(bytes, 0x20, 0x01, 0x00, 0x00)) {
+      return embeddedIsInternal(bytes, 4, false) || embeddedIsInternal(bytes, 12, true);
+    }
+    return false;
+  }
+
+  private static boolean embeddedIsInternal(byte[] bytes, int offset, boolean inverted) {
+    byte[] ipv4 = new byte[4];
+    for (int i = 0; i < 4; i++) {
+      ipv4[i] = (byte) (inverted ? ~bytes[offset + i] : bytes[offset + i]);
+    }
+    try {
+      return isInternal(InetAddress.getByAddress(ipv4));
+    } catch (UnknownHostException e) {
+      return true;
+    }
+  }
+
+  private static boolean zero(byte[] bytes, int from, int to) {
+    for (int i = from; i < to; i++) {
+      if (bytes[i] != 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  private static boolean startsWith(byte[] bytes, int... prefix) {
+    for (int i = 0; i < prefix.length; i++) {
+      if ((bytes[i] & 0xff) != prefix[i]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static Set<TrustAnchor> readAnchors(

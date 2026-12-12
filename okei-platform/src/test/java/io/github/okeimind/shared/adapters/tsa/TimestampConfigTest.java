@@ -368,6 +368,64 @@ class TimestampConfigTest {
         .hasMessageContaining("configure okei.tsa.production or okei.tsa.sandbox");
   }
 
+  // IPv4 embutido em IPv6 e faixas reservadas
+
+  /** Cada forma aponta para 127.0.0.1 ou para 169.254.169.254 (metadados da nuvem). */
+  @ParameterizedTest(name = "{0}: {1}")
+  @CsvSource({
+    "NAT64 para 127.0.0.1, 64:ff9b::7f00:1",
+    "NAT64 para 169.254.169.254, 64:ff9b::a9fe:a9fe",
+    "NAT64 local para 127.0.0.1, 64:ff9b:1:7f00:0:100::",
+    "NAT64 local para 169.254.169.254, 64:ff9b:1:a9fe:a9:fe00::",
+    "6to4 para 127.0.0.1, 2002:7f00:1::",
+    "6to4 para 169.254.169.254, 2002:a9fe:a9fe::",
+    "IPv4-compatível para 127.0.0.1, ::7f00:1",
+    "IPv4-compatível para 169.254.169.254, ::a9fe:a9fe",
+    "Teredo com cliente 127.0.0.1, 2001:0:cb00:7107::80ff:fffe",
+    "Teredo com cliente 169.254.169.254, 2001:0:cb00:7107::5601:5601",
+    "Teredo com servidor 127.0.0.1, 2001:0:7f00:1::34ff:8ef8",
+    "Teredo com servidor 169.254.169.254, 2001:0:a9fe:a9fe::34ff:8ef8",
+    "IPv4 mapeado para 169.254.169.254, ::ffff:a9fe:a9fe",
+    "198.18.0.0/15, 198.18.0.1",
+    "192.0.0.0/24, 192.0.0.8",
+    "240.0.0.0/4, 240.0.0.1",
+    "broadcast, 255.255.255.255"
+  })
+  void embeddedInternalIpv4IsRefusedAtStartupAndOnEachConnection(String form, String literal)
+      throws Exception {
+    InetAddress address = InetAddress.getByName(literal);
+    assertThat(TsaEndpoint.isInternal(address)).as(form).isTrue();
+
+    String host = literal.contains(":") ? "[" + literal + "]" : literal;
+    assertThatThrownBy(() -> read(endpoint("https://" + host + "/tsa", null, null), false))
+        .as(form)
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("must not point to a loopback, link-local or private address");
+
+    GuardedDnsResolver guard =
+        new GuardedDnsResolver(name -> List.of(address), GuardedDnsResolver.policy(false));
+    assertThatThrownBy(() -> guard.resolve("tsa.example.com"))
+        .as(form)
+        .isInstanceOf(GuardedDnsResolver.BlockedAddressException.class);
+  }
+
+  /** As mesmas formas com um IPv4 público embutido continuam aceitas. */
+  @ParameterizedTest(name = "{0}: {1}")
+  @CsvSource({
+    "NAT64, 64:ff9b::cb00:7107",
+    "6to4, 2002:cb00:7107::",
+    "IPv4-compatível, ::cb00:7107",
+    "Teredo, 2001:0:cb00:7107::34ff:8ef8",
+    "IPv6 global, 2606:4700::1111"
+  })
+  void embeddedPublicIpv4IsAccepted(String form, String literal) throws Exception {
+    InetAddress address = InetAddress.getByName(literal);
+    assertThat(TsaEndpoint.isInternal(address)).as(form).isFalse();
+    GuardedDnsResolver guard =
+        new GuardedDnsResolver(name -> List.of(address), GuardedDnsResolver.policy(false));
+    assertThat(guard.resolve("tsa.example.com")).containsExactly(address);
+  }
+
   // Modo local: perfil local ou test e okei.environment local ou test, os dois juntos
 
   @ParameterizedTest(name = "okei.environment={0}, perfis {1}")
