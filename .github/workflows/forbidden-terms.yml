@@ -10,6 +10,23 @@ permissions:
   contents: read
 
 jobs:
+  # Não depende do segredo: as regras estão no script, e a saída mostra só o
+  # commit ou a tag, o campo e o nome da regra. A varredura é linear, e o
+  # timeout curto impede que uma entrada patológica prenda o runner.
+  ai-attribution:
+    name: Atribuição a IA no histórico
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout com o histórico completo
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Conferir mensagens, autores, committers e tags
+        run: ./scripts/check-ai-attribution.sh --history
+
   scan:
     name: Varredura de termos proibidos
     runs-on: ubuntu-24.04
@@ -20,11 +37,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-
-      # Não depende do segredo: as regras estão no script, e a saída mostra só o
-      # commit e o nome da regra.
-      - name: Conferir atribuição a IA nas mensagens do histórico
-        run: ./scripts/check-ai-attribution.sh --history
 
       # A lista vem do segredo OKEI_FORBIDDEN_TERMS, um termo por linha, e vai
       # para um arquivo temporário do runner. O script só imprime o commit ou o
