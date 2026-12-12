@@ -299,6 +299,12 @@ class LogPiiScanTest {
             "jakarta.servlet.ServletException",
             "java.lang.IllegalStateException",
             "java.io.IOException");
+    assertThat(tomcatErrors)
+        .extracting(json -> json.path("request_id").asString())
+        .containsExactlyInAnyOrder(
+            returnedRequestIdByRequest.get("filter-servlet-exception"),
+            returnedRequestIdByRequest.get("filter-servlet-exception-cause"),
+            returnedRequestIdByRequest.get("filter-servlet-exception-unrelated-cause"));
   }
 
   @Test

@@ -56,7 +56,7 @@ O módulo `shared` reúne o que os outros módulos usam para identificador, temp
 | Relógio | `SharedConfiguration` | Declara o único `Clock` do servidor, `Clock.systemUTC()`. O resto do código recebe o `Clock` por injeção, e os testes trocam por um relógio simulado. |
 | Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. `OffsetDateTime` e `ZonedDateTime` usados como chave de mapa saem do mesmo jeito. `OffsetTime`, como valor ou chave, sai convertido para UTC com `Z`, por exemplo `13:15:30Z`. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
 | Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
-| Request id | `RequestIdFilter`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. |
+| Request id | `RequestIdFilter`, `RequestIdValve`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. No Tomcat, a `RequestIdValve`, no motor, escolhe o id antes da cadeia de filtros e o mantém no MDC até o Tomcat terminar a requisição; assim a linha que o Tomcat escreve sobre a exceção que sai de um filtro leva o mesmo id do cabeçalho. No fim, a válvula limpa o MDC da thread, e nenhuma chave passa para a requisição seguinte. |
 
 Toda resposta de erro tem este corpo:
 
@@ -94,7 +94,7 @@ Só saem os campos da allowlist. A lista padrão fica em `LogFields`:
 | `logger` | Nome do logger. |
 | `thread` | Nome da thread. |
 | `message` | Mensagem formatada, mascarada e sem a mensagem da exceção do evento. |
-| `request_id` | Request id do MDC, gravado pelo `RequestIdFilter`. |
+| `request_id` | Request id do MDC, gravado pela `RequestIdValve` e pelo `RequestIdFilter`. |
 | `error_type` | Classe da exceção. |
 | `error_stack` | Pilha da exceção, das causas e das suprimidas, sem as mensagens delas. |
 
@@ -116,8 +116,6 @@ Na subida, o `LoggingConfiguration` instala o `UncaughtExceptionLogger` como han
 Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie em INFO. O `application.yml` põe o logger `org.apache.tomcat.util.http.parser.Cookie` em WARN, e essa linha não sai.
 
 O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
-
-Limitação conhecida: a exceção lançada num filtro é registrada pelo Tomcat depois que o `RequestIdFilter` já limpou o MDC, e essa linha sai sem `request_id`.
 
 ## Requisitos
 
