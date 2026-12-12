@@ -37,7 +37,6 @@ class PreSealTest {
 
     Files.write(stored, preSeal, StandardOpenOption.CREATE_NEW);
     String recorded = S1Pades.sha256Hex(Files.readAllBytes(stored));
-    Files.writeString(SpikeOutput.dir().resolve("pre-selo.sha256"), recorded + "\n");
 
     assertThat(recorded).hasSize(64).isEqualTo(S1Pades.sha256Hex(preSeal));
   }

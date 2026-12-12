@@ -12,6 +12,7 @@ import eu.europa.esig.dss.simplereport.SimpleReport;
 import eu.europa.esig.dss.validation.reports.Reports;
 import io.github.okeimind.spikes.s1.signer.DigestSigner;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -66,6 +67,9 @@ class SealTest {
     sealed = result.sealed();
     digestSentToTheSigner = result.dataToSignDigest();
     Files.write(SpikeOutput.dir().resolve("selado.pdf"), sealed);
+    // O hash gravado é o do pré-selo contido no selado.pdf, para a conferência manual.
+    Files.writeString(
+        SpikeOutput.dir().resolve("pre-selo.sha256"), S1Pades.sha256Hex(storedPreSeal) + "\n");
 
     // A LCR é emitida no instante da validação, depois da assinatura.
     pki.clock.advance(Duration.ofHours(1));
@@ -135,14 +139,14 @@ class SealTest {
 
     Reports control = pki.validate(sealed);
     Reports changed = pki.validate(annotated);
-    Reports strictControl = pki.validateWithDocMdpAsFailure(sealed);
-    Reports strictChanged = pki.validateWithDocMdpAsFailure(annotated);
+    Reports strictControl = pki.validateWithPlatformPolicy(sealed);
+    Reports strictChanged = pki.validateWithPlatformPolicy(annotated);
     Files.writeString(
         SpikeOutput.dir().resolve("validacao-anotacao.txt"),
         summary("controle sem anotação, política padrão", control)
             + summary("com anotação, política padrão", changed)
-            + summary("controle sem anotação, DocMDP como falha", strictControl)
-            + summary("com anotação, DocMDP como falha", strictChanged));
+            + summary("controle sem anotação, política da plataforma", strictControl)
+            + summary("com anotação, política da plataforma", strictChanged));
 
     PDFRevisionWrapper controlRevision = onlySignature(control).getPDFRevision();
     assertThat(controlRevision.arePdfObjectModificationsDetected()).isFalse();
@@ -172,12 +176,53 @@ class SealTest {
   }
 
   @Test
+  void contentAndPageChangesAfterTheSealFailWithThePlatformPolicy() throws Exception {
+    byte[] contentChanged = PdfInspection.changePageContentIncrementally(sealed);
+    byte[] pageAdded = PdfInspection.addPageIncrementally(sealed);
+    assertThat(PdfInspection.pageText(contentChanged, 0))
+        .contains("Texto acrescentado depois do selo");
+    assertThat(PdfInspection.pageCount(pageAdded)).isEqualTo(PdfInspection.pageCount(sealed) + 1);
+
+    Reports control = pki.validateWithPlatformPolicy(sealed);
+    Reports content = pki.validateWithPlatformPolicy(contentChanged);
+    Reports page = pki.validateWithPlatformPolicy(pageAdded);
+    Files.writeString(
+        SpikeOutput.dir().resolve("validacao-alteracoes-selo.txt"),
+        summary("selo sem alteração, política da plataforma", control)
+            + summary("conteúdo da página mudado depois do selo, política da plataforma", content)
+            + summary("página acrescentada depois do selo, política da plataforma", page));
+
+    assertThat(control.getSimpleReport().getIndication(onlySignature(control).getId()))
+        .isEqualTo(Indication.TOTAL_PASSED);
+    for (Reports changed : List.of(content, page)) {
+      SignatureWrapper signature = onlySignature(changed);
+      assertThat(signature.isSignatureIntact()).isTrue();
+      assertThat(changed.getSimpleReport().getIndication(signature.getId()))
+          .isEqualTo(Indication.TOTAL_FAILED);
+      assertThat(changed.getSimpleReport().getSubIndication(signature.getId()))
+          .isEqualTo(SubIndication.FORMAT_FAILURE);
+    }
+  }
+
+  @Test
   void preSealIsRecoverableFromTheSealedPdfAndCheckedByHash() {
     String declared = S1Pades.declaredPreSealHash(sealed).orElseThrow();
 
     assertThat(declared).isEqualTo(S1Pades.sha256Hex(storedPreSeal));
     assertThat(S1Pades.recoverPreSeal(sealed, declared))
         .hasValueSatisfying(recovered -> assertThat(recovered).isEqualTo(storedPreSeal));
+  }
+
+  @Test
+  void recordedPreSealHashIsTheOneDeclaredInTheSealedPdfWrittenForManualCheck() throws Exception {
+    byte[] written = Files.readAllBytes(SpikeOutput.dir().resolve("selado.pdf"));
+    String recorded =
+        Files.readString(SpikeOutput.dir().resolve("pre-selo.sha256"), StandardCharsets.US_ASCII)
+            .strip();
+
+    assertThat(written).isEqualTo(sealed);
+    assertThat(S1Pades.declaredPreSealHash(written)).hasValue(recorded);
+    assertThat(S1Pades.recoverPreSeal(written, recorded)).isPresent();
   }
 
   @Test

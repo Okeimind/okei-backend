@@ -15,7 +15,7 @@
 
   <artifactId>okei-spike-s1-pades</artifactId>
   <name>okei-spike-s1-pades</name>
-  <description>Spike S1, parte 1: pré-selo, manifesto e selo PAdES por assinatura externa.</description>
+  <description>Spike S1: pré-selo, manifesto, selo PAdES por assinatura externa, B-LT, B-LTA e validação offline.</description>
 
   <properties>
     <okei.devtools-ban.skip>false</okei.devtools-ban.skip>

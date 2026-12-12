@@ -13,7 +13,9 @@ import eu.europa.esig.dss.pades.PAdESSignatureParameters;
 import eu.europa.esig.dss.pades.signature.PAdESService;
 import eu.europa.esig.dss.pdf.pdfbox.PdfBoxDefaultObjectFactory;
 import eu.europa.esig.dss.spi.DSSUtils;
+import eu.europa.esig.dss.spi.validation.CertificateVerifier;
 import eu.europa.esig.dss.spi.validation.CommonCertificateVerifier;
+import eu.europa.esig.dss.spi.x509.tsp.TSPSource;
 import io.github.okeimind.spikes.s1.signer.SignatureAlgorithmId;
 import java.awt.BasicStroke;
 import java.awt.Color;
@@ -197,6 +199,35 @@ public final class S1Pades {
             parameters,
             new SignatureValue(SignatureAlgorithm.RSA_SHA256, signatureValue));
     return new SealResult(digest, DSSUtils.toByteArray(signed));
+  }
+
+  /**
+   * Estende o PDF selado para {@code level} por gravação incremental, com o carimbo pedido ao
+   * {@code tsp} e a revogação buscada pelas fontes do {@code verifier}.
+   *
+   * <p>Para {@link SignatureLevel#PAdES_BASELINE_LT}, o DSS acrescenta um carimbo de documento
+   * sobre a assinatura (o carimbo de assinatura do PAdES estendido) e depois o dicionário DSS, com
+   * os certificados e as LCRs. Para {@link SignatureLevel#PAdES_BASELINE_LTA}, acrescenta os dados
+   * de validação que faltam e um novo carimbo de documento. O instante {@code now} é a data das
+   * conferências que o DSS faz antes de estender (certificado de selo vencido ou revogado).
+   */
+  public static byte[] extend(
+      byte[] pdf, SignatureLevel level, Instant now, TSPSource tsp, CertificateVerifier verifier) {
+    if (level != SignatureLevel.PAdES_BASELINE_T
+        && level != SignatureLevel.PAdES_BASELINE_LT
+        && level != SignatureLevel.PAdES_BASELINE_LTA) {
+      throw new IllegalArgumentException("Unsupported extension level: " + level);
+    }
+    PAdESService service = new PAdESService(verifier);
+    service.setPdfObjFactory(new PdfBoxDefaultObjectFactory());
+    service.setTspSource(tsp);
+    PAdESSignatureParameters parameters = new PAdESSignatureParameters();
+    parameters.setSignatureLevel(level);
+    parameters.setDigestAlgorithm(DigestAlgorithm.SHA256);
+    parameters.bLevel().setSigningDate(Date.from(now));
+    parameters.getSignatureTimestampParameters().setDigestAlgorithm(DigestAlgorithm.SHA256);
+    parameters.getArchiveTimestampParameters().setDigestAlgorithm(DigestAlgorithm.SHA256);
+    return DSSUtils.toByteArray(service.extendDocument(new InMemoryDocument(pdf), parameters));
   }
 
   /**
