@@ -1,0 +1,137 @@
+package io.github.okeimind.shared;
+
+import static io.github.okeimind.shared.HttpCalls.json;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.util.Date;
+import java.util.Map;
+import java.util.TimeZone;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
+import tools.jackson.databind.DatabindException;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Datas saem em UTC com {@code Z}, mesmo com o {@link Clock} ou a JVM em outra zona. O relógio do
+ * contexto é trocado por um relógio fixo na zona de São Paulo.
+ */
+@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@Import({KernelTestController.class, DateTimeSerializationTest.SaoPauloClock.class})
+class DateTimeSerializationTest {
+
+  private static final ZoneId SAO_PAULO = ZoneId.of("America/Sao_Paulo");
+  private static final Instant INSTANT = Instant.parse("2026-12-11T13:15:30Z");
+  private static final String EXPECTED = "2026-12-11T13:15:30Z";
+
+  @TestConfiguration(proxyBeanMethods = false)
+  static class SaoPauloClock {
+    @Bean
+    @Primary
+    Clock saoPauloClock() {
+      return Clock.fixed(INSTANT, SAO_PAULO);
+    }
+  }
+
+  @LocalServerPort private int port;
+
+  @Autowired private JsonMapper jsonMapper;
+
+  @Autowired private Clock clock;
+
+  @Test
+  void simulatedClockIsInSaoPaulo() {
+    assertThat(OffsetDateTime.now(clock).getOffset().getId()).isEqualTo("-03:00");
+  }
+
+  @Test
+  void apiWritesEveryInstantTypeInUtcWithZ() {
+    HttpResponse<String> response = new HttpCalls(port).get("/test/kernel/time");
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    JsonNode body = json(response);
+    assertThat(body.get("instant").asString()).isEqualTo(EXPECTED);
+    assertThat(body.get("offset").asString()).isEqualTo(EXPECTED);
+    assertThat(body.get("zoned").asString()).isEqualTo(EXPECTED);
+    assertThat(body.get("date").asString()).isEqualTo(EXPECTED);
+  }
+
+  @Test
+  void dateWithoutOffsetIsNeverWritten() {
+    HttpResponse<String> response = new HttpCalls(port).get("/test/kernel/local-time");
+
+    assertThat(response.statusCode()).isEqualTo(500);
+    assertThat(response.body()).doesNotContain("2026-12-11T10:15:30");
+  }
+
+  @Test
+  void contextMapperWritesOffsetValuesInUtc() {
+    OffsetDateTime offset = OffsetDateTime.now(clock);
+    ZonedDateTime zoned = ZonedDateTime.now(clock);
+
+    assertThat(jsonMapper.writeValueAsString(offset)).isEqualTo('"' + EXPECTED + '"');
+    assertThat(jsonMapper.writeValueAsString(zoned)).isEqualTo('"' + EXPECTED + '"');
+  }
+
+  @Test
+  void fractionOfSecondIsKept() {
+    Instant withMillis = Instant.parse("2026-12-11T13:15:30.120Z");
+
+    assertThat(jsonMapper.writeValueAsString(withMillis.atZone(SAO_PAULO)))
+        .isEqualTo("\"2026-12-11T13:15:30.120Z\"");
+  }
+
+  @Test
+  void outputIgnoresTheDefaultZoneOfTheJvm() {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone(SAO_PAULO));
+      JsonMapper.Builder builder = JsonMapper.builder();
+      new SharedConfiguration().utcDateTimeCustomizer().customize(builder);
+      JsonMapper mapper = builder.build();
+      Clock systemZoneClock = Clock.fixed(INSTANT, ZoneId.systemDefault());
+
+      String json =
+          mapper.writeValueAsString(
+              Map.of(
+                  "offset", OffsetDateTime.now(systemZoneClock),
+                  "zoned", ZonedDateTime.now(systemZoneClock),
+                  "date", Date.from(INSTANT)));
+
+      assertThat(ZoneId.systemDefault()).isEqualTo(SAO_PAULO);
+      assertThat(mapper.readTree(json).properties())
+          .allSatisfy(entry -> assertThat(entry.getValue().asString()).isEqualTo(EXPECTED));
+      assertThat(jsonMapper.writeValueAsString(OffsetDateTime.now(systemZoneClock)))
+          .isEqualTo('"' + EXPECTED + '"');
+    } finally {
+      TimeZone.setDefault(original);
+    }
+  }
+
+  @Test
+  void localDateTimeIsRejectedByTheMapper() {
+    assertThatThrownBy(() -> jsonMapper.writeValueAsString(LocalDateTime.now(clock)))
+        .isInstanceOf(DatabindException.class)
+        .hasMessageContaining("LocalDateTime has no offset");
+  }
+
+  @Test
+  void formatHelperWritesUtcWithZ() {
+    assertThat(UtcDateTimeModule.format(INSTANT)).isEqualTo(EXPECTED);
+  }
+}
