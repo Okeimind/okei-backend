@@ -28,8 +28,11 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
 
   private @Nullable Environment environment;
 
-  /** Indica se o valor de {@code okei.environment} é {@code local} ou {@code test}. */
-  public static boolean isLocalEnvironment(@Nullable String okeiEnvironment) {
+  /**
+   * Indica se o valor de {@code okei.environment} é {@code local} ou {@code test}. Sozinho, não
+   * decide nada fora desta classe: quem desliga uma guarda usa {@link #isLocalMode}.
+   */
+  private static boolean isLocalEnvironment(@Nullable String okeiEnvironment) {
     return okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment);
   }
 

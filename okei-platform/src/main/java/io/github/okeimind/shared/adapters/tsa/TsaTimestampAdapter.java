@@ -83,9 +83,11 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
    * Cria a porta a partir da configuração, com o contexto TLS padrão do JDK e a resolução de nomes
    * do sistema.
    *
-   * @param localOrTest se {@code okei.environment} é {@code local} ou {@code test}
-   * @throws IllegalStateException se a configuração não vale; fora de local e teste, também sem
-   *     nenhum ambiente configurado
+   * @param localOrTest se a aplicação está no modo local ({@link
+   *     io.github.okeimind.shared.LocalEnvironmentGuard#isLocalMode}): perfil {@code local} ou
+   *     {@code test} ativo e, junto, {@code okei.environment} {@code local} ou {@code test}
+   * @throws IllegalStateException se a configuração não vale; fora do modo local, também sem nenhum
+   *     ambiente configurado
    */
   public static TsaTimestampAdapter create(
       TsaProperties properties, Clock clock, MeterRegistry registry, boolean localOrTest) {

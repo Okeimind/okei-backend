@@ -13,10 +13,10 @@ import org.apache.hc.client5.http.DnsResolver;
  * a conexão, e um DNS que alterna entre um IP público e um interno não leva a conexão ao interno. A
  * verificação TLS continua contra o nome do host da URL.
  *
- * <p>Fora dos ambientes local e de teste, aprovado é o endereço que não é loopback, link local,
- * faixa privada, endereço de qualquer interface, multicast nem CGNAT ({@link
- * TsaEndpoint#isInternal}). Sem endereço aprovado, a resolução falha com {@link
- * BlockedAddressException}.
+ * <p>Fora do modo local (perfil {@code local} ou {@code test} e {@code okei.environment} {@code
+ * local} ou {@code test}, juntos), aprovado é o endereço que não é loopback, link local, faixa
+ * privada, endereço de qualquer interface, multicast nem CGNAT ({@link TsaEndpoint#isInternal}).
+ * Sem endereço aprovado, a resolução falha com {@link BlockedAddressException}.
  */
 final class GuardedDnsResolver implements DnsResolver {
 
@@ -28,7 +28,7 @@ final class GuardedDnsResolver implements DnsResolver {
     this.approved = approved;
   }
 
-  /** Política padrão: tudo nos ambientes local e de teste, só endereço público fora deles. */
+  /** Política padrão: tudo no modo local, só endereço público fora dele. */
   static Predicate<InetAddress> policy(boolean localOrTest) {
     return localOrTest ? address -> true : address -> !TsaEndpoint.isInternal(address);
   }

@@ -31,10 +31,11 @@ import org.springframework.core.io.ResourceLoader;
  * TSA de um ambiente, lida e conferida a partir de {@link TsaProperties.Endpoint}.
  *
  * <p>Regras da URL: absoluta, {@code http} ou {@code https}, com host e sem usuário e senha na
- * própria URL. Nos ambientes local e de teste ({@code okei.environment}), {@code http} vale só no
- * loopback e sem credencial. Fora deles, só {@code https}, e o host não pode ser nem resolver para
- * loopback, link local, faixa privada, endereço de qualquer interface ou multicast; host que não
- * resolve também é recusado. As mensagens de erro nunca trazem a URL nem as credenciais.
+ * própria URL. No modo local (perfil {@code local} ou {@code test} ativo e, junto, {@code
+ * okei.environment} {@code local} ou {@code test}; ver {@code LocalEnvironmentGuard.isLocalMode}),
+ * {@code http} vale só no loopback e sem credencial. Fora dele, só {@code https}, e o host não pode
+ * ser nem resolver para um endereço interno ({@link #isInternal}); host que não resolve também é
+ * recusado. As mensagens de erro nunca trazem a URL nem as credenciais.
  */
 final class TsaEndpoint {
 
@@ -64,8 +65,10 @@ final class TsaEndpoint {
    * Lê a configuração do ambiente. Devolve {@code null} quando o ambiente não tem URL nem nenhum
    * outro valor configurado.
    *
-   * @param localOrTest se {@code okei.environment} é {@code local} ou {@code test}
-   * @param resolver resolução de nomes, para a guarda fora de local e teste
+   * @param localOrTest se a aplicação está no modo local ({@link
+   *     io.github.okeimind.shared.LocalEnvironmentGuard#isLocalMode}): perfil {@code local} ou
+   *     {@code test} ativo e, junto, {@code okei.environment} {@code local} ou {@code test}
+   * @param resolver resolução de nomes, para a guarda fora do modo local
    * @throws IllegalStateException com mensagem sem valores configurados, se a configuração não vale
    */
   static @Nullable TsaEndpoint read(
