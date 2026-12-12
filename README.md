@@ -172,9 +172,13 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 | `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e passa. |
 
-## Hook de pre-commit
+## Hooks de pre-commit e commit-msg
 
-O hook roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável, sem a lista ou sem o gitleaks no PATH, o hook recusa o commit.
+O `scripts/install-hooks.sh` instala os dois hooks; num worktree, eles vão para o diretório de hooks comum do repositório.
+
+O hook de pre-commit roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. O hook de commit-msg procura os mesmos termos na mensagem do commit, antes de o commit existir, e mostra só o campo e o número de linhas com ocorrência, nunca o termo nem a linha. O diff do `git commit -v`, abaixo da linha de corte, fica de fora da varredura da mensagem.
+
+A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável ou sem a lista, os dois hooks recusam o commit; sem o gitleaks no PATH, o pre-commit recusa.
 
 ```sh
 export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
