@@ -306,7 +306,7 @@ class RlsCatalogIT {
                   probe,
                   "SELECT version || ' ' || success FROM flyway_schema_history ORDER BY"
                       + " installed_rank"))
-          .containsExactly("1 true", "1000 true");
+          .containsExactly("1 true", "2 true", "3 true", "1000 true");
       assertThat(
               strings(
                   probe,

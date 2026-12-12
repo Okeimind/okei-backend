@@ -42,6 +42,7 @@
     <bouncycastle.version>1.87</bouncycastle.version>
     <bucket4j.version>8.23.0</bucket4j.version>
     <!-- Fora da tabela de versões da arquitetura: a estável mais recente no Maven Central -->
+    <shedlock.version>7.12.0</shedlock.version>
     <awssdk.version>2.60.4</awssdk.version>
     <spotless.version>3.12.0</spotless.version>
     <google-java-format.version>2.0.0</google-java-format.version>
@@ -133,6 +134,16 @@
         <groupId>com.bucket4j</groupId>
         <artifactId>bucket4j_jdk17-postgresql</artifactId>
         <version>${bucket4j.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>net.javacrumbs.shedlock</groupId>
+        <artifactId>shedlock-spring</artifactId>
+        <version>${shedlock.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>net.javacrumbs.shedlock</groupId>
+        <artifactId>shedlock-provider-jdbc-template</artifactId>
+        <version>${shedlock.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

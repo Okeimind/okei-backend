@@ -177,6 +177,44 @@ Dois testes com banco guardam o isolamento:
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
+## Fila de jobs
+
+A `V2__jobs.sql` cria a tabela `job`, de tenant, a tabela `shedlock` e a função de bootstrap `claim_jobs`. Os módulos enfileiram pela interface `JobQueue` do módulo `ops`, na transação que já abriu o contexto de tenant da conta do job; o payload aceita só ids, inteiros, booleanos, instantes e constantes de enum. Cada tipo de job tem um bean `JobHandler`. A entrega é pelo menos uma vez: o tratador pode rodar mais de uma vez para o mesmo job (lease vencido, worker morto depois do efeito) e precisa ser idempotente no que faz fora da transação do job.
+
+O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster. O laço da fila roda num agendador próprio, de um thread, e as tarefas recorrentes ficam no agendador do Spring; com a fila cheia, elas não esperam o laço. O ShedLock lê a hora pelo `Clock` injetado.
+
+A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas recorrentes rodam com `okei.jobs.enabled=true`, que o perfil `worker` define.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.jobs.enabled` | `false` | Liga o laço e as tarefas recorrentes na instância |
+| `okei.jobs.lease` | `5m` | Reserva de um job reivindicado; vencida, o job volta à fila |
+| `okei.jobs.batch-size` | `10` | Jobs reivindicados por vez, por tipo |
+| `okei.jobs.poll-interval` | `1s` | Espera entre buscas quando a fila esvazia |
+| `okei.jobs.backoff-base` | `10s` | Espera depois da primeira falha; dobra a cada nova falha |
+| `okei.jobs.backoff-max` | `1h` | Teto da espera |
+| `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
+| `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
+
+O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+
+## Storage de objetos
+
+A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A migração não grava rotas; cada ambiente grava as suas. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento.
+
+Os módulos usam a interface `StoragePort` do módulo `files`, sempre com o ambiente, a classe e a chave do objeto. Quem chama monta a chave só com identificadores opacos, sem dado pessoal; a porta recusa chave com espaço, `@`, acento ou segmento vazio. A gravação e a URL pré-assinada de PUT devolvem o id da rota usada, que o registro do arquivo guarda. Combinação sem rota lança `StorageRouteNotFoundException` e nada é gravado: não existe bucket padrão. Falha do provedor vira `StorageException`.
+
+O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota. A URL pré-assinada de PUT é assinada com o `Clock` injetado. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.storage.s3.access-key` | | Chave de acesso do provedor |
+| `okei.storage.s3.secret-key` | | Segredo da chave de acesso |
+| `okei.storage.s3.path-style-access` | `false` | Bucket no caminho da URL; o SeaweedFS local usa `true` |
+| `okei.storage.s3.presigned-put-ttl` | `15m` | Prazo da URL pré-assinada de PUT, de 1 segundo a 7 dias |
+
+O `StorageRoutingIT` sobe o SeaweedFS 4.57 e confere que objetos de produção e de sandbox caem em buckets diferentes, que combinação sem rota não grava nada e que a URL de PUT vencida é recusada.
+
 ## AC, TSA e LCR de teste
 
 O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.

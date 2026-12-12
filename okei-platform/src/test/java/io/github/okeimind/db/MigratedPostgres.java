@@ -16,9 +16,10 @@ import org.testcontainers.utility.DockerImageName;
  * PostgreSQL de teste com as migrações reais aplicadas pelo usuário administrador do contêiner.
  *
  * <p>Usa a mesma imagem do ambiente local. As senhas, do administrador e dos papéis, são geradas
- * por código a cada execução.
+ * por código a cada execução. Os testes de outros pacotes, como o da fila de jobs, usam a mesma
+ * classe.
  */
-final class MigratedPostgres {
+public final class MigratedPostgres {
 
   static final String IMAGE = "postgres:18";
 
@@ -31,7 +32,7 @@ final class MigratedPostgres {
     this.container = container;
   }
 
-  static PostgreSQLContainer newContainer() {
+  public static PostgreSQLContainer newContainer() {
     return new PostgreSQLContainer(DockerImageName.parse(IMAGE))
         .withDatabaseName("okei")
         .withUsername("okei_admin")
@@ -39,7 +40,7 @@ final class MigratedPostgres {
   }
 
   /** Aplica as migrações de {@code db/migration} com o administrador e devolve o acesso. */
-  static MigratedPostgres migrate(PostgreSQLContainer container) {
+  public static MigratedPostgres migrate(PostgreSQLContainer container) {
     migrate(container.getJdbcUrl(), container);
     return new MigratedPostgres(container);
   }
@@ -69,22 +70,22 @@ final class MigratedPostgres {
         + database;
   }
 
-  PostgreSQLContainer container() {
+  public PostgreSQLContainer container() {
     return container;
   }
 
   /** Conexão com o administrador do banco, que é superusuário e ignora a RLS. */
-  Connection admin() throws SQLException {
+  public Connection admin() throws SQLException {
     return DriverManager.getConnection(
         container.getJdbcUrl(), container.getUsername(), container.getPassword());
   }
 
   /** Conexão com um dos papéis da migração. A senha é definida por ALTER ROLE no primeiro uso. */
-  Connection connectAs(String role) throws SQLException {
+  public Connection connectAs(String role) throws SQLException {
     return DriverManager.getConnection(container.getJdbcUrl(), role, passwordOf(role));
   }
 
-  String passwordOf(String role) throws SQLException {
+  public String passwordOf(String role) throws SQLException {
     String existing = rolePasswords.get(role);
     if (existing != null) {
       return existing;
