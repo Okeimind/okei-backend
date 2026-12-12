@@ -88,6 +88,26 @@ class TenantIsolationGuideTest {
   }
 
   @Test
+  void credentialSectionDescribesTheTableTheNullableAccountKeyAndResolveCredential() {
+    String credentials = section("## Credenciais de API");
+
+    assertThat(credentials)
+        .contains("`api_credential`")
+        .contains("`secret_sha256`")
+        .contains("`MATCH SIMPLE`")
+        .contains("`organization (id)`")
+        .contains("`23503`")
+        .contains("sem `secret_sha256`")
+        .contains("credenciais-de-api.md");
+    assertThat(section("## Funções de bootstrap"))
+        .contains("`resolve_credential(text)`")
+        .contains("Credencial revogada não devolve linha")
+        .contains("`expires_at`")
+        .contains("`Clock`")
+        .contains("estado da organização");
+  }
+
+  @Test
   void listSectionNamesBothListsTheFileAndTheStepsToAddAFunction() {
     String list = section("## Lista de funções SECURITY DEFINER");
 

@@ -13,6 +13,7 @@
 # Quem cria uma função acrescenta a linha aqui e o cenário de ataque dela no BootstrapCatalogIT.
 
 bootstrap | public | claim_jobs | p_type text, p_limit integer, p_lease interval | app_bootstrap | app_seal, app_worker
+bootstrap | public | resolve_credential | p_key_id text | app_bootstrap | app_api
 transition | public | complete_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone | app_queue | app_seal, app_worker
 transition | public | reschedule_job | p_job_id uuid, p_lease_token uuid, p_delay interval, p_error text | app_queue | app_seal, app_worker
 transition | public | fail_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone, p_error text | app_queue | app_seal, app_worker
