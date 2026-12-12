@@ -380,8 +380,50 @@ class QueueTransitionIT {
     }
   }
 
+  /**
+   * Intervalos cujo instante resultante sai da janela de agora a agora mais 24 horas, em qualquer
+   * data. Os de sinal misto passam pela comparação de intervalos (mês de 30 dias, ano de 360) com
+   * valor entre zero e 1 dia, mas a soma pelo calendário leva o instante a dias ou anos de
+   * distância, para o futuro ou para o passado.
+   */
+  static Stream<String> intervalsOutsideTheWindow() {
+    return Stream.of(
+        "0 seconds",
+        "-1 second",
+        "1 day 1 second",
+        "25 hours",
+        "24 hours 1 microsecond",
+        "NULL",
+        "100 years -35999 days",
+        "-100 years 36001 days",
+        "1000 years -359999 days",
+        "-12 mons 361 days",
+        "1 year -359 days",
+        "-1 year 361 days",
+        "infinity",
+        "-infinity",
+        "178000000 years",
+        "-178000000 years");
+  }
+
+  /**
+   * Intervalos em meses de sinal misto. O instante resultante depende do mês corrente (28 a 31
+   * dias); o teste não fixa a decisão, só que o instante nunca sai da janela.
+   */
+  static Stream<String> calendarDependentIntervals() {
+    return Stream.of(
+        "1 mon -29 days",
+        "-1 mon 31 days",
+        "1 mon -30 days",
+        "-1 mon 30 days",
+        "1 mon -28 days",
+        "1 second",
+        "24 hours",
+        "1 day");
+  }
+
   @ParameterizedTest
-  @ValueSource(strings = {"0 seconds", "-1 second", "1 day 1 second", "25 hours", "NULL"})
+  @MethodSource("intervalsOutsideTheWindow")
   void rescheduleRefusesADelayOutsideTheLimitWithoutChangingTheJob(String delay)
       throws SQLException {
     UUID token = UUID.randomUUID();
@@ -398,6 +440,28 @@ class QueueTransitionIT {
           .hasMessageContaining("invalid reschedule delay");
     }
     assertThat(row(job)).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @MethodSource("calendarDependentIntervals")
+  void rescheduledRunAtNeverLeavesTheWindowOfTheNextDay(String delay) throws SQLException {
+    UUID token = UUID.randomUUID();
+    UUID job = insertJob(nextType(), "running", token);
+    JobRow before = row(job);
+    try (Connection worker = database.connectAs("app_worker")) {
+      Instant start = databaseNow();
+      boolean accepted;
+      try {
+        accepted = reschedule(worker, OWN, job, token, delay);
+      } catch (PSQLException refused) {
+        assertThat(refused.getSQLState()).isEqualTo("JQ002");
+        assertThat(row(job)).isEqualTo(before);
+        return;
+      }
+      Instant end = databaseNow();
+      assertThat(accepted).isTrue();
+      assertThat(row(job).runAt()).isAfter(start).isBeforeOrEqualTo(end.plus(Duration.ofHours(24)));
+    }
   }
 
   @Test
@@ -434,6 +498,74 @@ class QueueTransitionIT {
       }
     }
     assertThat(row(job).status()).isEqualTo("running");
+  }
+
+  // Lease da reivindicação
+
+  @ParameterizedTest
+  @MethodSource("intervalsOutsideTheWindow")
+  void claimRefusesALeaseOutsideTheLimitWithoutTakingTheJob(String lease) throws SQLException {
+    String type = nextType();
+    UUID job = insertJob(type, "pending", null);
+    JobRow before = row(job);
+    try (Connection worker = database.connectAs("app_worker")) {
+      assertThatThrownBy(() -> claimWithLease(worker, type, lease))
+          .isInstanceOfSatisfying(
+              PSQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("JQ001"))
+          .hasMessageContaining("invalid claim lease");
+    }
+    assertThat(row(job)).isEqualTo(before);
+  }
+
+  @ParameterizedTest
+  @MethodSource("calendarDependentIntervals")
+  void claimedLeaseNeverLeavesTheWindowOfTheNextDay(String lease) throws SQLException {
+    String type = nextType();
+    UUID job = insertJob(type, "pending", null);
+    JobRow before = row(job);
+    try (Connection worker = database.connectAs("app_worker")) {
+      Instant start = databaseNow();
+      List<Claim> claims;
+      try {
+        claims = claimWithLease(worker, type, lease);
+      } catch (PSQLException refused) {
+        assertThat(refused.getSQLState()).isEqualTo("JQ001");
+        assertThat(row(job)).isEqualTo(before);
+        return;
+      }
+      Instant end = databaseNow();
+      assertThat(claims).extracting(Claim::id).containsExactly(job);
+      assertThat(row(job).leaseUntil())
+          .isAfter(start)
+          .isBeforeOrEqualTo(end.plus(Duration.ofHours(24)));
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"1 second", "24 hours", "1 day"})
+  void claimAcceptsALeaseUpToOneDay(String lease) throws SQLException {
+    String type = nextType();
+    UUID job = insertJob(type, "pending", null);
+    try (Connection worker = database.connectAs("app_worker")) {
+      assertThat(claimWithLease(worker, type, lease)).extracting(Claim::id).containsExactly(job);
+    }
+    assertThat(row(job).status()).isEqualTo("running");
+  }
+
+  /** Um job reivindicado com lease que já nasce vencido seria entregue de novo na hora. */
+  @Test
+  void leaseBornExpiredIsRefusedSoNoOtherWorkerTakesTheJobAtOnce() throws SQLException {
+    String type = nextType();
+    UUID job = insertJob(type, "pending", null);
+    try (Connection first = database.connectAs("app_worker");
+        Connection second = database.connectAs("app_seal")) {
+      assertThatThrownBy(() -> claimWithLease(first, type, "-12 mons 361 days"))
+          .hasMessageContaining("invalid claim lease");
+      Claim claimed = claimOne(second, type);
+      assertThat(claimed.attempt()).isEqualTo(1);
+      assertThat(claim(first, type)).isEmpty();
+    }
+    assertThat(row(job).attempts()).isEqualTo(1);
   }
 
   // Contexto
@@ -648,6 +780,30 @@ class QueueTransitionIT {
     }
     if (!worker.getAutoCommit()) {
       worker.commit();
+    }
+    return claims;
+  }
+
+  /** Reivindica com o lease escrito como literal de intervalo ({@code NULL} vira nulo). */
+  private static List<Claim> claimWithLease(Connection worker, String type, String lease)
+      throws SQLException {
+    String interval = lease.equals("NULL") ? "NULL::interval" : "interval '" + lease + "'";
+    List<Claim> claims = new ArrayList<>();
+    try (PreparedStatement statement =
+        worker.prepareStatement(
+            "SELECT job_id, attempt, lease_token FROM public.claim_jobs(?, 10, "
+                + interval
+                + ")")) {
+      statement.setString(1, type);
+      try (ResultSet result = statement.executeQuery()) {
+        while (result.next()) {
+          claims.add(
+              new Claim(
+                  result.getObject(1, UUID.class),
+                  result.getInt(2),
+                  result.getObject(3, UUID.class)));
+        }
+      }
     }
     return claims;
   }

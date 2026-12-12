@@ -18,6 +18,33 @@
 -- contexto, ou com o contexto de outra conta, elas mudam zero linhas e devolvem false.
 --
 -- Mensagens de erro das funções são fixas, sem dado de tenant e sem o token.
+--
+-- Tetos de tempo: o lease da claim_jobs e o atraso da reschedule_job são conferidos pelo instante
+-- resultante, nunca pela comparação de intervalos. A comparação de intervalos conta o mês como 30
+-- dias e o ano como 360, e a soma a um timestamptz usa o calendário; com sinais misturados, um
+-- intervalo "de 1 dia" pela comparação levaria o instante a anos de distância. O instante precisa
+-- ficar depois de agora e no máximo 24 horas depois, com agora lido de clock_timestamp().
+--
+-- Aplicação: esta migração revoga o UPDATE de que o código anterior precisa e recria a
+-- claim_jobs na mesma transação, sem passo intermediário. Ela se aplica com os workers e o selo
+-- parados e a fila drenada, e recusa rodar se houver job em execução.
+
+-- Trava job até o fim da migração e recusa a aplicação com job em execução. O administrador que
+-- aplica as migrações tem BYPASSRLS (V1) e vê todas as linhas.
+LOCK TABLE public.job IN ACCESS EXCLUSIVE MODE;
+
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.job WHERE status = 'running') THEN
+    RAISE EXCEPTION USING
+      ERRCODE = 'JQ003',
+      MESSAGE = 'job workers must be stopped and drained before this migration:'
+                || ' there are jobs in status running',
+      HINT = 'stop the worker and seal instances, wait for the running jobs to finish or for'
+             || ' their lease to expire, then apply the migration again';
+  END IF;
+END
+$$;
 
 -- O papel é objeto do cluster: cria o que falta e reaplica os atributos, como a V1, para a
 -- migração rodar em mais de um banco do mesmo cluster.
@@ -76,12 +103,19 @@ AS $$
 #variable_conflict use_column
 DECLARE
   v_now timestamptz := pg_catalog.clock_timestamp();
+  v_until timestamptz;
 BEGIN
   IF p_type IS NULL OR p_limit IS NULL OR p_limit < 1 OR p_limit > 1000 THEN
     RAISE EXCEPTION USING ERRCODE = 'JQ001', MESSAGE = 'invalid claim request';
   END IF;
-  IF p_lease IS NULL
-      OR p_lease <= interval '0' OR p_lease > interval '1 day' THEN
+  -- O teto vale para o instante: lease_until depois de agora e no máximo 24 horas depois.
+  BEGIN
+    v_until := v_now + p_lease;
+  EXCEPTION WHEN datetime_field_overflow THEN
+    v_until := NULL;
+  END;
+  IF p_lease IS NULL OR v_until IS NULL
+      OR v_until <= v_now OR v_until > v_now + interval '24 hours' THEN
     RAISE EXCEPTION USING ERRCODE = 'JQ001', MESSAGE = 'invalid claim lease';
   END IF;
 
@@ -99,7 +133,7 @@ BEGIN
   UPDATE public.job j
      SET status = 'running',
          attempts = j.attempts + 1,
-         lease_until = v_now + p_lease,
+         lease_until = v_until,
          lease_token = pg_catalog.gen_random_uuid()
     FROM candidate c
    WHERE j.id = c.id
@@ -143,8 +177,9 @@ BEGIN
 END;
 $$;
 
--- Devolve o job à fila para rodar depois de p_delay, pelo relógio do banco. O atraso precisa ser
--- positivo e de até 1 dia, o mesmo teto do lease da claim_jobs; fora disso, erro sem mudar nada.
+-- Devolve o job à fila para rodar depois de p_delay, pelo relógio do banco. O run_at resultante
+-- precisa ficar depois de agora e no máximo 24 horas depois, o mesmo teto do lease da claim_jobs;
+-- fora disso, erro sem mudar nada.
 CREATE FUNCTION public.reschedule_job(
     p_job_id uuid,
     p_lease_token uuid,
@@ -158,8 +193,17 @@ CREATE FUNCTION public.reschedule_job(
 AS $$
 DECLARE
   v_changed integer;
+  v_now timestamptz := pg_catalog.clock_timestamp();
+  v_run_at timestamptz;
 BEGIN
-  IF p_delay IS NULL OR p_delay <= interval '0' OR p_delay > interval '1 day' THEN
+  -- O teto vale para o instante: run_at depois de agora e no máximo 24 horas depois.
+  BEGIN
+    v_run_at := v_now + p_delay;
+  EXCEPTION WHEN datetime_field_overflow THEN
+    v_run_at := NULL;
+  END;
+  IF p_delay IS NULL OR v_run_at IS NULL
+      OR v_run_at <= v_now OR v_run_at > v_now + interval '24 hours' THEN
     RAISE EXCEPTION USING ERRCODE = 'JQ002', MESSAGE = 'invalid reschedule delay';
   END IF;
   IF p_error IS NOT NULL AND pg_catalog.char_length(p_error) > 500 THEN
@@ -173,7 +217,7 @@ BEGIN
      SET status = 'pending',
          lease_until = NULL,
          lease_token = NULL,
-         run_at = pg_catalog.clock_timestamp() + p_delay,
+         run_at = v_run_at,
          last_error = p_error
    WHERE id = p_job_id
      AND status = 'running'

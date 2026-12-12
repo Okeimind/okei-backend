@@ -156,7 +156,7 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 |---|---|---|---|
 | `claim_jobs(text, integer, interval)` | `V2__jobs.sql`, recriada na `V6__bootstrap_and_queue_functions.sql` | id do job, organização, conta, ambiente, número da tentativa e token de lease | `app_worker`, `app_seal` |
 
-A `claim_jobs` usa o `clock_timestamp()` do banco e não recebe o instante de quem chama.
+A `claim_jobs` usa o `clock_timestamp()` do banco e não recebe o instante de quem chama. O lease é conferido pelo instante resultante: `lease_until` precisa ficar depois de agora e no máximo 24 horas depois, ou a função recusa com `JQ001`.
 
 ## Funções de transição da fila
 
@@ -167,12 +167,14 @@ Token de lease: cada reivindicação da `claim_jobs` grava em `job.lease_token` 
 | Função | Muda para | Regras |
 |---|---|---|
 | `complete_job(job, token, finished_at)` | `done` | `finished_at` vem do `Clock` da aplicação |
-| `reschedule_job(job, token, delay, error)` | `pending` | `run_at = clock_timestamp() + delay`; atraso nulo, menor ou igual a zero ou acima de 1 dia gera erro `JQ002` sem mudar a linha |
+| `reschedule_job(job, token, delay, error)` | `pending` | `run_at = clock_timestamp() + delay`; atraso nulo, ou `run_at` que não fique depois de agora e no máximo 24 horas depois, gera erro `JQ002` sem mudar a linha |
 | `fail_job(job, token, finished_at, error)` | `failed` | `error` com até 500 caracteres |
 
 As três são `SECURITY DEFINER`, com dono `app_queue`, `SET search_path = pg_catalog, pg_temp`, nomes qualificados no corpo e `EXECUTE` só para `app_worker` e `app_seal`. Cada uma muda a linha só se `app.scope` for `account`, o job estiver `running` e o token conferir, e devolve se mudou. Token errado, nulo ou de uma reivindicação anterior devolve `false`. O `app_queue` não tem `BYPASSRLS` e a tabela é `FORCE`, então a política filtra pelo contexto que quem chama abriu: sem contexto, ou com o contexto de outra conta, de outra organização ou de outro ambiente, a função muda zero linhas. O escopo `org` veria a linha pela política, e a exigência de `app.scope = 'account'` na função o recusa. O `app_queue` tem `SELECT (id, status, lease_token)` e `UPDATE` só nas colunas de estado; a política não pede privilégio nas colunas de tenant. As mensagens de erro das funções são fixas, sem dado de tenant.
 
-O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`. A configuração `okei.jobs.backoff-max` acima de 1 dia é recusada na subida.
+O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`, e as duas funções o conferem no instante resultante, nunca comparando intervalos. A comparação de intervalos do PostgreSQL conta o mês como 30 dias e o ano como 360, enquanto a soma a um `timestamptz` usa o calendário: `'-100 years 36001 days'` vale 1 dia na comparação e leva o instante a mais de 500 dias no passado. A configuração `okei.jobs.backoff-max` acima de 1 dia é recusada na subida.
+
+Aplicação da V6: ela revoga o `UPDATE` de que o código anterior precisa e recria a `claim_jobs` na mesma transação, sem passo intermediário. Aplique com as instâncias de `worker` e de selo paradas e a fila drenada. A V6 trava `job` e recusa rodar se houver job em `running`, com erro `JQ003`; depois de esperar os jobs terminarem ou o lease vencer, aplique de novo. Fila com lease criada depois separa as mudanças em expandir, migrar e contrair.
 
 Limite declarado: um worker com SQL arbitrário no contexto da conta continua lendo e processando o que o contexto mostra, inclusive o payload dos jobs da conta, e continua podendo chamar a `claim_jobs`, que só entrega job pendente vencido ou com lease vencido. Ele não estende nem antecipa lease, não devolve à fila job que não reivindicou e não agenda `run_at` no passado. Com o token de uma reivindicação própria, ele pode reagendar esse job por até 1 dia.
 

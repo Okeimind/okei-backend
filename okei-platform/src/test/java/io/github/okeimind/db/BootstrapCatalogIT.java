@@ -1,11 +1,13 @@
 package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -20,6 +22,7 @@ import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Stream;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -440,6 +443,76 @@ class BootstrapCatalogIT {
         admin.rollback();
       }
     }
+  }
+
+  // Aplicação da migração da fila
+
+  /**
+   * A migração que cria as funções de transição revoga o UPDATE de que o código anterior precisa,
+   * na mesma transação. Num banco à parte, com as migrações até a 5 e um job em execução, ela
+   * recusa rodar e não fica no histórico; com a fila drenada, roda.
+   */
+  @Test
+  void queueMigrationRefusesToRunWhileAJobIsRunning() throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE DATABASE okei_drain");
+    }
+    String url = MigratedPostgres.jdbcUrlOf(POSTGRES, "okei_drain");
+    flyway(url, "5").migrate();
+    UUID job = UUID.randomUUID();
+    try (Connection drain = drainConnection(url);
+        Statement statement = drain.createStatement()) {
+      Instant now = Instant.parse("2026-03-02T12:00:00Z");
+      TenantFixtures.createOrganization(drain, ORGANIZATION, "organization", now);
+      TenantFixtures.createAccount(drain, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
+      statement.execute(
+          "INSERT INTO public.job (id, organization_id, account_id, environment, type,"
+              + " max_attempts, run_at, created_at, status, attempts, lease_until) VALUES ('"
+              + job
+              + "', '"
+              + ORGANIZATION
+              + "', '"
+              + ACCOUNT
+              + "', 'production', 'test.drain', 3, clock_timestamp(), clock_timestamp(),"
+              + " 'running', 1, clock_timestamp() + interval '5 minutes')");
+    }
+
+    assertThatThrownBy(() -> flyway(url, "latest").migrate())
+        .hasMessageContaining("job workers must be stopped and drained before this migration")
+        .hasMessageNotContaining(job.toString());
+
+    try (Connection drain = drainConnection(url);
+        Statement statement = drain.createStatement()) {
+      assertThat(strings(drain, "SELECT max(version::int)::text FROM flyway_schema_history"))
+          .containsExactly("5");
+      assertThat(
+              strings(
+                  drain,
+                  "SELECT count(*)::text FROM pg_catalog.pg_attribute WHERE attrelid ="
+                      + " 'public.job'::regclass AND attname = 'lease_token'"))
+          .containsExactly("0");
+      statement.execute("UPDATE public.job SET status = 'pending', lease_until = NULL");
+    }
+
+    flyway(url, "latest").migrate();
+    try (Connection drain = drainConnection(url)) {
+      assertThat(
+              strings(drain, "SELECT success::text FROM flyway_schema_history WHERE version = '6'"))
+          .containsExactly("true");
+    }
+  }
+
+  private static Flyway flyway(String url, String target) {
+    return Flyway.configure()
+        .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword())
+        .locations("classpath:db/migration")
+        .target(target)
+        .load();
+  }
+
+  private static Connection drainConnection(String url) throws SQLException {
+    return DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
   }
 
   // Ataque ao search_path

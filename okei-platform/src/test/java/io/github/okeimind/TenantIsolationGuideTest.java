@@ -77,7 +77,9 @@ class TenantIsolationGuideTest {
         .contains("`reschedule_job(")
         .contains("`fail_job(")
         .contains("`app.scope` for `account`")
-        .contains("Limite declarado");
+        .contains("Limite declarado")
+        .contains("instante resultante")
+        .contains("fila drenada");
     assertThat(section("## Papéis")).contains("`app_queue`");
   }
 
