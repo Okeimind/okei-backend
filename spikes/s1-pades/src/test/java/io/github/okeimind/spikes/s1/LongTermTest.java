@@ -320,6 +320,10 @@ class LongTermTest {
 
     Map<String, byte[]> changes = new LinkedHashMap<>();
     changes.put("B-LT com anotação depois", annotatedLt);
+    changes.put(
+        "B-LT com conteúdo da página mudado depois",
+        PdfInspection.changePageContentIncrementally(lt));
+    changes.put("B-LT com página acrescentada depois", PdfInspection.addPageIncrementally(lt));
     changes.put("B-LTA com anotação depois", annotatedLta);
     changes.put("B-LTA com conteúdo da página mudado depois", contentChangedLta);
     changes.put("B-LTA com página acrescentada depois", pageAddedLta);

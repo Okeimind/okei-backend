@@ -178,16 +178,16 @@ Segunda opinião: `qpdf --check` sem erro de sintaxe nem de fluxo no B-LT e no B
 
 ### 15. Alterações depois do selo reprovam
 
-Com a política da plataforma, offline (`annotationContentAndPageChangesAfterTheSealFailWithFormatFailure`):
+Com a política da plataforma. Depois do selo B-B, a validação é a da parte 1, com a LCR no loopback (`SealTest.annotationAddedIncrementallyAfterTheSealIsDetectedByDss` e `SealTest.contentAndPageChangesAfterTheSealFailWithThePlatformPolicy`), porque offline o B-B não tem revogação. Depois do B-LT e do B-LTA, a validação é offline (`LongTermTest.annotationContentAndPageChangesAfterTheSealFailWithFormatFailure`).
 
-| Alteração, por gravação incremental do PDFBox | Indicação | Subindicação | Erro |
+| Alteração, por gravação incremental do PDFBox | Depois do B-B | Depois do B-LT | Depois do B-LTA |
 |---|---|---|---|
-| Anotação de texto depois do B-LT | `TOTAL_FAILED` | `FORMAT_FAILURE` | Document contains changes restricted by /DocMDP dictionary! |
-| Anotação de texto depois do B-LTA | `TOTAL_FAILED` | `FORMAT_FAILURE` | Document contains changes restricted by /DocMDP dictionary! |
-| Texto acrescentado ao conteúdo da primeira página depois do B-LTA | `TOTAL_FAILED` | `FORMAT_FAILURE` | Document contains changes restricted by /DocMDP dictionary! |
-| Página acrescentada depois do B-LTA | `TOTAL_FAILED` | `FORMAT_FAILURE` | The number of signed pages does not match the number of pages present in the PDF! |
+| Anotação de texto | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` |
+| Texto acrescentado ao conteúdo da primeira página | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` |
+| Página acrescentada | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` | `TOTAL_FAILED` / `FORMAT_FAILURE` |
+| Controle sem alteração | `TOTAL_PASSED` | `TOTAL_PASSED` | `TOTAL_PASSED` |
 
-Nos quatro casos a revisão assinada continua íntegra; a reprovação vem da alteração posterior. Com a página acrescentada, os dois carimbos de documento também saem `FAILED` com `FORMAT_FAILURE`. Controle: a mesma anotação depois do B-LTA, validada com a política padrão do DSS, dá `TOTAL_PASSED` com o aviso de /DocMDP. Controle de cada caso: o B-LT e o B-LTA sem alteração dão `TOTAL_PASSED` (resposta 13).
+Erro do DSS na anotação e no conteúdo: "Document contains changes restricted by /DocMDP dictionary!". Na página acrescentada: "The number of signed pages does not match the number of pages present in the PDF!", e depois do B-LTA os dois carimbos de documento também saem `FAILED` com `FORMAT_FAILURE`. Em todos os casos a revisão assinada continua íntegra; a reprovação vem da alteração posterior. Controle da política: a mesma anotação depois do B-LTA, validada com a política padrão do DSS, dá `TOTAL_PASSED` com o aviso de /DocMDP.
 
 ### 16. Validação offline
 
@@ -282,4 +282,4 @@ PDFs: `target/s1-output/selado-lt.pdf` e `target/s1-output/selado-lta.pdf`, gera
 
 ## Conclusão sobre o /DocMDP P=1 com B-LT e B-LTA
 
-Pelo DSS 6.5.1, com a política de validação da plataforma e validação offline, o selo com /DocMDP P=1 comporta a extensão para B-LT e a extensão incremental para B-LTA: as duas preservam os bytes das revisões anteriores, o DSS trata o `/DSS` e os carimbos de documento como extensão, nenhuma das cinco restrições de alteração é acionada e o resultado é `TOTAL_PASSED`. Anotação, mudança de conteúdo e página acrescentada depois do B-LT ou do B-LTA reprovam com `TOTAL_FAILED` e `FORMAT_FAILURE`. Nenhum validador automatizado reprovou o conjunto. A conclusão fica sujeita à verificação manual no Adobe Reader, pendente.
+Pelo DSS 6.5.1, com a política de validação da plataforma e validação offline, o selo com /DocMDP P=1 comporta a extensão para B-LT e a extensão incremental para B-LTA: as duas preservam os bytes das revisões anteriores, o DSS trata o `/DSS` e os carimbos de documento como extensão, nenhuma das cinco restrições de alteração é acionada e o resultado é `TOTAL_PASSED`. Anotação, mudança de conteúdo e página acrescentada depois do selo, do B-LT ou do B-LTA reprovam com `TOTAL_FAILED` e `FORMAT_FAILURE`. Nenhum validador automatizado reprovou o conjunto. A conclusão fica sujeita à verificação manual no Adobe Reader, pendente.

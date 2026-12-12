@@ -176,6 +176,35 @@ class SealTest {
   }
 
   @Test
+  void contentAndPageChangesAfterTheSealFailWithThePlatformPolicy() throws Exception {
+    byte[] contentChanged = PdfInspection.changePageContentIncrementally(sealed);
+    byte[] pageAdded = PdfInspection.addPageIncrementally(sealed);
+    assertThat(PdfInspection.pageText(contentChanged, 0))
+        .contains("Texto acrescentado depois do selo");
+    assertThat(PdfInspection.pageCount(pageAdded)).isEqualTo(PdfInspection.pageCount(sealed) + 1);
+
+    Reports control = pki.validateWithPlatformPolicy(sealed);
+    Reports content = pki.validateWithPlatformPolicy(contentChanged);
+    Reports page = pki.validateWithPlatformPolicy(pageAdded);
+    Files.writeString(
+        SpikeOutput.dir().resolve("validacao-alteracoes-selo.txt"),
+        summary("selo sem alteração, política da plataforma", control)
+            + summary("conteúdo da página mudado depois do selo, política da plataforma", content)
+            + summary("página acrescentada depois do selo, política da plataforma", page));
+
+    assertThat(control.getSimpleReport().getIndication(onlySignature(control).getId()))
+        .isEqualTo(Indication.TOTAL_PASSED);
+    for (Reports changed : List.of(content, page)) {
+      SignatureWrapper signature = onlySignature(changed);
+      assertThat(signature.isSignatureIntact()).isTrue();
+      assertThat(changed.getSimpleReport().getIndication(signature.getId()))
+          .isEqualTo(Indication.TOTAL_FAILED);
+      assertThat(changed.getSimpleReport().getSubIndication(signature.getId()))
+          .isEqualTo(SubIndication.FORMAT_FAILURE);
+    }
+  }
+
+  @Test
   void preSealIsRecoverableFromTheSealedPdfAndCheckedByHash() {
     String declared = S1Pades.declaredPreSealHash(sealed).orElseThrow();
 
