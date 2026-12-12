@@ -44,6 +44,8 @@
     <!-- Fora da tabela de versões da arquitetura: a estável mais recente no Maven Central -->
     <shedlock.version>7.12.0</shedlock.version>
     <awssdk.version>2.60.4</awssdk.version>
+    <!-- Implementação de JCS do Apêndice G da RFC 8785, só em escopo test, como oráculo dos números -->
+    <java-json-canonicalization.version>1.1</java-json-canonicalization.version>
     <spotless.version>3.12.0</spotless.version>
     <google-java-format.version>2.0.0</google-java-format.version>
     <license-maven-plugin.version>2.10.1</license-maven-plugin.version>
@@ -144,6 +146,11 @@
         <groupId>net.javacrumbs.shedlock</groupId>
         <artifactId>shedlock-provider-jdbc-template</artifactId>
         <version>${shedlock.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>io.github.erdtman</groupId>
+        <artifactId>java-json-canonicalization</artifactId>
+        <version>${java-json-canonicalization.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

@@ -156,6 +156,12 @@
       <artifactId>snakeyaml</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Oráculo da conferência diferencial dos números da JCS; a JCS de produção é própria -->
+    <dependency>
+      <groupId>io.github.erdtman</groupId>
+      <artifactId>java-json-canonicalization</artifactId>
+      <scope>test</scope>
+    </dependency>
     <!-- Só para as classes-isca de entidade e de DAO com EntityManager -->
     <dependency>
       <groupId>jakarta.persistence</groupId>
