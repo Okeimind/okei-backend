@@ -15,6 +15,7 @@ import io.github.okeimind.tenancy.TenantFixtureApplications.AfterCommitEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.AfterRollbackEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.BaitRepository;
 import io.github.okeimind.tenancy.TenantFixtureApplications.BeforeCommitEvent;
+import io.github.okeimind.tenancy.TenantFixtureApplications.NewTransactionService;
 import io.github.okeimind.tenancy.TenantFixtureApplications.SelfTransactionalRepository;
 import io.github.okeimind.tenancy.TenantFixtureApplications.SessionWriterRepository;
 import io.github.okeimind.tenancy.TenantFixtureApplications.TransactionalListeners;
@@ -321,6 +322,144 @@ class TenantContextIT {
     assertRefusedOutcome(afterCommit, Reason.NOT_OPENED);
     assertRefusedOutcome(afterRollback, Reason.NOT_OPENED);
     assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  // Transação nova dentro de um gancho depois do commit: a marca não volta
+
+  @ParameterizedTest(name = "ordem {0}")
+  @ValueSource(ints = {Ordered.HIGHEST_PRECEDENCE, Ordered.LOWEST_PRECEDENCE})
+  void newTransactionOfTheTenantContextInsideAfterCommitDoesNotBringTheMarkBack(int order) {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> newTransaction = new AtomicReference<>();
+    AtomicReference<Object> repositoryAfter = new AtomicReference<>();
+    AtomicReference<Object> joinedAfter = new AtomicReference<>();
+    DefaultTransactionDefinition requiresNew =
+        new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                register(
+                    order,
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        newTransaction.set(
+                            TenantFixtureApplications.attempt(() ->
+                                pooled
+                                    .tenants()
+                                    .call(
+                                        SCOPE_X1, requiresNew, inside -> pooled.bait().labels())));
+                        repositoryAfter.set(
+                            TenantFixtureApplications.attempt(pooled.bait()::labels));
+                        joinedAfter.set(
+                            TenantFixtureApplications.attempt(() ->
+                                pooled.tenants().call(SCOPE_X1, inside -> pooled.bait().labels())));
+                      }
+                    }));
+
+    assertThat(newTransaction.get()).isEqualTo(List.of("x1-a", "x1-b"));
+    assertRefusedOutcome(repositoryAfter, Reason.NOT_OPENED);
+    assertRefusedOutcome(joinedAfter, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before + 1);
+  }
+
+  @ParameterizedTest(name = "ordem {0}")
+  @ValueSource(ints = {Ordered.HIGHEST_PRECEDENCE, Ordered.LOWEST_PRECEDENCE})
+  void annotatedNewTransactionInsideAfterCommitDoesNotBringTheMarkBack(int order) {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> repositoryAfter = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                register(
+                    order,
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        pooled.newTransactions().touch();
+                        repositoryAfter.set(
+                            TenantFixtureApplications.attempt(pooled.bait()::labels));
+                      }
+                    }));
+
+    assertRefusedOutcome(repositoryAfter, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  /**
+   * Um gancho abre uma transação nova; os ganchos seguintes da mesma transação, uma sincronização
+   * de ordem padrão e um listener de evento com ordem à frente da marca, continuam sem marca.
+   */
+  @Test
+  void laterHooksAfterANewTransactionInAfterCommitAreRefused() {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> laterSynchronization = new AtomicReference<>();
+    AtomicReference<Object> listener = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status -> {
+              pooled.context().publishEvent(new AfterCommitEvent(listener));
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      pooled.newTransactions().touch();
+                    }
+                  });
+              TransactionSynchronizationManager.registerSynchronization(
+                  new TransactionSynchronization() {
+                    @Override
+                    public void afterCommit() {
+                      laterSynchronization.set(
+                          TenantFixtureApplications.attempt(pooled.bait()::labels));
+                    }
+                  });
+            });
+
+    assertRefusedOutcome(laterSynchronization, Reason.NOT_OPENED);
+    assertRefusedOutcome(listener, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  /** Antes do commit a transação não terminou: a marca volta depois da transação nova. */
+  @Test
+  void newTransactionInsideBeforeCommitKeepsTheMarkOfTheTransaction() {
+    AtomicReference<Object> afterAnnotated = new AtomicReference<>();
+    AtomicReference<Object> afterTenantContext = new AtomicReference<>();
+    DefaultTransactionDefinition requiresNew =
+        new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                TransactionSynchronizationManager.registerSynchronization(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void beforeCommit(boolean readOnly) {
+                        pooled.newTransactions().touch();
+                        afterAnnotated.set(
+                            TenantFixtureApplications.attempt(pooled.bait()::labels));
+                        pooled
+                            .tenants()
+                            .call(SCOPE_Y1, requiresNew, inside -> pooled.bait().labels());
+                        afterTenantContext.set(
+                            TenantFixtureApplications.attempt(pooled.bait()::labels));
+                      }
+                    }));
+
+    assertThat(afterAnnotated.get()).isEqualTo(List.of("x1-a", "x1-b"));
+    assertThat(afterTenantContext.get()).isEqualTo(List.of("x1-a", "x1-b"));
   }
 
   // Conexão reaproveitada do pool
@@ -963,6 +1102,22 @@ class TenantContextIT {
     return single.tenants().call(scope, status -> single.bait().labels());
   }
 
+  /** Registra a sincronização com a ordem pedida. */
+  private static void register(int order, TransactionSynchronization synchronization) {
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public int getOrder() {
+            return order;
+          }
+
+          @Override
+          public void afterCommit() {
+            synchronization.afterCommit();
+          }
+        });
+  }
+
   /** Registra a sincronização à frente das outras, inclusive da marca do contexto. */
   private static void registerFirst(TransactionSynchronization synchronization) {
     TransactionSynchronizationManager.registerSynchronization(
@@ -1039,6 +1194,7 @@ class TenantContextIT {
       BaitRepository bait,
       SessionWriterRepository writer,
       SelfTransactionalRepository selfTransactional,
+      NewTransactionService newTransactions,
       JdbcTemplate jdbc,
       PlatformTransactionManager transactionManager) {
 
@@ -1052,6 +1208,7 @@ class TenantContextIT {
           context.getBean(BaitRepository.class),
           context.getBean(SessionWriterRepository.class),
           context.getBean(SelfTransactionalRepository.class),
+          context.getBean(NewTransactionService.class),
           context.getBean(JdbcTemplate.class),
           context.getBean(PlatformTransactionManager.class));
     }
@@ -1111,6 +1268,11 @@ class TenantContextIT {
     @Bean
     SelfTransactionalRepository selfTransactionalRepository(DataSource dataSource) {
       return new SelfTransactionalRepository(dataSource);
+    }
+
+    @Bean
+    NewTransactionService newTransactionService(DataSource dataSource) {
+      return new NewTransactionService(dataSource);
     }
 
     @Bean

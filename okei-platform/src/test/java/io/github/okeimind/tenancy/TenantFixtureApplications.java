@@ -297,4 +297,19 @@ final class TenantFixtureApplications {
       event.outcome().set(attempt(bait::labels));
     }
   }
+
+  /** Serviço comum, sem tenant, que abre a própria transação por anotação. */
+  public static class NewTransactionService {
+
+    private final JdbcTemplate jdbc;
+
+    public NewTransactionService(DataSource dataSource) {
+      this.jdbc = new JdbcTemplate(dataSource);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void touch() {
+      jdbc.queryForObject("SELECT 1", Integer.class);
+    }
+  }
 }

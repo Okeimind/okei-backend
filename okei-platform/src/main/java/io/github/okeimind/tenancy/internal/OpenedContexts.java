@@ -40,7 +40,20 @@ final class OpenedContexts {
     TransactionSynchronizationManager.bindResource(KEY, scope);
   }
 
-  private record Marker(TenantScope scope) implements TransactionSynchronization {
+  /**
+   * Sincronização da marca. Depois do {@code beforeCompletion}, a transação está terminando, e a
+   * marca não volta mais: uma suspensão dentro de um {@code afterCommit}, como uma {@code
+   * REQUIRES_NEW}, chama o {@code resume()} no fim e, sem essa guarda, devolveria a marca a uma
+   * transação que já fez commit.
+   */
+  private static final class Marker implements TransactionSynchronization {
+
+    private final TenantScope scope;
+    private boolean completing;
+
+    Marker(TenantScope scope) {
+      this.scope = scope;
+    }
 
     @Override
     public void suspend() {
@@ -49,16 +62,20 @@ final class OpenedContexts {
 
     @Override
     public void resume() {
-      TransactionSynchronizationManager.bindResource(KEY, scope);
+      if (!completing) {
+        TransactionSynchronizationManager.bindResource(KEY, scope);
+      }
     }
 
     @Override
     public void beforeCompletion() {
+      completing = true;
       TransactionSynchronizationManager.unbindResourceIfPossible(KEY);
     }
 
     @Override
     public void afterCompletion(int status) {
+      completing = true;
       TransactionSynchronizationManager.unbindResourceIfPossible(KEY);
     }
   }
