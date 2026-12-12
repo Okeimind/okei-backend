@@ -42,6 +42,11 @@ public final class KeystoreDatabase implements AutoCloseable {
     return shared;
   }
 
+  /** Instância nova com arquivamento de WAL, para os testes de restauração. Feche no fim. */
+  public static KeystoreDatabase startArchiving() {
+    return start(Pitr.archiving(newContainer()), true);
+  }
+
   private static PostgreSQLContainer newContainer() {
     return new PostgreSQLContainer(DockerImageName.parse(TrailDatabase.IMAGE))
         .withDatabaseName("okei_keystore")
@@ -75,6 +80,11 @@ public final class KeystoreDatabase implements AutoCloseable {
     KeystoreDatabase database = new KeystoreDatabase(container, url, appPassword, false);
     database.executeAsAdmin(TrailDatabase.resource("/s2/keystore/keystore-schema.sql"));
     return database;
+  }
+
+  /** O mesmo cluster visto noutra URL (um servidor restaurado), com as mesmas credenciais. */
+  public KeystoreDatabase at(String url) {
+    return new KeystoreDatabase(container, url, appPassword, false);
   }
 
   public PostgreSQLContainer container() {

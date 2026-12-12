@@ -37,16 +37,20 @@ public final class TrailDatabase {
       "../../okei-platform/src/main/resources/db/migration/V1__baseline_roles.sql";
   private static final SecureRandom RANDOM = new SecureRandom();
 
-  private static final Map<String, String> ROLE_PASSWORDS = new ConcurrentHashMap<>();
   private static final AtomicInteger DATABASES = new AtomicInteger();
   private static TrailDatabase shared;
 
   private final PostgreSQLContainer container;
   private final String jdbcUrl;
+  // Papéis são do cluster: as senhas valem para todos os bancos do contêiner e para os
+  // servidores restaurados a partir dele
+  private final Map<String, String> rolePasswords;
 
-  private TrailDatabase(PostgreSQLContainer container, String jdbcUrl) {
+  private TrailDatabase(
+      PostgreSQLContainer container, String jdbcUrl, Map<String, String> rolePasswords) {
     this.container = container;
     this.jdbcUrl = jdbcUrl;
+    this.rolePasswords = rolePasswords;
   }
 
   /** Sobe o contêiner na primeira chamada e aplica a V1 e o esquema da trilha. */
@@ -59,11 +63,43 @@ public final class TrailDatabase {
               .withPassword(generatedPassword())
               .withCommand("postgres", "-c", "max_connections=200");
       container.start();
-      TrailDatabase database = new TrailDatabase(container, container.getJdbcUrl());
+      TrailDatabase database =
+          new TrailDatabase(container, container.getJdbcUrl(), new ConcurrentHashMap<>());
       database.applySchema();
       shared = database;
     }
     return shared;
+  }
+
+  /**
+   * Contêiner novo, só deste chamador, com arquivamento de WAL para os testes de restauração. As
+   * senhas dos papéis de runtime são definidas já, para entrarem no backup-base. Pare o contêiner
+   * no fim.
+   */
+  public static TrailDatabase startArchiving() throws SQLException {
+    PostgreSQLContainer container =
+        Pitr.archiving(
+            new PostgreSQLContainer(DockerImageName.parse(IMAGE))
+                .withDatabaseName("okei")
+                .withUsername("okei_admin")
+                .withPassword(generatedPassword()));
+    container.start();
+    TrailDatabase database =
+        new TrailDatabase(container, container.getJdbcUrl(), new ConcurrentHashMap<>());
+    database.applySchema();
+    for (String role : new String[] {"app_api", "app_worker"}) {
+      database.connectAs(role).close();
+    }
+    return database;
+  }
+
+  /** O mesmo cluster visto noutra URL (um servidor restaurado), com as mesmas credenciais. */
+  public TrailDatabase at(String url) {
+    return new TrailDatabase(container, url, rolePasswords);
+  }
+
+  public String jdbcUrl() {
+    return jdbcUrl;
   }
 
   /** Banco novo no mesmo cluster, com a V1 e o esquema do spike. */
@@ -77,7 +113,7 @@ public final class TrailDatabase {
             + container.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
             + "/"
             + name;
-    TrailDatabase database = new TrailDatabase(container, url);
+    TrailDatabase database = new TrailDatabase(container, url, rolePasswords);
     database.applySchema();
     return database;
   }
@@ -91,10 +127,6 @@ public final class TrailDatabase {
 
   public PostgreSQLContainer container() {
     return container;
-  }
-
-  public String jdbcUrl() {
-    return jdbcUrl;
   }
 
   /** Conexão com o administrador do banco, que é superusuário e ignora a RLS. */
@@ -128,9 +160,8 @@ public final class TrailDatabase {
     if (!role.matches("app_[a-z]+")) {
       throw new IllegalArgumentException("unexpected role name");
     }
-    // Papéis são do cluster: a senha vale para todos os bancos do contêiner
-    synchronized (ROLE_PASSWORDS) {
-      String existing = ROLE_PASSWORDS.get(role);
+    synchronized (rolePasswords) {
+      String existing = rolePasswords.get(role);
       if (existing != null) {
         return existing;
       }
@@ -139,7 +170,7 @@ public final class TrailDatabase {
           Statement statement = admin.createStatement()) {
         statement.execute("ALTER ROLE " + role + " PASSWORD '" + password + "'");
       }
-      ROLE_PASSWORDS.put(role, password);
+      rolePasswords.put(role, password);
       return password;
     }
   }
