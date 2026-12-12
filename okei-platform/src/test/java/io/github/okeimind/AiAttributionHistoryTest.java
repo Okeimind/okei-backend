@@ -37,7 +37,8 @@ class AiAttributionHistoryTest {
 
   @Test
   void passesWhenNoMessageHasAttribution() throws Exception {
-    commitTree("main", "feat: validar o IAM via proxy\n\nCo-authored-by: Maria <m@example.com>\n");
+    commitTree(
+        "main", "feat: validar o IAM via proxy\n\nCo-authored-by: Ana <ia.silva@example.com>\n");
 
     Result scan = scan();
 
@@ -51,19 +52,24 @@ class AiAttributionHistoryTest {
   void findsAttributionInAnyRefAndShowsOnlyTheCommitAndTheRule() throws Exception {
     String bait = "Co-Authored-By: Claude <noreply@anthropic.com>";
     String onBranch = commitTree("isca", "feat: nota\n\nCorpo neutro.\n\n" + bait + "\n");
-    String onMain = commitTree("main", "fix: nota\n\nClaude-Session: 0123abcd\n");
+    String onMain =
+        commitTree(
+            "main",
+            "fix: nota\n\nMensagem gerada por Claude.\n\n"
+                + "Assisted-by: Claude Code:claude-opus\nSigned-off-by: Claude\n");
 
     Result scan = scan();
 
     assertThat(scan.exitCode()).isEqualTo(1);
     assertThat(scan.output())
-        .contains("commit " + onBranch + ": coautoria de IA (1 linha(s))")
+        .contains("commit " + onBranch + ": trailer de IA (1 linha(s))")
         .contains("commit " + onBranch + ": link de IA (1 linha(s))")
-        .contains("commit " + onMain + ": sessão de IA (1 linha(s))")
+        .contains("commit " + onMain + ": trailer de IA (2 linha(s))")
+        .contains("commit " + onMain + ": frase de autoria de IA (1 linha(s))")
         .contains("3 commit(s) verificados")
         .contains("Atribuição a IA encontrada em mensagem de commit.")
         .doesNotContain(bait)
-        .doesNotContain("0123abcd");
+        .doesNotContain("claude-opus");
   }
 
   @Test

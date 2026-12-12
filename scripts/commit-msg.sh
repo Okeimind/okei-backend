@@ -12,7 +12,9 @@
 #
 # Antes da lista, o hook recusa atribuição a IA na mensagem, com as regras de
 # scripts/check-ai-attribution.sh, as mesmas que o CI aplica ao histórico. A
-# saída mostra só o nome da regra que pegou.
+# saída mostra só o nome da regra que pegou. Essa checagem lê o arquivo
+# inteiro, sem parar na linha de corte: com -m, -F ou --cleanup=whitespace o git
+# grava o que vem depois dela.
 #
 # Instalação: scripts/install-hooks.sh
 set -euo pipefail
@@ -53,7 +55,7 @@ trap 'rm -f "$message" "$patterns"' EXIT
 sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" >"$message"
 
 status=0
-hits="$(bash "$attribution" "$message")" || status=$?
+hits="$(bash "$attribution" "$1")" || status=$?
 if [ "$status" -eq 1 ]; then
   while IFS= read -r hit; do
     echo "commit-msg: atribuição a IA na mensagem, regra $hit" >&2
