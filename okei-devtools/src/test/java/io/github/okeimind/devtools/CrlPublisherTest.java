@@ -87,13 +87,62 @@ class CrlPublisherTest {
   }
 
   @Test
-  void crlNumberGrowsWithEachIssue() throws Exception {
+  void crlNumberIsTheClockInSecondsSinceTheEpoch() throws Exception {
+    assertThat(crlNumber(parse(crls.rootCrl()))).isEqualTo(NOW.getEpochSecond());
+    assertThat(crlNumber(parse(crls.intermediateCrl()))).isEqualTo(NOW.getEpochSecond());
+
+    clock.advance(Duration.ofMinutes(3));
+
+    assertThat(crlNumber(parse(crls.intermediateCrl())))
+        .isEqualTo(NOW.plus(Duration.ofMinutes(3)).getEpochSecond());
+  }
+
+  @Test
+  void crlNumbersOfTheSameIssuerInTheSameSecondGrow() throws Exception {
     BigInteger first = crlNumber(parse(crls.intermediateCrl()));
-    BigInteger second = crlNumber(parse(crls.rootCrl()));
+    BigInteger second = crlNumber(parse(crls.intermediateCrl()));
     BigInteger third = crlNumber(parse(crls.intermediateCrl()));
+    BigInteger firstRoot = crlNumber(parse(crls.rootCrl()));
+    BigInteger secondRoot = crlNumber(parse(crls.rootCrl()));
 
     assertThat(second).isGreaterThan(first);
     assertThat(third).isGreaterThan(second);
+    assertThat(secondRoot).isGreaterThan(firstRoot);
+  }
+
+  @Test
+  void eachIssuerHasItsOwnCounter() throws Exception {
+    for (int i = 0; i < 5; i++) {
+      crls.intermediateCrl();
+    }
+    CrlPublisher rootsFirst = new CrlPublisher(pki, clock);
+    for (int i = 0; i < 5; i++) {
+      rootsFirst.rootCrl();
+    }
+
+    BigInteger rootAfterIntermediates = crlNumber(parse(crls.rootCrl()));
+    BigInteger intermediateAfterRoots = crlNumber(parse(rootsFirst.intermediateCrl()));
+    BigInteger rootAlone = crlNumber(parse(new CrlPublisher(pki, clock).rootCrl()));
+    BigInteger intermediateAlone = crlNumber(parse(new CrlPublisher(pki, clock).intermediateCrl()));
+
+    assertThat(rootAfterIntermediates).isEqualTo(rootAlone).isEqualTo(NOW.getEpochSecond());
+    assertThat(intermediateAfterRoots).isEqualTo(intermediateAlone).isEqualTo(NOW.getEpochSecond());
+  }
+
+  @Test
+  void restartedPublisherIssuesHigherNumbersForEachIssuer() throws Exception {
+    BigInteger lastRoot = BigInteger.ZERO;
+    BigInteger lastIntermediate = BigInteger.ZERO;
+    for (int i = 0; i < 3; i++) {
+      lastRoot = crlNumber(parse(crls.rootCrl()));
+      lastIntermediate = crlNumber(parse(crls.intermediateCrl()));
+    }
+
+    clock.advance(Duration.ofSeconds(5));
+    CrlPublisher restarted = new CrlPublisher(pki, clock);
+
+    assertThat(crlNumber(parse(restarted.intermediateCrl()))).isGreaterThan(lastIntermediate);
+    assertThat(crlNumber(parse(restarted.rootCrl()))).isGreaterThan(lastRoot);
   }
 
   @Test
