@@ -1,0 +1,42 @@
+# Perfil local: dependências do compose.yaml, no host. Guia em docs/dev/ambiente-local.md.
+#
+# As senhas e chaves vêm de .okei-local/compose.env, gerado por scripts/dev-credentials.sh e
+# importado aqui como arquivo de propriedades. O primeiro caminho vale quando a aplicação roda
+# na raiz do repositório; o segundo, no diretório do módulo (testes e spring-boot:run).
+# Variáveis de ambiente com o mesmo nome têm precedência.
+spring:
+  config:
+    import:
+      - optional:file:.okei-local/compose.env[.properties]
+      - optional:file:../.okei-local/compose.env[.properties]
+  # Liga o DataSource e o Flyway, desligados no application.yml.
+  autoconfigure:
+    exclude: []
+  datasource:
+    url: jdbc:postgresql://localhost:15432/okei
+    username: app_api
+    password: ${OKEI_DB_API_PASSWORD}
+  # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime.
+  flyway:
+    user: okei_admin
+    password: ${OKEI_DB_ADMIN_PASSWORD}
+  mail:
+    host: localhost
+    port: 11025
+
+okei:
+  environment: local
+  # O keystore ainda não tem migração nem papel próprio; até lá, o acesso é com o administrador
+  # do banco do keystore.
+  keystore:
+    datasource:
+      url: jdbc:postgresql://localhost:15433/okei_keystore
+      username: okei_keystore_admin
+      password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
+  storage:
+    s3:
+      endpoint: http://localhost:18333
+      region: us-east-1
+      path-style-access: true
+      access-key: ${OKEI_S3_ACCESS_KEY}
+      secret-key: ${OKEI_S3_SECRET_KEY}
