@@ -20,7 +20,7 @@ As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
 
 ## Como rodar
 
-O spike resolve o `okei-devtools` pelo repositório Maven local. Antes de cada execução, instale o `okei-devtools` atual, para não usar um jar antigo:
+O spike resolve o `okei-devtools` pelo repositório Maven local. Antes de cada execução, instale o `okei-devtools` atual. Na fase `validate`, o build do spike confere que o jar instalado é mais novo que o `pom.xml` e o `src/main` do módulo; com jar ausente ou antigo, ele falha antes de compilar e mostra o comando de instalação:
 
 ```bash
 ./mvnw -B -pl okei-devtools -am install -DskipTests
