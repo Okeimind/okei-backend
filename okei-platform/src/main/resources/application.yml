@@ -20,6 +20,11 @@ server:
 
 # A allowlist do log JSON fica em okei.logging.allowed-fields. Sem a propriedade,
 # vale a lista padrão de io.github.okeimind.ops.logging.LogFields.
+logging:
+  level:
+    # Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie inteiro em INFO
+    # (e depois em DEBUG), com a sessão e qualquer outro valor que estiver nele.
+    org.apache.tomcat.util.http.parser.Cookie: WARN
 
 management:
   endpoints:
