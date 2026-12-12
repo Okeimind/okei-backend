@@ -78,7 +78,10 @@ class PiiMaskerTest {
       "request 01934567-8901-7234-8567-012345678901",
       "at io.github.okeimind.api.error.ApiExceptionHandler.handle(ApiExceptionHandler.java:72)",
       "route /s/{token}",
-      "2026-12-11T13:15:30.123Z"
+      "2026-12-11T13:15:30.123Z",
+      "batch_2026-12-11_0193b6a0-7c4e-7d2a-9f10-2b3c4d5e6f70",
+      "scheduled for 2026-12-11\u00A013:15:30",
+      "worker_1_of_4 retry_3"
     };
 
     for (String text : texts) {
@@ -158,6 +161,51 @@ class PiiMaskerTest {
 
     assertThat(PiiMasker.mask("redirect to s/" + token)).isEqualTo("redirect to s/{token}");
     assertThat(PiiMasker.mask("path=s/" + token + "/consent")).isEqualTo("path=s/{token}/consent");
+  }
+
+  @RepeatedTest(20)
+  void phoneWithUnderscoresBetweenTheGroupsIsMasked() {
+    String phone = LogTestData.underscoredPhone();
+
+    assertThat(PiiMasker.mask("to " + phone))
+        .isEqualTo("to **_*****_**" + phone.substring(phone.length() - 2));
+  }
+
+  @RepeatedTest(20)
+  void phoneWithNoBreakSpacesIsMasked() {
+    String phone = LogTestData.phoneWithNoBreakSpaces();
+
+    assertThat(PiiMasker.mask("to " + phone))
+        .isEqualTo("to +**\u00A0**\u00A0*****\u00A0**" + phone.substring(phone.length() - 2));
+  }
+
+  @RepeatedTest(20)
+  void emailWithAccentInTheUserIsMaskedFromTheFirstLetter() {
+    String email = LogTestData.emailWithAccentInTheUser();
+
+    assertThat(PiiMasker.mask("sent to " + email)).isEqualTo("sent to u***@***.com");
+  }
+
+  @RepeatedTest(20)
+  void emailWithAccentInTheDomainIsMasked() {
+    String email = LogTestData.emailWithAccentInTheDomain();
+
+    assertThat(PiiMasker.mask("sent to " + email)).isEqualTo("sent to s***@***.test");
+  }
+
+  @RepeatedTest(20)
+  void emailWithEncodedDotInTheDomainIsMasked() {
+    String email = LogTestData.emailWithEncodedDot();
+
+    assertThat(PiiMasker.mask("to=" + email)).isEqualTo("to=s***@***.com");
+    assertThat(PiiMasker.mask("to=" + email.replace("%2E", "%2e"))).isEqualTo("to=s***@***.com");
+    assertThat(PiiMasker.mask("to=" + email.replace("%2E", "%252E"))).isEqualTo("to=s***@***.com");
+  }
+
+  @Test
+  void emailWhoseUserStartsOutsideTheBasicPlaneKeepsTheWholeFirstCharacter() {
+    assertThat(PiiMasker.mask("\uD835\uDC00signer@example.com"))
+        .isEqualTo("\uD835\uDC00***@***.com");
   }
 
   @Test

@@ -10,16 +10,17 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>E-mail: fica a primeira letra do usuário e o domínio de topo ({@code a***@***.com}).
+ *       Usuário e domínio podem ter letras acentuadas e de qualquer alfabeto.
  *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com ou sem {@code +},
- *       espaço, ponto, hífen e parênteses entre os dígitos: todo dígito vira {@code *}, menos os
- *       dois últimos. O número é mascarado também quando vem colado a letra, sublinhado ou outro
- *       número.
+ *       espaço, espaço não separável (U+00A0), ponto, hífen, sublinhado e parênteses entre os
+ *       dígitos: todo dígito vira {@code *}, menos os dois últimos. O número é mascarado também
+ *       quando vem colado a letra, sublinhado ou outro número.
  *   <li>Caminho de link de assinatura ({@code /s/<valor>} ou {@code s/<valor>} no começo de uma
  *       palavra): vira o template {@code /s/{token}}.
  * </ul>
  *
- * <p>Antes da máscara, {@code %40}, {@code %2F}, {@code %2B} e {@code %25} são decodificados, para
- * que e-mail, caminho e telefone codificados em URL também sejam reconhecidos.
+ * <p>Antes da máscara, {@code %40}, {@code %2F}, {@code %2B}, {@code %2E} e {@code %25} são
+ * decodificados, para que e-mail, caminho e telefone codificados em URL também sejam reconhecidos.
  *
  * <p>Ficam intactos UUIDs ({@code 8-4-4-4-12} em hexadecimal) e datas {@code yyyy-MM-dd}, que
  * seriam confundidos com número longo. A máscara erra para o lado de esconder: um id numérico, um
@@ -30,15 +31,19 @@ public final class PiiMasker {
   private static final String LINK_TEMPLATE = "s/{token}";
 
   /** Percent-encoding dos caracteres que separam e-mail, caminho e telefone. */
-  private static final Pattern ENCODED = Pattern.compile("%(?:40|2[FfBb5])");
+  private static final Pattern ENCODED = Pattern.compile("%(?:40|2[FfBb5Ee])");
 
   private static final int MAX_DECODING_PASSES = 3;
 
   private static final Pattern LINK_PATH =
       Pattern.compile("(/|(?<![\\w/.~%-]))s/[^/\\s?#&\"'<>\\[\\]{}]+");
 
+  /** Letra, marca de acento ou dígito de qualquer alfabeto. */
+  private static final String WORD = "\\p{L}\\p{M}\\p{N}";
+
   private static final Pattern EMAIL =
-      Pattern.compile("([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.([A-Za-z]{2,})");
+      Pattern.compile(
+          "([" + WORD + "._%+-]+)@[" + WORD + "-]+(?:\\.[" + WORD + "-]+)*\\.(\\p{L}{2,})");
 
   private static final String HEX = "[0-9A-Fa-f]";
 
@@ -60,7 +65,7 @@ public final class PiiMasker {
               + HEX
               + "{12}(?![0-9A-Fa-f])"
               + "|(?<!\\d)(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?!\\d))"
-              + "|(?<number>\\+?\\(?\\d[\\d ().-]*\\d)");
+              + "|(?<number>\\+?\\(?\\d[\\d ()._\\u00A0-]*\\d)");
 
   private static final int MIN_MASKED_DIGITS = 8;
   private static final int VISIBLE_DIGITS = 2;
@@ -93,6 +98,7 @@ public final class PiiMasker {
           case "%40" -> "@";
           case "%2F" -> "/";
           case "%2B" -> "+";
+          case "%2E" -> ".";
           default -> "%";
         };
     return Matcher.quoteReplacement(decoded);
@@ -105,7 +111,8 @@ public final class PiiMasker {
   private static String maskEmail(MatchResult match) {
     String user = match.group(1);
     String topLevelDomain = match.group(2);
-    return Matcher.quoteReplacement(user.charAt(0) + "***@***." + topLevelDomain);
+    String firstCharacter = user.substring(0, user.offsetByCodePoints(0, 1));
+    return Matcher.quoteReplacement(firstCharacter + "***@***." + topLevelDomain);
   }
 
   private static String maskNumber(MatchResult match) {

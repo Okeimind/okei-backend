@@ -12,6 +12,9 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -42,6 +45,8 @@ class LocalEnvironmentFilesTest {
           "(?i)\\b([A-Z0-9_]*(?:PASSWORD|SECRET|ACCESS_KEY|TOKEN)[A-Z0-9_]*)\\s*[=:]\\s*\"?([^\\s\"]*)");
 
   private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{[A-Za-z0-9_.:-]+}");
+
+  private static final Pattern OKEI_VARIABLE = Pattern.compile("\\bOKEI_[A-Z0-9_]+");
 
   @TempDir Path copy;
 
@@ -103,6 +108,58 @@ class LocalEnvironmentFilesTest {
     return process.exitValue();
   }
 
+  private static String serviceEnvFile(String service) {
+    return ".okei-local/compose/" + service + ".env";
+  }
+
+  private static List<String> envFiles(Object service) {
+    Object envFile = ((Map<?, ?>) service).get("env_file");
+    List<?> entries = envFile instanceof List<?> list ? list : List.of(envFile);
+    return entries.stream()
+        .map(entry -> entry instanceof Map<?, ?> longSyntax ? longSyntax.get("path") : entry)
+        .map(String::valueOf)
+        .toList();
+  }
+
+  private static Map<String, String> envValues(Path file) throws IOException {
+    Map<String, String> values = new TreeMap<>();
+    for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
+      if (!line.isBlank() && !line.startsWith("#")) {
+        values.put(line.substring(0, line.indexOf('=')), line.substring(line.indexOf('=') + 1));
+      }
+    }
+    return values;
+  }
+
+  /**
+   * Variáveis {@code OKEI_*} que o serviço lê: as citadas na definição dele e nos scripts do
+   * repositório que ele monta, menos as que a própria definição fixa em {@code environment}.
+   */
+  private static Set<String> variablesUsedBy(Object service) throws IOException {
+    Map<?, ?> definition = (Map<?, ?>) service;
+    StringBuilder text = new StringBuilder();
+    scalars(service, "", new LinkedHashMap<>()).values().forEach(v -> text.append(v).append('\n'));
+    if (definition.get("volumes") instanceof List<?> volumes) {
+      for (Object volume : volumes) {
+        if (volume instanceof Map<?, ?> bind && "bind".equals(bind.get("type"))) {
+          Path source = ROOT.resolve(String.valueOf(bind.get("source"))).normalize();
+          if (Files.isRegularFile(source)) {
+            text.append(Files.readString(source, StandardCharsets.UTF_8));
+          }
+        }
+      }
+    }
+    Set<String> names = new TreeSet<>();
+    Matcher matcher = OKEI_VARIABLE.matcher(text);
+    while (matcher.find()) {
+      names.add(matcher.group());
+    }
+    if (definition.get("environment") instanceof Map<?, ?> fixed) {
+      fixed.keySet().forEach(names::remove);
+    }
+    return names;
+  }
+
   private static List<String> envKeys(Path file) throws IOException {
     return Files.readAllLines(file, StandardCharsets.UTF_8).stream()
         .map(String::strip)
@@ -156,14 +213,56 @@ class LocalEnvironmentFilesTest {
   }
 
   @Test
-  void composeReadsCredentialsOnlyFromTheLocalDirectory() throws Exception {
+  void composeReadsCredentialsOnlyFromTheServiceFileInTheLocalDirectory() throws Exception {
     services()
         .forEach((name, definition) -> {
           Object envFile = ((Map<?, ?>) definition).get("env_file");
           if (envFile != null) {
-            assertThat(String.valueOf(envFile)).as(name).contains(".okei-local/compose.env");
+            assertThat(envFiles(definition)).as(name).containsExactly(serviceEnvFile(name));
           }
         });
+  }
+
+  @Test
+  void everyServiceReceivesOnlyTheVariablesItUses() throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+    Map<String, String> all = envValues(copy.resolve(".okei-local/compose.env"));
+
+    Map<String, Set<String>> received = new TreeMap<>();
+    Map<String, Set<String>> used = new TreeMap<>();
+    for (Map.Entry<String, Object> service : services().entrySet()) {
+      if (((Map<?, ?>) service.getValue()).get("env_file") == null) {
+        continue;
+      }
+      Path file = copy.resolve(serviceEnvFile(service.getKey()));
+      Map<String, String> values = envValues(file);
+      assertThat(all).as(service.getKey()).containsAllEntriesOf(values);
+      assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+          .isEqualTo("rw-------");
+      received.put(service.getKey(), values.keySet());
+      used.put(service.getKey(), variablesUsedBy(service.getValue()));
+    }
+
+    assertThat(received).isNotEmpty().isEqualTo(used);
+    assertThat(received.values().stream().flatMap(Set::stream))
+        .containsExactlyInAnyOrderElementsOf(all.keySet());
+  }
+
+  @Test
+  void serviceFilesAreRebuiltFromAnExistingCredentialsFile() throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+    String credentials = Files.readString(copy.resolve(".okei-local/compose.env"));
+    Path seaweedfs = copy.resolve(serviceEnvFile("seaweedfs"));
+    Files.delete(seaweedfs);
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+
+    assertThat(Files.readString(copy.resolve(".okei-local/compose.env"))).isEqualTo(credentials);
+    assertThat(envValues(seaweedfs)).containsOnlyKeys("OKEI_S3_ACCESS_KEY", "OKEI_S3_SECRET_KEY");
   }
 
   @Test
@@ -203,6 +302,53 @@ class LocalEnvironmentFilesTest {
 
     assertThat(String.valueOf(environment.get("OKEI_S3_BUCKETS")).strip().split(","))
         .containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  @Test
+  void localStorageRoutesComeOnlyFromTheLocalProfileAndPointToTheComposeBuckets() throws Exception {
+    Path resources = ROOT.resolve("okei-platform/src/main/resources");
+    try (var files = Files.list(resources)) {
+      for (Path config : files.filter(f -> f.getFileName().toString().endsWith(".yml")).toList()) {
+        String name = config.getFileName().toString();
+        List<String> withLocalLocation =
+            scalars(yaml(config), "", new LinkedHashMap<>()).entrySet().stream()
+                .filter(entry -> String.valueOf(entry.getValue()).contains("db/local"))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (name.equals("application-local.yml")) {
+          assertThat(withLocalLocation).as(name).containsExactly(".spring.flyway.locations");
+          assertThat(
+                  String.valueOf(
+                      scalars(yaml(config), "", new LinkedHashMap<>())
+                          .get(".spring.flyway.locations")))
+              .contains("classpath:db/migration")
+              .contains("classpath:db/local");
+        } else {
+          assertThat(withLocalLocation).as(name).isEmpty();
+        }
+      }
+    }
+    try (var migrations = Files.list(resources.resolve("db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        assertThat(Files.readString(migration))
+            .as(migration.getFileName().toString())
+            .doesNotContainIgnoringCase("INSERT INTO public.storage_location");
+      }
+    }
+
+    String routes = Files.readString(resources.resolve("db/local/afterMigrate.sql"));
+    List<String> buckets = new ArrayList<>();
+    Matcher bucket = Pattern.compile("'(okei-[a-z-]+)', '(production|sandbox)'").matcher(routes);
+    while (bucket.find()) {
+      buckets.add(bucket.group(1));
+    }
+    Map<?, ?> seaweedfs = (Map<?, ?>) services().get("seaweedfs");
+    Object composeBuckets = ((Map<?, ?>) seaweedfs.get("environment")).get("OKEI_S3_BUCKETS");
+    assertThat(buckets)
+        .containsExactlyInAnyOrder(String.valueOf(composeBuckets).strip().split(","));
+    String publishedS3Port = String.valueOf(((List<?>) seaweedfs.get("ports")).getFirst());
+    assertThat(publishedS3Port).startsWith("127.0.0.1:18333:");
+    assertThat(routes).contains("'http://localhost:18333'");
   }
 
   @Test

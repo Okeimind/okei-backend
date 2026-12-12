@@ -104,6 +104,31 @@
 
   <build>
     <plugins>
+      <!-- O okei-devtools vem do repositório Maven local, porque o spike fica fora do reactor.
+           Antes de compilar, o build confere que o jar instalado é mais novo que o pom.xml e o
+           src/main do módulo; com jar ausente ou antigo, falha e diz o comando de instalação. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-antrun-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>require-current-devtools</id>
+            <phase>validate</phase>
+            <goals>
+              <goal>run</goal>
+            </goals>
+            <configuration>
+              <target>
+                <property name="devtools.jar" value="${settings.localRepository}/io/github/okeimind/okei-devtools/${project.version}/okei-devtools-${project.version}.jar"/>
+                <uptodate property="devtools.current" targetfile="${devtools.jar}">
+                  <srcfiles dir="${okei.root}/okei-devtools" includes="pom.xml,src/main/**"/>
+                </uptodate>
+                <fail unless="devtools.current" message="O okei-devtools ${project.version} do repositório Maven local está ausente ou é mais antigo que os fontes do módulo. Na raiz do repositório, rode ./mvnw -B -pl okei-devtools -am install -DskipTests e repita."/>
+              </target>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>

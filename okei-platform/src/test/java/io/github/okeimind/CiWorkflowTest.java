@@ -153,6 +153,25 @@ class CiWorkflowTest {
   }
 
   @Test
+  void jdk21JobReusesTheMavenCacheOfTheBuildAndRetriesTheRepository() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    assertThat(map(map(ci.get("jobs")).get("jdk21-rejected")).get("needs")).isEqualTo("build");
+    assertThat(stepsUsing(ci, "jdk21-rejected", "actions/setup-java"))
+        .anySatisfy(step ->
+            assertThat(map(step.get("with")))
+                .containsEntry("java-version", "25")
+                .containsEntry("cache", "maven"));
+    assertThat(steps(ci, "jdk21-rejected"))
+        .filteredOn(step -> "./scripts/check-jdk21-rejected.sh".equals(step.get("run")))
+        .singleElement()
+        .satisfies(step ->
+            assertThat(map(step.get("env")).get("MAVEN_ARGS").toString())
+                .contains("-Daether.connector.http.retryHandler.count=")
+                .contains("-Daether.connector.http.retryHandler.interval="));
+  }
+
+  @Test
   void forbiddenTermsScanReadsTheListFromASecretOverTheFullHistory() throws IOException {
     Map<Object, Object> workflow = load("forbidden-terms.yml");
 

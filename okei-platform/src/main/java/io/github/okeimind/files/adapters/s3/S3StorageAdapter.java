@@ -13,7 +13,10 @@ import io.github.okeimind.files.internal.StorageRouter;
 import java.time.Clock;
 import java.util.Map;
 import java.util.Objects;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
+import org.jspecify.annotations.Nullable;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.exception.SdkException;
@@ -27,7 +30,9 @@ import software.amazon.awssdk.services.s3.model.NoSuchKeyException;
 /**
  * {@link StoragePort} sobre storage S3-compatível. Cada operação valida a chave, pede a rota ao
  * {@link StorageRouter} e usa o cliente S3 dessa rota (endpoint, região e bucket da linha de {@code
- * storage_location}). Os clientes ficam em cache por rota; uma linha alterada ganha cliente novo.
+ * storage_location}). Os clientes ficam em cache pelo id da rota. Quando a linha de um id muda, o
+ * cliente antigo é fechado e substituído; uma operação que ainda o usava pode falhar com {@link
+ * StorageException}.
  *
  * <p>Erro do SDK vira {@link StorageException}, e objeto ausente na leitura vira {@link
  * StoredObjectNotFoundException}.
@@ -38,13 +43,29 @@ public class S3StorageAdapter implements StoragePort, AutoCloseable {
   private final AwsBasicCredentials credentials;
   private final boolean pathStyleAccess;
   private final S3PutPresigner presigner;
-  private final SdkHttpClient httpClient = UrlConnectionHttpClient.create();
-  private final Map<StorageLocation, S3Client> clients = new ConcurrentHashMap<>();
+  private final SdkHttpClient httpClient;
+  private final Function<StorageLocation, S3Client> clientFactory;
+  private final Map<UUID, RouteClient> clients = new ConcurrentHashMap<>();
+
+  /** Cliente S3 de uma rota, com a linha de {@code storage_location} que o configurou. */
+  private record RouteClient(StorageLocation location, S3Client client) {}
 
   public S3StorageAdapter(StorageRouter router, S3StorageProperties properties, Clock clock) {
+    this(router, properties, clock, UrlConnectionHttpClient.create(), null);
+  }
+
+  /** Para teste: {@code clientFactory} substitui a criação do cliente S3 de cada rota. */
+  S3StorageAdapter(
+      StorageRouter router,
+      S3StorageProperties properties,
+      Clock clock,
+      SdkHttpClient httpClient,
+      @Nullable Function<StorageLocation, S3Client> clientFactory) {
     this.router = Objects.requireNonNull(router, "router");
     this.credentials = AwsBasicCredentials.create(properties.accessKey(), properties.secretKey());
     this.pathStyleAccess = properties.pathStyleAccess();
+    this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
+    this.clientFactory = clientFactory == null ? this::newClient : clientFactory;
     this.presigner =
         new S3PutPresigner(
             credentials,
@@ -111,22 +132,35 @@ public class S3StorageAdapter implements StoragePort, AutoCloseable {
 
   @Override
   public void close() {
-    clients.values().forEach(S3Client::close);
+    clients.values().forEach(routeClient -> routeClient.client().close());
     clients.clear();
     httpClient.close();
   }
 
   private S3Client clientOf(StorageLocation route) {
-    return clients.computeIfAbsent(
-        route,
-        location ->
-            S3Client.builder()
-                .endpointOverride(location.endpoint())
-                .region(Region.of(location.region()))
-                .credentialsProvider(StaticCredentialsProvider.create(credentials))
-                .forcePathStyle(pathStyleAccess)
-                .httpClient(httpClient)
-                .build());
+    return clients
+        .compute(
+            route.id(),
+            (id, current) -> {
+              if (current != null && current.location().equals(route)) {
+                return current;
+              }
+              if (current != null) {
+                current.client().close();
+              }
+              return new RouteClient(route, clientFactory.apply(route));
+            })
+        .client();
+  }
+
+  private S3Client newClient(StorageLocation location) {
+    return S3Client.builder()
+        .endpointOverride(location.endpoint())
+        .region(Region.of(location.region()))
+        .credentialsProvider(StaticCredentialsProvider.create(credentials))
+        .forcePathStyle(pathStyleAccess)
+        .httpClient(httpClient)
+        .build();
   }
 
   private static StorageException failure(

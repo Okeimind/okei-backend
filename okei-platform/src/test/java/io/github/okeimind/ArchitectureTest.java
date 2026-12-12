@@ -37,14 +37,18 @@ import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Calendar;
 import java.util.Date;
 import java.util.Deque;
+import java.util.GregorianCalendar;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TimeZone;
 import java.util.stream.Stream;
 import org.jspecify.annotations.NullMarked;
 import org.junit.jupiter.api.BeforeAll;
@@ -113,6 +117,13 @@ class ArchitectureTest {
       Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
 
   private static final Set<String> URL_OPENING_METHODS = Set.of("openStream", "openConnection");
+
+  /**
+   * Parâmetros dos construtores de {@link GregorianCalendar} que partem da hora atual: sem nenhum
+   * deles, ou só com zona e idioma. Os construtores com ano, mês e dia recebem a data.
+   */
+  private static final Set<String> CALENDAR_WITHOUT_DATE =
+      Set.of(TimeZone.class.getName(), Locale.class.getName());
 
   /** Métodos de {@link Clock} que criam um relógio ligado ao relógio do sistema. */
   private static final Set<String> SYSTEM_CLOCK_FACTORIES =
@@ -376,11 +387,13 @@ class ArchitectureTest {
   /**
    * Regra 7: a hora atual vem só do {@link Clock} injetado. Recusa {@code now} de {@code java.time}
    * sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
-   * System.currentTimeMillis}, {@code new Date()} sem argumentos e a criação de relógio do sistema
-   * ({@code Clock.systemUTC}, {@code systemDefaultZone}, {@code system}, {@code tickMillis}, {@code
-   * tickSeconds}, {@code tickMinutes} e {@code InstantSource.system}) fora do módulo {@code
-   * shared}, que cria o relógio único. {@code System.nanoTime} fica de fora: mede duração e não dá
-   * data.
+   * System.currentTimeMillis}, {@code new Date()} sem argumentos, {@code Calendar.getInstance}
+   * (todas as sobrecargas, também pelas subclasses), os construtores de {@link GregorianCalendar}
+   * sem data (sem argumentos, só zona, só idioma, ou zona e idioma) e a criação de relógio do
+   * sistema ({@code Clock.systemUTC}, {@code systemDefaultZone}, {@code system}, {@code
+   * tickMillis}, {@code tickSeconds}, {@code tickMinutes} e {@code InstantSource.system}) fora do
+   * módulo {@code shared}, que cria o relógio único. {@code System.nanoTime} fica de fora: mede
+   * duração e não dá data.
    */
   static ArchRule timeComesOnlyFromTheInjectedClock(String root) {
     return classes()
@@ -419,6 +432,13 @@ class ArchitectureTest {
     }
     if (owner.equals(System.class.getName())) {
       return name.equals("currentTimeMillis");
+    }
+    if (name.equals("getInstance") && access.getTargetOwner().isAssignableTo(Calendar.class)) {
+      return true;
+    }
+    if (owner.equals(GregorianCalendar.class.getName())
+        && name.equals(JavaConstructor.CONSTRUCTOR_NAME)) {
+      return CALENDAR_WITHOUT_DATE.containsAll(parameters);
     }
     return owner.equals(Date.class.getName())
         && name.equals(JavaConstructor.CONSTRUCTOR_NAME)
@@ -826,6 +846,27 @@ class ArchitectureTest {
             base + "envelopes.NewDateCaller",
             base + "envelopes.SystemClockCaller"),
         List.of(base + "envelopes.ClockInjectedService", base + "shared.ServerClock"));
+  }
+
+  @Test
+  void readingTheTimeThroughCalendarIsRejected() {
+    String base = FIXTURES + ".clock.envelopes.";
+    assertViolations(
+        timeComesOnlyFromTheInjectedClock(FIXTURES + ".clock"),
+        fixtures("clock"),
+        List.of(
+            base + "CalendarInstanceCaller",
+            base + "CalendarInstanceInZoneCaller",
+            base + "CalendarInstanceInLocaleCaller",
+            base + "CalendarInstanceInZoneAndLocaleCaller",
+            base + "CalendarInstanceReference",
+            base + "GregorianCalendarInstanceCaller",
+            base + "GregorianCalendarCaller",
+            base + "GregorianCalendarInZoneCaller",
+            base + "GregorianCalendarInLocaleCaller",
+            base + "GregorianCalendarInZoneAndLocaleCaller",
+            base + "GregorianCalendarReference"),
+        List.of(base + "ExplicitDateCalendar", base + "ClockInjectedService"));
   }
 
   /**

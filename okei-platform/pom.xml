@@ -123,6 +123,15 @@
       <artifactId>bcpkix-jdk18on</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- YAML: o Spring Boot lê o application.yml com ele e o CiWorkflowTest e o
+         LocalEnvironmentFilesTest leem os workflows e o compose.yaml. Declarado direto, com a
+         versão do BOM do Spring Boot. Fica em runtime e não em test: em test ele sairia do jar
+         e a aplicação não subiria. -->
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+      <scope>runtime</scope>
+    </dependency>
     <!-- Só para as classes-isca de entidade e de DAO com EntityManager -->
     <dependency>
       <groupId>jakarta.persistence</groupId>

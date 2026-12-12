@@ -36,6 +36,21 @@ final class LogEvents {
     return event;
   }
 
+  static LoggingEvent eventOnThread(String threadName, String message, Throwable throwable) {
+    LoggingEvent event =
+        new LoggingEvent(
+            LogEvents.class.getName(),
+            CONTEXT.getLogger("io.github.okeimind.envelopes.EnvelopeService"),
+            Level.ERROR,
+            message,
+            throwable,
+            null);
+    event.setInstant(INSTANT);
+    event.setThreadName(threadName);
+    event.setMDCPropertyMap(Map.of());
+    return event;
+  }
+
   static LoggingEvent eventFrom(String loggerName, String message, Throwable throwable) {
     LoggingEvent event =
         new LoggingEvent(

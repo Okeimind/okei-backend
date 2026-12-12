@@ -27,6 +27,9 @@
     <module>apache-lib</module>
     <module>dual-cpe-lib</module>
     <module>cc0-lib</module>
+    <module>dual-mit-gpl-lib</module>
+    <module>dual-gpl-mit-lib</module>
+    <module>dual-agpl-gpl-lib</module>
   </modules>
 
   <build>

@@ -5,6 +5,8 @@ import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.TimeZone;
 import org.springframework.boot.jackson.autoconfigure.JsonMapperBuilderCustomizer;
+import org.springframework.boot.tomcat.ConfigurableTomcatWebServerFactory;
+import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -12,8 +14,8 @@ import org.springframework.core.Ordered;
 
 /**
  * Beans do kernel: o {@link Clock} único do servidor, o gerador de UUIDv7, a serialização de datas
- * em UTC, o filtro de request id e o verificador que recusa adaptador local fora dos ambientes
- * local e de teste.
+ * em UTC, a válvula e o filtro de request id e o verificador que recusa adaptador local fora dos
+ * ambientes local e de teste.
  *
  * <p>Este é o único lugar do código de produção que cria um relógio do sistema. Todo o resto recebe
  * o {@link Clock} por injeção; o {@code ArchitectureTest} confere.
@@ -43,6 +45,16 @@ public class SharedConfiguration {
         builder
             .addModule(new UtcDateTimeModule())
             .defaultTimeZone(TimeZone.getTimeZone(ZoneOffset.UTC));
+  }
+
+  /**
+   * A válvula fica no motor do Tomcat, fora da cadeia de filtros, para que a linha que o Tomcat
+   * escreve sobre a exceção de um filtro também leve o request id.
+   */
+  @Bean
+  public WebServerFactoryCustomizer<ConfigurableTomcatWebServerFactory> requestIdValve(
+      UuidV7Generator ids) {
+    return factory -> factory.addEngineValves(new RequestIdValve(ids));
   }
 
   @Bean

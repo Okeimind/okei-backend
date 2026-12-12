@@ -34,7 +34,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`, ou com `@Transactional(propagation = NEVER)` ou `NOT_SUPPORTED`. O `@Transactional` do método vale sobre o da classe. Também recusa a autochamada: o método transacional que faz a chamada é chamado por outro método da mesma classe que não roda em transação. |
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
-| Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis` e `new Date()` sem argumentos. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
+| Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis`, `new Date()` sem argumentos, `Calendar.getInstance` (todas as sobrecargas, também chamado pela subclasse) e os construtores de `GregorianCalendar` sem data (sem argumentos, só com zona, só com idioma, ou com zona e idioma). O `GregorianCalendar` com ano, mês e dia continua aceito. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
 
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
@@ -56,9 +56,9 @@ O módulo `shared` reúne o que os outros módulos usam para identificador, temp
 |---|---|---|
 | Identificador | `UuidV7Generator` | Gera UUID versão 7 (RFC 9562) a partir do `Clock`: 48 bits de milissegundos, um contador de 42 bits e 32 bits aleatórios. Os ids de uma instância saem em ordem estrita, inclusive com vários threads, no mesmo milissegundo ou com o relógio voltando. |
 | Relógio | `SharedConfiguration` | Declara o único `Clock` do servidor, `Clock.systemUTC()`. O resto do código recebe o `Clock` por injeção, e os testes trocam por um relógio simulado. |
-| Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
+| Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. `OffsetDateTime` e `ZonedDateTime` usados como chave de mapa saem do mesmo jeito. `OffsetTime`, como valor ou chave, sai convertido para UTC com `Z`, por exemplo `13:15:30Z`. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
 | Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
-| Request id | `RequestIdFilter`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. |
+| Request id | `RequestIdFilter`, `RequestIdValve`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. No Tomcat, a `RequestIdValve`, no motor, escolhe o id antes da cadeia de filtros e o mantém no MDC até o Tomcat terminar a requisição; assim a linha que o Tomcat escreve sobre a exceção que sai de um filtro leva o mesmo id do cabeçalho. No fim, a válvula limpa o MDC da thread, e nenhuma chave passa para a requisição seguinte. |
 
 Toda resposta de erro tem este corpo:
 
@@ -96,7 +96,7 @@ Só saem os campos da allowlist. A lista padrão fica em `LogFields`:
 | `logger` | Nome do logger. |
 | `thread` | Nome da thread. |
 | `message` | Mensagem formatada, mascarada e sem a mensagem da exceção do evento. |
-| `request_id` | Request id do MDC, gravado pelo `RequestIdFilter`. |
+| `request_id` | Request id do MDC, gravado pela `RequestIdValve` e pelo `RequestIdFilter`. |
 | `error_type` | Classe da exceção. |
 | `error_stack` | Pilha da exceção, das causas e das suprimidas, sem as mensagens delas. |
 
@@ -104,20 +104,20 @@ A propriedade `okei.logging.allowed-fields` troca a lista inteira, por exemplo `
 
 O `PiiMasker` passa por todo valor de texto que sai, menos `timestamp`, `level` e `error_type`:
 
-- E-mail vira `a***@***.com`.
-- Telefone, CPF ou qualquer número com 8 dígitos ou mais fica só com os dois últimos dígitos (`+***********21`, `***.***.***-09`). A máscara pega o número também quando ele vem colado a letra, sublinhado ou outro número; nesse caso a sequência inteira é mascarada.
+- E-mail vira `a***@***.com`, também com acento ou letra de outro alfabeto no usuário ou no domínio (`usuário.1@example.com` vira `u***@***.com`).
+- Telefone, CPF ou qualquer número com 8 dígitos ou mais fica só com os dois últimos dígitos (`+***********21`, `***.***.***-09`). Entre os grupos podem vir espaço, espaço não separável (U+00A0), ponto, hífen, sublinhado (`**_*****_**34`) e parênteses. A máscara pega o número também quando ele vem colado a letra, sublinhado ou outro número; nesse caso a sequência inteira é mascarada.
 - O caminho `/s/<valor>`, e `s/<valor>` no começo de uma palavra, vira o template `/s/{token}`.
-- `%40`, `%2F`, `%2B` e `%25` são decodificados antes, para que e-mail, caminho e telefone codificados em URL também sejam mascarados.
+- `%40`, `%2F`, `%2B`, `%2E` e `%25` são decodificados antes, em até três passadas, para que e-mail, caminho e telefone codificados em URL também sejam mascarados (`a@example%2Ecom` vira `a***@***.com`).
 
 A máscara erra para o lado de esconder. Também são mascarados epoch, id numérico de 8 dígitos ou mais, IPv4, tamanho em bytes e valor decimal longo, e um caminho de arquivo com `/s/` é reescrito. Ficam intactos UUIDs (inclusive o `request_id`) e datas `yyyy-MM-dd`, com ou sem a hora.
 
-A mensagem de exceção não sai. A pilha vai sem as mensagens, e quando o texto da mensagem de log traz a mensagem da exceção do evento, de uma causa ou de uma suprimida (como faz o Tomcat com a `ServletException` que sai de um filtro), ela é trocada pelo nome da classe. O Tomcat registra essa `ServletException` só com a causa raiz; por isso, no texto `threw exception [...] with root cause` do Tomcat, o trecho entre colchetes vira sempre `jakarta.servlet.ServletException`. A troca só pega a mensagem da exceção anexada ao evento: `LOG.warn("falhou: " + e.getMessage())`, sem passar `e`, sai com a mensagem.
+A mensagem de exceção não sai. A pilha vai sem as mensagens, e quando o texto da mensagem de log traz a mensagem da exceção do evento, de uma causa ou de uma suprimida (como faz o Tomcat com a `ServletException` que sai de um filtro), ela é trocada pelo nome da classe. A troca vale para o campo `message` e para os campos de contexto (MDC e pares chave e valor); `logger`, `thread` e `error_stack` vêm do código e ficam como estão. Mensagem de exceção com menos de 4 caracteres não é trocada, para que uma letra ou uma sigla não embaralhe a linha; o código de uso único, com 6, continua trocado. O Tomcat registra essa `ServletException` só com a causa raiz; por isso, no texto `threw exception [...] with root cause` do Tomcat, o trecho entre colchetes vira sempre `jakarta.servlet.ServletException`. A troca só pega a mensagem da exceção anexada ao evento: `LOG.warn("falhou: " + e.getMessage())`, sem passar `e`, sai com a mensagem. Também escapa da troca a exceção com `toString()` próprio concatenada ao texto: em `LOG.error("falhou: " + e, e)`, a concatenação chama o `toString()`, e quando ele é diferente de `getMessage()` o valor sai no log mesmo com a exceção anexada. A regra é anexar a exceção ao evento (`LOG.error("falhou", e)`) e não concatenar nada dela ao texto: nem `e`, nem `e.getMessage()`, nem `e.toString()`.
+
+Na subida, o `LoggingConfiguration` instala o `UncaughtExceptionLogger` como handler padrão de exceção não tratada. A exceção que termina uma thread sem handler próprio sai como uma linha JSON, com a exceção anexada e sem a mensagem dela, e nada vai para o stderr. Se outra biblioteca já tiver instalado um handler padrão, ele fica, e a aplicação registra um aviso com a classe dele.
 
 Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie em INFO. O `application.yml` põe o logger `org.apache.tomcat.util.http.parser.Cookie` em WARN, e essa linha não sai.
 
-O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx e em `ServletException` lançada por filtro, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
-
-Limitação conhecida: a exceção lançada num filtro é registrada pelo Tomcat depois que o `RequestIdFilter` já limpou o MDC, e essa linha sai sem `request_id`.
+O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
 
 ## Requisitos
 
@@ -159,6 +159,8 @@ O `verify` roda os testes, confere a formatação (Spotless com google-java-form
 
 O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
 
+Dependência com mais de uma licença passa quando uma delas está em `allowed`, mesmo que outra esteja em `denied`. A isca `license-dual-one-denied` declara MIT ou GPL-2.0, nas duas ordens, e passa; o plugin registra que a GPL-2.0 fica aceita porque a dependência também tem a MIT. A isca `license-dual-both-denied`, com AGPL-3.0 ou GPL-3.0, falha.
+
 Para corrigir a formatação:
 
 ```sh
@@ -171,12 +173,16 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 
 | Workflow | O que faz |
 |---|---|
-| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. |
+| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e passa. |
 
-## Hook de pre-commit
+## Hooks de pre-commit e commit-msg
 
-O hook roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável, sem a lista ou sem o gitleaks no PATH, o hook recusa o commit.
+O `scripts/install-hooks.sh` instala os dois hooks; num worktree, eles vão para o diretório de hooks comum do repositório.
+
+O hook de pre-commit roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. O hook de commit-msg procura os mesmos termos na mensagem do commit, antes de o commit existir, e mostra só o campo e o número de linhas com ocorrência, nunca o termo nem a linha. O diff do `git commit -v`, abaixo da linha de corte, fica de fora da varredura da mensagem.
+
+A lista de termos não fica no repositório: a variável `OKEI_FORBIDDEN_TERMS_FILE` aponta para ela, com um termo por linha. Sem a variável ou sem a lista, os dois hooks recusam o commit; sem o gitleaks no PATH, o pre-commit recusa.
 
 ```sh
 export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
@@ -240,15 +246,15 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
-O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
 
 ## Storage de objetos
 
-A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A migração não grava rotas; cada ambiente grava as suas. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento.
+A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A `V4__storage_location_normalized_endpoint.sql` aceita o endpoint só na forma normalizada (host em minúsculas, sem usuário e senha, sem a porta padrão do esquema, sem barra no fim), para que duas grafias do mesmo endereço não dividam um bucket. A migração não grava rotas; cada ambiente grava as suas. No perfil `local`, o Flyway lê também `db/local`, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas para os buckets do SeaweedFS do Compose. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento.
 
 Os módulos usam a interface `StoragePort` do módulo `files`, sempre com o ambiente, a classe e a chave do objeto. Quem chama monta a chave só com identificadores opacos, sem dado pessoal; a porta recusa chave com espaço, `@`, acento ou segmento vazio. A gravação e a URL pré-assinada de PUT devolvem o id da rota usada, que o registro do arquivo guarda. Combinação sem rota lança `StorageRouteNotFoundException` e nada é gravado: não existe bucket padrão. Falha do provedor vira `StorageException`.
 
-O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota. A URL pré-assinada de PUT é assinada com o `Clock` injetado. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
+O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota; quando a linha de uma rota muda, o cliente antigo é fechado e outro é criado. A URL pré-assinada de PUT é assinada com o `Clock` injetado. O `S3PutPresignerTest` compara essa URL com a do `S3Presigner` do SDK, assinada no mesmo instante, e falha se as duas divergirem depois de uma atualização do SDK. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
 
 | Propriedade | Padrão | Uso |
 |---|---|---|
@@ -282,12 +288,12 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 
 Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT` (padrão 18319); trocar qualquer dos dois exige gerar o material de novo com `--force`.
 
-O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose up`.
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose up`.
 
 Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 
 ```sh
-java -jar okei-devtools/target/okei-devtools-0.1.0-SNAPSHOT.jar serve
+java -jar okei-devtools/target/okei-devtools-*.jar serve
 ```
 
 Opções do jar:
@@ -315,6 +321,8 @@ Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHtt
 
 O `DevPkiJarIT` roda o jar como processo e confere as opções `--bind` e `--crl-host`.
 
+Os testes de integração do módulo rodam com `./mvnw -B -pl okei-devtools -am verify -Dit.test='Dev*IT'`. O `IntegrationTestNamesTest` falha se alguma classe `*IT` do módulo não casar com `Dev*IT` e ficar fora desse comando.
+
 O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pem` com chave privada, estiver versionado. A lista vem de `git ls-files`; fora de um checkout git, o teste percorre a árvore sem `.git/`, `.okei-local/` e `target/`.
 
 ## Ambiente local
@@ -322,14 +330,15 @@ O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pe
 O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
 
 ```sh
-scripts/dev-credentials.sh     # senhas e chaves em .okei-local/compose.env
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
+./mvnw -pl okei-platform -am package -DskipTests
 java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis. Todas as portas são publicadas só em `127.0.0.1`:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Todas as portas são publicadas só em `127.0.0.1`:
 
 | Serviço | Porta no host |
 |---|---|

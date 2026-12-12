@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
 
+import io.github.okeimind.files.DataClass;
+import io.github.okeimind.files.StorageEnvironment;
+import io.github.okeimind.files.StoragePort;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -26,6 +29,7 @@ import java.security.cert.X509Certificate;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -93,6 +97,7 @@ class LocalEnvironmentIT {
   @Autowired private DataSource dataSource;
   @Autowired private Environment environment;
   @Autowired private JavaMailSender mailSender;
+  @Autowired private StoragePort storage;
 
   private static Path repositoryRoot() {
     Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
@@ -167,10 +172,23 @@ class LocalEnvironmentIT {
     }
   }
 
-  private S3Client s3() {
+  /** Cliente S3 com o endpoint e a região da rota de documentos de produção do perfil local. */
+  private S3Client s3() throws SQLException {
+    String endpoint;
+    String region;
+    try (Connection connection = dataSource.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet route =
+            statement.executeQuery(
+                "SELECT endpoint, region FROM public.storage_location"
+                    + " WHERE environment = 'production' AND data_class = 'documents'")) {
+      assertThat(route.next()).as("rota local de documentos de produção").isTrue();
+      endpoint = route.getString(1);
+      region = route.getString(2);
+    }
     return S3Client.builder()
-        .endpointOverride(URI.create(environment.getRequiredProperty("okei.storage.s3.endpoint")))
-        .region(Region.of(environment.getRequiredProperty("okei.storage.s3.region")))
+        .endpointOverride(URI.create(endpoint))
+        .region(Region.of(region))
         .forcePathStyle(
             environment.getRequiredProperty("okei.storage.s3.path-style-access", Boolean.class))
         .credentialsProvider(
@@ -183,7 +201,7 @@ class LocalEnvironmentIT {
   }
 
   @Test
-  void everyEnvironmentAndDataClassHasABucketWithoutVersioning() {
+  void everyEnvironmentAndDataClassHasABucketWithoutVersioning() throws SQLException {
     try (S3Client s3 = s3()) {
       for (String bucket : BUCKETS) {
         s3.headBucket(request -> request.bucket(bucket));
@@ -195,8 +213,33 @@ class LocalEnvironmentIT {
     }
   }
 
+  /** As rotas do perfil local levam cada combinação ao bucket dela no SeaweedFS do Compose. */
   @Test
-  void writesAndReadsAnObjectInATestBucket() {
+  void storagePortWritesEveryCombinationInItsBucket() throws SQLException {
+    try (S3Client s3 = s3()) {
+      for (StorageEnvironment tenantEnvironment : StorageEnvironment.values()) {
+        for (DataClass dataClass : DataClass.values()) {
+          String key = "local-environment/" + UUID.randomUUID() + "/original";
+          byte[] content = ("objeto " + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);
+          String bucket = "okei-" + tenantEnvironment.value() + "-" + dataClass.value();
+
+          storage.put(tenantEnvironment, dataClass, key, content, "text/plain");
+          try {
+            assertThat(
+                    s3.getObjectAsBytes(request -> request.bucket(bucket).key(key)).asByteArray())
+                .as(bucket)
+                .isEqualTo(content);
+            assertThat(storage.get(tenantEnvironment, dataClass, key)).isEqualTo(content);
+          } finally {
+            storage.delete(tenantEnvironment, dataClass, key);
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void writesAndReadsAnObjectInATestBucket() throws SQLException {
     String bucket = "okei-it-" + UUID.randomUUID();
     String key = "local-environment/" + UUID.randomUUID() + ".txt";
     byte[] content = ("objeto de teste " + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);

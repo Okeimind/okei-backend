@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.okeimind</groupId>
+    <artifactId>okei-backend</artifactId>
+    <version>@project.version@</version>
+    <relativePath/>
+  </parent>
+
+  <artifactId>isca-license-dual-one-denied</artifactId>
+  <description>Declara duas dependências com MIT ou GPL-2.0, uma opção aceita e outra negada, nas duas ordens. A política aceita pela opção permissiva.</description>
+
+  <dependencies>
+    <dependency>
+      <groupId>com.example.isca</groupId>
+      <artifactId>dual-mit-gpl-lib</artifactId>
+      <version>0.0.0-isca</version>
+    </dependency>
+    <dependency>
+      <groupId>com.example.isca</groupId>
+      <artifactId>dual-gpl-mit-lib</artifactId>
+      <version>0.0.0-isca</version>
+    </dependency>
+  </dependencies>
+</project>

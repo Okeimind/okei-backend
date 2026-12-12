@@ -36,8 +36,9 @@ import org.springframework.core.env.Environment;
  * de entrada, por isso a exceção sai só com a classe ({@code error_type}) e a pilha sem mensagens
  * ({@code error_stack}). Quando um logger põe a mensagem da exceção do evento no texto da mensagem,
  * como o Tomcat faz com {@code e.getMessage()}, ela é trocada pelo nome da classe da exceção; isso
- * vale para a exceção, as causas e as suprimidas, e para todo campo de texto. Pares chave e valor
- * do evento e chaves do MDC fora da allowlist não saem.
+ * vale para a exceção, as causas e as suprimidas, na mensagem e nos campos de contexto, e só para
+ * mensagens com 4 caracteres ou mais. Pares chave e valor do evento e chaves do MDC fora da
+ * allowlist não saem.
  *
  * <p>O Spring Boot cria esta classe a partir do nome configurado no {@code StructuredLogEncoder} e
  * passa o {@link Environment}, de onde vem a allowlist.
@@ -85,7 +86,7 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
     for (String name : allowedFields) {
       String value = valueOf(name, event);
       if (value != null) {
-        fields.put(name, isTrusted(name) ? value : PiiMasker.mask(messages.replaceIn(value)));
+        fields.put(name, isTrusted(name) ? value : PiiMasker.mask(replaced(name, value, messages)));
       }
     }
     return JSON.writeToString(fields);
@@ -129,6 +130,18 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
   }
 
   /**
+   * Troca a mensagem da exceção pelo nome da classe só na mensagem e nos campos de contexto (MDC e
+   * pares chave e valor), que podem levar valor de entrada. Logger, thread e pilha vêm do código e
+   * ficam como estão.
+   */
+  private static String replaced(String name, String value, ExceptionMessages messages) {
+    return switch (name) {
+      case LogFields.LOGGER, LogFields.THREAD, LogFields.ERROR_STACK -> value;
+      default -> messages.replaceIn(value);
+    };
+  }
+
+  /**
    * Campos que saem sem máscara: instante, nível e classe da exceção não levam valor de entrada.
    */
   private static boolean isTrusted(String name) {
@@ -167,6 +180,12 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
    * que a substitui no texto.
    */
   private record ExceptionMessages(@Nullable Pattern pattern, Map<String, String> classByMessage) {
+
+    /**
+     * Mensagem mais curta que isto não é trocada: uma letra ou uma sigla aparece em qualquer texto
+     * e deixaria a linha ilegível. O código de uso único tem 6 caracteres e continua trocado.
+     */
+    private static final int MIN_REPLACED_LENGTH = 4;
 
     static ExceptionMessages of(@Nullable IThrowableProxy proxy) {
       if (proxy == null) {
@@ -208,7 +227,7 @@ public final class AllowlistJsonFormatter implements StructuredLogFormatter<ILog
 
     private static void add(
         Map<String, String> classByMessage, @Nullable String message, String className) {
-      if (message != null && !message.isBlank()) {
+      if (message != null && message.length() >= MIN_REPLACED_LENGTH && !message.isBlank()) {
         classByMessage.putIfAbsent(message, className);
       }
     }

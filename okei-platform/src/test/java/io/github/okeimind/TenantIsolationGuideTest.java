@@ -1,0 +1,58 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Trechos do guia docs/dev/tenant-isolation.md que precisam continuar lá. Confere termos-chave na
+ * seção certa, sem fixar a frase.
+ */
+class TenantIsolationGuideTest {
+
+  private static List<String> blocks;
+
+  @BeforeAll
+  static void readGuide() throws IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    String guide =
+        Files.readString(
+            module.toAbsolutePath().getParent().resolve("docs/dev/tenant-isolation.md"),
+            StandardCharsets.UTF_8);
+    blocks = Arrays.stream(guide.split("\\n\\s*\\n")).map(String::strip).toList();
+  }
+
+  /** O bloco que vem logo depois do bloco que começa com {@code heading}. */
+  private static String blockAfter(String heading) {
+    for (int i = 0; i < blocks.size() - 1; i++) {
+      if (blocks.get(i).startsWith(heading)) {
+        return blocks.get(i + 1);
+      }
+    }
+    throw new AssertionError("bloco não encontrado: " + heading);
+  }
+
+  @Test
+  void costListOfTheTransactionMarkCitesTheCommitRecordInTheWal() {
+    String costs = blockAfter("Custos da marca");
+
+    assertThat(costs.lines()).allMatch(line -> line.startsWith("- "));
+    assertThat(costs.lines()).anyMatch(line -> line.contains("WAL") && line.contains("commit"));
+  }
+
+  @Test
+  void limitParagraphCitesThePredictedTransactionIdAsDeliberateContext() {
+    assertThat(blocks)
+        .filteredOn(block -> block.contains("de propósito"))
+        .singleElement()
+        .satisfies(limit ->
+            assertThat(limit).contains("previsto").contains("vale uma vez").contains("deliberada"));
+  }
+}

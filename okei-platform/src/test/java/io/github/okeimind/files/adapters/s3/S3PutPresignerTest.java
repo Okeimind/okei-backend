@@ -9,19 +9,30 @@ import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.identity.spi.AwsCredentialsIdentity;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Configuration;
+import software.amazon.awssdk.services.s3.presigner.S3Presigner;
 
 class S3PutPresignerTest {
 
   private static final AwsCredentialsIdentity CREDENTIALS =
       AwsCredentialsIdentity.create("test-access-key", "test-secret-key");
   private static final Duration TTL = Duration.ofMinutes(15);
+  private static final DateTimeFormatter AMZ_DATE =
+      DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'");
   private static final Clock CLOCK =
       Clock.fixed(Instant.parse("2026-03-02T12:00:00.750Z"), ZoneOffset.UTC);
 
@@ -96,6 +107,64 @@ class S3PutPresignerTest {
 
     assertThat(query(first.presignPut(route, "a/b.pdf").url()).get("X-Amz-Signature"))
         .isNotEqualTo(query(later.presignPut(route, "a/b.pdf").url()).get("X-Amz-Signature"));
+  }
+
+  /**
+   * A URL deste presigner e a do {@code S3Presigner} do SDK, assinadas no mesmo instante, saem
+   * iguais em origem, caminho e query, assinatura incluída. Uma atualização do SDK que mude a URL
+   * oficial (um parâmetro novo, por exemplo) quebra este teste.
+   */
+  @ParameterizedTest(name = "{0} path-style={1} {2} {3}")
+  @CsvSource({
+    "http://storage.test:8333, true, us-east-1, docs/a-b_c.d.pdf",
+    "https://storage.test, false, sa-east-1, x/1.2/y_z-w",
+    "https://storage.test:8443, true, auto, a.b/c-d/e_f",
+    "http://127.0.0.1:18333, true, us-east-1, prod/0193f2c0/original",
+    "https://s3.storage.test:9000, false, auto, k"
+  })
+  void matchesTheOfficialPresignerSignedAtTheSameInstant(
+      String endpoint, boolean pathStyle, String region, String key) {
+    AwsBasicCredentials credentials = AwsBasicCredentials.create("test-access-key", "test-secret");
+    StorageLocation route =
+        new StorageLocation(
+            UUID.randomUUID(),
+            "local",
+            URI.create(endpoint),
+            region,
+            "okei-production-documents",
+            StorageEnvironment.PRODUCTION,
+            DataClass.DOCUMENTS);
+    URI official;
+    try (S3Presigner presigner =
+        S3Presigner.builder()
+            .region(Region.of(region))
+            .endpointOverride(URI.create(endpoint))
+            .credentialsProvider(StaticCredentialsProvider.create(credentials))
+            .serviceConfiguration(
+                S3Configuration.builder().pathStyleAccessEnabled(pathStyle).build())
+            .build()) {
+      official =
+          URI.create(
+              presigner
+                  .presignPutObject(request ->
+                      request
+                          .signatureDuration(TTL)
+                          .putObjectRequest(put -> put.bucket(route.bucket()).key(key)))
+                  .url()
+                  .toString());
+    }
+    Instant signedAt =
+        LocalDateTime.parse(query(official).get("X-Amz-Date"), AMZ_DATE).toInstant(ZoneOffset.UTC);
+    S3PutPresigner ours =
+        new S3PutPresigner(credentials, pathStyle, TTL, Clock.fixed(signedAt, ZoneOffset.UTC));
+
+    URI url = ours.presignPut(route, key).url();
+
+    assertThat(url.getScheme()).isEqualTo(official.getScheme());
+    assertThat(url.getHost()).isEqualTo(official.getHost());
+    assertThat(url.getPort()).isEqualTo(official.getPort());
+    assertThat(url.getRawPath()).isEqualTo(official.getRawPath());
+    assertThat(query(url)).isEqualTo(query(official));
   }
 
   private static Map<String, String> query(URI url) {
