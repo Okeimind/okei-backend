@@ -20,7 +20,8 @@ import tools.jackson.databind.type.LogicalType;
  *       o primeiro nem o último valor.
  *   <li>Caixa diferente ({@code Name} para {@code name}): campo desconhecido.
  *   <li>Tipo errado: texto onde se espera número ou booleano, e número ou booleano onde se espera
- *       texto, são recusados, sem conversão.
+ *       texto, são recusados, sem conversão. Número com fração onde se espera inteiro também é
+ *       recusado, em vez de truncado.
  * </ul>
  */
 public final class StrictJson {
@@ -32,6 +33,7 @@ public final class StrictJson {
     rootCheck.setDeserializerModifier(new StrictBodyDeserializers());
     return base.rebuild()
         .enable(DeserializationFeature.FAIL_ON_UNKNOWN_PROPERTIES)
+        .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
         .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
         .disable(MapperFeature.ACCEPT_CASE_INSENSITIVE_PROPERTIES)
         .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)

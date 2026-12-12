@@ -39,7 +39,8 @@ import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
-import tools.jackson.databind.DatabindException;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.databind.exc.MismatchedInputException;
 
 /**
@@ -48,10 +49,11 @@ import tools.jackson.databind.exc.MismatchedInputException;
  * <ul>
  *   <li>Corpo ou parâmetro inválido: 422 com {@code validation_failed} e os campos em {@code
  *       fields}.
- *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado: 422 com {@code
- *       validation_failed}, um item por campo, com o motivo {@code unknown_field}, {@code
- *       duplicate_field} ou {@code invalid_format}. O nome passa pelo {@link FieldNames}, e o valor
- *       nunca volta. JSON malformado e corpo vazio continuam 400.
+ *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado (inclusive número com
+ *       fração em campo inteiro e número fora da faixa do tipo): 422 com {@code validation_failed},
+ *       um item por campo, com o motivo {@code unknown_field}, {@code duplicate_field} ou {@code
+ *       invalid_format}. O nome passa pelo {@link FieldNames}, e o valor nunca volta. JSON
+ *       malformado e corpo vazio continuam 400.
  *   <li>{@link DomainException}: o status, o código e os campos da exceção, com {@code Retry-After}
  *       quando ela traz um.
  *   <li>Parâmetro que o Tomcat não consegue ler (percent-encoding inválido, parâmetros demais): o
@@ -191,15 +193,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       return List.of(
           new FieldViolation(FieldNames.forResponse(duplicate.field()), "duplicate_field"));
     }
-    if (cause instanceof MismatchedInputException mismatch && !mismatch.getPath().isEmpty()) {
-      return List.of(
-          new FieldViolation(FieldNames.forResponse(pathOf(mismatch)), "invalid_format"));
+    if (cause instanceof JacksonException value
+        && (value instanceof MismatchedInputException || value instanceof InputCoercionException)
+        && !value.getPath().isEmpty()) {
+      return List.of(new FieldViolation(FieldNames.forResponse(pathOf(value)), "invalid_format"));
     }
     return List.of();
   }
 
   /** Caminho do campo no formato {@code lista[1].nome}. */
-  private static String pathOf(DatabindException exception) {
+  private static String pathOf(JacksonException exception) {
     StringBuilder path = new StringBuilder();
     for (var reference : exception.getPath()) {
       String name = reference.getPropertyName();

@@ -53,6 +53,7 @@ class StrictBodyTest {
             .apply(springSecurity())
             .build();
     StrictBodyTestController.RECEIVED.set(null);
+    StrictBodyTestController.NUMBERS.set(null);
     canary = "canario-" + UUID.randomUUID();
   }
 
@@ -212,6 +213,39 @@ class StrictBodyTest {
   }
 
   @Test
+  void wholeNumbersReachTheMethod() throws Exception {
+    MockHttpServletResponse response =
+        postNumbers(
+            "{\"count\": 1, \"prim\": 2, \"big\": 3, \"list\": [4], \"nested\": {\"amount\": 5}}");
+
+    assertThat(response.getStatus()).as(response.getContentAsString()).isEqualTo(200);
+    assertThat(StrictBodyTestController.NUMBERS.get())
+        .isEqualTo(
+            new StrictBodyTestController.Numbers(
+                1, 2, 3L, List.of(4), new StrictBodyTestController.Amount(5)));
+  }
+
+  @Test
+  void fractionWhereAnIntegerIsExpectedIsRefusedInsteadOfTruncated() throws Exception {
+    assertNumbersRefused("{\"prim\": 1, \"count\": 1.5}", "count:invalid_format");
+    assertNumbersRefused("{\"prim\": 2.7}", "prim:invalid_format");
+    assertNumbersRefused("{\"prim\": 1, \"big\": 3.9}", "big:invalid_format");
+    assertNumbersRefused("{\"prim\": 1, \"list\": [1, 1.9]}", "list[1]:invalid_format");
+    assertNumbersRefused(
+        "{\"prim\": 1, \"nested\": {\"amount\": 2.5}}", "nested.amount:invalid_format");
+  }
+
+  @Test
+  void numberOutsideTheRangeOfTheTypeIsRefusedWithTheField() throws Exception {
+    assertNumbersRefused("{\"prim\": 1, \"count\": 2147483648}", "count:invalid_format");
+    assertNumbersRefused("{\"prim\": -2147483649}", "prim:invalid_format");
+    assertNumbersRefused("{\"prim\": 1, \"big\": 9223372036854775808}", "big:invalid_format");
+    assertNumbersRefused("{\"prim\": 1, \"list\": [2147483648]}", "list[0]:invalid_format");
+    assertNumbersRefused(
+        "{\"prim\": 1, \"nested\": {\"amount\": 99999999999}}", "nested.amount:invalid_format");
+  }
+
+  @Test
   void anotherContentTypeIsStillUnsupported() throws Exception {
     MockHttpServletResponse response =
         mvc.perform(
@@ -247,6 +281,31 @@ class StrictBodyTest {
 
     assertThat(JobPayload.fromJson("{\"attempt\": 1, \"attempt\": 2}").number("attempt"))
         .isEqualTo(2);
+  }
+
+  private void assertNumbersRefused(String body, String expected) throws Exception {
+    MockHttpServletResponse response = postNumbers(body);
+    String content = response.getContentAsString();
+    assertThat(response.getStatus()).as(body + " " + content).isEqualTo(422);
+    JsonNode error = READER.readTree(content).get("error");
+    assertThat(error.get("code").asString()).isEqualTo("validation_failed");
+    List<String> fields = new ArrayList<>();
+    error
+        .get("fields")
+        .forEach(field ->
+            fields.add(field.get("field").asString() + ":" + field.get("reason").asString()));
+    assertThat(fields).as(body).containsExactly(expected);
+    assertThat(StrictBodyTestController.NUMBERS.get()).as(body).isNull();
+  }
+
+  private MockHttpServletResponse postNumbers(String body) throws Exception {
+    return mvc.perform(
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(
+                    "/test/strict-body/numbers")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(body))
+        .andReturn()
+        .getResponse();
   }
 
   private MockHttpServletResponse post(String body) throws Exception {

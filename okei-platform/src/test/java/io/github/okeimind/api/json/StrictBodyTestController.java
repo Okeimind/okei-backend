@@ -30,6 +30,24 @@ class StrictBodyTestController {
 
   record Item(@Nullable String label) {}
 
+  /** Corpo só de números: inteiro em objeto, primitivo, longo, em lista e aninhado. */
+  record Numbers(
+      @Nullable Integer count,
+      int prim,
+      @Nullable Long big,
+      @Nullable List<Integer> list,
+      @Nullable Amount nested) {}
+
+  record Amount(@Nullable Integer amount) {}
+
+  static final AtomicReference<@Nullable Numbers> NUMBERS = new AtomicReference<>();
+
+  @PostMapping("/test/strict-body/numbers")
+  Numbers numbers(@RequestBody Numbers numbers) {
+    NUMBERS.set(numbers);
+    return numbers;
+  }
+
   @PostMapping("/test/strict-body/drafts")
   Draft create(@RequestBody Draft draft) {
     RECEIVED.set(draft);

@@ -76,7 +76,7 @@ O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `Stri
 | Campo que o servidor define (`id`, `organization_id`, `account_id`, `environment`, `status`, `created_at`) num corpo que não o declara | Campo desconhecido: 422, e o objeto do controller não recebe o valor |
 | Nome repetido no mesmo objeto (`{"a": 1, "a": 2}`) | 422, `reason` `duplicate_field`; não vale nem o primeiro nem o último |
 | Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
-| Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto | 422, `reason` `invalid_format` |
+| Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto, número com fração onde se espera inteiro (sem truncar) e número fora da faixa do tipo | 422, `reason` `invalid_format` |
 | `Content-Type` diferente de `application/json` | 415 |
 | Corpo vazio, JSON malformado ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
 
