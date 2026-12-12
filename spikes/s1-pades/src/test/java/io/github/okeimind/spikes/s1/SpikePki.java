@@ -16,8 +16,10 @@ import io.github.okeimind.devtools.PkiStore;
 import io.github.okeimind.devtools.TestPki;
 import io.github.okeimind.devtools.TestPkiGenerator;
 import io.github.okeimind.spikes.s1.signer.DigestSigner;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,6 +34,10 @@ import java.util.Date;
  * seal.p12} gravado; o TrustStore da validação é só a raiz de teste.
  */
 final class SpikePki implements AutoCloseable {
+
+  private static final String DEFAULT_POLICY = "/policy/constraint.xml";
+  private static final String DOC_MDP_WARN = "<DocMDP Level=\"WARN\" />";
+  private static final String DOC_MDP_FAIL = "<DocMDP Level=\"FAIL\" />";
 
   final SimulatedClock clock;
   final TestPki pki;
@@ -81,6 +87,28 @@ final class SpikePki implements AutoCloseable {
    */
   Reports validate(byte[] pdf) {
     return validator(pdf).validateDocument();
+  }
+
+  /**
+   * Como {@link #validate}, com a política padrão do DSS alterada para que alteração restrita pelo
+   * /DocMDP reprove a assinatura. A política padrão trata essa alteração como aviso.
+   */
+  Reports validateWithDocMdpAsFailure(byte[] pdf) {
+    String policy;
+    try (InputStream in = SpikePki.class.getResourceAsStream(DEFAULT_POLICY)) {
+      if (in == null) {
+        throw new IllegalStateException("DSS default policy not found: " + DEFAULT_POLICY);
+      }
+      policy = new String(in.readAllBytes(), StandardCharsets.UTF_8);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+    String strict = policy.replace(DOC_MDP_WARN, DOC_MDP_FAIL);
+    if (strict.equals(policy)) {
+      throw new IllegalStateException("DocMDP constraint not found in the default policy");
+    }
+    return validator(pdf)
+        .validateDocument(new ByteArrayInputStream(strict.getBytes(StandardCharsets.UTF_8)));
   }
 
   private SignedDocumentValidator validator(byte[] pdf) {

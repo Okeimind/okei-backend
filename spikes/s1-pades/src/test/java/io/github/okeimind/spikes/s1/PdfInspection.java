@@ -1,7 +1,10 @@
 package io.github.okeimind.spikes.s1;
 
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.OptionalInt;
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.cos.COSArray;
@@ -9,6 +12,10 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
+import org.apache.pdfbox.pdmodel.common.PDRectangle;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotation;
+import org.apache.pdfbox.pdmodel.interactive.annotation.PDAnnotationText;
 
 /** Leitura e alteração de PDFs com o PDFBox, para os testes. */
 final class PdfInspection {
@@ -46,6 +53,36 @@ final class PdfInspection {
         }
       }
       return OptionalInt.empty();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /**
+   * Acrescenta uma anotação de texto na primeira página por gravação incremental, com {@link
+   * PDDocument#saveIncremental(java.io.OutputStream)}. O PDFBox 3.0 registra sozinho a alteração do
+   * /Annots da página; a página alterada e a anotação nova entram na revisão nova.
+   */
+  static byte[] addTextAnnotationIncrementally(byte[] pdf) {
+    try (PDDocument document = Loader.loadPDF(pdf)) {
+      PDPage page = document.getPage(0);
+      PDAnnotationText note = new PDAnnotationText();
+      note.setRectangle(new PDRectangle(480, 760, 20, 20));
+      note.setContents("Nota acrescentada depois do selo (teste)");
+      List<PDAnnotation> annotations = new ArrayList<>(page.getAnnotations());
+      annotations.add(note);
+      page.setAnnotations(annotations);
+      ByteArrayOutputStream out = new ByteArrayOutputStream();
+      document.saveIncremental(out);
+      return out.toByteArray();
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  static int annotationCount(byte[] pdf, int pageIndex) {
+    try (PDDocument document = Loader.loadPDF(pdf)) {
+      return document.getPage(pageIndex).getAnnotations().size();
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

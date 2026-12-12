@@ -6,10 +6,12 @@ import eu.europa.esig.dss.diagnostic.PDFRevisionWrapper;
 import eu.europa.esig.dss.diagnostic.SignatureWrapper;
 import eu.europa.esig.dss.enumerations.CertificationPermission;
 import eu.europa.esig.dss.enumerations.Indication;
+import eu.europa.esig.dss.enumerations.SubIndication;
 import eu.europa.esig.dss.jaxb.object.Message;
 import eu.europa.esig.dss.simplereport.SimpleReport;
 import eu.europa.esig.dss.validation.reports.Reports;
 import io.github.okeimind.spikes.s1.signer.DigestSigner;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -17,6 +19,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -124,6 +127,51 @@ class SealTest {
   }
 
   @Test
+  void annotationAddedIncrementallyAfterTheSealIsDetectedByDss() throws Exception {
+    byte[] annotated = PdfInspection.addTextAnnotationIncrementally(sealed);
+    Files.write(SpikeOutput.dir().resolve("selado-com-anotacao.pdf"), annotated);
+    assertThat(PdfInspection.annotationCount(annotated, 0))
+        .isEqualTo(PdfInspection.annotationCount(sealed, 0) + 1);
+
+    Reports control = pki.validate(sealed);
+    Reports changed = pki.validate(annotated);
+    Reports strictControl = pki.validateWithDocMdpAsFailure(sealed);
+    Reports strictChanged = pki.validateWithDocMdpAsFailure(annotated);
+    Files.writeString(
+        SpikeOutput.dir().resolve("validacao-anotacao.txt"),
+        summary("controle sem anotação, política padrão", control)
+            + summary("com anotação, política padrão", changed)
+            + summary("controle sem anotação, DocMDP como falha", strictControl)
+            + summary("com anotação, DocMDP como falha", strictChanged));
+
+    PDFRevisionWrapper controlRevision = onlySignature(control).getPDFRevision();
+    assertThat(controlRevision.arePdfObjectModificationsDetected()).isFalse();
+    assertThat(signedRevisionEnd(controlRevision)).isEqualTo(sealed.length);
+    assertThat(warnings(control, onlySignature(control).getId())).noneMatch(isDocMdpMessage());
+    assertThat(strictControl.getSimpleReport().getIndication(onlySignature(control).getId()))
+        .isEqualTo(Indication.TOTAL_PASSED);
+
+    SignatureWrapper changedSignature = onlySignature(changed);
+    PDFRevisionWrapper changedRevision = changedSignature.getPDFRevision();
+    assertThat(changedSignature.isSignatureIntact())
+        .as("a revisão assinada continua íntegra")
+        .isTrue();
+    assertThat(signedRevisionEnd(changedRevision))
+        .as("a assinatura não cobre a revisão final")
+        .isLessThan(annotated.length);
+    assertThat(changedRevision.arePdfObjectModificationsDetected()).isTrue();
+    assertThat(changedRevision.getPdfAnnotationChanges()).isNotEmpty();
+    assertThat(warnings(changed, changedSignature.getId())).anyMatch(isDocMdpMessage());
+    assertThat(changed.getSimpleReport().getIndication(changedSignature.getId()))
+        .as("a política padrão do DSS trata a alteração como aviso")
+        .isEqualTo(Indication.TOTAL_PASSED);
+    SimpleReport strict = strictChanged.getSimpleReport();
+    assertThat(strict.getIndication(changedSignature.getId())).isEqualTo(Indication.TOTAL_FAILED);
+    assertThat(strict.getSubIndication(changedSignature.getId()))
+        .isEqualTo(SubIndication.FORMAT_FAILURE);
+  }
+
+  @Test
   void preSealIsRecoverableFromTheSealedPdfAndCheckedByHash() {
     String declared = S1Pades.declaredPreSealHash(sealed).orElseThrow();
 
@@ -145,6 +193,21 @@ class SealTest {
   private static SignatureWrapper onlySignature(Reports reports) {
     assertThat(reports.getDiagnosticData().getSignatures()).hasSize(1);
     return reports.getDiagnosticData().getSignatures().getFirst();
+  }
+
+  private static long signedRevisionEnd(PDFRevisionWrapper revision) {
+    List<BigInteger> byteRange = revision.getSignatureByteRange();
+    return byteRange.get(2).add(byteRange.get(3)).longValueExact();
+  }
+
+  private static List<String> warnings(Reports reports, String id) {
+    return reports.getSimpleReport().getAdESValidationWarnings(id).stream()
+        .map(Message::getValue)
+        .toList();
+  }
+
+  private static Predicate<String> isDocMdpMessage() {
+    return message -> message.contains("/DocMDP");
   }
 
   /** Resumo textual da validação, sem caminho local nem dado de certificado além do titular. */
