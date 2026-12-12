@@ -107,7 +107,13 @@ O `application-local.yml` importa `.okei-local/compose.env` como arquivo de prop
 - manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
 - define `okei.environment: local`.
 
-Nenhum outro perfil define `okei.environment`. O `LocalEnvironmentGuard` recusa a inicialização quando o perfil `local` ou `test` está ativo, ou há algum bean anotado com `@LocalAdapter`, e `okei.environment` não é `local` nem `test`. Assim, `--spring.profiles.active=local --okei.environment=production` não sobe. Todo adaptador local que chegar depois leva `@Profile({"local", "test"})` e `@LocalAdapter`.
+Nenhum outro perfil define `okei.environment`. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização em toda combinação parcial:
+
+- perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`, ou sem valor: `--spring.profiles.active=local --okei.environment=production` não sobe;
+- `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
+- bean anotado com `@LocalAdapter` fora do modo local.
+
+Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`.
 
 ## TSA e LCR
 

@@ -465,6 +465,10 @@ class TimestampConfigTest {
                 .hasMessageContaining("must use https outside the local and test environments"));
   }
 
+  /**
+   * O perfil {@code worker} com {@code okei.environment=local} e sem o perfil {@code local} é uma
+   * combinação parcial: a guarda global recusa a subida antes de a TSA ser lida.
+   */
   @Test
   void theApplicationInTheWorkerProfileWithEnvironmentLocalButWithoutTheLocalProfileRefusesHttp() {
     SpringApplicationBuilder application =
@@ -478,8 +482,9 @@ class TimestampConfigTest {
                     "--okei.tsa.production.url=http://127.0.0.1:1/tsa",
                     "--okei.tsa.production.trust-anchors=" + anchor)
                 .close())
-        .rootCause()
-        .hasMessageContaining("must use https outside the local and test environments");
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(
+            "okei.environment is 'local', but neither the local nor the test profile is active");
   }
 
   // Apoio

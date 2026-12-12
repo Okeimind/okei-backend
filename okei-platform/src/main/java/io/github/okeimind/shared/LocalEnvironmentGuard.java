@@ -11,14 +11,22 @@ import org.springframework.context.EnvironmentAware;
 import org.springframework.core.env.Environment;
 
 /**
- * Recusa a inicialização quando algo local está carregado fora dos ambientes local e de teste.
+ * Recusa a inicialização em qualquer combinação parcial do modo local.
  *
- * <p>Algo local é o perfil {@code local} ou {@code test} ativo, ou um bean anotado com {@link
- * LocalAdapter}. Nesse caso {@code okei.environment} precisa ser {@code local} ou {@code test}.
- * Nenhum perfil além do {@code local} define {@code okei.environment}; sem valor, a propriedade não
- * libera nada local.
+ * <p>Modo local é o perfil {@code local} ou {@code test} ativo e, junto, {@code okei.environment}
+ * igual a {@code local} ou {@code test} ({@link #isLocalMode}). É o único critério para ligar um
+ * adaptador local ou desligar uma guarda. A subida é recusada quando:
  *
- * <p>Roda como {@link BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
+ * <ul>
+ *   <li>o perfil {@code local} ou {@code test} está ativo e {@code okei.environment} é outro valor
+ *       ou não existe;
+ *   <li>{@code okei.environment} é {@code local} ou {@code test} e nenhum dos dois perfis está
+ *       ativo;
+ *   <li>há um bean anotado com {@link LocalAdapter} fora do modo local.
+ * </ul>
+ *
+ * <p>Nenhum perfil além do {@code local} define {@code okei.environment}. Roda como {@link
+ * BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
  */
 public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, EnvironmentAware {
 
@@ -36,15 +44,25 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     return okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment);
   }
 
+  private static List<String> localProfiles(Environment environment) {
+    return Arrays.stream(environment.getActiveProfiles())
+        .filter(LOCAL_ENVIRONMENTS::contains)
+        .toList();
+  }
+
   /**
    * Indica se a aplicação roda em modo local: o perfil {@code local} ou {@code test} está ativo e,
    * junto, {@code okei.environment} é {@code local} ou {@code test}. Só nesse modo uma guarda pode
-   * ser desligada; qualquer outra combinação mantém as guardas de produção. A combinação inversa
-   * (perfil local com outro ambiente) já é recusada na subida por esta classe.
+   * ser desligada ou um adaptador local pode existir; qualquer combinação parcial é recusada na
+   * subida por esta classe.
    */
   public static boolean isLocalMode(Environment environment) {
-    return isLocalEnvironment(environment.getProperty(ENVIRONMENT_PROPERTY))
-        && Arrays.stream(environment.getActiveProfiles()).anyMatch(LOCAL_ENVIRONMENTS::contains);
+    return isLocalMode(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles(environment));
+  }
+
+  private static boolean isLocalMode(
+      @Nullable String okeiEnvironment, Collection<String> localProfiles) {
+    return isLocalEnvironment(okeiEnvironment) && !localProfiles.isEmpty();
   }
 
   @Override
@@ -57,39 +75,52 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     if (environment == null) {
       throw new IllegalStateException("Environment not set on " + getClass().getSimpleName());
     }
-    List<String> localProfiles =
-        Arrays.stream(environment.getActiveProfiles())
-            .filter(LOCAL_ENVIRONMENTS::contains)
-            .toList();
     List<String> localAdapters = List.of(beanFactory.getBeanNamesForAnnotation(LocalAdapter.class));
-    check(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles, localAdapters);
+    check(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles(environment), localAdapters);
   }
 
   /**
-   * Falha se há perfil local ativo ou adaptador local carregado e o ambiente não é {@code local}
-   * nem {@code test}.
+   * Falha em cada combinação parcial: perfil local sem o ambiente local, ambiente local sem o
+   * perfil local, ou adaptador local fora do modo local.
    */
   static void check(
       @Nullable String okeiEnvironment,
       Collection<String> localProfiles,
       Collection<String> localAdapters) {
-    if (localProfiles.isEmpty() && localAdapters.isEmpty()) {
-      return;
+    String shown = okeiEnvironment == null ? "not set" : "'" + okeiEnvironment + "'";
+    if (!localProfiles.isEmpty() && !isLocalEnvironment(okeiEnvironment)) {
+      throw refusal(
+          ENVIRONMENT_PROPERTY
+              + " is "
+              + shown
+              + ", but local profiles "
+              + localProfiles
+              + " are active");
     }
-    if (okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment)) {
-      return;
+    if (isLocalEnvironment(okeiEnvironment) && localProfiles.isEmpty()) {
+      throw refusal(
+          ENVIRONMENT_PROPERTY
+              + " is "
+              + shown
+              + ", but neither the local nor the test profile is active");
     }
-    throw new IllegalStateException(
+    if (!localAdapters.isEmpty() && !isLocalMode(okeiEnvironment, localProfiles)) {
+      throw refusal(
+          ENVIRONMENT_PROPERTY
+              + " is "
+              + shown
+              + ", but local adapters "
+              + localAdapters
+              + " are loaded outside the local mode");
+    }
+  }
+
+  private static IllegalStateException refusal(String reason) {
+    return new IllegalStateException(
         "Refusing to start: "
+            + reason
+            + ". The local mode needs the local or test profile and "
             + ENVIRONMENT_PROPERTY
-            + " is "
-            + (okeiEnvironment == null ? "not set" : "'" + okeiEnvironment + "'")
-            + ", but local profiles "
-            + localProfiles
-            + " or local adapters "
-            + localAdapters
-            + " are loaded. Local adapters run only with "
-            + ENVIRONMENT_PROPERTY
-            + " set to local or test.");
+            + " set to local or test, together.");
   }
 }
