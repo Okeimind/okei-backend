@@ -40,6 +40,31 @@ public final class LogTestData {
     return "(" + (11 + RANDOM.nextInt(89)) + ") 9" + digits(4) + "-" + digits(4);
   }
 
+  /** Telefone fictício com sublinhado entre os grupos: DDD, 9 e oito dígitos. */
+  public static String underscoredPhone() {
+    return (11 + RANDOM.nextInt(89)) + "_9" + digits(4) + "_" + digits(4);
+  }
+
+  /** Telefone fictício em E.164 com espaço não separável (U+00A0) entre os grupos. */
+  public static String phoneWithNoBreakSpaces() {
+    return "+55\u00A0" + (11 + RANDOM.nextInt(89)) + "\u00A09" + digits(4) + "\u00A0" + digits(4);
+  }
+
+  /** E-mail fictício com acento no usuário, no domínio reservado {@code example.com}. */
+  public static String emailWithAccentInTheUser() {
+    return "usuário." + digits(6) + "@example.com";
+  }
+
+  /** E-mail fictício com acento no domínio, sob o domínio de topo reservado {@code .test}. */
+  public static String emailWithAccentInTheDomain() {
+    return "signer" + digits(6) + "@exämple.test";
+  }
+
+  /** E-mail fictício com o ponto do domínio codificado em URL ({@code %2E}). */
+  public static String emailWithEncodedDot() {
+    return "signer" + digits(6) + "@example%2Ecom";
+  }
+
   /** CPF fictício com dígitos verificadores válidos, só com dígitos. */
   public static String cpf() {
     int[] digits = new int[11];

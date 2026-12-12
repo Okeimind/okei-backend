@@ -5,6 +5,7 @@ import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorStatus;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
+import java.util.TreeMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -105,6 +106,13 @@ class LogScanTestController {
             new IllegalArgumentException("token " + token + " secret " + secret));
     LOG.error("Lookup failed: " + failure, failure);
     return Map.of("status", "ok");
+  }
+
+  /** Telefones e e-mails em formatos raros, cada um numa linha. */
+  @PostMapping("/test/log-scan/formats")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  void formats(@RequestBody Map<String, String> body) {
+    new TreeMap<>(body).forEach((format, value) -> LOG.info("Contact {}: {}", format, value));
   }
 
   @GetMapping("/test/log-scan/callback")

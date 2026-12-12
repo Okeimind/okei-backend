@@ -66,6 +66,13 @@ class LogPiiScanTest {
   private final String phone = LogTestData.phone();
   private final String email = LogTestData.email();
   private final String cpf = LogTestData.cpf();
+  private final Map<String, String> rareFormats =
+      Map.of(
+          "underscored-phone", LogTestData.underscoredPhone(),
+          "no-break-space-phone", LogTestData.phoneWithNoBreakSpaces(),
+          "accented-user-email", LogTestData.emailWithAccentInTheUser(),
+          "accented-domain-email", LogTestData.emailWithAccentInTheDomain(),
+          "encoded-dot-email", LogTestData.emailWithEncodedDot());
 
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
   private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
@@ -164,6 +171,12 @@ class LogPiiScanTest {
           "/test/log-scan/concatenated?token=" + token + "&secret=" + secret,
           Map.of(),
           null);
+      call(
+          "rare-formats",
+          "POST",
+          "/test/log-scan/formats",
+          Map.of(),
+          JSON.writeValueAsString(rareFormats));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
@@ -196,6 +209,7 @@ class LogPiiScanTest {
         .containsEntry("numbers-stuck-together", 202)
         .containsEntry("percent-encoded", 200)
         .containsEntry("concatenated-exception", 200)
+        .containsEntry("rare-formats", 202)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
@@ -219,6 +233,7 @@ class LogPiiScanTest {
     Set<String> cpfForms = formsOf(cpf);
     cpfForms.addAll(formsOf(LogTestData.formattedCpf(cpf)));
     forms.put("cpf", cpfForms);
+    rareFormats.forEach((format, value) -> forms.put(format, formsOf(value)));
 
     List<String> found = new ArrayList<>();
     forms.forEach((name, values) ->
@@ -320,6 +335,24 @@ class LogPiiScanTest {
   }
 
   @Test
+  void rareFormatsOfPhoneAndEmailAreMasked() {
+    String underscored = rareFormats.get("underscored-phone");
+    String noBreak = rareFormats.get("no-break-space-phone");
+
+    assertThat(messageOf("rare-formats", "Contact underscored-phone: "))
+        .isEqualTo("Contact underscored-phone: **_*****_**" + lastTwo(underscored));
+    assertThat(messageOf("rare-formats", "Contact no-break-space-phone: "))
+        .isEqualTo(
+            "Contact no-break-space-phone: +**\u00A0**\u00A0*****\u00A0**" + lastTwo(noBreak));
+    assertThat(messageOf("rare-formats", "Contact accented-user-email: "))
+        .isEqualTo("Contact accented-user-email: u***@***.com");
+    assertThat(messageOf("rare-formats", "Contact accented-domain-email: "))
+        .isEqualTo("Contact accented-domain-email: s***@***.test");
+    assertThat(messageOf("rare-formats", "Contact encoded-dot-email: "))
+        .isEqualTo("Contact encoded-dot-email: s***@***.com");
+  }
+
+  @Test
   void exceptionConcatenatedToTheMessageIsWrittenWithClassNamesOnly() {
     JsonNode line = lineWithRequestId("concatenated-exception", "Lookup failed");
 
@@ -383,6 +416,14 @@ class LogPiiScanTest {
       assertThat(returned).as(name).isNotEqualTo(requestIdByRequest.get(name));
       assertThat(UUID.fromString(returned).version()).as(name).isEqualTo(7);
     }
+  }
+
+  private String messageOf(String request, String messagePrefix) {
+    return lineWithRequestId(request, messagePrefix).get("message").asString();
+  }
+
+  private static String lastTwo(String value) {
+    return value.substring(value.length() - 2);
   }
 
   private JsonNode lineWithRequestId(String request, String messagePrefix) {

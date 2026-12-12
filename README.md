@@ -102,10 +102,10 @@ A propriedade `okei.logging.allowed-fields` troca a lista inteira, por exemplo `
 
 O `PiiMasker` passa por todo valor de texto que sai, menos `timestamp`, `level` e `error_type`:
 
-- E-mail vira `a***@***.com`.
-- Telefone, CPF ou qualquer número com 8 dígitos ou mais fica só com os dois últimos dígitos (`+***********21`, `***.***.***-09`). A máscara pega o número também quando ele vem colado a letra, sublinhado ou outro número; nesse caso a sequência inteira é mascarada.
+- E-mail vira `a***@***.com`, também com acento ou letra de outro alfabeto no usuário ou no domínio (`usuário.1@example.com` vira `u***@***.com`).
+- Telefone, CPF ou qualquer número com 8 dígitos ou mais fica só com os dois últimos dígitos (`+***********21`, `***.***.***-09`). Entre os grupos podem vir espaço, espaço não separável (U+00A0), ponto, hífen, sublinhado (`**_*****_**34`) e parênteses. A máscara pega o número também quando ele vem colado a letra, sublinhado ou outro número; nesse caso a sequência inteira é mascarada.
 - O caminho `/s/<valor>`, e `s/<valor>` no começo de uma palavra, vira o template `/s/{token}`.
-- `%40`, `%2F`, `%2B` e `%25` são decodificados antes, para que e-mail, caminho e telefone codificados em URL também sejam mascarados.
+- `%40`, `%2F`, `%2B`, `%2E` e `%25` são decodificados antes, em até três passadas, para que e-mail, caminho e telefone codificados em URL também sejam mascarados (`a@example%2Ecom` vira `a***@***.com`).
 
 A máscara erra para o lado de esconder. Também são mascarados epoch, id numérico de 8 dígitos ou mais, IPv4, tamanho em bytes e valor decimal longo, e um caminho de arquivo com `/s/` é reescrito. Ficam intactos UUIDs (inclusive o `request_id`) e datas `yyyy-MM-dd`, com ou sem a hora.
 
