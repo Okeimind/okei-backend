@@ -29,13 +29,16 @@ public final class JdbcTenantContext implements TenantContext {
 
   private static final TransactionDefinition REQUIRED = new DefaultTransactionDefinition();
 
-  /** Propagações que entram na transação física em curso, quando há uma. */
-  private static final Set<Integer> JOINING =
+  /**
+   * Propagações que não entram na transação física em curso: abrem outra ou rodam sem transação.
+   * Qualquer outro valor, inclusive um fora das constantes do Spring, confere a marca da transação
+   * em curso.
+   */
+  private static final Set<Integer> NOT_JOINING =
       Set.of(
-          TransactionDefinition.PROPAGATION_REQUIRED,
-          TransactionDefinition.PROPAGATION_SUPPORTS,
-          TransactionDefinition.PROPAGATION_MANDATORY,
-          TransactionDefinition.PROPAGATION_NESTED);
+          TransactionDefinition.PROPAGATION_REQUIRES_NEW,
+          TransactionDefinition.PROPAGATION_NOT_SUPPORTED,
+          TransactionDefinition.PROPAGATION_NEVER);
 
   private final PlatformTransactionManager transactions;
   private final TenantContextOpener opener;
@@ -86,6 +89,6 @@ public final class JdbcTenantContext implements TenantContext {
 
   private static boolean joinsCurrentTransaction(TransactionDefinition transaction) {
     return TransactionSynchronizationManager.isActualTransactionActive()
-        && JOINING.contains(transaction.getPropagationBehavior());
+        && !NOT_JOINING.contains(transaction.getPropagationBehavior());
   }
 }

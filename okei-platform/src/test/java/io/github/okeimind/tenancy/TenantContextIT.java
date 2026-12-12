@@ -847,6 +847,39 @@ class TenantContextIT {
     assertThat(after).containsExactly("x1-a", "x1-b");
   }
 
+  /**
+   * Uma propagação fora das constantes do Spring não escapa da conferência: dentro de uma transação
+   * com contexto, outro escopo é recusado e o contexto anterior continua valendo.
+   */
+  @ParameterizedTest(name = "propagação {0}")
+  @ValueSource(ints = {99, -1})
+  void unknownPropagationInsideAScopedTransactionIsRefusedForAnotherScope(int propagation) {
+    AtomicBoolean ran = new AtomicBoolean();
+
+    List<String> after =
+        single
+            .tenants()
+            .call(
+                SCOPE_X1,
+                status -> {
+                  assertRefused(
+                      Reason.SCOPE_CHANGED,
+                      () ->
+                          single
+                              .tenants()
+                              .call(
+                                  SCOPE_Y1,
+                                  new DefaultTransactionDefinition(propagation),
+                                  inside -> ran.getAndSet(true)));
+                  assertThat(single.setting("app.org_id")).isEqualTo(ORG_X.toString());
+                  assertThat(single.rawLabels()).containsExactly("x1-a", "x1-b");
+                  return single.bait().labels();
+                });
+
+    assertThat(ran).isFalse();
+    assertThat(after).containsExactly("x1-a", "x1-b");
+  }
+
   @Test
   void newTransactionOpensItsDeclaredScopeAndTheOuterKeepsItsOwn() {
     DefaultTransactionDefinition requiresNew =
