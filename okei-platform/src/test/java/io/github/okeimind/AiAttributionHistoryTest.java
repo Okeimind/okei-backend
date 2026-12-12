@@ -123,15 +123,13 @@ class AiAttributionHistoryTest {
 
   /**
    * Um autor de 500 KB e uma mensagem acima de 64 KiB entram só sem hook, mas o --history precisa
-   * acusar os dois pelo tamanho, sem analisar o conteúdo, e terminar em menos de 2 s.
+   * acusar os dois pelo tamanho, sem analisar o conteúdo, e terminar em menos de 2 s. O autor vai
+   * por arquivo, com git hash-object: o Linux limita cada variável de ambiente a 128 KiB.
    */
   @Test
   void reportsOversizedAuthorAndMessageWithoutAnalyzingThem() throws Exception {
     String byAuthor =
-        commitTree(
-            "autor-grande",
-            "feat: nota\n\nCorpo neutro.\n",
-            Map.of("GIT_AUTHOR_NAME", "a ".repeat(250_000), "GIT_AUTHOR_EMAIL", "a@example.com"));
+        hashCommit("autor-grande", "a ".repeat(250_000).strip(), "feat: nota\n\nCorpo neutro.\n");
     String byMessage = commitTree("mensagem-grande", "feat: nota\n\n" + "o ".repeat(40_000) + "\n");
 
     Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
@@ -148,24 +146,8 @@ class AiAttributionHistoryTest {
    */
   @Test
   void reportsAnAuthorOfOneMegabyteOfSpacesInLessThanTwoSeconds() throws Exception {
-    String tree = git("rev-parse", "main^{tree}").output().strip();
-    String parent = git("rev-parse", "main").output().strip();
-    String object =
-        "tree "
-            + tree
-            + "\nparent "
-            + parent
-            + "\n"
-            + "author x"
-            + " ".repeat(1_000_000)
-            + "x <a@example.com> 1700000000 +0000\n"
-            + "committer Teste <teste@example.com> 1700000000 +0000\n\n"
-            + "feat: nota\n\nCorpo neutro.\n";
-    Path file = outside.resolve("objeto.txt");
-    Files.writeString(file, object, StandardCharsets.UTF_8);
-    String sha = git("hash-object", "-t", "commit", "-w", file.toString()).output().strip();
-    assertThat(sha).matches("[0-9a-f]{40}");
-    assertThat(git("update-ref", "refs/heads/espacos", sha).exitCode()).isZero();
+    String sha =
+        hashCommit("espacos", "x" + " ".repeat(1_000_000) + "x", "feat: nota\n\nCorpo neutro.\n");
 
     Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
 
@@ -195,6 +177,32 @@ class AiAttributionHistoryTest {
         run(List.of("git", "commit-tree", "main^{tree}", "-p", "main", "-F", file.toString()), env)
             .output()
             .strip();
+    assertThat(sha).matches("[0-9a-f]{40}");
+    assertThat(git("update-ref", "refs/heads/" + ref, sha).exitCode()).isZero();
+    return sha;
+  }
+
+  /**
+   * Grava, com git hash-object e sem passar por hook, um commit filho da ponta de main com o nome
+   * de autor dado, e move {@code ref} para ele. O objeto vai por arquivo, porque um nome grande não
+   * cabe em argumento nem em variável de ambiente no Linux.
+   */
+  private String hashCommit(String ref, String authorName, String message) throws Exception {
+    String tree = git("rev-parse", "main^{tree}").output().strip();
+    String parent = git("rev-parse", "main").output().strip();
+    String object =
+        "tree "
+            + tree
+            + "\nparent "
+            + parent
+            + "\nauthor "
+            + authorName
+            + " <a@example.com> 1700000000 +0000\n"
+            + "committer Teste <teste@example.com> 1700000000 +0000\n\n"
+            + message;
+    Path file = outside.resolve("objeto.txt");
+    Files.writeString(file, object, StandardCharsets.UTF_8);
+    String sha = git("hash-object", "-t", "commit", "-w", file.toString()).output().strip();
     assertThat(sha).matches("[0-9a-f]{40}");
     assertThat(git("update-ref", "refs/heads/" + ref, sha).exitCode()).isZero();
     return sha;

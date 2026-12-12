@@ -508,14 +508,19 @@ class CommitMsgHookTest {
   }
 
   /**
-   * Um user.name de 1 MB com espaços no meio não cabe em variável de ambiente nem em argumento, mas
-   * cabe no config. O hook precisa recusar pelo tamanho em menos de 2 s, sem aparar o nome inteiro.
+   * Um user.name de 120 KiB com espaços no meio, gravado direto no config. O hook precisa recusar
+   * pelo tamanho em menos de 2 s, sem aparar o nome inteiro.
+   *
+   * <p>O tamanho fica em 120 KiB porque o git commit repassa o autor aos hooks em GIT_AUTHOR_NAME,
+   * e o Linux limita cada variável de ambiente a 128 KiB (MAX_ARG_STRLEN): acima disso o git nem
+   * consegue executar o pre-commit. Ainda basta para medir desempenho: aparar com alternância, como
+   * antes da correção, leva mais de 5 s num nome desse tamanho.
    */
   @Test
-  void refusesAnAuthorOfOneMegabyteOfSpacesInLessThanTwoSeconds() throws Exception {
+  void refusesAnAuthorOf120KibOfSpacesInLessThanTwoSeconds() throws Exception {
     Files.writeString(
         repo.resolve(".git/config"),
-        "[user]\n\tname = x" + " ".repeat(1_000_000) + "x\n\temail = a@example.com\n",
+        "[user]\n\tname = x" + " ".repeat(AUTHOR_SPACES) + "x\n\temail = a@example.com\n",
         StandardOpenOption.APPEND);
     List<String> command = List.of("git", "commit", "-m", "feat: incluir nota", "-m", "Corpo.");
 
@@ -530,6 +535,9 @@ class CommitMsgHookTest {
             "commit-msg: atribuição a IA no autor, regra nome ou e-mail com mais de 256 caracteres");
     assertThat(git.lastCommitSubject()).isEqualTo("inicial");
   }
+
+  /** Espaços no meio do autor: abaixo dos 128 KiB que o Linux aceita numa variável de ambiente. */
+  private static final int AUTHOR_SPACES = 120 * 1024;
 
   private static byte[] atMost(String text, int bytes) {
     byte[] all = text.getBytes(StandardCharsets.UTF_8);
