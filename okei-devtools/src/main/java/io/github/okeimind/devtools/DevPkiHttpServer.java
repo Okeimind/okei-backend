@@ -15,7 +15,8 @@ import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Servidor HTTP da TSA ou da LCR de teste. Escuta só no endereço de loopback.
+ * Servidor HTTP da TSA ou da LCR de teste. Escuta no endereço de loopback, salvo quando o chamador
+ * pede outro endereço (no contêiner do ambiente local, {@code 0.0.0.0}).
  *
  * <p>Para a LCR, o servidor é criado antes da AC, porque a URL da LCR vai gravada nos certificados:
  * com a porta 0, {@link #bind(int)} escolhe uma porta livre e {@link #baseUri()} informa o endereço
@@ -41,16 +42,26 @@ public final class DevPkiHttpServer implements AutoCloseable {
 
   /** Reserva a porta no loopback, sem atender ainda. Porta 0 escolhe uma porta livre. */
   public static DevPkiHttpServer bind(int port) throws IOException {
-    HttpServer server =
-        HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), port), 0);
+    return bind(InetAddress.getLoopbackAddress(), port);
+  }
+
+  /** Reserva a porta no endereço dado, sem atender ainda. Porta 0 escolhe uma porta livre. */
+  public static DevPkiHttpServer bind(InetAddress address, int port) throws IOException {
+    HttpServer server = HttpServer.create(new InetSocketAddress(address, port), 0);
     ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
     server.setExecutor(executor);
     return new DevPkiHttpServer(server, executor);
   }
 
-  /** Sobe a TSA em {@code POST /tsa}. */
+  /** Sobe a TSA em {@code POST /tsa}, no loopback. */
   public static DevPkiHttpServer startTsa(int port, DevTsa tsa) throws IOException {
-    DevPkiHttpServer server = bind(port);
+    return startTsa(InetAddress.getLoopbackAddress(), port, tsa);
+  }
+
+  /** Sobe a TSA em {@code POST /tsa}, no endereço dado. */
+  public static DevPkiHttpServer startTsa(InetAddress address, int port, DevTsa tsa)
+      throws IOException {
+    DevPkiHttpServer server = bind(address, port);
     server.server.createContext(TSA_PATH, new TsaHandler(tsa));
     server.start();
     return server;
@@ -66,6 +77,11 @@ public final class DevPkiHttpServer implements AutoCloseable {
 
   public int port() {
     return server.getAddress().getPort();
+  }
+
+  /** Endereço e porta em que o servidor escuta. */
+  public InetSocketAddress address() {
+    return server.getAddress();
   }
 
   /** Endereço base, com o nome {@code localhost}. */

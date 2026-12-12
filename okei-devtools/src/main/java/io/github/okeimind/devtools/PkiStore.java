@@ -107,6 +107,19 @@ public final class PkiStore {
     char[] password =
         Files.readString(dir.resolve(PASSWORD_FILE), StandardCharsets.UTF_8).strip().toCharArray();
     KeyStore ca = loadKeyStore(dir.resolve(CA_PKCS12), password);
+    URI crlBaseUri = crlBaseUri(dir);
+    return new TestPki(
+        entry(ca, ROOT_ALIAS, password),
+        entry(ca, INTERMEDIATE_ALIAS, password),
+        entry(loadKeyStore(dir.resolve(SEAL_PKCS12), password), SEAL_ALIAS, password),
+        entry(
+            loadKeyStore(dir.resolve(REVOKED_SEAL_PKCS12), password), REVOKED_SEAL_ALIAS, password),
+        entry(loadKeyStore(dir.resolve(TSA_PKCS12), password), TSA_ALIAS, password),
+        crlBaseUri);
+  }
+
+  /** Endereço base da LCR gravado em {@code pki.properties}, sem abrir os PKCS#12. */
+  public static URI crlBaseUri(Path dir) throws IOException {
     Properties properties = new Properties();
     try (Reader in = Files.newBufferedReader(dir.resolve(PROPERTIES_FILE))) {
       properties.load(in);
@@ -115,14 +128,7 @@ public final class PkiStore {
     if (crlBaseUrl == null) {
       throw new IOException(CRL_BASE_URL + " missing in " + dir.resolve(PROPERTIES_FILE));
     }
-    return new TestPki(
-        entry(ca, ROOT_ALIAS, password),
-        entry(ca, INTERMEDIATE_ALIAS, password),
-        entry(loadKeyStore(dir.resolve(SEAL_PKCS12), password), SEAL_ALIAS, password),
-        entry(
-            loadKeyStore(dir.resolve(REVOKED_SEAL_PKCS12), password), REVOKED_SEAL_ALIAS, password),
-        entry(loadKeyStore(dir.resolve(TSA_PKCS12), password), TSA_ALIAS, password),
-        URI.create(crlBaseUrl));
+    return URI.create(crlBaseUrl);
   }
 
   private record Entry(String alias, IssuedCertificate issued, List<X509Certificate> chain) {}
