@@ -33,6 +33,7 @@ class LocalEnvironmentGuardTest {
     "OKEI_DB_ADMIN_PASSWORD=unused",
     "OKEI_KEYSTORE_DB_ADMIN_PASSWORD=unused",
     "OKEI_KEYSTORE_DB_APP_PASSWORD=unused",
+    "OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD=unused",
     "OKEI_S3_ACCESS_KEY=unused",
     "OKEI_S3_SECRET_KEY=unused"
   };

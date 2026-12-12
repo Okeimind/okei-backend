@@ -63,7 +63,8 @@ class KeystoreMigrationIT {
 
   /**
    * Grants de quem não é dono, por tabela. Matriz fixa: o ks_app não tem UPDATE em nada nem DELETE
-   * na signer_key (a chave sai só pela função de destruição),
+   * na signer_key (a chave sai só pela função de destruição), e o ks_maintainer tem só MAINTAIN na
+   * signer_key.
    */
   private static final Set<String> GRANTS =
       Set.of(
@@ -72,12 +73,14 @@ class KeystoreMigrationIT {
           "ks_app signer_key INSERT",
           "ks_app signer_key SELECT",
           "ks_app tombstone_log INSERT",
-          "ks_app tombstone_log SELECT");
+          "ks_app tombstone_log SELECT",
+          "ks_maintainer signer_key MAINTAIN");
 
   /** Funções do keystore e quem as executa. Lista fixa. */
   private static final Set<String> FUNCTION_GRANTS = Set.of("destroy_signer_key ks_app EXECUTE");
 
-  private static final List<String> KEYSTORE_ROLES = List.of("ks_migrator", "ks_app");
+  private static final List<String> KEYSTORE_ROLES =
+      List.of("ks_migrator", "ks_app", "ks_maintainer");
 
   private static final List<String> MAIN_ROLES =
       List.of(
@@ -264,6 +267,37 @@ class KeystoreMigrationIT {
   }
 
   @Test
+  void maintainerHasOnlyMaintainOnSignerKeyOnAServerThatSupportsIt() throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT current_setting('server_version_num')::int,"
+                    + " has_table_privilege('ks_maintainer', 'signer_key', 'MAINTAIN'),"
+                    + " has_table_privilege('ks_maintainer', 'signer_key', 'SELECT'),"
+                    + " has_table_privilege('ks_maintainer', 'tombstone_log', 'MAINTAIN'),"
+                    + " has_table_privilege('ks_maintainer', 'kek', 'SELECT'),"
+                    + " has_function_privilege('ks_maintainer',"
+                    + " 'destroy_signer_key(uuid, timestamptz, text)', 'EXECUTE')")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getInt(1)).isGreaterThanOrEqualTo(170000);
+      assertThat(result.getBoolean(2)).isTrue();
+      assertThat(result.getBoolean(3)).isFalse();
+      assertThat(result.getBoolean(4)).isFalse();
+      assertThat(result.getBoolean(5)).isFalse();
+      assertThat(result.getBoolean(6)).isFalse();
+    }
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM signer_key")))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key"))).isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("VACUUM (FULL) public.signer_key")))
+          .isEqualTo("no error");
+    }
+  }
+
+  @Test
   void destructionFunctionRefusesAnUnknownReasonAndKeepsTheFirstTombstone() throws Exception {
     UUID keyRef = UUID.randomUUID();
     try (Connection app = keystore.app();
@@ -444,7 +478,8 @@ class KeystoreMigrationIT {
 
   @Test
   void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
-    assertThat(history(keystore.admin())).containsExactly("1 keystore", "2 destroy signer key");
+    assertThat(history(keystore.admin()))
+        .containsExactly("1 keystore", "2 destroy signer key", "3 rewrite role");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

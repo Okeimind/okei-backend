@@ -37,6 +37,10 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: ks_app
       password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
+    # Reescrita diária da signer_key (perfil worker), com o papel ks_maintainer.
+    maintenance:
+      username: ks_maintainer
+      password: ${OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD}
     flyway:
       enabled: true
       user: okei_keystore_admin

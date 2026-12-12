@@ -258,6 +258,35 @@ class LogPiiScanTest {
    * mestra de teste, a KEK de dados, a chave do signatário, a {@code wrapped_key} nem a AAD, em
    * hexadecimal, Base64 ou como lista de bytes.
    */
+  /**
+   * Caminhos de falha da destruição de chave, da união, do verificador e da reescrita: nenhuma
+   * linha de log, texto de exceção nem rótulo de métrica traz a chave do signatário, a {@code
+   * wrapped_key} nem a chave mestra de teste.
+   */
+  @Test
+  void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
+      throws Exception {
+    io.github.okeimind.privacy.DestructionLogScan scan =
+        io.github.okeimind.privacy.DestructionLogScan.run(directory);
+
+    assertThat(scan.lines).isNotEmpty();
+    assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
+    assertThat(scan.meterTexts).isNotEmpty();
+    assertThat(scan.canaries).containsOnlyKeys("master key", "signer key", "wrapped key");
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.exceptionTexts)
+            + String.join("", scan.meterTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
+    assertThat(String.join("", scan.lines))
+        .contains("destroyed_key_present")
+        .contains("keystore_rewrite_overdue");
+    assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
+  }
+
   @Test
   void keyMaterialFailurePathsLeaveNoKeyBytesInLogsOrExceptions(@TempDir Path directory)
       throws Exception {

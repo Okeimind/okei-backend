@@ -294,7 +294,8 @@ class LocalEnvironmentFilesTest {
         .containsOnlyKeys(
             "OKEI_KEYSTORE_DB_ADMIN_PASSWORD",
             "OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD",
-            "OKEI_KEYSTORE_DB_APP_PASSWORD");
+            "OKEI_KEYSTORE_DB_APP_PASSWORD",
+            "OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD");
   }
 
   @Test

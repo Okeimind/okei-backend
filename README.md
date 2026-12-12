@@ -447,7 +447,9 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
-O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator` e `ks_app`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local e a destruição de chave estão em `docs/dev/keystore.md`.
+O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`.
+
+No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` e a reescrita da `signer_key` rodam uma vez por dia. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
 O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 

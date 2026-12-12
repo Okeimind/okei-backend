@@ -21,7 +21,8 @@ import org.springframework.context.annotation.Profile;
 /**
  * Destruição de chave, união das lápides e verificador, só no perfil {@code worker}. Precisa do
  * banco principal ({@code signer_key_tombstone}, papel {@code app_worker}), do keystore e da {@link
- * WormPort}; sem algum deles, os beans não existem.
+ * WormPort}; sem algum deles, os beans não existem. As tarefas diárias ficam em {@link
+ * KeyMaintenanceAutoConfiguration}.
  */
 @AutoConfiguration(
     after = KeysAutoConfiguration.class,

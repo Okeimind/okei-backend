@@ -7,6 +7,7 @@ import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.privacy.DestructionVerifier.Alert;
 import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository;
+import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.privacy.internal.keys.TombstoneWormKeys;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
 import io.github.okeimind.shared.MutableClock;
@@ -29,9 +30,12 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.springframework.scheduling.annotation.Scheduled;
+import org.springframework.scheduling.support.CronExpression;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -276,5 +280,22 @@ class DestructionVerifierIT {
                 .gauge()
                 .value())
         .isEqualTo(report.of(Alert.KEY_DESTRUCTION_INCOMPLETE).size());
+  }
+
+  @Test
+  void theWorkerRunsTheVerifierAndTheRewriteOnceADayUnderShedLock() throws Exception {
+    for (String method : List.of("verifyDestructions", "rewriteSignerKeys")) {
+      var declared = KeyMaintenanceSchedules.class.getMethod(method);
+      Scheduled scheduled = declared.getAnnotation(Scheduled.class);
+      SchedulerLock lock = declared.getAnnotation(SchedulerLock.class);
+      assertThat(scheduled).as(method).isNotNull();
+      assertThat(lock).as(method).isNotNull();
+      assertThat(scheduled.zone()).isEqualTo("UTC");
+      String cron = scheduled.cron().replaceAll("^\\$\\{[^:]+:(.*)}$", "$1");
+      CronExpression expression = CronExpression.parse(cron);
+      var first = expression.next(java.time.ZonedDateTime.parse("2026-12-12T00:00:00Z"));
+      var second = expression.next(first);
+      assertThat(Duration.between(first, second)).as(method).isEqualTo(Duration.ofDays(1));
+    }
   }
 }

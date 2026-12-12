@@ -241,6 +241,54 @@ class LocalEnvironmentIT {
     }
   }
 
+  /**
+   * Com o perfil {@code worker} junto do {@code local}, o ciclo vai até a destruição: a chave é
+   * criada e aberta, destruída com as três lápides (WORM local, {@code signer_key_tombstone} pelo
+   * {@code app_worker} e {@code tombstone_log}), deixa de abrir, a reescrita diária roda pelo
+   * {@code ks_maintainer} e o verificador não aponta a chave.
+   */
+  @Nested
+  @ActiveProfiles("worker")
+  @org.springframework.test.context.TestPropertySource(
+      properties = {
+        "spring.datasource.username=app_worker",
+        "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
+        "okei.jobs.poll-interval=1h"
+      })
+  class DestructionWithTheWorkerRole {
+
+    @Autowired private KeyService keys;
+    @Autowired private io.github.okeimind.privacy.KeyDestruction destruction;
+    @Autowired private io.github.okeimind.privacy.internal.keys.KeystoreRewrite rewrite;
+    @Autowired private io.github.okeimind.privacy.DestructionVerifier verifier;
+    @Autowired private Environment roleEnvironment;
+
+    @Test
+    void createsOpensDestroysRewritesAndVerifiesInTheComposeEnvironment() throws Exception {
+      assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "worker");
+      UUID keyRef = keys.create(UUID.randomUUID(), KeyEnvironment.SANDBOX);
+      assertThat(keys.subkeys(keyRef)).isNotNull();
+
+      io.github.okeimind.privacy.DestructionReport report =
+          destruction.destroy(
+              keyRef,
+              KeyEnvironment.SANDBOX,
+              io.github.okeimind.privacy.DestructionReason.RETENTION,
+              clock.instant(),
+              io.github.okeimind.privacy.DestructionActor.platform());
+
+      assertThat(report.wormWritten()).isTrue();
+      assertThat(report.mainInserted()).isTrue();
+      assertThat(report.keyDeleted()).isTrue();
+      org.assertj.core.api.Assertions.assertThatThrownBy(() -> keys.subkeys(keyRef))
+          .isInstanceOf(io.github.okeimind.privacy.SignerKeyNotFoundException.class);
+      assertThat(rewrite.run())
+          .isEqualTo(io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Outcome.REWRITTEN);
+      assertThat(verifier.verify().findings().values())
+          .noneMatch(keyRefs -> keyRefs.contains(keyRef));
+    }
+  }
+
   /** Cliente S3 com o endpoint e a região da rota de documentos de produção do perfil local. */
   private S3Client s3() throws SQLException {
     String endpoint;

@@ -1,6 +1,6 @@
 # Keystore, KMS local e WORM
 
-Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort`, a destruição de chave com as lápides em três fontes, a união das lápides, o verificador de destruição e o que cada adaptador local prova e não prova.
+Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort`, a destruição de chave com as lápides em três fontes, a união das lápides, o verificador de destruição, a reescrita diária e o que cada adaptador local prova e não prova.
 
 ## Keystore
 
@@ -12,14 +12,15 @@ O keystore é uma segunda instância PostgreSQL, com credenciais próprias e mig
 | `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment` (`production` ou `sandbox`), `wrapped_key` (60 bytes), `kek_version`, `created_at` |
 | `tombstone_log` | `key_ref`, `destroyed_at`, `reason` |
 
-A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
 
 | Papel | Uso | Grants |
 |---|---|---|
 | `ks_migrator` | Dono das tabelas; nunca usado em runtime | Dono |
 | `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek`, `signer_key` e `tombstone_log`; `EXECUTE` em `destroy_signer_key`; nenhum `UPDATE` nem `DELETE` |
+| `ks_maintainer` | Reescrita diária da `signer_key`, no perfil `worker` | Só `MAINTAIN` na `signer_key` (PostgreSQL 17 ou posterior) |
 
-Os dois papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as duas. Só os dois papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
+Os três papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as três. Só os três papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
 
 O `KeystoreMigrationIT` confere, com listas fixas no teste, as colunas e os tipos, a matriz de grants, os atributos dos papéis, a separação entre os dois bancos e o gatilho do `tombstone_log`.
 
@@ -148,4 +149,38 @@ O `DestructionVerifier` (`privacy`, sem tenant) cobra:
 | 2 | `key_destruction_incomplete` | As três fontes têm o mesmo conjunto de `key_ref`, com o mesmo motivo, e o instante do principal e do `tombstone_log` é igual ao da WORM | Repetir a destruição |
 | 4 | `anchor_extra_version` | Cada chave de `tombstones/` tem uma única versão | Não se corrige; investigação |
 
-O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check`, que soma achados sem mudar os outros itens. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result` e uma linha de log por alerta com o nome e a contagem. Quem chama o roda ao fim de cada lote do expurgo e no fim do runbook.
+O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check`, que soma achados sem mudar os outros itens. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result` e uma linha de log por alerta com o nome e a contagem. O `worker` roda o verificador uma vez por dia (`okei.privacy.destruction-verifier.cron`, padrão `0 30 3 * * *` em UTC), com ShedLock; quem chama também o roda ao fim de cada lote do expurgo e no fim do runbook.
+
+## Reescrita diária
+
+O `DELETE` deixa a tupla morta na página, e o `VACUUM` comum compacta a página sem zerar o espaço livre: no teste com a chave destruída como última tupla da página, os 60 bytes da `wrapped_key` continuaram no arquivo da tabela depois do `VACUUM` comum. A `KeystoreRewrite` reescreve a `signer_key` uma vez por dia (`okei.keystore.rewrite.cron`, padrão `0 0 3 * * *` em UTC, com ShedLock) com `VACUUM (FULL)` pelo papel `ks_maintainer` e `lock_timeout` curto (`okei.keystore.rewrite.lock-timeout`, padrão 2 s). A reescrita grava a tabela num arquivo novo só com as linhas vivas. Uma transação aberta antes da destruição, que ainda enxerga a tupla morta, faz a reescrita copiá-la; a cópia some na reescrita seguinte, depois que a transação termina. Sem a trava, a reescrita falha por `lock_timeout` sem deixar as escritas do `ks_app` esperando além dele, e a rodada seguinte tenta de novo.
+
+| Métrica ou alerta | Significado |
+|---|---|
+| `okei.keystore.rewrite.duration` | Duração das reescritas bem-sucedidas; acima de 5 s, o método muda |
+| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida da instância, em segundos desde a época |
+| `okei.keystore.rewrite.failures` | Rodadas que falharam |
+| `okei.keystore.rewrite.overdue` e o log `keystore_rewrite_overdue` | Uma rodada falhou 24 h ou mais depois da última reescrita bem-sucedida (ou da subida da instância) |
+
+O papel vem de `okei.keystore.maintenance.username` e `.password` (no perfil `local`, `ks_maintainer` com `OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD`), no banco de `okei.keystore.datasource.url` ou de `okei.keystore.maintenance.url`. O tamanho medido é de cerca de 193 bytes por chave com o índice, com 10 mil chaves.
+
+## Janela da chave destruída
+
+A destruição não apaga as cópias de recuperação do keystore. Depois dela, a chave embrulhada continua no WAL arquivado, nos backups-base e nos snapshots, e quem lê essas cópias ou os arquivos do banco e também tem `Decrypt` da KEK de dados no KMS reconstrói a chave. A união das lápides não protege desse caso, porque quem lê o WAL não passa por ela. A reescrita diária reduz a janela; ela não a fecha.
+
+| Momento | O que existe | Quem reconstrói a chave |
+|---|---|---|
+| `COMMIT` do passo 3 | A linha sai da `signer_key`; outra instância serve a chave do cache por até 60 s | Ninguém pela aplicação, fora o cache de até 60 s |
+| Até a reescrita diária (no máximo 24 h) | A chave na tupla morta ou no espaço livre da página, no WAL e nas páginas do backup-base | Quem lê os arquivos do keystore, o WAL arquivado ou um backup e tem `Decrypt` no KMS |
+| Da reescrita até 7 dias depois dela | A chave só no WAL arquivado, nos backups-base e nos snapshots anteriores à reescrita | Quem lê ou restaura essas cópias e tem `Decrypt` no KMS |
+| Depois de 8 dias | A chave não existe em nenhuma cópia sob controle da plataforma | Ninguém |
+
+A janela é de no máximo 8 dias depois da destruição: até 24 h até a reescrita, mais os 7 dias de retenção das cópias do keystore. Quem a controla:
+
+- a retenção das cópias do keystore no provedor (WAL, backups-base e snapshots automáticos com no máximo 7 dias; snapshot manual e cópia entre regiões negados por IAM);
+- o IAM do banco, que diz quem lê o WAL arquivado, baixa ou restaura backup e lê os arquivos; nenhum papel de runtime tem essas permissões;
+- a política e a auditoria do KMS, que dizem quem tem `Decrypt` da KEK de dados e registram cada chamada;
+- a separação das duas custódias: ninguém tem ao mesmo tempo acesso às cópias do keystore e `Decrypt` no KMS.
+
+A simulação local não prova a retenção real das cópias, o bloqueio de snapshot por IAM nem o Object Lock da WORM; isso é conferido no provedor real.
+

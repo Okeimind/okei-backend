@@ -8,3 +8,4 @@ io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration
 io.github.okeimind.privacy.adapters.kms.LocalKmsAutoConfiguration
 io.github.okeimind.privacy.internal.keys.KeysAutoConfiguration
 io.github.okeimind.privacy.internal.keys.DestructionAutoConfiguration
+io.github.okeimind.privacy.internal.keys.KeyMaintenanceAutoConfiguration
