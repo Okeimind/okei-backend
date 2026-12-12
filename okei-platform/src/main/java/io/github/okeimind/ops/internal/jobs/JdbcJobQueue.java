@@ -3,6 +3,7 @@ package io.github.okeimind.ops.internal.jobs;
 import io.github.okeimind.ops.JobPayload;
 import io.github.okeimind.ops.JobQueue;
 import io.github.okeimind.ops.JobTenant;
+import io.github.okeimind.shared.UuidV7Generator;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
@@ -13,13 +14,13 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
 public class JdbcJobQueue implements JobQueue {
 
   private final JobStore store;
-  private final JobIds ids;
+  private final UuidV7Generator ids;
   private final Clock clock;
   private final int maxAttempts;
 
-  public JdbcJobQueue(JobStore store, Clock clock, int maxAttempts) {
+  public JdbcJobQueue(JobStore store, UuidV7Generator ids, Clock clock, int maxAttempts) {
     this.store = store;
-    this.ids = new JobIds(clock);
+    this.ids = ids;
     this.clock = clock;
     this.maxAttempts = maxAttempts;
   }

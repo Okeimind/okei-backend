@@ -1,0 +1,223 @@
+package io.github.okeimind.api.error;
+
+import io.github.okeimind.shared.DomainException;
+import io.github.okeimind.shared.ErrorCodes;
+import io.github.okeimind.shared.ErrorResponse;
+import io.github.okeimind.shared.FieldViolation;
+import jakarta.servlet.http.HttpServletRequest;
+import java.util.ArrayList;
+import java.util.List;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.TypeMismatchException;
+import org.springframework.context.MessageSourceResolvable;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.validation.Errors;
+import org.springframework.validation.FieldError;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.MissingServletRequestParameterException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.NativeWebRequest;
+import org.springframework.web.context.request.WebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+
+/**
+ * Converte toda exceção que chega ao Spring MVC no {@link ErrorResponse}.
+ *
+ * <ul>
+ *   <li>Corpo ou parâmetro inválido: 422 com {@code validation_failed} e os campos em {@code
+ *       fields}.
+ *   <li>{@link DomainException}: o status, o código e os campos da exceção, com {@code Retry-After}
+ *       quando ela traz um.
+ *   <li>Demais exceções do Spring MVC: o status delas e um código derivado do status.
+ *   <li>Qualquer outra exceção: 500 com {@code internal_error}, registrada no log.
+ * </ul>
+ */
+@RestControllerAdvice
+public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
+
+  private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
+  private static final String BODY_FIELD = "body";
+  private static final String INVALID = "invalid";
+
+  @ExceptionHandler(DomainException.class)
+  ResponseEntity<ErrorResponse> handleDomainException(
+      DomainException exception, HttpServletRequest request) {
+    HttpHeaders headers = new HttpHeaders();
+    exception
+        .retryAfter()
+        .ifPresent(delay ->
+            headers.set(
+                HttpHeaders.RETRY_AFTER, Long.toString(delay.plusNanos(999_999_999).toSeconds())));
+    return respond(
+        ErrorResponses.of(request, exception.toErrorDetail()),
+        headers,
+        HttpStatusCode.valueOf(exception.status().httpStatus()));
+  }
+
+  @ExceptionHandler(Exception.class)
+  ResponseEntity<ErrorResponse> handleUnexpected(Exception exception, HttpServletRequest request) {
+    LOG.error("Unhandled exception", exception);
+    return respond(
+        ErrorResponses.forStatus(request, 500),
+        new HttpHeaders(),
+        HttpStatus.INTERNAL_SERVER_ERROR);
+  }
+
+  @Override
+  protected @Nullable ResponseEntity<Object> handleMethodArgumentNotValid(
+      MethodArgumentNotValidException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return validationFailed(fieldsOf(exception.getBindingResult()), headers, request);
+  }
+
+  @Override
+  protected @Nullable ResponseEntity<Object> handleHandlerMethodValidationException(
+      HandlerMethodValidationException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    List<FieldViolation> fields = new ArrayList<>();
+    for (ParameterValidationResult result : exception.getParameterValidationResults()) {
+      if (result instanceof Errors errors) {
+        fields.addAll(fieldsOf(errors));
+      } else {
+        String name = parameterName(result.getMethodParameter());
+        for (MessageSourceResolvable error : result.getResolvableErrors()) {
+          fields.add(new FieldViolation(name, reasonOf(error.getCodes())));
+        }
+      }
+    }
+    for (MessageSourceResolvable error : exception.getCrossParameterValidationResults()) {
+      fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes())));
+    }
+    return validationFailed(fields, headers, request);
+  }
+
+  @Override
+  protected @Nullable ResponseEntity<Object> handleMissingServletRequestParameter(
+      MissingServletRequestParameterException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    return validationFailed(
+        List.of(new FieldViolation(exception.getParameterName(), "required")), headers, request);
+  }
+
+  @Override
+  protected @Nullable ResponseEntity<Object> handleTypeMismatch(
+      TypeMismatchException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    String name = exception.getPropertyName();
+    if (name == null) {
+      return super.handleTypeMismatch(exception, headers, status, request);
+    }
+    return validationFailed(List.of(new FieldViolation(name, "invalid_format")), headers, request);
+  }
+
+  @Override
+  protected ResponseEntity<Object> handleExceptionInternal(
+      Exception exception,
+      @Nullable Object body,
+      HttpHeaders headers,
+      HttpStatusCode statusCode,
+      WebRequest request) {
+    if (statusCode.is5xxServerError()) {
+      LOG.error("Request failed with status {}", statusCode.value(), exception);
+    }
+    return respond(
+        ErrorResponses.forStatus(servletRequest(request), statusCode.value()), headers, statusCode);
+  }
+
+  private ResponseEntity<Object> validationFailed(
+      List<FieldViolation> fields, HttpHeaders headers, WebRequest request) {
+    return respond(
+        ErrorResponses.validation(servletRequest(request), fields),
+        headers,
+        HttpStatus.UNPROCESSABLE_CONTENT);
+  }
+
+  private static <T> ResponseEntity<T> respond(
+      ErrorResponse body, HttpHeaders headers, HttpStatusCode status) {
+    @SuppressWarnings("unchecked")
+    T typed = (T) body;
+    return ResponseEntity.status(status)
+        .headers(headers)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(typed);
+  }
+
+  private static List<FieldViolation> fieldsOf(Errors errors) {
+    List<FieldViolation> fields = new ArrayList<>();
+    for (FieldError error : errors.getFieldErrors()) {
+      fields.add(new FieldViolation(error.getField(), reasonOf(error.getCodes())));
+    }
+    errors
+        .getGlobalErrors()
+        .forEach(error -> fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes()))));
+    return fields;
+  }
+
+  /** O código mais genérico do erro, em snake_case: {@code NotBlank} vira {@code not_blank}. */
+  private static String reasonOf(String @Nullable [] codes) {
+    if (codes == null || codes.length == 0) {
+      return INVALID;
+    }
+    return ErrorCodes.toSnakeCase(codes[codes.length - 1], INVALID);
+  }
+
+  /** Nome público do parâmetro: o da anotação de binding, quando há, senão o do código. */
+  private static String parameterName(MethodParameter parameter) {
+    RequestParam requestParam = parameter.getParameterAnnotation(RequestParam.class);
+    if (requestParam != null) {
+      return firstNonEmpty(requestParam.name(), requestParam.value(), parameter);
+    }
+    RequestHeader requestHeader = parameter.getParameterAnnotation(RequestHeader.class);
+    if (requestHeader != null) {
+      return firstNonEmpty(requestHeader.name(), requestHeader.value(), parameter);
+    }
+    PathVariable pathVariable = parameter.getParameterAnnotation(PathVariable.class);
+    if (pathVariable != null) {
+      return firstNonEmpty(pathVariable.name(), pathVariable.value(), parameter);
+    }
+    return firstNonEmpty("", "", parameter);
+  }
+
+  private static String firstNonEmpty(String name, String value, MethodParameter parameter) {
+    if (!name.isEmpty()) {
+      return name;
+    }
+    if (!value.isEmpty()) {
+      return value;
+    }
+    String declared = parameter.getParameterName();
+    return declared == null ? BODY_FIELD : declared;
+  }
+
+  private static HttpServletRequest servletRequest(WebRequest request) {
+    HttpServletRequest servlet =
+        request instanceof NativeWebRequest nativeRequest
+            ? nativeRequest.getNativeRequest(HttpServletRequest.class)
+            : null;
+    if (servlet == null) {
+      throw new IllegalStateException("Error handling requires a servlet request");
+    }
+    return servlet;
+  }
+}

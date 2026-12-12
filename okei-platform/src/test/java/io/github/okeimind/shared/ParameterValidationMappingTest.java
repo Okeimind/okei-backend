@@ -1,0 +1,98 @@
+package io.github.okeimind.shared;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.okeimind.api.error.ApiExceptionHandler;
+import java.lang.reflect.Method;
+import java.util.List;
+import org.junit.jupiter.api.Test;
+import org.springframework.context.support.DefaultMessageSourceResolvable;
+import org.springframework.core.MethodParameter;
+import org.springframework.http.ResponseEntity;
+import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.validation.method.MethodValidationResult;
+import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.context.request.ServletWebRequest;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
+
+/**
+ * Falha de validação de parâmetro pela validação de método do Spring MVC, que entra em uso quando
+ * houver um validador de Bean Validation no classpath. O teste monta a exceção direto.
+ */
+class ParameterValidationMappingTest {
+
+  @Test
+  void parameterValidationFailureIsA422NamingTheParameter() throws Exception {
+    Method method = Endpoint.class.getDeclaredMethod("list", int.class);
+    ParameterValidationResult result =
+        new ParameterValidationResult(
+            new MethodParameter(method, 0),
+            500,
+            List.of(new DefaultMessageSourceResolvable(new String[] {"Max.limit", "Max"}, "max")),
+            null,
+            null,
+            null,
+            (error, type) -> error);
+    HandlerMethodValidationException exception =
+        new HandlerMethodValidationException(
+            MethodValidationResult.create(new Endpoint(), method, List.of(result)));
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.setAttribute(RequestId.ATTRIBUTE, "req-param");
+
+    ResponseEntity<Object> response =
+        new ApiExceptionHandler().handleException(exception, new ServletWebRequest(request));
+
+    assertThat(response).isNotNull();
+    assertThat(response.getStatusCode().value()).isEqualTo(422);
+    assertThat(response.getBody())
+        .isEqualTo(
+            new ErrorResponse(
+                new ErrorDetail(
+                    "validation_failed",
+                    "Um ou mais campos são inválidos.",
+                    List.of(new FieldViolation("page_size", "max"))),
+                "req-param"));
+  }
+
+  @Test
+  void parameterWithoutABindingNameUsesTheDeclaredName() throws Exception {
+    Method method = Endpoint.class.getDeclaredMethod("unnamed", int.class);
+    ParameterValidationResult result =
+        new ParameterValidationResult(
+            new MethodParameter(method, 0),
+            0,
+            List.of(new DefaultMessageSourceResolvable(new String[] {"Positive"}, "positive")),
+            null,
+            null,
+            null,
+            (error, type) -> error);
+
+    ResponseEntity<Object> response =
+        new ApiExceptionHandler()
+            .handleException(
+                new HandlerMethodValidationException(
+                    MethodValidationResult.create(new Endpoint(), method, List.of(result))),
+                new ServletWebRequest(new MockHttpServletRequest()));
+
+    assertThat(response).isNotNull();
+    assertThat(response.getBody())
+        .isEqualTo(
+            new ErrorResponse(
+                new ErrorDetail(
+                    "validation_failed",
+                    "Um ou mais campos são inválidos.",
+                    List.of(new FieldViolation("count", "positive"))),
+                null));
+  }
+
+  static class Endpoint {
+    int list(@RequestParam("page_size") int pageSize) {
+      return pageSize;
+    }
+
+    int unnamed(@RequestParam int count) {
+      return count;
+    }
+  }
+}

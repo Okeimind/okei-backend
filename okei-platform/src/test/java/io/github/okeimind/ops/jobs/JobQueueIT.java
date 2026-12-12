@@ -15,6 +15,7 @@ import io.github.okeimind.ops.internal.jobs.JdbcJobQueue;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
+import io.github.okeimind.shared.UuidV7Generator;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -116,7 +117,9 @@ class JobQueueIT {
 
     apiDataSource = pool("app_api", 2);
     apiTransactions = new TransactionTemplate(new DataSourceTransactionManager(apiDataSource));
-    apiQueue = new JdbcJobQueue(new JobStore(apiDataSource), CLOCK, MAX_ATTEMPTS);
+    apiQueue =
+        new JdbcJobQueue(
+            new JobStore(apiDataSource), new UuidV7Generator(CLOCK), CLOCK, MAX_ATTEMPTS);
   }
 
   @AfterAll
@@ -534,6 +537,11 @@ class JobQueueIT {
     }
 
     @Bean
+    UuidV7Generator uuidV7Generator(Clock clock) {
+      return new UuidV7Generator(clock);
+    }
+
+    @Bean
     JobHandler countedHandler() {
       return HANDLERS.handler(COUNTED, false);
     }
@@ -557,6 +565,16 @@ class JobQueueIT {
   /** Instância com uma tarefa recorrente travada pelo ShedLock. */
   @EnableAutoConfiguration
   static class RecurringApplication {
+
+    @Bean
+    Clock clock() {
+      return CLOCK;
+    }
+
+    @Bean
+    UuidV7Generator uuidV7Generator(Clock clock) {
+      return new UuidV7Generator(clock);
+    }
 
     @Bean
     RecurringProbe recurringProbe() {
