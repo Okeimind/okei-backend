@@ -9,13 +9,15 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
-import org.springframework.scheduling.annotation.SchedulingConfigurer;
 
 /**
  * Laço de execução da fila e tarefas recorrentes, só nas instâncias com {@code
  * okei.jobs.enabled=true} (perfil {@code worker}) e com a fila ligada. As tarefas recorrentes usam
  * {@code @Scheduled} com {@code @SchedulerLock}, e o ShedLock deixa uma execução por janela no
  * cluster.
+ *
+ * <p>O laço da fila roda no agendador próprio do {@link JobPolling}; as tarefas recorrentes ficam
+ * no agendador do Spring.
  */
 @AutoConfiguration(after = JobsAutoConfiguration.class)
 @ConditionalOnBean(JobRunner.class)
@@ -30,7 +32,7 @@ public class JobsBackgroundAutoConfiguration {
   }
 
   @Bean
-  SchedulingConfigurer jobPolling(JobRunner runner, JobProperties properties) {
-    return registrar -> registrar.addFixedDelayTask(runner::drain, properties.pollInterval());
+  JobPolling jobPolling(JobRunner runner, JobProperties properties) {
+    return new JobPolling(runner, properties.pollInterval());
   }
 }
