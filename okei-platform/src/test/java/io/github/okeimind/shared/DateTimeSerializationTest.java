@@ -9,11 +9,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.OffsetTime;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.Date;
+import java.util.List;
 import java.util.Map;
 import java.util.TimeZone;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -124,10 +127,60 @@ class DateTimeSerializationTest {
   }
 
   @Test
+  void dateKeysOfAMapAreWrittenInUtcWithZ() {
+    withJvmInSaoPaulo(mapper -> {
+      for (JsonMapper each : List.of(mapper, jsonMapper)) {
+        String offsetKeys = each.writeValueAsString(Map.of(OffsetDateTime.now(clock), "v"));
+        String zonedKeys = each.writeValueAsString(Map.of(ZonedDateTime.now(clock), "v"));
+
+        assertThat(offsetKeys).isEqualTo("{\"" + EXPECTED + "\":\"v\"}");
+        assertThat(zonedKeys).isEqualTo("{\"" + EXPECTED + "\":\"v\"}");
+      }
+    });
+  }
+
+  @Test
+  void dateKeyKeepsTheFractionOfSecond() {
+    ZonedDateTime withMillis = Instant.parse("2026-12-11T13:15:30.120Z").atZone(SAO_PAULO);
+
+    assertThat(jsonMapper.writeValueAsString(Map.of(withMillis.toOffsetDateTime(), "v")))
+        .isEqualTo("{\"2026-12-11T13:15:30.120Z\":\"v\"}");
+  }
+
+  @Test
+  void offsetTimeIsWrittenInUtcWithZ() {
+    withJvmInSaoPaulo(mapper -> {
+      for (JsonMapper each : List.of(mapper, jsonMapper)) {
+        OffsetTime time = OffsetTime.now(clock);
+
+        assertThat(time.getOffset().getId()).isEqualTo("-03:00");
+        assertThat(each.writeValueAsString(time)).isEqualTo("\"13:15:30Z\"");
+        assertThat(each.writeValueAsString(time.plusNanos(120_000_000)))
+            .isEqualTo("\"13:15:30.120Z\"");
+        assertThat(each.writeValueAsString(Map.of(time, "v"))).isEqualTo("{\"13:15:30Z\":\"v\"}");
+      }
+    });
+  }
+
+  @Test
   void localDateTimeIsRejectedByTheMapper() {
     assertThatThrownBy(() -> jsonMapper.writeValueAsString(LocalDateTime.now(clock)))
         .isInstanceOf(DatabindException.class)
         .hasMessageContaining("LocalDateTime has no offset");
+  }
+
+  /** Roda com a JVM na zona de São Paulo e um mapper novo, montado com essa zona padrão. */
+  private static void withJvmInSaoPaulo(Consumer<JsonMapper> check) {
+    TimeZone original = TimeZone.getDefault();
+    try {
+      TimeZone.setDefault(TimeZone.getTimeZone(SAO_PAULO));
+      JsonMapper.Builder builder = JsonMapper.builder();
+      new SharedConfiguration().utcDateTimeCustomizer().customize(builder);
+      assertThat(ZoneId.systemDefault()).isEqualTo(SAO_PAULO);
+      check.accept(builder.build());
+    } finally {
+      TimeZone.setDefault(original);
+    }
   }
 
   @Test

@@ -15,8 +15,8 @@ import org.slf4j.MDC;
  *
  * <p>Usa o valor recebido quando {@link RequestId#isAcceptable} aceita; senão, gera um UUIDv7. O id
  * fica no atributo {@link RequestId#ATTRIBUTE} da requisição e no MDC, com a chave {@code
- * request_id}, enquanto a requisição é processada. No despacho de erro do container, o filtro reusa
- * o id já gravado no atributo.
+ * request_id}, enquanto a requisição é processada. Quando o id já está no atributo, gravado pela
+ * {@link RequestIdValve} ou num despacho anterior, como o de erro do container, o filtro o reusa.
  */
 public final class RequestIdFilter extends HttpFilter {
 
@@ -32,7 +32,7 @@ public final class RequestIdFilter extends HttpFilter {
   protected void doFilter(
       HttpServletRequest request, HttpServletResponse response, FilterChain chain)
       throws IOException, ServletException {
-    String id = RequestId.of(request).orElseGet(() -> resolve(request));
+    String id = idFor(request, ids);
     request.setAttribute(RequestId.ATTRIBUTE, id);
     response.setHeader(RequestId.HEADER, id);
     String previous = MDC.get(RequestId.MDC_KEY);
@@ -48,8 +48,15 @@ public final class RequestIdFilter extends HttpFilter {
     }
   }
 
-  private String resolve(HttpServletRequest request) {
-    String received = request.getHeader(RequestId.HEADER);
-    return RequestId.isAcceptable(received) ? received : ids.next().toString();
+  /**
+   * Id da requisição: o do atributo, quando já foi escolhido; senão, o {@code X-Request-Id}
+   * recebido quando {@link RequestId#isAcceptable} aceita; senão, um UUIDv7 novo.
+   */
+  static String idFor(HttpServletRequest request, UuidV7Generator ids) {
+    return RequestId.of(request)
+        .orElseGet(() -> {
+          String received = request.getHeader(RequestId.HEADER);
+          return RequestId.isAcceptable(received) ? received : ids.next().toString();
+        });
   }
 }

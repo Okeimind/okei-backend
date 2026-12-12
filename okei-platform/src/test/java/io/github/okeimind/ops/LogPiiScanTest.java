@@ -8,8 +8,10 @@ import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.io.PrintStream;
 import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -45,9 +47,9 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
  * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
- * parâmetro, inclusive em requisições que terminam em 4xx e 5xx e em exceções lançadas por filtro,
- * e nenhum deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em
- * base64.
+ * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em exceções lançadas por filtro e
+ * em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
+ * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 @Import({LogScanTestController.class, LogPiiScanTest.FailingFilters.class})
@@ -56,12 +58,21 @@ class LogPiiScanTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
+  private static final String LOOSE_THREAD = "log-scan-loose";
+
   private final String token = LogTestData.linkToken();
   private final String secret = LogTestData.credentialSecret();
   private final String otp = LogTestData.otp();
   private final String phone = LogTestData.phone();
   private final String email = LogTestData.email();
   private final String cpf = LogTestData.cpf();
+  private final Map<String, String> rareFormats =
+      Map.of(
+          "underscored-phone", LogTestData.underscoredPhone(),
+          "no-break-space-phone", LogTestData.phoneWithNoBreakSpaces(),
+          "accented-user-email", LogTestData.emailWithAccentInTheUser(),
+          "accented-domain-email", LogTestData.emailWithAccentInTheDomain(),
+          "encoded-dot-email", LogTestData.emailWithEncodedDot());
 
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
   private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
@@ -154,11 +165,24 @@ class LogPiiScanTest {
               + URLEncoder.encode(email, StandardCharsets.UTF_8),
           Map.of(),
           null);
+      call(
+          "concatenated-exception",
+          "GET",
+          "/test/log-scan/concatenated?token=" + token + "&secret=" + secret,
+          Map.of(),
+          null);
+      call(
+          "rare-formats",
+          "POST",
+          "/test/log-scan/formats",
+          Map.of(),
+          JSON.writeValueAsString(rareFormats));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
       callWithRequestId("otp-as-request-id", otp);
       callWithRequestId("phone-as-request-id", phone.substring(1));
+      failInALooseThread(LOOSE_THREAD, "bg " + token + " " + secret + " " + otp);
       lines = captured.lines();
     }
   }
@@ -184,6 +208,8 @@ class LogPiiScanTest {
         .containsEntry("invalid-cookie", 200)
         .containsEntry("numbers-stuck-together", 202)
         .containsEntry("percent-encoded", 200)
+        .containsEntry("concatenated-exception", 200)
+        .containsEntry("rare-formats", 202)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
@@ -207,6 +233,7 @@ class LogPiiScanTest {
     Set<String> cpfForms = formsOf(cpf);
     cpfForms.addAll(formsOf(LogTestData.formattedCpf(cpf)));
     forms.put("cpf", cpfForms);
+    rareFormats.forEach((format, value) -> forms.put(format, formsOf(value)));
 
     List<String> found = new ArrayList<>();
     forms.forEach((name, values) ->
@@ -287,6 +314,12 @@ class LogPiiScanTest {
             "jakarta.servlet.ServletException",
             "java.lang.IllegalStateException",
             "java.io.IOException");
+    assertThat(tomcatErrors)
+        .extracting(json -> json.path("request_id").asString())
+        .containsExactlyInAnyOrder(
+            returnedRequestIdByRequest.get("filter-servlet-exception"),
+            returnedRequestIdByRequest.get("filter-servlet-exception-cause"),
+            returnedRequestIdByRequest.get("filter-servlet-exception-unrelated-cause"));
   }
 
   @Test
@@ -302,6 +335,76 @@ class LogPiiScanTest {
   }
 
   @Test
+  void rareFormatsOfPhoneAndEmailAreMasked() {
+    String underscored = rareFormats.get("underscored-phone");
+    String noBreak = rareFormats.get("no-break-space-phone");
+
+    assertThat(messageOf("rare-formats", "Contact underscored-phone: "))
+        .isEqualTo("Contact underscored-phone: **_*****_**" + lastTwo(underscored));
+    assertThat(messageOf("rare-formats", "Contact no-break-space-phone: "))
+        .isEqualTo(
+            "Contact no-break-space-phone: +**\u00A0**\u00A0*****\u00A0**" + lastTwo(noBreak));
+    assertThat(messageOf("rare-formats", "Contact accented-user-email: "))
+        .isEqualTo("Contact accented-user-email: u***@***.com");
+    assertThat(messageOf("rare-formats", "Contact accented-domain-email: "))
+        .isEqualTo("Contact accented-domain-email: s***@***.test");
+    assertThat(messageOf("rare-formats", "Contact encoded-dot-email: "))
+        .isEqualTo("Contact encoded-dot-email: s***@***.com");
+  }
+
+  @Test
+  void exceptionConcatenatedToTheMessageIsWrittenWithClassNamesOnly() {
+    JsonNode line = lineWithRequestId("concatenated-exception", "Lookup failed");
+
+    assertThat(line.get("message").asString())
+        .isEqualTo(
+            "Lookup failed: java.lang.IllegalStateException: java.lang.IllegalStateException");
+    assertThat(line.get("error_type").asString()).isEqualTo("java.lang.IllegalStateException");
+  }
+
+  @Test
+  void uncaughtExceptionInALooseThreadIsLoggedWithTheExceptionAttached() {
+    JsonNode line =
+        lines.stream()
+            .map(JSON::readTree)
+            .filter(json -> LOOSE_THREAD.equals(json.path("thread").asString()))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("no line for the loose thread"));
+
+    assertThat(line.get("level").asString()).isEqualTo("ERROR");
+    assertThat(line.get("error_type").asString()).isEqualTo("java.lang.IllegalStateException");
+    assertThat(line.get("error_stack").asString()).contains("LogPiiScanTest");
+  }
+
+  @Test
+  void uncaughtExceptionWritesNothingToStandardErrorAndOneJsonLineToStandardOutput() {
+    String looseToken = LogTestData.linkToken();
+    String threadName = "log-scan-stderr";
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    PrintStream originalOut = System.out;
+    PrintStream originalErr = System.err;
+    try {
+      System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+      System.setErr(new PrintStream(err, true, StandardCharsets.UTF_8));
+      failInALooseThread(threadName, "bg " + looseToken);
+    } finally {
+      System.setOut(originalOut);
+      System.setErr(originalErr);
+    }
+
+    assertThat(err.toString(StandardCharsets.UTF_8)).isEmpty();
+    String output = out.toString(StandardCharsets.UTF_8);
+    assertThat(output).doesNotContain(looseToken);
+    assertThat(output.lines().map(JSON::readTree))
+        .anySatisfy(json -> {
+          assertThat(json.path("thread").asString()).isEqualTo(threadName);
+          assertThat(json.path("error_type").asString())
+              .isEqualTo("java.lang.IllegalStateException");
+        });
+  }
+
+  @Test
   void requestIdThatIsNotAUuidIsReplacedByAGeneratedOne() {
     for (String name :
         List.of(
@@ -313,6 +416,14 @@ class LogPiiScanTest {
       assertThat(returned).as(name).isNotEqualTo(requestIdByRequest.get(name));
       assertThat(UUID.fromString(returned).version()).as(name).isEqualTo(7);
     }
+  }
+
+  private String messageOf(String request, String messagePrefix) {
+    return lineWithRequestId(request, messagePrefix).get("message").asString();
+  }
+
+  private static String lastTwo(String value) {
+    return value.substring(value.length() - 2);
   }
 
   private JsonNode lineWithRequestId(String request, String messagePrefix) {
@@ -376,6 +487,23 @@ class LogPiiScanTest {
     } catch (InterruptedException e) {
       Thread.currentThread().interrupt();
       throw new IllegalStateException("HTTP call interrupted", e);
+    }
+  }
+
+  /** Thread sem handler próprio que termina com uma exceção não tratada. */
+  private static void failInALooseThread(String name, String message) {
+    Thread loose =
+        new Thread(
+            () -> {
+              throw new IllegalStateException(message);
+            },
+            name);
+    loose.start();
+    try {
+      loose.join(10_000);
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw new IllegalStateException("interrupted while waiting for " + name, e);
     }
   }
 
