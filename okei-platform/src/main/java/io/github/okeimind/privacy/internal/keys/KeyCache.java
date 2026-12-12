@@ -18,6 +18,11 @@ import java.util.concurrent.ConcurrentHashMap;
  * quando a entrada vence (na leitura ou na varredura), quando é retirada ({@link #remove}), quando
  * outra gravação na mesma chave a substitui e no {@link #clear}. Zerar é higiene de melhor esforço:
  * a JVM pode ter copiado os bytes antes.
+ *
+ * <p>Concorrência: cada entrada tem a própria trava, e a cópia devolvida pela leitura e a zeragem
+ * acontecem sob ela. Uma leitura que encontra a entrada já zerada (substituída, retirada ou vencida
+ * por outra thread entre a busca no mapa e a cópia) devolve vazio, como se a entrada não existisse,
+ * e quem chamou lê de novo da origem. Nenhuma leitura devolve bytes zerados nem meio zerados.
  */
 public final class KeyCache<K> {
 
@@ -42,13 +47,13 @@ public final class KeyCache<K> {
       }
       return Optional.empty();
     }
-    return Optional.of(entry.value.clone());
+    return entry.copy();
   }
 
   /** Guarda o array recebido, sem cópia. A entrada anterior da mesma chave é zerada. */
   public void put(K key, byte[] value) {
     Entry previous = entries.put(key, new Entry(value, clock.instant().plus(TTL)));
-    if (previous != null && previous.value != value) {
+    if (previous != null && !previous.holds(value)) {
       previous.zero();
     }
   }
@@ -91,9 +96,11 @@ public final class KeyCache<K> {
     return "KeyCache[" + entries.size() + " entries]";
   }
 
+  /** Material guardado, com a cópia e a zeragem exclusivas sob a trava da própria entrada. */
   private static final class Entry {
     private final byte[] value;
     private final Instant expiresAt;
+    private boolean zeroed;
 
     Entry(byte[] value, Instant expiresAt) {
       this.value = value;
@@ -104,8 +111,18 @@ public final class KeyCache<K> {
       return !now.isBefore(expiresAt);
     }
 
-    void zero() {
+    boolean holds(byte[] other) {
+      return value == other;
+    }
+
+    /** Cópia do valor, ou vazio se a entrada já foi zerada. */
+    synchronized Optional<byte[]> copy() {
+      return zeroed ? Optional.empty() : Optional.of(value.clone());
+    }
+
+    synchronized void zero() {
       Arrays.fill(value, (byte) 0);
+      zeroed = true;
     }
   }
 }
