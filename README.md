@@ -217,11 +217,14 @@ Os perfis de papel ainda não têm configuração de banco: o `application.yml` 
 
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
-Três testes com banco guardam o isolamento:
+A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de lease de `job`, as funções de transição da fila e recria a `claim_jobs`.
+
+Quatro testes com banco guardam o isolamento:
 
 | Teste | O que confere |
 |---|---|
-| `RlsCatalogIT` | Toda tabela de tenant (com `organization_id` ou `account_id`, mais `organization` e `account`) tem RLS ligado e forçado e uma única política, `tenant_isolation`, com a expressão da variante dela; as tabelas com `account_id` têm a chave composta para `account`; nenhum papel de runtime altera coluna de tenant, e em `organization` e `account` eles só leem; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
+| `RlsCatalogIT` | Toda tabela de tenant (com `organization_id` ou `account_id`, mais `organization` e `account`) tem RLS ligado e forçado e uma única política, `tenant_isolation`, com a expressão da variante dela; as tabelas com `account_id` têm a chave composta para `account`; nenhum papel de runtime altera coluna de tenant, e em `organization` e `account` eles só leem; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap`, `app_queue` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele e o `app_queue` não fazem login; as migrações rodam num segundo banco do mesmo cluster. |
+| `QueueTransitionIT` | Matriz de grants de coluna de `job`; `app_worker` e `app_seal` não leem o token nem alteram `job`; um worker com SQL no contexto da conta não toma o job de outro; token errado, nulo ou anterior, contexto de outra conta, organização ou ambiente e escopo `org` não mudam nada; limites do atraso; só `app_worker` e `app_seal` executam as funções. |
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
 | `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
@@ -231,7 +234,7 @@ Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
 A `V2__jobs.sql` cria a tabela `job`, de tenant, a tabela `shedlock` e a função de bootstrap `claim_jobs`. Os módulos enfileiram pela interface `JobQueue` do módulo `ops`, na transação que já abriu o contexto de tenant da conta do job; o payload aceita só ids, inteiros, booleanos, instantes e constantes de enum. Cada tipo de job tem um bean `JobHandler`. A entrega é pelo menos uma vez: o tratador pode rodar mais de uma vez para o mesmo job (lease vencido, worker morto depois do efeito) e precisa ser idempotente no que faz fora da transação do job.
 
-O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster. O laço da fila roda num agendador próprio, de um thread, e as tarefas recorrentes ficam no agendador do Spring; com a fila cheia, elas não esperam o laço. O ShedLock lê a hora pelo `Clock` injetado.
+O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. A reivindicação devolve um token de lease, que o worker passa às funções `complete_job`, `reschedule_job` e `fail_job`; os papéis de runtime não têm `UPDATE` em `job` nem leem a coluna do token. Cada reivindicação gera outro token: depois que outro worker reivindica o job de lease vencido, o worker anterior não o muda mais. O token não vai para log, `last_error` nem mensagem de exceção. Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster. O laço da fila roda num agendador próprio, de um thread, e as tarefas recorrentes ficam no agendador do Spring; com a fila cheia, elas não esperam o laço. O ShedLock lê a hora pelo `Clock` injetado.
 
 A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas recorrentes rodam com `okei.jobs.enabled=true`, que o perfil `worker` define.
 
@@ -242,11 +245,11 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.batch-size` | `10` | Jobs reivindicados por vez, por tipo |
 | `okei.jobs.poll-interval` | `1s` | Espera entre buscas quando a fila esvazia |
 | `okei.jobs.backoff-base` | `10s` | Espera depois da primeira falha; dobra a cada nova falha |
-| `okei.jobs.backoff-max` | `1h` | Teto da espera |
+| `okei.jobs.backoff-max` | `1h` | Teto da espera, de até 1 dia (o teto da `reschedule_job`) |
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
-O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte (a cerca é o token de lease), que o token não aparece no log da fila, no `last_error` nem no payload, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
 
 ## Storage de objetos
 

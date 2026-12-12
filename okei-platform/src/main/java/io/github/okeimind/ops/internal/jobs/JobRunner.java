@@ -108,7 +108,7 @@ public class JobRunner {
     }
     if (claimed.attempt() > stored.maxAttempts()) {
       // A última tentativa não terminou dentro do lease: o worker morreu ou travou.
-      store.fail(claimed.id(), claimed.attempt(), clock.instant(), LEASE_EXPIRED);
+      store.fail(claimed, clock.instant(), LEASE_EXPIRED);
       LOG.warn("job {} of type {} failed: lease expired", claimed.id(), claimed.type());
       return;
     }
@@ -119,7 +119,7 @@ public class JobRunner {
     } catch (Exception e) {
       throw new HandlerFailedException(e);
     }
-    if (!store.complete(claimed.id(), claimed.attempt(), clock.instant())) {
+    if (!store.complete(claimed, clock.instant())) {
       throw new LeaseLostException();
     }
   }
@@ -134,7 +134,7 @@ public class JobRunner {
           return;
         }
         if (claimed.attempt() >= stored.maxAttempts()) {
-          store.fail(claimed.id(), claimed.attempt(), clock.instant(), error);
+          store.fail(claimed, clock.instant(), error);
           LOG.warn(
               "job {} of type {} failed after {} attempts: {}",
               claimed.id(),
@@ -142,8 +142,7 @@ public class JobRunner {
               claimed.attempt(),
               error);
         } else {
-          store.reschedule(
-              claimed.id(), claimed.attempt(), backoff.after(claimed.attempt()), error);
+          store.reschedule(claimed, backoff.after(claimed.attempt()), error);
           LOG.info(
               "job {} of type {} failed on attempt {}: {}",
               claimed.id(),

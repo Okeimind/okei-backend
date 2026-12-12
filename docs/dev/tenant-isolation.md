@@ -12,14 +12,15 @@ Toda tabela de tenant tem duas barreiras. A aplicação filtra pelo tenant, e o 
 | `app_seal` | sim | Runtime do selo, sempre com contexto de tenant. |
 | `app_validator` | sim | Runtime do validador público. Lê só a projeção pública, já mascarada. Não executa `open_tenant_context`. |
 | `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
+| `app_queue` | não | Sem `BYPASSRLS`. É dono apenas das funções de transição da fila, criado pela `V6__bootstrap_and_queue_functions.sql`. Ninguém conecta com ele. |
 
-Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o `app_bootstrap`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
+Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o `app_bootstrap`, o `app_queue`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
 
 ## Quem aplica a V1
 
 A V1 roda com o usuário administrador do banco, que precisa de `CREATEROLE` e de `BYPASSRLS` (no contêiner de teste e no Compose local, é o superusuário da imagem `postgres:18`). Papéis são objetos do cluster: a V1 cria o papel que falta e reaplica os atributos de todos. Ela pode rodar em mais de um banco do mesmo cluster, e reaplicar `LOGIN` reativa um papel que alguém tenha desligado à mão.
 
-Num PostgreSQL gerenciado, em que o administrador não é superusuário, ele precisa ser membro do `app_migrator` (`GRANT app_migrator TO <administrador>`) para as migrações seguintes trocarem de papel.
+Num PostgreSQL gerenciado, em que o administrador não é superusuário, ele precisa ser membro do `app_migrator` (`GRANT app_migrator TO <administrador>`) para as migrações seguintes trocarem de papel, e membro do `app_bootstrap` e do `app_queue` para trocar o dono das funções de bootstrap e de transição. A V6 cria o `app_queue` e reaplica os atributos dele, como a V1 faz com os outros papéis.
 
 Para inicializar o banco local:
 
@@ -153,7 +154,27 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 
 | Função | Migração | Devolve | Quem executa |
 |---|---|---|---|
-| `claim_jobs(tipo, limite, lease)` | `V2__jobs.sql` | id do job, organização, conta, ambiente e número da tentativa | `app_worker`, `app_seal` |
+| `claim_jobs(text, integer, interval)` | `V2__jobs.sql`, recriada na `V6__bootstrap_and_queue_functions.sql` | id do job, organização, conta, ambiente, número da tentativa e token de lease | `app_worker`, `app_seal` |
+
+A `claim_jobs` usa o `clock_timestamp()` do banco e não recebe o instante de quem chama.
+
+## Funções de transição da fila
+
+O estado de `job` (`status`, `run_at`, `lease_until`, `lease_token`, `last_error`, `finished_at`) muda só por função. A V6 tirou de `app_worker` e `app_seal` o `SELECT` de tabela e todo `UPDATE` em `job` e devolveu o `SELECT` por coluna, sem o `lease_token`. `SELECT *` em `job` falha para esses papéis; o código lista as colunas. Um `REVOKE` de coluna não tira o privilégio que um `GRANT` de tabela deu, por isso o caminho é revogar o de tabela e conceder por coluna.
+
+Token de lease: cada reivindicação da `claim_jobs` grava em `job.lease_token` um uuid novo de `gen_random_uuid()` (versão 4, do gerador criptográfico do PostgreSQL) e o devolve só a quem reivindicou. Nunca UUIDv7, que é previsível em parte. Os papéis de runtime não leem a coluna. O token existe só com o job em execução, e toda transição o apaga. O código não o escreve em log, em `last_error`, em payload nem em mensagem de exceção.
+
+| Função | Muda para | Regras |
+|---|---|---|
+| `complete_job(job, token, finished_at)` | `done` | `finished_at` vem do `Clock` da aplicação |
+| `reschedule_job(job, token, delay, error)` | `pending` | `run_at = clock_timestamp() + delay`; atraso nulo, menor ou igual a zero ou acima de 1 dia gera erro `JQ002` sem mudar a linha |
+| `fail_job(job, token, finished_at, error)` | `failed` | `error` com até 500 caracteres |
+
+As três são `SECURITY DEFINER`, com dono `app_queue`, `SET search_path = pg_catalog, pg_temp`, nomes qualificados no corpo e `EXECUTE` só para `app_worker` e `app_seal`. Cada uma muda a linha só se `app.scope` for `account`, o job estiver `running` e o token conferir, e devolve se mudou. Token errado, nulo ou de uma reivindicação anterior devolve `false`. O `app_queue` não tem `BYPASSRLS` e a tabela é `FORCE`, então a política filtra pelo contexto que quem chama abriu: sem contexto, ou com o contexto de outra conta, de outra organização ou de outro ambiente, a função muda zero linhas. O escopo `org` veria a linha pela política, e a exigência de `app.scope = 'account'` na função o recusa. O `app_queue` tem `SELECT (id, status, lease_token)` e `UPDATE` só nas colunas de estado; a política não pede privilégio nas colunas de tenant. As mensagens de erro das funções são fixas, sem dado de tenant.
+
+O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`. A configuração `okei.jobs.backoff-max` acima de 1 dia é recusada na subida.
+
+Limite declarado: um worker com SQL arbitrário no contexto da conta continua lendo e processando o que o contexto mostra, inclusive o payload dos jobs da conta, e continua podendo chamar a `claim_jobs`, que só entrega job pendente vencido ou com lease vencido. Ele não estende nem antecipa lease, não devolve à fila job que não reivindicou e não agenda `run_at` no passado. Com o token de uma reivindicação própria, ele pode reagendar esse job por até 1 dia.
 
 ## Verificação
 
@@ -166,9 +187,11 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 - nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
 - em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`;
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
-- toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator` ou do `app_bootstrap`;
-- atributos dos papéis; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_migrator` ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel;
-- a V1 roda num segundo banco do mesmo cluster, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
+- toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator`, do `app_bootstrap` ou do `app_queue`;
+- atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator` ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel.;
+- as migrações rodam num segundo banco do mesmo cluster e reaplicam os atributos do `app_api` e do `app_queue`, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
+
+`QueueTransitionIT` confere a matriz de grants de coluna de `job` por papel, a recusa de `SELECT lease_token` e de `SELECT *` para `app_worker` e `app_seal`, o ataque de um worker com SQL no contexto da conta contra o job que outro worker roda, o token errado, nulo ou de reivindicação anterior em cada função, os limites do atraso, as mensagens de erro sem dado de tenant, o contexto ausente, de conta irmã, de outra organização, de outro ambiente e de escopo `org`, a recusa do `EXECUTE` para `app_api`, `app_validator`, `app_migrator` e `PUBLIC`, o token versão 4 novo a cada reivindicação e parâmetros de texto com SQL tratados como valor.
 
 As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` varre: cada teste sobe o próprio contêiner, e a do `TenancySchemaIT` também tem a chave composta.
 

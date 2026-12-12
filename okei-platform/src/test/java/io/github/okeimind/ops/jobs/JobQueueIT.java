@@ -4,6 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.LoggerContext;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.classic.spi.ThrowableProxyUtil;
+import ch.qos.logback.core.AppenderBase;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
@@ -28,6 +33,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
@@ -51,6 +57,7 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
@@ -74,6 +81,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>A fila decide pelo relógio do banco. Para o tempo passar sem espera, o teste recua o {@code
  * run_at} e o {@code lease_until} da linha ({@link #rewind}); o {@link MutableClock} só dá os
  * instantes que a aplicação registra.
+ *
+ * <p>Os papéis de runtime não alteram {@code job} direto: o tratador da cerca de tentativa grava
+ * numa tabela-marcadora de teste, {@code queue_test.attempt_marker}, com a política padrão de
+ * tenant.
  */
 @Testcontainers
 class JobQueueIT {
@@ -90,9 +101,9 @@ class JobQueueIT {
   private static final String FAILING = "test.failing";
   private static final String EXHAUSTED = "test.exhausted";
   private static final String FENCED = "test.fenced";
-  private static final String MARKER = "test.marker";
   private static final String LATE_RESCHEDULE = "test.late-reschedule";
   private static final String LATE_FAIL = "test.late-fail";
+  private static final String TOKEN_SCAN = "test.token-scan";
 
   // Dados gerados a cada execução: duas organizações, uma conta em cada.
   private static final JobTenant TENANT_A =
@@ -122,6 +133,7 @@ class JobQueueIT {
     database = MigratedPostgres.migrate(POSTGRES);
     // A chave estrangeira de job exige a organização e a conta antes do primeiro job.
     try (Connection admin = database.admin()) {
+      createAttemptMarkerTable(admin);
       for (JobTenant tenant : List.of(TENANT_A, TENANT_B)) {
         TenantFixtures.createOrganization(
             admin, tenant.organizationId(), "organization", CLOCK.instant());
@@ -265,9 +277,9 @@ class JobQueueIT {
 
   @Test
   void workerWhoseLeaseExpiredCannotRecordTheResultOfTheNextAttempt() throws Exception {
-    // Dois jobs sem tratador servem de alvo para a escrita de cada tentativa no banco.
-    UUID firstMarker = enqueue(TENANT_A, MARKER);
-    UUID secondMarker = enqueue(TENANT_A, MARKER);
+    // Duas linhas-marcadoras servem de alvo para a escrita de cada tentativa no banco.
+    UUID firstMarker = createAttemptMarker(TENANT_A);
+    UUID secondMarker = createAttemptMarker(TENANT_A);
     UUID id =
         apiTransactions.execute(status -> {
           openContext(TENANT_A);
@@ -294,7 +306,7 @@ class JobQueueIT {
       JobRow whileSecondRuns = row(id);
       assertThat(whileSecondRuns.status()).isEqualTo("running");
       assertThat(whileSecondRuns.attempts()).isEqualTo(2);
-      assertThat(row(firstMarker).lastError()).as("escrita da tentativa 1").isNull();
+      assertThat(writtenOn(firstMarker)).as("escrita da tentativa 1").isNull();
 
       FencedHandler.releaseSecond.countDown();
       assertThat(workerB.get(30, TimeUnit.SECONDS)).isEqualTo(1);
@@ -307,8 +319,8 @@ class JobQueueIT {
     JobRow row = row(id);
     assertThat(row.status()).isEqualTo("done");
     assertThat(row.attempts()).isEqualTo(2);
-    assertThat(row(firstMarker).lastError()).as("escrita da tentativa 1").isNull();
-    assertThat(row(secondMarker).lastError()).isEqualTo(FencedHandler.written(2));
+    assertThat(writtenOn(firstMarker)).as("escrita da tentativa 1").isNull();
+    assertThat(writtenOn(secondMarker)).isEqualTo(FencedHandler.written(2));
     assertThat(FencedHandler.attempts).containsExactly(1, 2);
   }
 
@@ -375,6 +387,49 @@ class JobQueueIT {
     }
     assertThat(LateFailingHandler.attempts).containsExactly(1);
     return row(id);
+  }
+
+  // Token de lease fora do log
+
+  /**
+   * O tratador falha em todas as tentativas, até o estado final: duas passam pelo reagendamento e a
+   * última pela falha definitiva. Durante cada tentativa o administrador do banco lê o token, só
+   * para a asserção; nenhum evento de log da fila, nem o {@code last_error}, nem o payload o
+   * trazem.
+   */
+  @Test
+  void leaseTokenStaysOutOfTheLogTheLastErrorAndThePayload() throws Exception {
+    UUID id = enqueue(TENANT_A, TOKEN_SCAN);
+    List<String> tokens = new ArrayList<>();
+    List<String> logged;
+    ExecutorService workers = Executors.newSingleThreadExecutor();
+    try (QueueLogs logs = QueueLogs.start()) {
+      for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
+        LateFailingHandler.reset();
+        Future<Integer> work = workers.submit(() -> runner.runOnce(TOKEN_SCAN));
+        FencedHandler.await(LateFailingHandler.entered);
+        tokens.add(leaseTokenOf(id));
+        LateFailingHandler.release.countDown();
+        assertThat(work.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+        rewind(id, Duration.ofHours(1));
+      }
+      logged = logs.events();
+    } finally {
+      LateFailingHandler.release.countDown();
+      workers.shutdownNow();
+    }
+
+    assertThat(tokens).doesNotContainNull().doesNotHaveDuplicates().hasSize(MAX_ATTEMPTS);
+    JobRow row = row(id);
+    assertThat(row.status()).isEqualTo("failed");
+    assertThat(leaseTokenOf(id)).isNull();
+    // A varredura não é vazia: a fila registrou as três falhas do job.
+    assertThat(logged).filteredOn(event -> event.contains(id.toString())).hasSize(MAX_ATTEMPTS);
+    for (String token : tokens) {
+      assertThat(logged).noneMatch(event -> event.contains(token));
+      assertThat(row.lastError()).doesNotContain(token);
+      assertThat(payloadOf(id)).doesNotContain(token);
+    }
   }
 
   // Retry
@@ -658,6 +713,94 @@ class JobQueueIT {
     }
   }
 
+  /**
+   * Tabela de teste em que o tratador da cerca grava, como {@code app_worker}, na transação do job.
+   * Segue a política padrão de tenant; o worker só lê e altera a coluna {@code written}.
+   */
+  private static void createAttemptMarkerTable(Connection admin) throws SQLException {
+    String policy =
+        """
+        NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+        AND environment = NULLIF(current_setting('app.env', true), '')
+        AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
+        AND CASE NULLIF(current_setting('app.scope', true), '')
+              WHEN 'org'     THEN true
+              WHEN 'account' THEN account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
+              ELSE false
+            END
+        """;
+    try (Statement statement = admin.createStatement()) {
+      statement.execute("CREATE SCHEMA queue_test");
+      statement.execute(
+          "CREATE TABLE queue_test.attempt_marker (id uuid PRIMARY KEY, organization_id uuid NOT"
+              + " NULL, account_id uuid NOT NULL, environment text NOT NULL, written text)");
+      statement.execute("ALTER TABLE queue_test.attempt_marker ENABLE ROW LEVEL SECURITY");
+      statement.execute("ALTER TABLE queue_test.attempt_marker FORCE ROW LEVEL SECURITY");
+      statement.execute(
+          "CREATE POLICY tenant_isolation ON queue_test.attempt_marker USING ("
+              + policy
+              + ") WITH CHECK ("
+              + policy
+              + ")");
+      statement.execute("GRANT USAGE ON SCHEMA queue_test TO app_worker");
+      statement.execute(
+          "GRANT SELECT, UPDATE (written) ON queue_test.attempt_marker TO app_worker");
+    }
+  }
+
+  private static UUID createAttemptMarker(JobTenant tenant) throws SQLException {
+    UUID id = UUID.randomUUID();
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "INSERT INTO queue_test.attempt_marker (id, organization_id, account_id,"
+                    + " environment) VALUES (?, ?, ?, ?)")) {
+      statement.setObject(1, id);
+      statement.setObject(2, tenant.organizationId());
+      statement.setObject(3, tenant.accountId());
+      statement.setString(4, tenant.environment());
+      statement.executeUpdate();
+    }
+    return id;
+  }
+
+  private static String writtenOn(UUID marker) throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT written FROM queue_test.attempt_marker WHERE id = ?")) {
+      statement.setObject(1, marker);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getString(1);
+      }
+    }
+  }
+
+  /** Token de lease da linha, lido pelo administrador do banco só para as asserções. */
+  private static String leaseTokenOf(UUID id) throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT lease_token::text FROM public.job WHERE id = ?")) {
+      statement.setObject(1, id);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getString(1);
+      }
+    }
+  }
+
+  private static String payloadOf(UUID id) throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT payload::text FROM public.job WHERE id = ?")) {
+      statement.setObject(1, id);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getString(1);
+      }
+    }
+  }
+
   private static Instant databaseNow() throws SQLException {
     try (Connection admin = database.admin();
         Statement statement = admin.createStatement();
@@ -770,6 +913,59 @@ class JobQueueIT {
     JobHandler lateFailHandler() {
       return new LateFailingHandler(LATE_FAIL);
     }
+
+    @Bean
+    JobHandler tokenScanHandler() {
+      return new LateFailingHandler(TOKEN_SCAN);
+    }
+  }
+
+  /**
+   * Eventos de log do pacote da fila, com tudo o que um encoder escreveria: mensagem formatada,
+   * argumentos, MDC e a exceção anexada com a cadeia de causas.
+   */
+  static final class QueueLogs implements AutoCloseable {
+
+    private final Logger logger;
+    private final List<String> events = new CopyOnWriteArrayList<>();
+    private final AppenderBase<ILoggingEvent> appender =
+        new AppenderBase<>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            StringBuilder text = new StringBuilder(event.getFormattedMessage());
+            text.append(' ').append(event.getMDCPropertyMap());
+            if (event.getArgumentArray() != null) {
+              text.append(' ').append(Arrays.toString(event.getArgumentArray()));
+            }
+            if (event.getThrowableProxy() != null) {
+              text.append(' ').append(ThrowableProxyUtil.asString(event.getThrowableProxy()));
+            }
+            events.add(text.toString());
+          }
+        };
+
+    private QueueLogs(Logger logger) {
+      this.logger = logger;
+    }
+
+    static QueueLogs start() {
+      var context = (LoggerContext) LoggerFactory.getILoggerFactory();
+      QueueLogs logs = new QueueLogs(context.getLogger("io.github.okeimind.ops"));
+      logs.appender.setContext(context);
+      logs.appender.start();
+      logs.logger.addAppender(logs.appender);
+      return logs;
+    }
+
+    List<String> events() {
+      return List.copyOf(events);
+    }
+
+    @Override
+    public void close() {
+      logger.detachAppender(appender);
+      appender.stop();
+    }
   }
 
   /**
@@ -856,9 +1052,11 @@ class JobQueueIT {
       UUID marker = job.payload().uuid(first ? "firstMarker" : "secondMarker");
       int updated =
           jdbc.update(
-              "UPDATE public.job SET last_error = ? WHERE id = ?", written(job.attempt()), marker);
+              "UPDATE queue_test.attempt_marker SET written = ? WHERE id = ?",
+              written(job.attempt()),
+              marker);
       if (updated != 1) {
-        throw new IllegalStateException("marker job not visible in the job context");
+        throw new IllegalStateException("marker not visible in the job context");
       }
       (first ? firstEntered : secondEntered).countDown();
       await(first ? releaseFirst : releaseSecond);
