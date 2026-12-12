@@ -305,6 +305,53 @@ class LocalEnvironmentFilesTest {
   }
 
   @Test
+  void localStorageRoutesComeOnlyFromTheLocalProfileAndPointToTheComposeBuckets() throws Exception {
+    Path resources = ROOT.resolve("okei-platform/src/main/resources");
+    try (var files = Files.list(resources)) {
+      for (Path config : files.filter(f -> f.getFileName().toString().endsWith(".yml")).toList()) {
+        String name = config.getFileName().toString();
+        List<String> withLocalLocation =
+            scalars(yaml(config), "", new LinkedHashMap<>()).entrySet().stream()
+                .filter(entry -> String.valueOf(entry.getValue()).contains("db/local"))
+                .map(Map.Entry::getKey)
+                .toList();
+        if (name.equals("application-local.yml")) {
+          assertThat(withLocalLocation).as(name).containsExactly(".spring.flyway.locations");
+          assertThat(
+                  String.valueOf(
+                      scalars(yaml(config), "", new LinkedHashMap<>())
+                          .get(".spring.flyway.locations")))
+              .contains("classpath:db/migration")
+              .contains("classpath:db/local");
+        } else {
+          assertThat(withLocalLocation).as(name).isEmpty();
+        }
+      }
+    }
+    try (var migrations = Files.list(resources.resolve("db/migration"))) {
+      for (Path migration : migrations.toList()) {
+        assertThat(Files.readString(migration))
+            .as(migration.getFileName().toString())
+            .doesNotContainIgnoringCase("INSERT INTO public.storage_location");
+      }
+    }
+
+    String routes = Files.readString(resources.resolve("db/local/afterMigrate.sql"));
+    List<String> buckets = new ArrayList<>();
+    Matcher bucket = Pattern.compile("'(okei-[a-z-]+)', '(production|sandbox)'").matcher(routes);
+    while (bucket.find()) {
+      buckets.add(bucket.group(1));
+    }
+    Map<?, ?> seaweedfs = (Map<?, ?>) services().get("seaweedfs");
+    Object composeBuckets = ((Map<?, ?>) seaweedfs.get("environment")).get("OKEI_S3_BUCKETS");
+    assertThat(buckets)
+        .containsExactlyInAnyOrder(String.valueOf(composeBuckets).strip().split(","));
+    String publishedS3Port = String.valueOf(((List<?>) seaweedfs.get("ports")).getFirst());
+    assertThat(publishedS3Port).startsWith("127.0.0.1:18333:");
+    assertThat(routes).contains("'http://localhost:18333'");
+  }
+
+  @Test
   void everyImageHasAFixedTag() throws Exception {
     services()
         .forEach((name, definition) -> {

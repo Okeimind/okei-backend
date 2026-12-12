@@ -102,7 +102,8 @@ O `application-local.yml` importa `.okei-local/compose.env` como arquivo de prop
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost:15432`;
 - define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`);
-- define o S3 local em `okei.storage.s3.*`;
+- soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS em `http://localhost:18333`, região `us-east-1`;
+- define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
 - manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
 - define `okei.environment: local`.
 

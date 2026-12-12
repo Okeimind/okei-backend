@@ -16,10 +16,13 @@ spring:
     url: jdbc:postgresql://localhost:15432/okei
     username: app_api
     password: ${OKEI_DB_API_PASSWORD}
-  # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime.
+  # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime. O
+  # db/local, só deste perfil, grava as rotas de storage do SeaweedFS do compose.yaml depois de
+  # cada migrate (callback afterMigrate.sql).
   flyway:
     user: okei_admin
     password: ${OKEI_DB_ADMIN_PASSWORD}
+    locations: classpath:db/migration,classpath:db/local
   mail:
     host: localhost
     port: 11025
@@ -33,10 +36,9 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: okei_keystore_admin
       password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
+  # Endpoint, região e bucket de cada rota ficam em storage_location (db/local/afterMigrate.sql).
   storage:
     s3:
-      endpoint: http://localhost:18333
-      region: us-east-1
       path-style-access: true
       access-key: ${OKEI_S3_ACCESS_KEY}
       secret-key: ${OKEI_S3_SECRET_KEY}
