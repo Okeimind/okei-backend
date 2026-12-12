@@ -249,7 +249,7 @@ A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada 
 
 Os módulos usam a interface `StoragePort` do módulo `files`, sempre com o ambiente, a classe e a chave do objeto. Quem chama monta a chave só com identificadores opacos, sem dado pessoal; a porta recusa chave com espaço, `@`, acento ou segmento vazio. A gravação e a URL pré-assinada de PUT devolvem o id da rota usada, que o registro do arquivo guarda. Combinação sem rota lança `StorageRouteNotFoundException` e nada é gravado: não existe bucket padrão. Falha do provedor vira `StorageException`.
 
-O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota. A URL pré-assinada de PUT é assinada com o `Clock` injetado. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
+O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota; quando a linha de uma rota muda, o cliente antigo é fechado e outro é criado. A URL pré-assinada de PUT é assinada com o `Clock` injetado. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
 
 | Propriedade | Padrão | Uso |
 |---|---|---|
