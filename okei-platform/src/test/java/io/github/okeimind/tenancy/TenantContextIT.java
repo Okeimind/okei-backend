@@ -12,6 +12,7 @@ import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContextException.Reason;
 import io.github.okeimind.tenancy.TenantFixtureApplications.BaitRepository;
+import io.github.okeimind.tenancy.TenantFixtureApplications.SelfTransactionalRepository;
 import io.github.okeimind.tenancy.TenantFixtureApplications.SessionWriterRepository;
 import io.github.okeimind.tenancy.internal.DeclaredScope;
 import io.github.okeimind.tenancy.internal.JdbcTenantContext;
@@ -152,6 +153,63 @@ class TenantContextIT {
     assertThat(single.bait().bootstrapProbe()).isEqualTo("bootstrap");
     assertThat(single.bait().toString()).isNotEmpty();
     assertThat(single.bait().hashCode()).isEqualTo(single.bait().hashCode());
+  }
+
+  // Repositório com transação própria: o interceptor confere a transação em que o SQL roda
+
+  @Test
+  void tenantRepositoryMethodThatOpensANewTransactionFailsBeforeAnySql() {
+    int before = BaitRepository.bodyCalls();
+
+    List<String> outer =
+        pooled
+            .tenants()
+            .call(
+                SCOPE_X1,
+                status -> {
+                  assertRefused(
+                      Reason.NOT_OPENED,
+                      () -> pooled.selfTransactional().labelsInANewTransaction());
+                  assertRefused(
+                      Reason.NOT_OPENED,
+                      () -> {
+                        pooled
+                            .selfTransactional()
+                            .insertInANewTransaction(ORG_X, X1, PRODUCTION, "x1-new");
+                        return null;
+                      });
+                  return pooled.bait().labels();
+                });
+
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before + 1);
+    assertThat(outer).containsExactly("x1-a", "x1-b");
+  }
+
+  @Test
+  void tenantRepositoryMethodThatRunsWithoutATransactionFailsBeforeAnySql() {
+    int before = BaitRepository.bodyCalls();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                assertRefused(
+                    Reason.NO_TRANSACTION,
+                    () -> pooled.selfTransactional().labelsWithoutATransaction()));
+
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  @Test
+  void tenantRepositoryMethodThatJoinsTheCallerTransactionReadsItsScope() {
+    List<String> labels =
+        pooled
+            .tenants()
+            .call(SCOPE_X1, status -> pooled.selfTransactional().labelsInTheCallerTransaction());
+
+    assertThat(labels).containsExactly("x1-a", "x1-b");
+    assertRefused(Reason.NO_SCOPE, () -> pooled.selfTransactional().labelsInTheCallerTransaction());
   }
 
   // Conexão reaproveitada do pool
@@ -832,6 +890,7 @@ class TenantContextIT {
       TenantContext tenants,
       BaitRepository bait,
       SessionWriterRepository writer,
+      SelfTransactionalRepository selfTransactional,
       JdbcTemplate jdbc,
       PlatformTransactionManager transactionManager) {
 
@@ -844,6 +903,7 @@ class TenantContextIT {
           context.getBean(TenantContext.class),
           context.getBean(BaitRepository.class),
           context.getBean(SessionWriterRepository.class),
+          context.getBean(SelfTransactionalRepository.class),
           context.getBean(JdbcTemplate.class),
           context.getBean(PlatformTransactionManager.class));
     }
@@ -898,6 +958,11 @@ class TenantContextIT {
     @Bean
     SessionWriterRepository sessionWriterRepository(DataSource dataSource) {
       return new SessionWriterRepository(dataSource);
+    }
+
+    @Bean
+    SelfTransactionalRepository selfTransactionalRepository(DataSource dataSource) {
+      return new SelfTransactionalRepository(dataSource);
     }
   }
 }

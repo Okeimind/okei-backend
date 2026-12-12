@@ -24,6 +24,8 @@ import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.annotation.Propagation;
+import org.springframework.transaction.annotation.Transactional;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -189,6 +191,54 @@ final class TenantFixtureApplications {
           "SELECT set_config('app.org_id', ?, false)", String.class, organizationId.toString());
       jdbc.queryForObject(
           "SELECT set_config('app.xact_id', pg_current_xact_id()::text, false)", String.class);
+    }
+  }
+
+  /**
+   * Repositório-isca com transação própria por anotação: o SQL roda numa transação nova ou fora de
+   * transação, e não na transação de quem chama. Usa o contador do {@link BaitRepository}.
+   */
+  public static class SelfTransactionalRepository implements TenantScoped {
+
+    private final JdbcTemplate jdbc;
+
+    public SelfTransactionalRepository(DataSource dataSource) {
+      this.jdbc = new JdbcTemplate(dataSource);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public List<String> labelsInANewTransaction() {
+      BaitRepository.BODY_CALLS.incrementAndGet();
+      return jdbc.queryForList(
+          "SELECT label FROM rls_test.tenant_bait ORDER BY label", String.class);
+    }
+
+    @Transactional(propagation = Propagation.NOT_SUPPORTED)
+    public List<String> labelsWithoutATransaction() {
+      BaitRepository.BODY_CALLS.incrementAndGet();
+      return jdbc.queryForList(
+          "SELECT label FROM rls_test.tenant_bait ORDER BY label", String.class);
+    }
+
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void insertInANewTransaction(
+        UUID organizationId, UUID accountId, String environment, String label) {
+      BaitRepository.BODY_CALLS.incrementAndGet();
+      jdbc.update(
+          "INSERT INTO rls_test.tenant_bait (id, organization_id, account_id, environment, label)"
+              + " VALUES (?, ?, ?, ?, ?)",
+          UUID.randomUUID(),
+          organizationId,
+          accountId,
+          environment,
+          label);
+    }
+
+    @Transactional
+    public List<String> labelsInTheCallerTransaction() {
+      BaitRepository.BODY_CALLS.incrementAndGet();
+      return jdbc.queryForList(
+          "SELECT label FROM rls_test.tenant_bait ORDER BY label", String.class);
     }
   }
 }

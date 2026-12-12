@@ -62,8 +62,10 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * Regras de fronteira entre os módulos do okei-platform.
@@ -458,6 +460,32 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 9: repositório de tenant fora do {@code tenancy} não abre transação por código. Ele não
+   * depende de {@code TransactionTemplate} (nem de outro {@code TransactionOperations}) nem de
+   * {@code PlatformTransactionManager} (nem de outro {@code TransactionManager}). Uma transação
+   * aberta assim dentro do método não passa pelo interceptor, roda sem contexto e devolve vazio. A
+   * transação por anotação passa pelo interceptor, que a confere.
+   */
+  static ArchRule tenantRepositoriesDoNotOpenTransactionsInCode(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .resideOutsideOfPackage(root + ".tenancy..")
+        .and()
+        .areAssignableTo(TenantScoped.class)
+        .should()
+        .onlyDependOnClassesThat(
+            describe(
+                "are not TransactionOperations or TransactionManager",
+                (JavaClass type) -> {
+                  JavaClass base = type.getBaseComponentType();
+                  return !base.isAssignableTo(TransactionOperations.class)
+                      && !base.isAssignableTo(TransactionManager.class);
+                }));
+  }
+
   // Predicados
 
   /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
@@ -683,7 +711,10 @@ class ArchitectureTest {
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
-        Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)));
+        Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
+        Named.of(
+            "tenant repositories without programmatic transactions",
+            tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -934,6 +965,21 @@ class ArchitectureTest {
             base + "HoldablePreparedStatement",
             base + "HoldableCall"),
         List.of(base + "PlainStatements"));
+  }
+
+  @Test
+  void tenantRepositoryOpeningATransactionInCodeIsRejected() {
+    String base = FIXTURES + ".tenanttx.";
+    assertViolations(
+        tenantRepositoriesDoNotOpenTransactionsInCode(FIXTURES + ".tenanttx"),
+        fixtures("tenanttx"),
+        List.of(
+            base + "envelopes.internal.TemplateEnvelopeRepository",
+            base + "envelopes.internal.ManagerEnvelopeRepository"),
+        List.of(
+            base + "envelopes.internal.PlainEnvelopeRepository",
+            base + "envelopes.EnvelopeService",
+            base + "tenancy.internal.ScopedTransactions"));
   }
 
   /**
