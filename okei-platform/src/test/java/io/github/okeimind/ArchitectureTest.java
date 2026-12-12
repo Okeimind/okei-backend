@@ -173,7 +173,12 @@ class ArchitectureTest {
           "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
           "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
           "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
-          "porta do repositório do keystore separado, sem tenant");
+          "porta do repositório do keystore separado, sem tenant",
+          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository",
+          "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
+              + " instante e motivo da destruição de chave",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
+          "porta do repositório de signer_key_tombstone, sem tenant");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -306,6 +311,19 @@ class ArchitectureTest {
         .areMetaAnnotatedWith(Controller.class)
         .should()
         .resideInAnyPackage(root + ".api..", root + ".signing..web..", root + ".validator..web..");
+  }
+
+  /**
+   * A {@code privacy} não depende da {@code audit}: a dependência vai da {@code audit} para a
+   * {@code privacy}, pelo gancho da destruição de chave.
+   */
+  static ArchRule privacyDoesNotDependOnAudit(String root) {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + ".privacy..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage(root + ".audit..");
   }
 
   /** Regra 3: todo repositório implementa {@link TenantScoped}, salvo os listados sem tenant. */
@@ -1089,6 +1107,7 @@ class ArchitectureTest {
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
+        Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
         Named.of("WORM and JCS in shared", wormPortAndJcsLiveInShared(ROOT)),
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
         Named.of(
@@ -1522,5 +1541,30 @@ class ArchitectureTest {
             assertThat(message).doesNotContain(name + ".").doesNotContain(name + ">");
           }
         });
+  }
+
+  @Test
+  void signerKeyTombstoneRepositoryIsAnExceptionOfRuleThreeWithItsReason() {
+    assertThat(NON_TENANT_REPOSITORIES)
+        .containsKey("io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository");
+    assertThat(
+            NON_TENANT_REPOSITORIES.get(
+                "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
+        .contains("signer_key_tombstone")
+        .contains("sem tenant");
+    assertThat(
+            production.contain(
+                "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
+        .isTrue();
+  }
+
+  @Test
+  void privacyDependingOnAuditIsRejected() {
+    String base = FIXTURES + ".privacyaudit.";
+    assertViolations(
+        privacyDoesNotDependOnAudit(FIXTURES + ".privacyaudit"),
+        fixtures("privacyaudit"),
+        List.of(base + "privacy.DestructionEvents"),
+        List.of(base + "audit.DestructionEventHook"));
   }
 }

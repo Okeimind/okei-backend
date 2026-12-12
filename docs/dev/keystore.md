@@ -1,6 +1,6 @@
 # Keystore, KMS local e WORM
 
-Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort` e o que cada adaptador local prova e não prova. A destruição de chave e as lápides chegam depois e completam este guia.
+Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort`, a destruição de chave com as lápides em três fontes e o que cada adaptador local prova e não prova.
 
 ## Keystore
 
@@ -12,12 +12,12 @@ O keystore é uma segunda instância PostgreSQL, com credenciais próprias e mig
 | `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment` (`production` ou `sandbox`), `wrapped_key` (60 bytes), `kek_version`, `created_at` |
 | `tombstone_log` | `key_ref`, `destroyed_at`, `reason` |
 
-Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
 
 | Papel | Uso | Grants |
 |---|---|---|
 | `ks_migrator` | Dono das tabelas; nunca usado em runtime | Dono |
-| `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek` e `tombstone_log`; `SELECT`, `INSERT` e `DELETE` em `signer_key`; nenhum `UPDATE` |
+| `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek`, `signer_key` e `tombstone_log`; `EXECUTE` em `destroy_signer_key`; nenhum `UPDATE` nem `DELETE` |
 
 Os dois papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as duas. Só os dois papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
 
@@ -98,3 +98,34 @@ O adaptador local não prova:
 - separação por identidade, em que cada módulo só grava no próprio prefixo.
 
 Esses pontos são conferidos no provedor real.
+
+## Destruição de chave
+
+A `KeyDestruction` (`privacy`, só no perfil `worker`, com o banco principal, o keystore e uma `WormPort`) destrói a chave do signatário em quatro passos, nesta ordem, cada um idempotente:
+
+1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir;
+2. no banco principal, numa transação própria, a linha de `signer_key_tombstone` com `ON CONFLICT (key_ref) DO NOTHING` e a chamada do `KeyDestructionHook`, com `COMMIT` antes do passo 3;
+3. no keystore, numa transação, a função `destroy_signer_key`, que grava a lápide no `tombstone_log` e apaga a linha de `signer_key` juntas;
+4. depois do `COMMIT` do keystore, a chave sai do cache da instância.
+
+O `destroyed_at` é lido uma vez do `Clock` por quem chama, truncado em milissegundos e gravado igual nas três fontes. Os motivos são `retention` (fim da retenção), `data_subject` (pedido do titular aceito) e `controller` (decisão do controlador), iguais nas três fontes. Quando a WORM já tem a lápide, os passos 2 e 3 usam a dela: repetir a destruição com outro motivo ou outro instante não muda nada, e cada fonte guarda a primeira lápide. Destruir um `key_ref` que não existe grava só as lápides.
+
+A ordem WORM, principal, keystore deixa um estado seguro numa queda depois de qualquer passo: a lápide existe antes de a chave sair, e nunca há chave apagada sem a lápide da WORM. A queda depois do passo 1 ou 2 deixa a chave no keystore com lápide; repetir a destruição conclui. A queda antes do `COMMIT` do keystore desfaz o `DELETE` e o `tombstone_log` juntos.
+
+Com a WORM fora do ar, a destruição não começa: sai `KeyDestructionPendingException`, nada é gravado no principal nem no keystore e a chave continua abrindo. Com o principal fora, só a lápide da WORM fica; com o keystore fora, ficam a WORM e o principal, com a chave ainda no keystore. Nos dois casos a repetição conclui.
+
+### Sem transação de quem chama
+
+A destruição recusa ser chamada com transação do banco principal ativa na thread (`DestructionInTransactionException`), antes de qualquer escrita, inclusive a da WORM. O motivo: o passo 2 precisa de `COMMIT` próprio antes do passo 3, e dentro da transação de quem chama o principal só confirmaria no fim dela, depois do keystore. O job do expurgo chama a destruição fora da transação dele.
+
+### Gancho e escopo
+
+O `KeyDestructionHook` é chamado dentro da transação do passo 2, só quando a lápide do principal foi inserida nela e o signatário é conhecido, com a lápide, o escopo e o ator. Quem grava ali usa o mesmo `DataSource` do principal e entra na transação: uma exceção do gancho desfaz a lápide e para a destruição antes do keystore. O gancho padrão não faz nada; o evento de destruição da trilha liga nele. O `DestructionScopeResolver` diz o signatário e o escopo da trilha de um `key_ref`; o padrão não conhece nenhum, e sem signatário conhecido só a lápide é gravada e o relatório marca o `key_ref`. A `privacy` não depende da `audit`: a dependência vai da `audit` para a `privacy`, pelo gancho (`ArchitectureTest`).
+
+### Só a destruição apaga chave
+
+O `ks_app` não tem `DELETE` na `signer_key`. A linha sai só pela função `destroy_signer_key` (`SECURITY DEFINER`, dono `ks_migrator`, `search_path` fixo), que grava o `tombstone_log` e apaga no mesmo comando; ela recusa motivo fora dos três. Foi escolhida no lugar de um gatilho de restrição adiado porque tira o privilégio em vez de conferir depois, e porque o `DELETE` e a lápide ficam no mesmo comando, sem depender de quem chama abrir a transação. O dono e o administrador ainda apagam direto; as outras duas fontes e o verificador cobrem esse caso.
+
+### Cache e chave destruída
+
+A instância que destrói retira a chave do cache depois do `COMMIT` do keystore. Outra instância que tinha a chave em cache ainda a serve por até 60 s contados da gravação no cache, e deixa de servir em 60 s. Na instância que destrói há uma corrida aceita: um desembrulho que leu a linha antes do `COMMIT` e grava no cache depois da retirada serve a chave por até 60 s, o mesmo limite das outras instâncias.

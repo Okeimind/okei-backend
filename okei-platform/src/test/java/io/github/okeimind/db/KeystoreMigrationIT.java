@@ -61,16 +61,21 @@ class KeystoreMigrationIT {
           "tombstone_log",
           List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"));
 
-  /** Grants de quem não é dono, por tabela. Matriz fixa; o ks_app não tem UPDATE em nada. */
+  /**
+   * Grants de quem não é dono, por tabela. Matriz fixa: o ks_app não tem UPDATE em nada nem DELETE
+   * na signer_key (a chave sai só pela função de destruição),
+   */
   private static final Set<String> GRANTS =
       Set.of(
           "ks_app kek INSERT",
           "ks_app kek SELECT",
-          "ks_app signer_key DELETE",
           "ks_app signer_key INSERT",
           "ks_app signer_key SELECT",
           "ks_app tombstone_log INSERT",
           "ks_app tombstone_log SELECT");
+
+  /** Funções do keystore e quem as executa. Lista fixa. */
+  private static final Set<String> FUNCTION_GRANTS = Set.of("destroy_signer_key ks_app EXECUTE");
 
   private static final List<String> KEYSTORE_ROLES = List.of("ks_migrator", "ks_app");
 
@@ -225,6 +230,132 @@ class KeystoreMigrationIT {
     }
   }
 
+  // Destruição só pela função, e o papel da reescrita
+
+  @Test
+  void functionGrantsAreExactlyTheFixedListAndTheDestructionRunsAsTheOwner() throws Exception {
+    Set<String> grants = new TreeSet<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT p.proname, grantee.rolname, acl.privilege_type"
+                  + " FROM pg_proc p"
+                  + " JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'public'"
+                  + " CROSS JOIN LATERAL aclexplode(p.proacl) acl"
+                  + " JOIN pg_roles grantee ON grantee.oid = acl.grantee"
+                  + " WHERE acl.grantee <> p.proowner")) {
+        while (result.next()) {
+          grants.add(result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
+        }
+      }
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig::text FROM pg_proc p"
+                  + " WHERE p.proname = 'destroy_signer_key'")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("ks_migrator");
+        assertThat(result.getBoolean(2)).isTrue();
+        assertThat(result.getString(3)).contains("search_path=pg_catalog, pg_temp");
+      }
+    }
+
+    assertThat(grants).isEqualTo(FUNCTION_GRANTS);
+  }
+
+  @Test
+  void destructionFunctionRefusesAnUnknownReasonAndKeepsTheFirstTombstone() throws Exception {
+    UUID keyRef = UUID.randomUUID();
+    try (Connection app = keystore.app();
+        PreparedStatement destroy = app.prepareStatement("SELECT destroy_signer_key(?, ?, ?)")) {
+      destroy.setObject(1, keyRef);
+      destroy.setTimestamp(2, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
+      destroy.setString(3, "unknown");
+      assertThat(sqlState(destroy::executeQuery)).isEqualTo("22023");
+
+      destroy.setString(3, "retention");
+      destroy.executeQuery().close();
+      destroy.setTimestamp(2, Timestamp.from(Instant.parse("2026-12-12T11:00:00Z")));
+      destroy.setString(3, "controller");
+      destroy.executeQuery().close();
+    }
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT destroyed_at, reason FROM tombstone_log WHERE key_ref = '"
+                    + keyRef
+                    + "'")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getTimestamp(1).toInstant())
+          .isEqualTo(Instant.parse("2026-12-12T10:00:00Z"));
+      assertThat(result.getString(2)).isEqualTo("retention");
+    }
+  }
+
+  // Lápide do banco principal
+
+  @Test
+  void mainTombstoneTableHasNoTenantNoRlsAndOnlyTheWorkerReadsAndInserts() throws Exception {
+    try (Connection admin = main.admin();
+        Statement statement = admin.createStatement()) {
+      List<String> columns = new ArrayList<>();
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT column_name || ' ' || data_type FROM information_schema.columns"
+                  + " WHERE table_schema = 'public' AND table_name = 'signer_key_tombstone'"
+                  + " ORDER BY ordinal_position")) {
+        while (result.next()) {
+          columns.add(result.getString(1));
+        }
+      }
+      assertThat(columns)
+          .containsExactly("key_ref uuid", "destroyed_at timestamp with time zone", "reason text");
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT relrowsecurity, relforcerowsecurity FROM pg_class"
+                  + " WHERE oid = 'public.signer_key_tombstone'::regclass")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getBoolean(1)).isFalse();
+        assertThat(result.getBoolean(2)).isFalse();
+      }
+      Set<String> grants = new TreeSet<>();
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT grantee.rolname, acl.privilege_type FROM pg_class c"
+                  + " CROSS JOIN LATERAL aclexplode(c.relacl) acl"
+                  + " JOIN pg_roles grantee ON grantee.oid = acl.grantee"
+                  + " WHERE c.oid = 'public.signer_key_tombstone'::regclass"
+                  + " AND acl.grantee <> c.relowner")) {
+        while (result.next()) {
+          grants.add(result.getString(1) + " " + result.getString(2));
+        }
+      }
+      assertThat(grants).containsExactly("app_worker INSERT", "app_worker SELECT");
+    }
+    for (String role : List.of("app_api", "app_seal", "app_validator")) {
+      try (Connection connection = main.connectAs(role);
+          Statement statement = connection.createStatement()) {
+        assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM signer_key_tombstone")))
+            .as(role)
+            .isEqualTo("42501");
+      }
+    }
+    try (Connection worker = main.connectAs("app_worker");
+        Statement statement = worker.createStatement()) {
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "INSERT INTO signer_key_tombstone VALUES (gen_random_uuid(), now(), 'other')")))
+          .isEqualTo("23514");
+      assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key_tombstone")))
+          .isEqualTo("42501");
+      assertThat(
+              sqlState(() -> statement.execute("UPDATE signer_key_tombstone SET reason = reason")))
+          .isEqualTo("42501");
+    }
+  }
+
   // Lápides só por inserção
 
   @Test
@@ -313,7 +444,7 @@ class KeystoreMigrationIT {
 
   @Test
   void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
-    assertThat(history(keystore.admin())).containsExactly("1 keystore");
+    assertThat(history(keystore.admin())).containsExactly("1 keystore", "2 destroy signer key");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 
