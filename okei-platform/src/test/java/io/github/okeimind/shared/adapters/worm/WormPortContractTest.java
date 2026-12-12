@@ -296,7 +296,7 @@ class WormPortContractTest {
   // Bean só no modo local
 
   @Test
-  void theAdapterIsALocalAdapterThatExistsOnlyInTheLocalAndTestProfiles(@TempDir Path directory) {
+  void theAdapterIsALocalAdapterOnlyInTheLocalModeWithARoleThatWrites(@TempDir Path directory) {
     assertThat(LocalWormAdapter.class.isAnnotationPresent(LocalAdapter.class)).isTrue();
     ApplicationContextRunner runner =
         new ApplicationContextRunner()
@@ -315,6 +315,16 @@ class WormPortContractTest {
     runner
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
         .run(context -> assertThat(context).doesNotHaveBean(WormPort.class));
+    for (String profile : List.of("validator", "")) {
+      runner
+          .withInitializer(context ->
+              context
+                  .getEnvironment()
+                  .setActiveProfiles(
+                      profile.isEmpty() ? new String[] {"test"} : new String[] {profile, "test"}))
+          .withPropertyValues("okei.environment=test")
+          .run(context -> assertThat(context).as(profile).doesNotHaveBean(WormPort.class));
+    }
     runner
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
         .withPropertyValues("okei.environment=production")

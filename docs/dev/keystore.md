@@ -86,7 +86,7 @@ Quem lê a WORM para provar algo usa a versão mais antiga de cada chave e trata
 
 ### Adaptador local
 
-O `LocalWormAdapter` grava num diretório: escreve um arquivo temporário em `.incoming` e cria a chave com um link físico, que falha se a chave existe. Uma queda no meio não deixa objeto parcial na chave, outra instância sobre o mesmo diretório vê os objetos e também recusa a sobrescrita, e o arquivo gravado fica só para leitura. Cada chave tem uma versão, `1`. O diretório vem de `okei.worm.local.directory`: `.okei-local/worm` no perfil `local`, relativo ao diretório de trabalho e criado na primeira gravação; nos testes, um diretório temporário.
+O `LocalWormAdapter` grava num diretório: escreve um arquivo temporário em `.incoming` e cria a chave com um link físico, que falha se a chave existe. Uma queda no meio não deixa objeto parcial na chave, outra instância sobre o mesmo diretório vê os objetos e também recusa a sobrescrita, e o arquivo gravado fica só para leitura. Cada chave tem uma versão, `1`. O bean existe só no modo local e só nos perfis `api`, `worker` e `seal`; no `validator` não há bean da WORM. O diretório vem de `okei.worm.local.directory`: `.okei-local/worm` no perfil `local`, relativo ao diretório de trabalho e criado na primeira gravação; nos testes, um diretório temporário.
 
 O mesmo teste de contrato roda contra o adaptador local e contra um duplo de teste, só em `src/test`, que acrescenta versões a uma chave como uma gravação sem condição num bucket versionado.
 
