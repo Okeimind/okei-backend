@@ -172,7 +172,7 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 | Workflow | O que faz |
 |---|---|
 | `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
-| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Antes dela, e sem depender do segredo, roda `scripts/check-ai-attribution.sh --history`, que confere a mensagem de cada commit de todos os refs com as regras de atribuição a IA do hook de commit-msg e mostra só o commit e a regra. |
+| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Antes dela, e sem depender do segredo, roda `scripts/check-ai-attribution.sh --history`, que aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
 
 ## Hooks de pre-commit e commit-msg
 
@@ -188,6 +188,7 @@ Antes da lista de termos, o hook de commit-msg recusa atribuição a IA na mensa
 | frase de autoria de IA | gerado, escrito, feito ou criado (no masculino ou no feminino), generated, written, created ou made, seguido de por, pelo, pela, com, by ou with e, até três palavras depois, de uma ferramenta ou de IA ou AI como palavra |
 | link de IA | endereço em claude.ai, claude.com, anthropic.com, openai.com ou chatgpt.com |
 | emoji de robô | o emoji de robô dos rodapés de geração |
+| nome ou e-mail de IA | autor ou committer, lidos com `git var`, cujo nome ou e-mail cita uma ferramenta (como `noreply@anthropic.com`) ou tem marca de bot (`[bot]`, ou bot como palavra) |
 
 Antes das regras, e só para comparar, a mensagem passa por uma normalização: CR vira quebra de linha, aplica-se o NFKC, caem os caracteres de largura zero, os de controle e os acentos, e os homóglifos cirílicos e gregos comuns viram a letra latina. Assim "Có-authored-by" e um "Claude" com letra cirílica também são recusados. IA e AI só contam na regra de frase e nunca dentro de palavra ou de e-mail: "IAM", "mídia" e `ia.silva@example.com` passam. Como a chave do trailer pode ser qualquer uma, um assunto como `docs: ...` que cite uma ferramenta também é recusado. A checagem lê a mensagem inteira, inclusive o que vem depois da linha de corte, porque com `-m`, `-F` ou `--cleanup=whitespace` o git grava esse trecho; com `git commit -v`, um diff que cite uma ferramenta também barra o commit. A saída diz qual regra pegou e em quantas linhas, sem repetir a linha.
 

@@ -263,6 +263,78 @@ class CommitMsgHookTest {
     assertThat(git.lastCommitSubject()).isEqualTo("feat: incluir nota");
   }
 
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "Claude <noreply@anthropic.com>",
+        "Fulano <fulano@anthropic.com>",
+        "Assistente <bot@openai.com>",
+        "copilot-swe-agent[bot] <198982749+Copilot@users.noreply.github.com>",
+        "\u0421laude <dev@example.com>"
+      })
+  void blocksAuthorFromAnAiTool(String author) throws Exception {
+    Result commit =
+        git.run(
+            List.of(
+                "git",
+                "commit",
+                "-m",
+                "feat: incluir nota",
+                "-m",
+                "Corpo neutro.",
+                "--author",
+                author));
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output())
+        .contains("commit-msg: atribuição a IA no autor, regra nome ou e-mail de IA")
+        .contains("commit-msg: commit bloqueado.")
+        .doesNotContain("committer");
+    assertThat(git.lastCommitSubject()).isEqualTo("inicial");
+  }
+
+  @Test
+  void blocksCommitterFromAnAiTool() throws Exception {
+    Map<String, String> committer =
+        Map.of("GIT_COMMITTER_NAME", "Claude", "GIT_COMMITTER_EMAIL", "noreply@anthropic.com");
+
+    Result commit =
+        git.run(
+            List.of("git", "commit", "-m", "feat: incluir nota", "-m", "Corpo neutro."), committer);
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output())
+        .contains("commit-msg: atribuição a IA no committer, regra nome ou e-mail de IA")
+        .doesNotContain("no autor");
+    assertThat(git.lastCommitSubject()).isEqualTo("inicial");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "Ana <ia.silva@example.com>",
+        "Claudia Souza <claudia@example.com>",
+        "Iara Lúcia <iara@example.com>",
+        "Fulano <294334461+fulano@users.noreply.github.com>"
+      })
+  void allowsHumanAuthorsEvenWithIaInTheEmail(String author) throws Exception {
+    Result commit =
+        git.run(
+            List.of(
+                "git",
+                "commit",
+                "-m",
+                "feat: incluir nota",
+                "-m",
+                "Corpo neutro.",
+                "--author",
+                author));
+
+    assertThat(commit.exitCode()).as(commit.output()).isZero();
+    assertThat(git.run(List.of("git", "log", "-1", "--format=%an <%ae>")).output().strip())
+        .isEqualTo(author);
+  }
+
   @Test
   void refusesWhenTheAttributionRulesAreMissing() throws Exception {
     Path alone = Files.createDirectory(outside.resolve("sozinho"));

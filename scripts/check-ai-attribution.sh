@@ -1,12 +1,17 @@
 #!/usr/bin/env bash
-# Procura atribuição a IA em mensagens de commit. É a fonte das regras do hook
-# de commit-msg e da checagem do histórico no CI.
+# Procura atribuição a IA em mensagens, autores e committers de commit. É a
+# fonte das regras do hook de commit-msg e da checagem do histórico no CI.
 #
 # Uso:
 #   scripts/check-ai-attribution.sh <arquivo>   confere uma mensagem ("-" lê a
 #                                               entrada padrão)
-#   scripts/check-ai-attribution.sh --history   confere a mensagem de cada
-#                                               commit de todos os refs do
+#   scripts/check-ai-attribution.sh --ident "Nome <e-mail> [data]"
+#                                               confere um autor ou committer,
+#                                               no formato do git var
+#   scripts/check-ai-attribution.sh --history   confere mensagem, autor e
+#                                               committer de cada commit de
+#                                               todos os refs, e mensagem e
+#                                               tagger de cada tag anotada, no
 #                                               repositório do diretório atual
 #
 # Ferramentas de IA: Claude, Anthropic, ChatGPT, GPT, OpenAI, Copilot, Gemini,
@@ -24,6 +29,9 @@
 #   link de IA           endereço em claude.ai, claude.com, anthropic.com,
 #                        openai.com ou chatgpt.com
 #   emoji de robô        o emoji de robô dos rodapés de geração
+#   nome ou e-mail de IA autor, committer ou tagger cujo nome ou e-mail cita
+#                        uma ferramenta (noreply@anthropic.com, Claude) ou
+#                        marca de bot ([bot], bot como palavra)
 #
 # Antes das regras, só para comparar, a mensagem é normalizada: CR vira quebra
 # de linha, NFKC, sem caracteres de largura zero e de controle, sem acentos,
@@ -50,6 +58,7 @@ my $prep = qr/(?:por|pelo|pela|com|by|with)(?![a-z0-9])/;
 my $phrase = qr/$verb[\s-]+$prep[^\w\n]*(?:[\w.-]+[^\w\n]+){0,3}?(?:$tools|$ai)/;
 my $link = qr/(?<![a-z0-9-])(?:claude\.(?:ai|com)|anthropic\.com|openai\.com|chatgpt\.com)(?![a-z0-9-])/;
 my $robot = "\x{1F916}";
+my $bot = qr/\[bot\]|(?<![a-z])bot(?![a-z])/;
 
 sub normalize {
   my ($text) = @_;
@@ -84,43 +93,76 @@ sub check_message {
   return map { "$_ ($count{$_} linha(s))" } grep { $count{$_} } @order;
 }
 
+# Devolve a regra quando o nome ou o e-mail de "Nome <e-mail> [data]" é de IA.
+sub check_ident {
+  my ($raw) = @_;
+  my $ident = normalize($raw);
+  $ident =~ s/\s+\d+\s+[-+]\d{4}\s*$//;
+  return ($ident =~ $tools || $ident =~ $bot) ? ('nome ou e-mail de IA') : ();
+}
+
+sub git_output {
+  my @command = @_;
+  open(my $out, '-|', 'git', @command) or die "não foi possível rodar git $command[0]\n";
+  binmode $out;
+  local $/;
+  my $text = <$out> // '';
+  close($out) or die "git $command[0] falhou\n";
+  return $text;
+}
+
 binmode STDOUT, ':encoding(UTF-8)';
 my $mode = shift @ARGV // '';
 
-if ($mode eq '--history') {
-  open(my $log, '-|', 'git', 'log', '--all', '-z', '--format=%H%x00%B')
-    or die "não foi possível ler o histórico\n";
-  local $/;
-  my $stream = <$log> // '';
-  close($log) or die "git log falhou\n";
-  my @fields = split /\x00/, $stream, -1;
-  my ($commits, $found) = (0, 0);
-  while (@fields >= 2) {
-    my ($sha, $message) = splice(@fields, 0, 2);
-    $sha =~ s/^\s+//;
-    next if $sha eq '';
-    $commits++;
-    for my $hit (check_message($message)) {
-      print "commit $sha: $hit\n";
+if ($mode eq '--history' && !@ARGV) {
+  my ($commits, $tags, $found) = (0, 0, 0);
+  my $report = sub {
+    my ($what, $field, @hits) = @_;
+    for my $hit (@hits) {
+      print "$what: ", ($field eq '' ? '' : "$field, "), "$hit\n";
       $found = 1;
     }
+  };
+  my @fields = split /\x00/, git_output('log', '--all', '-z', '--format=%H%x00%an <%ae>%x00%cn <%ce>%x00%B'), -1;
+  while (@fields >= 4) {
+    my ($sha, $author, $committer, $message) = splice(@fields, 0, 4);
+    $sha =~ s/^\s+//;
+    $commits++;
+    $report->("commit $sha", '', check_message($message));
+    $report->("commit $sha", 'autor', check_ident($author));
+    $report->("commit $sha", 'committer', check_ident($committer));
   }
-  print "$commits commit(s) verificados\n";
+  for my $ref (split /\n/, git_output('for-each-ref', '--format=%(objecttype) %(objectname)', 'refs/tags')) {
+    my ($type, $sha) = split / /, $ref;
+    next unless $type eq 'tag';
+    $tags++;
+    my ($header, $message) = split /\n\n/, git_output('cat-file', 'tag', $sha), 2;
+    my ($tagger) = $header =~ /^tagger (.*)$/m;
+    $report->("tag $sha", '', check_message($message // ''));
+    $report->("tag $sha", 'tagger', check_ident($tagger)) if defined $tagger;
+  }
+  print "$commits commit(s) e $tags tag(s) anotada(s) verificados\n";
   if ($found) {
-    print "Atribuição a IA encontrada em mensagem de commit.\n";
+    print "Atribuição a IA encontrada no histórico.\n";
     exit 1;
   }
-  print "Nenhuma atribuição a IA nas mensagens.\n";
+  print "Nenhuma atribuição a IA no histórico.\n";
   exit 0;
+}
+
+if ($mode eq '--ident' && @ARGV == 1) {
+  my @hits = check_ident($ARGV[0]);
+  print "$_\n" for @hits;
+  exit(@hits ? 1 : 0);
 }
 
 my $in;
 if ($mode eq '-') {
   $in = \*STDIN;
-} elsif ($mode ne '' && -r $mode && -f $mode) {
+} elsif ($mode ne '' && !@ARGV && -r $mode && -f $mode) {
   open($in, '<', $mode) or die "não foi possível ler $mode\n";
 } else {
-  print STDERR "uso: check-ai-attribution.sh <arquivo> | --history\n";
+  print STDERR "uso: check-ai-attribution.sh <arquivo> | --ident <identidade> | --history\n";
   exit 2;
 }
 binmode $in;
@@ -130,8 +172,4 @@ print "$_\n" for @hits;
 exit(@hits ? 1 : 0);
 PERL
 
-if [ $# -ne 1 ]; then
-  echo "uso: $0 <arquivo> | --history" >&2
-  exit 2
-fi
-exec perl -e "$program" -- "$1"
+exec perl -e "$program" -- "$@"

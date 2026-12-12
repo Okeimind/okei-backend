@@ -17,8 +17,9 @@ import org.junit.jupiter.api.io.TempDir;
 
 /**
  * Exercita o modo --history de scripts/check-ai-attribution.sh, o que o workflow de termos roda no
- * CI, num repositório git temporário sem hooks. Os commits-isca são gravados com git commit-tree,
- * que não passa por hook, como um commit que chegasse de fora. Precisa de git e bash no PATH.
+ * CI, sobre mensagens, autores, committers e tags anotadas, num repositório git temporário sem
+ * hooks. Os commits-isca são gravados com git commit-tree, que não passa por hook, como um commit
+ * que chegasse de fora. Precisa de git e bash no PATH.
  */
 class AiAttributionHistoryTest {
 
@@ -38,14 +39,22 @@ class AiAttributionHistoryTest {
   @Test
   void passesWhenNoMessageHasAttribution() throws Exception {
     commitTree(
-        "main", "feat: validar o IAM via proxy\n\nCo-authored-by: Ana <ia.silva@example.com>\n");
+        "main",
+        "feat: validar o IAM via proxy\n\nCo-authored-by: Ana <ia.silva@example.com>\n",
+        Map.of(
+            "GIT_AUTHOR_NAME", "Ana",
+            "GIT_AUTHOR_EMAIL", "ia.silva@example.com",
+            "GIT_COMMITTER_NAME", "GitHub",
+            "GIT_COMMITTER_EMAIL", "noreply@github.com"));
+    assertThat(git("tag", "-a", "v0.1.0", "-m", "Versão 0.1.0", "-m", "Corpo neutro.").exitCode())
+        .isZero();
 
     Result scan = scan();
 
     assertThat(scan.exitCode()).as(scan.output()).isZero();
     assertThat(scan.output())
-        .contains("2 commit(s) verificados")
-        .contains("Nenhuma atribuição a IA nas mensagens.");
+        .contains("2 commit(s) e 1 tag(s) anotada(s) verificados")
+        .contains("Nenhuma atribuição a IA no histórico.");
   }
 
   @Test
@@ -66,10 +75,48 @@ class AiAttributionHistoryTest {
         .contains("commit " + onBranch + ": link de IA (1 linha(s))")
         .contains("commit " + onMain + ": trailer de IA (2 linha(s))")
         .contains("commit " + onMain + ": frase de autoria de IA (1 linha(s))")
-        .contains("3 commit(s) verificados")
-        .contains("Atribuição a IA encontrada em mensagem de commit.")
+        .contains("3 commit(s) e 0 tag(s) anotada(s) verificados")
+        .contains("Atribuição a IA encontrada no histórico.")
         .doesNotContain(bait)
         .doesNotContain("claude-opus");
+  }
+
+  @Test
+  void findsAuthorCommitterAndAnnotatedTagFromAnAiTool() throws Exception {
+    String byAuthor =
+        commitTree(
+            "autor",
+            "feat: nota\n\nCorpo neutro.\n",
+            Map.of("GIT_AUTHOR_NAME", "Claude", "GIT_AUTHOR_EMAIL", "noreply@anthropic.com"));
+    String byCommitter =
+        commitTree(
+            "committer",
+            "feat: nota\n\nCorpo neutro.\n",
+            Map.of(
+                "GIT_COMMITTER_NAME", "copilot-swe-agent[bot]",
+                "GIT_COMMITTER_EMAIL", "bot@example.com"));
+    assertThat(
+            run(
+                    List.of("git", "tag", "-a", "isca", "-m", "Versão", "-m", "Gerado pelo Claude"),
+                    Map.of("GIT_COMMITTER_EMAIL", "bot@openai.com"))
+                .exitCode())
+        .isZero();
+    assertThat(git("tag", "leve").exitCode()).isZero();
+    String tag = git("rev-parse", "refs/tags/isca").output().strip();
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).isEqualTo(1);
+    assertThat(scan.output())
+        .contains("commit " + byAuthor + ": autor, nome ou e-mail de IA")
+        .doesNotContain("commit " + byAuthor + ": committer")
+        .contains("commit " + byCommitter + ": committer, nome ou e-mail de IA")
+        .doesNotContain("commit " + byCommitter + ": autor")
+        .contains("tag " + tag + ": frase de autoria de IA (1 linha(s))")
+        .contains("tag " + tag + ": tagger, nome ou e-mail de IA")
+        .contains("3 commit(s) e 1 tag(s) anotada(s) verificados")
+        .doesNotContain("anthropic")
+        .doesNotContain("Gerado pelo");
   }
 
   @Test
@@ -82,10 +129,17 @@ class AiAttributionHistoryTest {
 
   /** Grava um commit filho da ponta de {@code ref} sem passar por hook e move o ref para ele. */
   private String commitTree(String ref, String message) throws Exception {
+    return commitTree(ref, message, Map.of());
+  }
+
+  /** Como {@link #commitTree(String, String)}, com autor ou committer trocados por {@code env}. */
+  private String commitTree(String ref, String message, Map<String, String> env) throws Exception {
     Path file = outside.resolve("mensagem.txt");
     Files.writeString(file, message, StandardCharsets.UTF_8);
     String sha =
-        git("commit-tree", "main^{tree}", "-p", "main", "-F", file.toString()).output().strip();
+        run(List.of("git", "commit-tree", "main^{tree}", "-p", "main", "-F", file.toString()), env)
+            .output()
+            .strip();
     assertThat(sha).matches("[0-9a-f]{40}");
     assertThat(git("update-ref", "refs/heads/" + ref, sha).exitCode()).isZero();
     return sha;
@@ -106,6 +160,10 @@ class AiAttributionHistoryTest {
   }
 
   private Result run(List<String> command) throws Exception {
+    return run(command, Map.of());
+  }
+
+  private Result run(List<String> command, Map<String, String> extraEnv) throws Exception {
     ProcessBuilder builder = new ProcessBuilder(command);
     builder.directory(repo.toFile());
     builder.redirectErrorStream(true);
@@ -116,6 +174,7 @@ class AiAttributionHistoryTest {
     env.put("GIT_AUTHOR_EMAIL", "teste@example.com");
     env.put("GIT_COMMITTER_NAME", "Teste");
     env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
+    env.putAll(extraEnv);
 
     Process process = builder.start();
     String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

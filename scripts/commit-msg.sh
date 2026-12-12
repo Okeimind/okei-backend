@@ -14,7 +14,8 @@
 # scripts/check-ai-attribution.sh, as mesmas que o CI aplica ao histórico. A
 # saída mostra só o nome da regra que pegou. Essa checagem lê o arquivo
 # inteiro, sem parar na linha de corte: com -m, -F ou --cleanup=whitespace o git
-# grava o que vem depois dela.
+# grava o que vem depois dela. O autor e o committer, lidos com git var, passam
+# pela mesma checagem.
 #
 # Instalação: scripts/install-hooks.sh
 set -euo pipefail
@@ -54,16 +55,34 @@ patterns="$(mktemp)"
 trap 'rm -f "$message" "$patterns"' EXIT
 sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" >"$message"
 
-status=0
-hits="$(bash "$attribution" "$1")" || status=$?
-if [ "$status" -eq 1 ]; then
-  while IFS= read -r hit; do
-    echo "commit-msg: atribuição a IA na mensagem, regra $hit" >&2
-  done <<<"$hits"
+blocked=0
+
+# Roda uma checagem de atribuição e mostra cada regra que pegou.
+attribution_check() {
+  local where="$1" status=0 hits
+  shift
+  hits="$(bash "$attribution" "$@")" || status=$?
+  if [ "$status" -eq 1 ]; then
+    while IFS= read -r hit; do
+      echo "commit-msg: atribuição a IA $where, regra $hit" >&2
+    done <<<"$hits"
+    blocked=1
+  elif [ "$status" -ne 0 ]; then
+    echo "commit-msg: a checagem de atribuição a IA falhou." >&2
+    exit 1
+  fi
+}
+
+attribution_check "na mensagem" "$1"
+for who in AUTHOR:autor COMMITTER:committer; do
+  if ! ident="$(git var "GIT_${who%%:*}_IDENT")"; then
+    echo "commit-msg: não foi possível ler o ${who#*:} do commit." >&2
+    exit 1
+  fi
+  attribution_check "no ${who#*:}" --ident "$ident"
+done
+if [ "$blocked" -ne 0 ]; then
   echo "commit-msg: commit bloqueado." >&2
-  exit 1
-elif [ "$status" -ne 0 ]; then
-  echo "commit-msg: a checagem de atribuição a IA falhou." >&2
   exit 1
 fi
 
