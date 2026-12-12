@@ -3,6 +3,7 @@ package io.github.okeimind.ops.internal.jobs;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobQueue;
+import io.github.okeimind.ops.PermanentJobFailureException;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import io.github.okeimind.tenancy.TenantContext;
@@ -20,7 +21,8 @@ import org.slf4j.LoggerFactory;
  * escopo {@code account} do próprio job, chamando o tratador e concluindo o job na mesma transação.
  * Em falha, desfaz a transação e, numa nova, reagenda o job com backoff ou o deixa em {@code
  * failed} quando as tentativas acabam. Um job cujo tenant não fecha não chega ao tratador e segue o
- * mesmo caminho de falha.
+ * mesmo caminho de falha. Com {@link PermanentJobFailureException}, o job vai a {@code failed} na
+ * hora, com a classe da causa.
  */
 public class JobRunner {
 
@@ -126,7 +128,9 @@ public class JobRunner {
   }
 
   private void recordFailure(ClaimedJob claimed, Throwable failure) {
-    String error = failure.getClass().getName();
+    boolean permanent = failure instanceof PermanentJobFailureException;
+    Throwable recorded = permanent && failure.getCause() != null ? failure.getCause() : failure;
+    String error = recorded.getClass().getName();
     try {
       tenants.run(
           claimed.scope(),
@@ -135,7 +139,7 @@ public class JobRunner {
             if (stored == null) {
               return;
             }
-            if (claimed.attempt() >= stored.maxAttempts()) {
+            if (permanent || claimed.attempt() >= stored.maxAttempts()) {
               store.fail(claimed, clock.instant(), error);
               LOG.warn(
                   "job {} of type {} failed after {} attempts: {}",
