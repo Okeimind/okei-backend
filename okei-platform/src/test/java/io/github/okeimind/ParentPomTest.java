@@ -197,6 +197,27 @@ class ParentPomTest {
     assertThat(property("okei.devtools-ban.skip")).isEqualTo("true");
   }
 
+  /**
+   * O corpo estrito vale só para o conversor JSON. Um jackson-dataformat-* em compile ou runtime
+   * faria o Spring registrar outro leitor de corpo, sem as regras estritas.
+   */
+  @Test
+  void enforcerBansLenientBodyReadersInCompileAndRuntimeScopes() throws Exception {
+    assertThat(enforcerExcludes("ban-lenient-body-readers"))
+        .containsExactlyInAnyOrder(
+            "tools.jackson.dataformat:*:*:*:compile",
+            "tools.jackson.dataformat:*:*:*:runtime",
+            "com.fasterxml.jackson.dataformat:*:*:*:compile",
+            "com.fasterxml.jackson.dataformat:*:*:*:runtime");
+    assertThat(property("okei.body-readers-ban.skip")).isEqualTo("true");
+    assertThat(
+            texts(
+                parse(root.resolve("okei-platform").resolve("pom.xml")),
+                "/*[local-name()='project']/*[local-name()='properties']"
+                    + "/*[local-name()='okei.body-readers-ban.skip']"))
+        .containsExactly("false");
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"okei-platform", "okei-seal-signer"})
   void productionModuleTurnsOnTheDevtoolsBan(String module) throws Exception {

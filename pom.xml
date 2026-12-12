@@ -75,6 +75,11 @@
          em compile e runtime, trocando esta propriedade para false -->
     <okei.devtools-ban.skip>true</okei.devtools-ban.skip>
 
+    <!-- O okei-platform recusa leitor de corpo jackson-dataformat-* (YAML, XML, CBOR, Smile)
+         em compile e runtime, trocando esta propriedade para false: o Spring registraria um
+         conversor sem as regras do corpo estrito -->
+    <okei.body-readers-ban.skip>true</okei.body-readers-ban.skip>
+
     <!-- Seleção de testes: -Dtest=X ou -Dit.test=X sem falhar nos módulos sem o teste -->
     <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
     <failsafe.failIfNoSpecifiedTests>false</failsafe.failIfNoSpecifiedTests>
@@ -346,6 +351,26 @@
                     <exclude>io.github.okeimind:okei-devtools:*:*:runtime</exclude>
                   </excludes>
                   <message>O okei-devtools só pode entrar em escopo test.</message>
+                </bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <id>ban-lenient-body-readers</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <skip>${okei.body-readers-ban.skip}</skip>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>tools.jackson.dataformat:*:*:*:compile</exclude>
+                    <exclude>tools.jackson.dataformat:*:*:*:runtime</exclude>
+                    <exclude>com.fasterxml.jackson.dataformat:*:*:*:compile</exclude>
+                    <exclude>com.fasterxml.jackson.dataformat:*:*:*:runtime</exclude>
+                  </excludes>
+                  <message>jackson-dataformat-* só pode entrar em escopo test: em runtime o Spring registraria um conversor de corpo sem as regras estritas do JSON.</message>
                 </bannedDependencies>
               </rules>
             </configuration>

@@ -68,7 +68,7 @@ A leitura do YAML usa o `jackson-dataformat-yaml` (versão do BOM do Spring Boot
 
 ## Corpo estrito
 
-O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `StrictJsonConfiguration`, em `api.json`, monta o conversor a partir do `JsonMapper` do Spring e o registra depois do que o Spring Boot registra. O `JsonMapper` do contexto e os outros leitores da aplicação, como o do payload de job, não mudam.
+O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `StrictJsonConfiguration`, em `api.json`, monta o conversor a partir do `JsonMapper` do Spring e o registra depois do que o Spring Boot registra. O `JsonMapper` do contexto e os outros leitores da aplicação, como o do payload de job, não mudam. O corpo estrito vale só para JSON: o enforcer recusa `jackson-dataformat-*` (`tools.jackson.dataformat` e `com.fasterxml.jackson.dataformat`) em `compile` e `runtime` no `okei-platform`, porque com um deles no classpath o Spring registraria um conversor de YAML, XML, CBOR ou Smile sem as regras estritas. Nos testes, o `jackson-dataformat-yaml` lê o contrato e fica em `test`.
 
 | Corpo | Resposta |
 |---|---|
