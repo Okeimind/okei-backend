@@ -15,7 +15,9 @@
 #                                               repositório do diretório atual
 #
 # Ferramentas de IA: Claude, Anthropic, ChatGPT, GPT, OpenAI, Copilot, Gemini,
-# Cursor, Codex e Devin, como palavra (Claudette não conta).
+# Cursor AI, Cursor IDE, cursor.com, cursor.sh, OpenAI Codex, Devin AI e
+# devin.ai, como palavra (Claudette não conta). Cursor, Codex e Devin sozinhos
+# não contam: cursor é termo de banco de dados e Devin é nome de gente.
 #
 # Regras:
 #   trailer de IA        linha no formato "Chave: valor", com a chave de uma a
@@ -50,7 +52,7 @@ use warnings;
 use Encode qw(decode);
 use Unicode::Normalize qw(NFKC NFD);
 
-my $tools = qr/(?<![a-z])(?:claude|anthropic|chatgpt|gpt|openai|copilot|gemini|cursor|codex|devin)(?![a-z])/;
+my $tools = qr/(?<![a-z])(?:claude|anthropic|chatgpt|gpt|openai|copilot|gemini|cursor[\s-]+(?:ai|ide)|cursor\.(?:com|sh)|devin[\s-]+ai|devin\.ai)(?![a-z])/;
 my $ai = qr/(?<![a-z0-9@.])(?:ia|ai)(?![a-z0-9@]|\.[a-z0-9])/;
 my $key = qr/^\s*[a-z][a-z0-9]*(?:[\s-][a-z0-9]+){0,4}\s*:/;
 my $verb = qr/(?<![a-z])(?:gerad[oa]s?|escrit[oa]s?|feit[oa]s?|criad[oa]s?|generated|written|created|made)/;

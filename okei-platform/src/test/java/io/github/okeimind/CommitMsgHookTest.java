@@ -138,8 +138,12 @@ class CommitMsgHookTest {
         Arguments.of("CO-AUTHORED-BY: GitHub Copilot <copilot@example.com>", trailer),
         Arguments.of("Co-authored-by: Gemini <gemini@example.com>", trailer),
         Arguments.of("Co-authored-by: OpenAI Codex <bot@example.com>", trailer),
-        Arguments.of("Helped-by: Cursor <bot@example.com>", trailer),
-        Arguments.of("Co-authored-by: Devin <bot@example.com>", trailer),
+        Arguments.of("Helped-by: Cursor AI <bot@example.com>", trailer),
+        Arguments.of("Assisted-by: Cursor IDE", trailer),
+        Arguments.of("Generated-by: cursor.sh", trailer),
+        Arguments.of("Co-authored-by: Agente <agente@cursor.com>", trailer),
+        Arguments.of("Co-authored-by: Devin AI <bot@example.com>", trailer),
+        Arguments.of("Co-authored-by: Agente <agente@devin.ai>", trailer),
         Arguments.of("Signed-off-by: Claude", trailer),
         Arguments.of("Assisted-by: Claude", trailer),
         Arguments.of("Assisted-by: Claude Code:claude-opus", trailer),
@@ -160,10 +164,11 @@ class CommitMsgHookTest {
         Arguments.of("Gerado pelo Claude Code", phrase),
         Arguments.of("Mensagem gerada por Claude", phrase),
         Arguments.of("Written by Claude", phrase),
-        Arguments.of("Escrito com Codex", phrase),
+        Arguments.of("Escrito com OpenAI Codex", phrase),
         Arguments.of("Feito com a ajuda do Gemini", phrase),
         Arguments.of("Criada pela OpenAI", phrase),
-        Arguments.of("Created with Cursor", phrase),
+        Arguments.of("Created with Cursor IDE", phrase),
+        Arguments.of("Made by Devin AI", phrase),
         Arguments.of("Made with AI", phrase),
         Arguments.of("Sessão em https://claude.ai/code/abc", "link de IA"),
         Arguments.of("Ferramenta https://claude.com/claude-code", "link de IA"),
@@ -254,7 +259,12 @@ class CommitMsgHookTest {
         "Co-authored-by: Ian Lima <ian@example.com>",
         "Signed-off-by: Maria Silva <maria@example.com>",
         "Reviewed-by: Claudia Souza <claudia@example.com>",
-        "docs: citar o claudette.example.com no guia"
+        "docs: citar o claudette.example.com no guia",
+        "Paginação: usar cursor opaco",
+        "feito com cursor de banco",
+        "Cursor: base64 do último id",
+        "Co-authored-by: Devin Souza <devin@example.com>",
+        "fix: ajustar o codex de erros da API"
       })
   void allowsNormalMessagesEvenWithIaInsideAWordOrAnEmail(String line) throws Exception {
     Result commit = commit("feat: incluir nota", "corpo neutro", line);

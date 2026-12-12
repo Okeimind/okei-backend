@@ -180,7 +180,7 @@ O `scripts/install-hooks.sh` instala os dois hooks; num worktree, eles vão para
 
 O hook de pre-commit roda o gitleaks sobre o que está no stage e procura os termos proibidos nos arquivos do stage, nos nomes desses arquivos e no autor do commit. O hook de commit-msg procura os mesmos termos na mensagem do commit, antes de o commit existir, e mostra só o campo e o número de linhas com ocorrência, nunca o termo nem a linha. O diff do `git commit -v`, abaixo da linha de corte, fica de fora da varredura da mensagem.
 
-Antes da lista de termos, o hook de commit-msg recusa atribuição a IA na mensagem. As regras ficam em `scripts/check-ai-attribution.sh`. As ferramentas são Claude, Anthropic, ChatGPT, GPT, OpenAI, Copilot, Gemini, Cursor, Codex e Devin, contadas só como palavra: "Claudette" passa.
+Antes da lista de termos, o hook de commit-msg recusa atribuição a IA na mensagem. As regras ficam em `scripts/check-ai-attribution.sh`. As ferramentas são Claude, Anthropic, ChatGPT, GPT, OpenAI, Copilot, Gemini, Cursor AI, Cursor IDE, `cursor.com`, `cursor.sh`, OpenAI Codex, Devin AI e `devin.ai`, contadas só como palavra: "Claudette" passa. Cursor, Codex e Devin sozinhos não contam, porque cursor é termo de banco de dados (a paginação por cursor, por exemplo) e Devin é nome de gente: "Paginação: usar cursor opaco" passa.
 
 | Regra | O que pega |
 |---|---|
