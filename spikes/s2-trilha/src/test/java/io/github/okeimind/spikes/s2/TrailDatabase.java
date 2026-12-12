@@ -86,6 +86,7 @@ public final class TrailDatabase {
     executeAsAdmin(v1Migration());
     executeAsAdmin(resource("/s2/trail-schema.sql"));
     executeAsAdmin(resource("/s2/anchor-schema.sql"));
+    executeAsAdmin(resource("/s2/signer-schema.sql"));
   }
 
   public PostgreSQLContainer container() {

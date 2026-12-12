@@ -6,6 +6,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.HexFormat;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -17,6 +18,7 @@ import org.testcontainers.utility.DockerImageName;
 public final class KeystoreDatabase implements AutoCloseable {
 
   private static final SecureRandom RANDOM = new SecureRandom();
+  private static final AtomicInteger DATABASES = new AtomicInteger();
   private static KeystoreDatabase shared;
 
   private final PostgreSQLContainer container;
@@ -54,6 +56,24 @@ public final class KeystoreDatabase implements AutoCloseable {
         new KeystoreDatabase(container, container.getJdbcUrl(), appPassword, owner);
     database.executeAsAdmin(TrailDatabase.resource("/s2/keystore/keystore-schema.sql"));
     database.executeAsAdmin("ALTER ROLE ks_app PASSWORD '" + appPassword + "'");
+    return database;
+  }
+
+  /**
+   * Banco novo no mesmo cluster, com o esquema do keystore, para um teste que quer começar vazio.
+   */
+  public KeystoreDatabase newDatabase() {
+    String name = "okei_keystore_" + DATABASES.incrementAndGet();
+    executeAsAdmin("CREATE DATABASE " + name);
+    String url =
+        "jdbc:postgresql://"
+            + container.getHost()
+            + ":"
+            + container.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/"
+            + name;
+    KeystoreDatabase database = new KeystoreDatabase(container, url, appPassword, false);
+    database.executeAsAdmin(TrailDatabase.resource("/s2/keystore/keystore-schema.sql"));
     return database;
   }
 
