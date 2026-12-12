@@ -54,6 +54,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.Lock;
+import java.util.concurrent.locks.ReadWriteLock;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.ClockProvider;
 import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
@@ -488,11 +491,19 @@ class JobQueueIT {
    * {@link #SCHEDULER_CLOCK}, que só anda quando o teste manda. Em cada janela o teste espera as
    * duas instâncias tentarem pelo menos três vezes e confere que só uma execução passou; a latência
    * do banco ou da máquina pode atrasar o teste, mas não muda a contagem.
+   *
+   * <p>O ShedLock lê o relógio duas vezes por tentativa: ao criar a configuração da trava ({@code
+   * lockedAt}, de onde sai o {@code lockAtLeastFor}) e no SQL que pega a trava ({@code now}). Se a
+   * janela virasse entre as duas leituras, a tentativa pegaria a trava da janela nova com o {@code
+   * lockAtLeastFor} contado da janela velha, e uma segunda execução passaria na mesma janela. Por
+   * isso o relógio só avança em {@link #advanceSchedulerClock}, sem tentativa em andamento.
    */
   @Test
   void recurringTaskRunsOncePerWindowWithTwoInstances() throws Exception {
     RecurringProbe.RUNS.clear();
     RecurringProbe.ATTEMPTS.clear();
+    // Janela nova, depois de qualquer trava deixada por uma execução anterior (lockAtMostFor 10 s).
+    advanceSchedulerClock(Duration.ofMinutes(1));
     Instant start = SCHEDULER_CLOCK.instant();
     int windows = 3;
     ConfigurableApplicationContext first = startRecurringInstance("first");
@@ -500,7 +511,7 @@ class JobQueueIT {
     try {
       for (int window = 0; window < windows; window++) {
         if (window > 0) {
-          SCHEDULER_CLOCK.advance(RecurringProbe.WINDOW);
+          advanceSchedulerClock(RecurringProbe.WINDOW);
         }
         int firstAttempts = RecurringProbe.attempts("first");
         int secondAttempts = RecurringProbe.attempts("second");
@@ -529,6 +540,17 @@ class JobQueueIT {
     assertThat(RecurringProbe.RUNS)
         .extracting(RecurringProbe.Run::instance)
         .allMatch(instance -> instance.equals("first") || instance.equals("second"));
+  }
+
+  /** Avança o relógio das instâncias com a trava de escrita: nenhuma tentativa fica no meio. */
+  private static void advanceSchedulerClock(Duration duration) {
+    Lock lock = RecurringProbe.CLOCK_GATE.writeLock();
+    lock.lock();
+    try {
+      SCHEDULER_CLOCK.advance(duration);
+    } finally {
+      lock.unlock();
+    }
   }
 
   // Contexto de tenant e papéis
@@ -1106,13 +1128,20 @@ class JobQueueIT {
       this.instance = instance;
     }
 
-    // Conta a tentativa depois que ela terminou: trava, execução e destrava já aconteceram.
+    // Conta a tentativa depois que ela terminou: trava, execução e destrava já aconteceram. A
+    // trava de leitura cobre a tentativa inteira, e o relógio não muda no meio dela.
     @Scheduled(fixedRate = 100)
     public void tick() {
-      probe.run(instance);
-      RecurringProbe.ATTEMPTS
-          .computeIfAbsent(instance, name -> new AtomicInteger())
-          .incrementAndGet();
+      Lock lock = RecurringProbe.CLOCK_GATE.readLock();
+      lock.lock();
+      try {
+        probe.run(instance);
+        RecurringProbe.ATTEMPTS
+            .computeIfAbsent(instance, name -> new AtomicInteger())
+            .incrementAndGet();
+      } finally {
+        lock.unlock();
+      }
     }
   }
 
@@ -1122,6 +1151,9 @@ class JobQueueIT {
     static final Duration WINDOW = Duration.ofSeconds(1);
     static final Queue<Run> RUNS = new ConcurrentLinkedQueue<>();
     static final Map<String, AtomicInteger> ATTEMPTS = new ConcurrentHashMap<>();
+    // Leitura: uma tentativa das instâncias. Escrita: o teste avançando o relógio. Justa, para o
+    // teste não esperar atrás de uma fila de tentativas.
+    static final ReadWriteLock CLOCK_GATE = new ReentrantReadWriteLock(true);
 
     record Run(String instance, Instant at) {}
 
