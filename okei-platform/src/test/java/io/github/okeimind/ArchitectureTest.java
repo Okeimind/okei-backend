@@ -206,6 +206,15 @@ class ArchitectureTest {
           "indexOf",
           "matches");
 
+  /** Expressão do escopo de API exigida em cada método de controller da {@code /v1}. */
+  private static final java.util.regex.Pattern SCOPE_EXPRESSION =
+      java.util.regex.Pattern.compile("hasAuthority\\('SCOPE_[a-z]+(:[a-z]+)?'\\)");
+
+  private static final String PRE_AUTHORIZE =
+      "org.springframework.security.access.prepost.PreAuthorize";
+  private static final String REQUEST_MAPPING =
+      "org.springframework.web.bind.annotation.RequestMapping";
+
   /** Classes de {@code Math.random}: o método usa um {@code Random} comum. */
   private static final Set<String> MATH_CLASSES =
       Set.of(Math.class.getName(), StrictMath.class.getName());
@@ -668,7 +677,104 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 13: todo método de controller em {@code /v1/**} declara o escopo de API exigido, com
+   * {@code @PreAuthorize("hasAuthority('SCOPE_<escopo>')")}. O caminho é o do {@code
+   * RequestMapping} da classe somado ao do método, inclusive pelas anotações compostas ({@code
+   * GetMapping} e as outras).
+   */
+  static ArchRule apiControllerMethodsDeclareTheApiScope(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .areAnnotatedWith(Controller.class)
+        .or()
+        .resideInAPackage(root + "..")
+        .and()
+        .areMetaAnnotatedWith(Controller.class)
+        .should(
+            new ArchCondition<JavaClass>(
+                "declare the api scope on every handler method under /v1 with "
+                    + "@PreAuthorize(\"hasAuthority('SCOPE_<scope>')\")") {
+              @Override
+              public void check(JavaClass controller, ConditionEvents events) {
+                List<String> classPaths = mappingPaths(controller.getAnnotations());
+                for (JavaMethod method : controller.getMethods()) {
+                  if (!isHandler(method)) {
+                    continue;
+                  }
+                  List<String> methodPaths = mappingPaths(method.getAnnotations());
+                  if (!underV1(classPaths, methodPaths)) {
+                    continue;
+                  }
+                  Optional<String> expression =
+                      method.getAnnotations().stream()
+                          .filter(a -> a.getRawType().getName().equals(PRE_AUTHORIZE))
+                          .findFirst()
+                          .flatMap(a -> a.get("value"))
+                          .map(String::valueOf);
+                  if (expression.isEmpty()
+                      || !SCOPE_EXPRESSION.matcher(expression.get()).matches()) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            method,
+                            method.getFullName()
+                                + " handles /v1 without @PreAuthorize(\"hasAuthority('SCOPE_...')\")"));
+                  }
+                }
+              }
+            });
+  }
+
   // Predicados
+
+  /** Método com {@code RequestMapping}, direto ou por anotação composta. */
+  private static boolean isHandler(JavaMethod method) {
+    return method.getAnnotations().stream()
+        .anyMatch(a ->
+            a.getRawType().getName().equals(REQUEST_MAPPING)
+                || a.getRawType().isMetaAnnotatedWith(REQUEST_MAPPING));
+  }
+
+  /**
+   * Caminhos de {@code RequestMapping} (ou anotação composta) entre as anotações; vazio vira "".
+   */
+  private static List<String> mappingPaths(Iterable<? extends JavaAnnotation<?>> annotations) {
+    List<String> paths = new ArrayList<>();
+    for (JavaAnnotation<?> annotation : annotations) {
+      JavaClass type = annotation.getRawType();
+      if (!type.getName().equals(REQUEST_MAPPING) && !type.isMetaAnnotatedWith(REQUEST_MAPPING)) {
+        continue;
+      }
+      for (String attribute : List.of("value", "path")) {
+        annotation
+            .get(attribute)
+            .ifPresent(value -> {
+              if (value instanceof String[] texts) {
+                paths.addAll(Arrays.asList(texts));
+              } else if (value instanceof Object[] texts) {
+                for (Object text : texts) {
+                  paths.add(String.valueOf(text));
+                }
+              }
+            });
+      }
+    }
+    return paths.isEmpty() ? List.of("") : paths;
+  }
+
+  private static boolean underV1(List<String> classPaths, List<String> methodPaths) {
+    for (String classPath : classPaths) {
+      for (String methodPath : methodPaths) {
+        String path = ("/" + classPath + "/" + methodPath).replaceAll("/+", "/");
+        if (path.equals("/v1") || path.equals("/v1/") || path.startsWith("/v1/")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
   private static boolean setsHoldability(JavaCodeUnitAccess<?> access) {
@@ -902,7 +1008,8 @@ class ArchitectureTest {
             tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)),
         Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
         Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
-        Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)));
+        Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
+        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1242,9 +1349,39 @@ class ArchitectureTest {
             base + "envelopes.ChecksumMatcher"));
   }
 
+  /** O controller de teste da API, com rotas reais em {@code /v1}, cumpre a regra do escopo. */
+  @Test
+  void apiTestControllerDeclaresTheScopeOnEveryV1Method() {
+    JavaClasses apiTests = new ClassFileImporter().importPackages(ROOT + ".api.security");
+    assertThat(apiTests.contain(ROOT + ".api.security.ApiTestController")).isTrue();
+
+    apiControllerMethodsDeclareTheApiScope(ROOT).check(apiTests);
+  }
+
   @Test
   void productionComparatorIsTheOneTheRuleExempts() {
     assertThat(production.contain(ROOT + "." + SECRET_COMPARATOR)).isTrue();
+  }
+
+  @Test
+  void v1HandlerWithoutTheApiScopeIsRejected() {
+    String base = FIXTURES + ".scopes.api.";
+    ArchRule rule = apiControllerMethodsDeclareTheApiScope(FIXTURES + ".scopes");
+    assertThatThrownBy(() -> rule.check(fixtures("scopes")))
+        .isInstanceOf(AssertionError.class)
+        .satisfies(error -> {
+          String message = error.getMessage();
+          assertThat(message)
+              .contains(
+                  base + "EnvelopeController.create(",
+                  base + "EnvelopeController.remove(",
+                  base + "EnvelopeController.rename(",
+                  base + "UsageController.usage(")
+              .doesNotContain(base + "EnvelopeController.list(")
+              .doesNotContain(base + "EnvelopeController.helper(")
+              .doesNotContain(base + "StatusController.status(")
+              .contains("was violated (4 times)");
+        });
   }
 
   /**

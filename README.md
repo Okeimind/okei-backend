@@ -40,6 +40,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Aleatório no `iam` | Classe do `iam` que depende de `Random`, `SplittableRandom`, `ThreadLocalRandom`, `RandomGenerator`, `RandomGeneratorFactory` ou do `UuidV7Generator`, ou que chama `Math.random`. O `key_id` e o segredo da chave de API saem só do `SecureRandom`. |
 | `iam` sem web | Classe do `iam` que depende de `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, do Spring Security, de `jakarta.servlet`, do Tomcat, do módulo `api` ou do `okei-devtools`. |
 | Comparação do segredo no `iam` | Classe do `iam` que compara bytes por `Arrays` (`equals`, `compare`, `compareUnsigned`, `mismatch`) ou `ByteBuffer`, inclusive o comparador; chamada a `MessageDigest.isEqual` fora do `SecretComparator`; comparação de texto (`String.equals` e afins, `Objects.equals`) na classe que recorta a chave com `Matcher.group`. |
+| Escopo de API por método | Método de controller em `/v1/**` (caminho da classe somado ao do método) sem `@PreAuthorize("hasAuthority('SCOPE_<escopo>')")`. |
 
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 

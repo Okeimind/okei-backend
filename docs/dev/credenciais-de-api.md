@@ -116,7 +116,7 @@ Cada método de controller em `/v1/**` declara o escopo exigido:
 List<EnvelopeView> list(@AuthenticationPrincipal RequestActor actor) { ... }
 ```
 
-Cada escopo da credencial vira a autoridade `SCOPE_<escopo>`. Sem o escopo, a resposta é 403 antes de o corpo do método rodar, exista ou não o recurso.
+Cada escopo da credencial vira a autoridade `SCOPE_<escopo>`. Sem o escopo, a resposta é 403 antes de o corpo do método rodar, exista ou não o recurso. A regra 13 do `ArchitectureTest` recusa método de rota em `/v1/**` sem essa declaração, ou com outra expressão.
 
 ### Configuração do Spring Security
 
@@ -166,6 +166,6 @@ O `ArchitectureTest` tem três regras para o módulo `iam`, cada uma com iscas e
 - o `iam` não depende da web nem do Spring Security: a regra recusa `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, `org.springframework.security`, `jakarta.servlet`, o Tomcat, o módulo `api` e o `okei-devtools`. O filtro HTTP da autenticação fica fora do `iam` e usa o formato, o gerador e o comparador dele;
 - o segredo é comparado só pelo comparador único (regra 12): a regra recusa, no `iam`, comparação de bytes por `Arrays` (`equals`, `compare`, `compareUnsigned`, `mismatch`) e por `ByteBuffer`, inclusive no comparador; `MessageDigest.isEqual` fora do `SecretComparator`; e comparação de texto (`String.equals` e afins, `Objects.equals`) na classe que recorta o texto da chave com `Matcher.group`.
 
-O `TenantSqlScanTest` recusa a chamada da `resolve_credential` fora do `iam`, nas fontes e nas classes, com isca.
+A regra 13 recusa método de controller em `/v1/**` sem `@PreAuthorize("hasAuthority('SCOPE_<escopo>')")`. O `TenantSqlScanTest` recusa a chamada da `resolve_credential` fora do `iam`, nas fontes e nas classes, com isca.
 
 O `iam` é um pacote do `okei-platform`, e o enforcer do `okei-platform` recusa o `okei-devtools` nos escopos `compile` e `runtime`.
