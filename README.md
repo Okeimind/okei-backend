@@ -23,7 +23,7 @@ Dentro de um módulo:
 - repositórios e entidades ficam em `<módulo>.internal`;
 - cada adaptador de uma dependência externa fica em `<módulo>.adapters.<nome>`, e a porta que ele implementa tem nome terminado em `Port`.
 
-O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, repositório é a classe anotada com `@Repository`, com nome terminado em `Repository` ou que usa `JdbcTemplate`, `JdbcClient` ou `EntityManager`; entidade é a classe anotada com `@Entity` (Jakarta Persistence) ou `@Table` (Spring Data); adaptador é a classe em `adapters` ou a classe concreta que implementa um tipo com nome terminado em `Port`.
+O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, repositório é a classe anotada com `@Repository`, com nome terminado em `Repository` ou que usa um tipo atribuível a `JdbcOperations`, `NamedParameterJdbcOperations`, `JdbcClient` ou `EntityManager`, o que inclui o `JdbcTemplate` e o `NamedParameterJdbcTemplate`; entidade é a classe anotada com `@Entity` (Jakarta Persistence) ou `@Table` (Spring Data); adaptador é a classe em `adapters` ou a classe concreta que implementa um tipo com nome terminado em `Port`.
 
 | Regra | O que o teste recusa |
 |---|---|
@@ -35,6 +35,8 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis` e `new Date()` sem argumentos. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
+
+O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
