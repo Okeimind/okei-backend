@@ -60,6 +60,17 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
 | `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever e falsificar checkpoint. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
+| `src/test/java/.../s2/trail/AppendLatencyIT.java` | Medição da latência do append, sem limite de aprovação. |
+
+## Material gerado
+
+Os testes gravam em `target/s2-output/`:
+
+- `latency.md`: a tabela da medição de latência e a descrição do ambiente;
+- `event-sample.json` e `event-sample.sha256`: um evento de amostra com as chaves fora de ordem e o hash calculado pelo spike, para a conferência com outra implementação de JCS;
+- `checkpoint-root.bin`, `checkpoint-token.der`, `ca-root.pem` e `ca-intermediate.pem`: a raiz de um checkpoint, o carimbo dela e os certificados públicos da AC de teste, para conferir o carimbo com `openssl ts -verify`.
+
+Nenhum desses arquivos tem chave privada. O `RESULTADO.md` descreve as duas conferências.
 
 ## Dependências
 

@@ -3,10 +3,16 @@ package io.github.okeimind.spikes.s2.jcs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.spikes.s2.trail.AuditEvent;
+import io.github.okeimind.spikes.s2.trail.Sha256;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -17,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import tools.jackson.databind.json.JsonMapper;
 
 /** Vetores publicados na RFC 8785 e propriedades da forma canônica usada no hash da trilha. */
 class JcsTest {
@@ -192,7 +199,7 @@ class JcsTest {
     first.put("data", data);
 
     List<Map.Entry<String, Object>> reversed = new ArrayList<>(first.entrySet());
-    java.util.Collections.reverse(reversed);
+    Collections.reverse(reversed);
     Map<String, Object> second = new LinkedHashMap<>();
     reversed.forEach(e -> second.put(e.getKey(), e.getValue()));
     String reorderedText =
@@ -235,6 +242,44 @@ class JcsTest {
       compared++;
     }
     assertThat(compared).isGreaterThan(290_000);
+  }
+
+  /**
+   * Grava um evento de amostra, com as chaves fora de ordem, e o hash calculado aqui, para a
+   * conferência manual com outra implementação de JCS (ver o RESULTADO.md).
+   */
+  @Test
+  void writesASampleEventForAnIndependentImplementation() throws Exception {
+    Map<String, Object> data = new LinkedHashMap<>();
+    data.put("valor", 1234.5);
+    data.put("grande", 1e21);
+    data.put("pequeno", 0.000001);
+    data.put("texto", "ação, \u20ac e \ud83d\ude00\n\"aspas\"");
+    data.put("lista", List.of(true, false, 3));
+    data.put("vazio", Map.of());
+    AuditEvent event =
+        AuditEvent.create(
+            "envelope:00000000-0000-4000-8000-000000000001",
+            2,
+            "00".repeat(32),
+            "signer.signed",
+            Instant.parse("2026-12-07T17:03:22.418Z"),
+            Collections.unmodifiableMap(data));
+    Map<String, Object> unordered = new LinkedHashMap<>(event.withoutHash());
+    List<Map.Entry<String, Object>> entries = new ArrayList<>(unordered.entrySet());
+    Collections.reverse(entries);
+    Map<String, Object> reversed = new LinkedHashMap<>();
+    entries.forEach(e -> reversed.put(e.getKey(), e.getValue()));
+    String json =
+        JsonMapper.builder().build().writerWithDefaultPrettyPrinter().writeValueAsString(reversed);
+
+    assertThat(Sha256.hex(Jcs.canonicalize(JsonText.parse(json)))).isEqualTo(event.hash());
+
+    Path dir = Path.of(System.getProperty("okei.spike.output", "target/s2-output"));
+    Files.createDirectories(dir);
+    Files.writeString(dir.resolve("event-sample.json"), json, StandardCharsets.UTF_8);
+    Files.writeString(
+        dir.resolve("event-sample.sha256"), event.hash() + "\n", StandardCharsets.UTF_8);
   }
 
   private static byte[] sha256(byte[] data) throws Exception {

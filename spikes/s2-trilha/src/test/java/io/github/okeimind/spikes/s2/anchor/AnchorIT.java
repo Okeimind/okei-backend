@@ -20,12 +20,17 @@ import io.github.okeimind.spikes.s2.verify.RootTimestampValidator.TimestampCheck
 import io.github.okeimind.spikes.s2.verify.ScopeReport;
 import io.github.okeimind.spikes.s2.verify.TrailVerifier;
 import io.github.okeimind.spikes.s2.verify.VerificationReport;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.cert.X509Certificate;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -180,6 +185,29 @@ class AnchorIT {
 
     // Nenhuma cabeça avançou: não há checkpoint novo
     assertThat(checkpoint()).isEmpty();
+
+    writeEvidenceForAnExternalCheck(checkpoint);
+  }
+
+  /**
+   * Grava a raiz, o carimbo e os certificados públicos da AC de teste em {@code target/s2-output},
+   * para conferir o carimbo com uma ferramenta comum ({@code openssl ts -verify}).
+   */
+  private static void writeEvidenceForAnExternalCheck(Checkpoint checkpoint) throws Exception {
+    Path dir = Path.of(System.getProperty("okei.spike.output", "target/s2-output"));
+    Files.createDirectories(dir);
+    Files.write(dir.resolve("checkpoint-root.bin"), checkpoint.rootBytes());
+    Files.write(dir.resolve("checkpoint-token.der"), checkpoint.tsaToken());
+    Files.writeString(dir.resolve("ca-root.pem"), pem(tsa.pki.root().certificate()));
+    Files.writeString(
+        dir.resolve("ca-intermediate.pem"), pem(tsa.pki.intermediate().certificate()));
+  }
+
+  private static String pem(X509Certificate certificate) throws Exception {
+    return "-----BEGIN CERTIFICATE-----\n"
+        + Base64.getMimeEncoder(64, "\n".getBytes(StandardCharsets.US_ASCII))
+            .encodeToString(certificate.getEncoded())
+        + "\n-----END CERTIFICATE-----\n";
   }
 
   @Test
