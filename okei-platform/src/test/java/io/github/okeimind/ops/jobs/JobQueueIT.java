@@ -65,13 +65,18 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Fila de jobs sobre o PostgreSQL com as migrações reais: a API enfileira como {@code app_api} e os
  * workers reivindicam e executam como {@code app_worker}, pela aplicação Spring com a configuração
  * automática da fila.
+ *
+ * <p>A fila decide pelo relógio do banco. Para o tempo passar sem espera, o teste recua o {@code
+ * run_at} e o {@code lease_until} da linha ({@link #rewind}); o {@link MutableClock} só dá os
+ * instantes que a aplicação registra.
  */
 @Testcontainers
 class JobQueueIT {
 
-  private static final String CLAIM_FUNCTION =
-      "public.claim_jobs(text, integer, timestamptz, interval)";
+  private static final String CLAIM_FUNCTION = "public.claim_jobs(text, integer, interval)";
   private static final Duration LEASE = Duration.ofSeconds(30);
+  // Folga entre o instante simulado e o vencimento real: maior que o tempo entre dois passos.
+  private static final Duration MARGIN = Duration.ofSeconds(10);
   private static final Duration BACKOFF_BASE = Duration.ofSeconds(10);
   private static final int MAX_ATTEMPTS = 3;
 
@@ -187,15 +192,18 @@ class JobQueueIT {
     UUID id = enqueue(TENANT_A, ABANDONED);
 
     // O worker reivindica e morre sem concluir.
-    List<ClaimedJob> abandoned = workerStore.claim(ABANDONED, 10, CLOCK.instant(), LEASE);
+    List<ClaimedJob> abandoned = workerStore.claim(ABANDONED, 10, LEASE);
     assertThat(abandoned).extracting(ClaimedJob::id).containsExactly(id);
     assertThat(abandoned).extracting(ClaimedJob::attempt).containsExactly(1);
 
     assertThat(runner.runOnce(ABANDONED)).isZero();
-    CLOCK.advance(LEASE.minusSeconds(1));
+    // O relógio da aplicação não decide o lease: adiantá-lo não libera o job.
+    CLOCK.advance(LEASE.multipliedBy(2));
+    assertThat(runner.runOnce(ABANDONED)).isZero();
+    rewind(id, LEASE.minus(MARGIN));
     assertThat(runner.runOnce(ABANDONED)).isZero();
 
-    CLOCK.advance(Duration.ofSeconds(1));
+    rewind(id, MARGIN);
     assertThat(runner.runOnce(ABANDONED)).isEqualTo(1);
 
     assertThat(HANDLERS.attempts(ABANDONED, id)).containsExactly(2);
@@ -212,10 +220,10 @@ class JobQueueIT {
     UUID id = enqueue(TENANT_B, EXHAUSTED);
 
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
-      assertThat(workerStore.claim(EXHAUSTED, 10, CLOCK.instant(), LEASE))
+      assertThat(workerStore.claim(EXHAUSTED, 10, LEASE))
           .extracting(ClaimedJob::attempt)
           .containsExactly(attempt);
-      CLOCK.advance(LEASE);
+      rewind(id, LEASE);
     }
 
     assertThat(runner.runOnce(EXHAUSTED)).isEqualTo(1);
@@ -225,7 +233,7 @@ class JobQueueIT {
     assertThat(row.status()).isEqualTo("failed");
     assertThat(row.attempts()).isEqualTo(MAX_ATTEMPTS + 1);
     assertThat(row.lastError()).isEqualTo("lease expired");
-    CLOCK.advance(Duration.ofHours(1));
+    rewind(id, Duration.ofHours(1));
     assertThat(runner.runOnce(EXHAUSTED)).isZero();
   }
 
@@ -234,28 +242,31 @@ class JobQueueIT {
   @Test
   void failedJobIsRescheduledWithGrowingBackoffUntilTheAttemptLimit() throws SQLException {
     UUID id = enqueue(TENANT_B, FAILING);
-    Instant start = CLOCK.instant();
 
+    Instant before = databaseNow();
     assertThat(runner.runOnce(FAILING)).isEqualTo(1);
+    Instant after = databaseNow();
     JobRow first = row(id);
     assertThat(first.status()).isEqualTo("pending");
     assertThat(first.attempts()).isEqualTo(1);
-    assertThat(first.runAt()).isEqualTo(start.plus(BACKOFF_BASE));
+    assertThat(first.runAt()).isBetween(before.plus(BACKOFF_BASE), after.plus(BACKOFF_BASE));
     assertThat(first.lastError()).isEqualTo(IllegalStateException.class.getName());
     assertThat(first.leaseUntil()).isNull();
 
     assertThat(runner.runOnce(FAILING)).as("antes do backoff").isZero();
-    CLOCK.advance(BACKOFF_BASE);
+    rewind(id, BACKOFF_BASE);
+    before = databaseNow();
     assertThat(runner.runOnce(FAILING)).isEqualTo(1);
+    after = databaseNow();
     JobRow second = row(id);
     assertThat(second.status()).isEqualTo("pending");
     assertThat(second.attempts()).isEqualTo(2);
-    Duration secondWait = Duration.between(CLOCK.instant(), second.runAt());
-    assertThat(secondWait).isEqualTo(BACKOFF_BASE.multipliedBy(2));
+    Duration secondWait = BACKOFF_BASE.multipliedBy(2);
+    assertThat(second.runAt()).isBetween(before.plus(secondWait), after.plus(secondWait));
 
-    CLOCK.advance(secondWait.minusSeconds(1));
+    rewind(id, secondWait.minus(MARGIN));
     assertThat(runner.runOnce(FAILING)).as("antes do backoff").isZero();
-    CLOCK.advance(Duration.ofSeconds(1));
+    rewind(id, MARGIN);
     assertThat(runner.runOnce(FAILING)).isEqualTo(1);
 
     JobRow last = row(id);
@@ -265,7 +276,7 @@ class JobQueueIT {
     assertThat(last.lastError()).isEqualTo(IllegalStateException.class.getName());
     assertThat(HANDLERS.attempts(FAILING, id)).containsExactly(1, 2, 3);
 
-    CLOCK.advance(Duration.ofDays(1));
+    rewind(id, Duration.ofDays(1));
     assertThat(runner.runOnce(FAILING)).isZero();
     assertThat(HANDLERS.attempts(FAILING, id)).hasSize(MAX_ATTEMPTS);
   }
@@ -382,7 +393,7 @@ class JobQueueIT {
     try (Connection connection = database.connectAs("app_worker");
         PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT * FROM public.claim_jobs('test.invalid', ?, now(), interval '1 minute')")) {
+                "SELECT * FROM public.claim_jobs('test.invalid', ?, interval '1 minute')")) {
       statement.setInt(1, 0);
       assertThatThrownBy(statement::executeQuery).hasMessageContaining("invalid claim request");
     }
@@ -469,6 +480,29 @@ class JobQueueIT {
             instant(result, 5),
             result.getString(6));
       }
+    }
+  }
+
+  /** Simula a passagem do tempo para o banco: recua o {@code run_at} e o {@code lease_until}. */
+  private static void rewind(UUID id, Duration elapsed) throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "UPDATE public.job SET run_at = run_at - make_interval(secs => ?),"
+                    + " lease_until = lease_until - make_interval(secs => ?) WHERE id = ?")) {
+      statement.setDouble(1, elapsed.toMillis() / 1000.0);
+      statement.setDouble(2, elapsed.toMillis() / 1000.0);
+      statement.setObject(3, id);
+      assertThat(statement.executeUpdate()).isEqualTo(1);
+    }
+  }
+
+  private static Instant databaseNow() throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result = statement.executeQuery("SELECT clock_timestamp()")) {
+      result.next();
+      return instant(result, 1);
     }
   }
 

@@ -180,7 +180,7 @@ Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
 A `V2__jobs.sql` cria a tabela `job`, de tenant, a tabela `shedlock` e a função de bootstrap `claim_jobs`. Os módulos enfileiram pela interface `JobQueue` do módulo `ops`, na transação que já abriu o contexto de tenant da conta do job; o payload aceita só ids, inteiros, booleanos, instantes e constantes de enum. Cada tipo de job tem um bean `JobHandler`.
 
-O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. Um job cujo worker morre volta à fila quando o lease vence. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster.
+O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), abre o contexto `account` do job, chama o tratador e conclui o job na mesma transação. Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster.
 
 A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas recorrentes rodam com `okei.jobs.enabled=true`, que o perfil `worker` define.
 

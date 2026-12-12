@@ -7,7 +7,6 @@ import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import java.time.Clock;
 import java.time.Duration;
-import java.time.Instant;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -71,7 +70,7 @@ public class JobRunner {
     if (handler == null) {
       throw new IllegalArgumentException("no handler for job type " + type);
     }
-    var claimed = store.claim(type, batchSize, clock.instant(), lease);
+    var claimed = store.claim(type, batchSize, lease);
     for (ClaimedJob job : claimed) {
       process(handler, job);
     }
@@ -134,9 +133,8 @@ public class JobRunner {
         if (stored == null) {
           return;
         }
-        Instant now = clock.instant();
         if (claimed.attempt() >= stored.maxAttempts()) {
-          store.fail(claimed.id(), claimed.attempt(), now, error);
+          store.fail(claimed.id(), claimed.attempt(), clock.instant(), error);
           LOG.warn(
               "job {} of type {} failed after {} attempts: {}",
               claimed.id(),
@@ -145,7 +143,7 @@ public class JobRunner {
               error);
         } else {
           store.reschedule(
-              claimed.id(), claimed.attempt(), now.plus(backoff.after(claimed.attempt())), error);
+              claimed.id(), claimed.attempt(), backoff.after(claimed.attempt()), error);
           LOG.info(
               "job {} of type {} failed on attempt {}: {}",
               claimed.id(),

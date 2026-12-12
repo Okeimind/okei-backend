@@ -5,7 +5,6 @@ import io.github.okeimind.ops.JobQueue;
 import io.github.okeimind.ops.JobTenant;
 import io.github.okeimind.shared.UuidV7Generator;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.Objects;
 import java.util.UUID;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -36,8 +35,7 @@ public class JdbcJobQueue implements JobQueue {
       throw new IllegalStateException("enqueue needs an open transaction with a tenant context");
     }
     UUID id = ids.next();
-    Instant now = clock.instant();
-    store.insert(id, tenant, type, payload, maxAttempts, now, now);
+    store.insert(id, tenant, type, payload, maxAttempts, clock.instant());
     return id;
   }
 }

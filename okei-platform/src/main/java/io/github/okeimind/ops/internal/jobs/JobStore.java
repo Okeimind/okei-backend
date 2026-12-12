@@ -20,6 +20,10 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * sem contexto de tenant; todo o resto roda na transação de quem chama, depois de {@link
  * #openAccountContext}.
  *
+ * <p>{@code run_at} e {@code lease_until} são gravados com o {@code clock_timestamp()} do banco, o
+ * mesmo relógio que a {@code claim_jobs} usa para decidir quais jobs estão livres. Os instantes que
+ * só registram, {@code created_at} e {@code finished_at}, vêm do {@code Clock} da aplicação.
+ *
  * <p>As mudanças de estado exigem o job em execução com o mesmo número de tentativa que o worker
  * reivindicou. Se o lease venceu e outro worker pegou o job, a atualização não acha a linha.
  */
@@ -47,14 +51,13 @@ public class JobStore implements TenantScoped {
       String type,
       JobPayload payload,
       int maxAttempts,
-      Instant runAt,
       Instant createdAt) {
     jdbc.update(
         """
         INSERT INTO public.job
           (id, organization_id, account_id, environment, type, payload, max_attempts, run_at,
            created_at)
-        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, clock_timestamp(), ?)
         """,
         id,
         tenant.organizationId(),
@@ -63,16 +66,17 @@ public class JobStore implements TenantScoped {
         type,
         payload.toJson(),
         maxAttempts,
-        utc(runAt),
         utc(createdAt));
   }
 
-  /** Reivindica até {@code limit} jobs do tipo, com lease até {@code now + lease}. */
-  public List<ClaimedJob> claim(String type, int limit, Instant now, Duration lease) {
+  /**
+   * Reivindica até {@code limit} jobs do tipo, com lease de {@code lease} pelo relógio do banco.
+   */
+  public List<ClaimedJob> claim(String type, int limit, Duration lease) {
     return jdbc.query(
         """
         SELECT job_id, organization_id, account_id, environment, attempt
-          FROM public.claim_jobs(?, ?, ?, make_interval(secs => ?))
+          FROM public.claim_jobs(?, ?, make_interval(secs => ?))
         """,
         (result, row) ->
             new ClaimedJob(
@@ -85,8 +89,7 @@ public class JobStore implements TenantScoped {
                 result.getInt("attempt")),
         type,
         limit,
-        utc(now),
-        lease.toMillis() / 1000.0);
+        seconds(lease));
   }
 
   /** Lê o job no contexto aberto. Vazio se a linha não existe ou não pertence ao contexto. */
@@ -117,14 +120,16 @@ public class JobStore implements TenantScoped {
         == 1;
   }
 
-  public boolean reschedule(UUID id, int attempt, Instant runAt, String error) {
+  /** Devolve o job à fila, para rodar depois de {@code delay} pelo relógio do banco. */
+  public boolean reschedule(UUID id, int attempt, Duration delay, String error) {
     return jdbc.update(
             """
             UPDATE public.job
-               SET status = 'pending', lease_until = NULL, run_at = ?, last_error = ?
+               SET status = 'pending', lease_until = NULL,
+                   run_at = clock_timestamp() + make_interval(secs => ?), last_error = ?
              WHERE id = ? AND status = 'running' AND attempts = ?
             """,
-            utc(runAt),
+            seconds(delay),
             error,
             id,
             attempt)
@@ -152,6 +157,10 @@ public class JobStore implements TenantScoped {
         result.getString("status"),
         result.getInt("attempts"),
         result.getInt("max_attempts"));
+  }
+
+  private static double seconds(Duration duration) {
+    return duration.toMillis() / 1000.0;
   }
 
   private static OffsetDateTime utc(Instant instant) {

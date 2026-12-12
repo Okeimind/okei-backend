@@ -122,7 +122,7 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 
 | Função | Migração | Devolve | Quem executa |
 |---|---|---|---|
-| `claim_jobs(tipo, limite, agora, lease)` | `V2__jobs.sql` | id do job, organização, conta, ambiente e número da tentativa | `app_worker`, `app_seal` |
+| `claim_jobs(tipo, limite, lease)` | `V2__jobs.sql` | id do job, organização, conta, ambiente e número da tentativa | `app_worker`, `app_seal` |
 
 ## Verificação
 
