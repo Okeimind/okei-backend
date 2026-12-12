@@ -49,11 +49,15 @@ public final class LogFields {
   /**
    * Allowlist em vigor: a lista da propriedade, sem espaços nas pontas, sem itens vazios e sem
    * repetição, na ordem em que foi escrita. Sem a propriedade, vale {@link #DEFAULT_ALLOWED}.
+   *
+   * @throws IllegalStateException se a propriedade existe e não sobra nenhum campo, o que faria
+   *     toda linha sair como {@code {}}; a aplicação não sobe
    */
   public static List<String> allowedFields(Environment environment) {
     return Binder.get(environment)
         .bind(ALLOWED_FIELDS_PROPERTY, Bindable.listOf(String.class))
         .map(LogFields::normalize)
+        .map(LogFields::requireNotEmpty)
         .orElse(DEFAULT_ALLOWED);
   }
 
@@ -66,5 +70,14 @@ public final class LogFields {
       }
     }
     return List.copyOf(normalized);
+  }
+
+  private static List<String> requireNotEmpty(List<String> fields) {
+    if (fields.isEmpty()) {
+      throw new IllegalStateException(
+          ALLOWED_FIELDS_PROPERTY
+              + " is set but lists no field; remove it to use the default list");
+    }
+    return fields;
   }
 }

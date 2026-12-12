@@ -3,9 +3,12 @@ package io.github.okeimind.ops.logging;
 import static io.github.okeimind.ops.logging.LogEvents.event;
 import static io.github.okeimind.ops.logging.LogEvents.parse;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.mock.env.MockEnvironment;
 
 /**
@@ -79,5 +82,15 @@ class AllowedFieldsConfigurationTest {
 
     assertThat(new AllowlistJsonFormatter(environment).allowedFields())
         .containsExactly("level", "message");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", " ", " , ,"})
+  void configuredListWithoutAnyFieldStopsTheStartup(String value) {
+    MockEnvironment environment = new MockEnvironment().withProperty(PROPERTY, value);
+
+    assertThatThrownBy(() -> new AllowlistJsonFormatter(environment))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining(PROPERTY);
   }
 }
