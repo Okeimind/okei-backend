@@ -63,7 +63,7 @@ final class SpikePki implements AutoCloseable {
   final SimulatedClock clock;
   final TestPki pki;
 
-  /** Certificado da TSA em uso. */
+  /** Certificado da TSA em uso: o do {@code okei-devtools} ou o de validade própria. */
   final IssuedCertificate tsa;
 
   final Path pkiDir;
@@ -97,6 +97,16 @@ final class SpikePki implements AutoCloseable {
    * @param leafValidity validade do selo e da TSA; curta para simular o vencimento
    */
   static SpikePki start(Path dir, Duration leafValidity) throws IOException {
+    return start(dir, leafValidity, leafValidity);
+  }
+
+  /**
+   * Como {@link #start(Path, Duration)}, com a validade da TSA separada da do selo. Quando as duas
+   * diferem, a TSA usa um certificado emitido aqui pela intermediária de teste, com o mesmo perfil
+   * do {@code okei-devtools} (uso estendido {@code timeStamping} e LCR da intermediária), porque o
+   * {@code PkiOptions} tem uma só validade para as folhas.
+   */
+  static SpikePki start(Path dir, Duration leafValidity, Duration tsaValidity) throws IOException {
     SimulatedClock clock =
         new SimulatedClock(
             Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(Duration.ofHours(2)));
@@ -107,7 +117,10 @@ final class SpikePki implements AutoCloseable {
           TestPkiGenerator.generate(
               new PkiOptions(
                   clock, crlServer.baseUri(), PkiOptions.DEFAULT_CA_VALIDITY, leafValidity));
-      IssuedCertificate tsa = pki.tsa();
+      IssuedCertificate tsa =
+          tsaValidity.equals(leafValidity)
+              ? pki.tsa()
+              : TsaCertificates.issue(pki, clock.instant(), tsaValidity);
       CrlPublisher crls = new CrlPublisher(pki, clock);
       crlServer.startCrls(crls);
       tsaServer = DevPkiHttpServer.startTsa(0, new DevTsa(tsa, pki.chainOf(tsa), clock));
