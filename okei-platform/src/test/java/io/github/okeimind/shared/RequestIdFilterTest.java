@@ -4,6 +4,7 @@ import static io.github.okeimind.shared.HttpCalls.json;
 import static io.github.okeimind.shared.HttpCalls.requestIdHeader;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogTestData;
 import java.net.http.HttpResponse;
 import java.time.Clock;
@@ -26,7 +27,7 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@Import(KernelTestController.class)
+@Import({KernelTestController.class, TestRoutesSecurity.class})
 class RequestIdFilterTest {
 
   @LocalServerPort private int port;

@@ -19,6 +19,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.Errors;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterValidationResult;
@@ -44,6 +46,9 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  *       quando ela traz um.
  *   <li>Parâmetro que o Tomcat não consegue ler (percent-encoding inválido, parâmetros demais): o
  *       status 4xx que o Tomcat indica, ou 400, sem registro no log, porque o erro é do cliente.
+ *   <li>{@code AuthenticationException}: 401 com {@code WWW-Authenticate: Bearer}; {@code
+ *       AccessDeniedException}, inclusive a da segurança de método: 403. Os dois pelo {@link
+ *       AccessErrorResponses}, sem registro no log.
  *   <li>Demais exceções do Spring MVC: o status delas e um código derivado do status.
  *   <li>Qualquer outra exceção: 500 com {@code internal_error}, registrada no log.
  * </ul>
@@ -79,6 +84,26 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ErrorResponses.forStatus(request, status),
         new HttpHeaders(),
         HttpStatusCode.valueOf(status));
+  }
+
+  /**
+   * Credencial ausente ou inválida que chega ao MVC: 401 com {@code WWW-Authenticate: Bearer}, sem
+   * registro no log. Mais específico que o de {@link Exception}, o Spring o escolhe antes dele.
+   */
+  @ExceptionHandler(AuthenticationException.class)
+  ResponseEntity<ErrorResponse> handleAuthentication(
+      AuthenticationException exception, HttpServletRequest request) {
+    return AccessErrorResponses.unauthorized(request);
+  }
+
+  /**
+   * Acesso negado que chega ao MVC, inclusive a {@code AuthorizationDeniedException} da segurança
+   * de método (escopo da rota): 403, sem registro no log.
+   */
+  @ExceptionHandler(AccessDeniedException.class)
+  ResponseEntity<ErrorResponse> handleAccessDenied(
+      AccessDeniedException exception, HttpServletRequest request) {
+    return AccessErrorResponses.forbidden(request);
   }
 
   @ExceptionHandler(Exception.class)

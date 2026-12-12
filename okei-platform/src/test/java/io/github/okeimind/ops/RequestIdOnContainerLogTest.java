@@ -2,6 +2,7 @@ package io.github.okeimind.ops;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogTestData;
 import java.io.IOException;
 import java.net.URI;
@@ -34,7 +35,11 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = {"server.tomcat.threads.max=1", "server.tomcat.threads.min-spare=1"})
-@Import({LogScanTestController.class, LogPiiScanTest.FailingFilters.class})
+@Import({
+  LogScanTestController.class,
+  LogPiiScanTest.FailingFilters.class,
+  TestRoutesSecurity.class
+})
 class RequestIdOnContainerLogTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();

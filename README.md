@@ -57,7 +57,21 @@ O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES n
 
 ## Credenciais de API
 
-O módulo `iam` gera a chave de API: `ak_live_<key_id>.<segredo>` em produção e `ak_test_<key_id>.<segredo>` no sandbox, com `key_id` de 128 bits e segredo de 256 bits, os dois do `SecureRandom`. O banco guarda só o `key_id` e o SHA-256 do segredo. O `toString()` dos tipos que carregam a chave ou o hash não mostra o conteúdo, e o gerador não escreve em log. O formato e as regras estão em `docs/dev/credenciais-de-api.md`.
+O módulo `iam` gera a chave de API: `ak_live_<key_id>.<segredo>` em produção e `ak_test_<key_id>.<segredo>` no sandbox, com `key_id` de 128 bits e segredo de 256 bits, os dois do `SecureRandom`. O banco guarda só o `key_id` e o SHA-256 do segredo. O `toString()` dos tipos que carregam a chave ou o hash não mostra o conteúdo, e o gerador não escreve em log.
+
+Toda rota em `/v1/**` exige `Authorization: Bearer <chave>`, e só esse cabeçalho: a chave em query string ou no corpo não vale. O Spring Security (7.2.0, pelo BOM do Spring Boot) roda com a configuração mínima: uma cadeia para `/v1/**` com o filtro de chave, sem sessão, CSRF, form login, HTTP Basic, logout, cache de requisição nem anônimo, e uma cadeia padrão que libera só a saúde do actuator e o despacho de erro do contêiner e responde 404 ao resto. Não há usuário em memória nem senha gerada.
+
+| Caso | Resposta |
+|---|---|
+| Credencial ausente, malformada, desconhecida, com segredo errado, com o prefixo de outro ambiente, revogada ou expirada | 401 igual em todos os casos, com `WWW-Authenticate: Bearer` |
+| Organização ou conta desativada | 403 |
+| Escopo de API da rota ausente | 403, antes do corpo do método |
+| Conta-alvo que a credencial não enxerga; recurso de outra conta ou do outro ambiente | 404 |
+| Requisição recusada pelo firewall | 400 |
+
+A ordem das checagens é: formato, comparação do hash (sempre uma, contra um resumo fixo quando o `key_id` não existe), prefixo, expiração pelo `Clock`, organização, conta, conta-alvo e escopo da rota. A linha da `resolve_credential` fica em cache por 15 segundos, sem o segredo nem o resultado da comparação: revogação e desativação valem em até 15 segundos, e a expiração vale na hora. A autenticação não escreve em `api_credential`. O limite de tentativas, as rotas de credencial com o último uso e o veículo da conta-alvo no contrato chegam em outras stories; até o limite chegar, tentativas inválidas repetidas não são limitadas.
+
+O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
 ## Kernel compartilhado
 
@@ -91,6 +105,7 @@ O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é te
 - `DomainException` sai com o status, o código e os campos da exceção. Quando ela traz um tempo de espera, a resposta tem `Retry-After` em segundos, arredondado para cima.
 - Parâmetro que o Tomcat não consegue ler, como percent-encoding inválido na query string, sai com o status 4xx que o Tomcat indica, em geral 400 e `bad_request`, sem registro no log.
 - As demais exceções do Spring MVC saem com o status delas e o código igual ao nome do status em snake_case, como `not_found` e `method_not_allowed`.
+- `AuthenticationException` sai com 401, `unauthorized` e `WWW-Authenticate: Bearer`; `AccessDeniedException`, inclusive a da segurança de método, com 403 e `forbidden`. Os dois sem registro no log, montados pelo `AccessErrorResponses`, o mesmo do ponto de entrada e do tratador de acesso negado do Spring Security.
 - Exceção inesperada sai com 500 e `internal_error`, sem detalhe da exceção no corpo; o detalhe vai para o log.
 
 O `ContainerErrorController` responde no caminho `/error` do container, no lugar do controller padrão do Spring Boot, e usa o mesmo modelo para o erro que não passa pelo Spring MVC, como o `sendError` e a exceção lançada num filtro. Nesse caminho, o 503 tem o código `service_unavailable` e os outros 5xx, `internal_error`.
@@ -268,6 +283,10 @@ Os testes com banco abaixo guardam o isolamento:
 |---|---|
 | `RlsCatalogIT` | Toda tabela de tenant (com `organization_id` ou `account_id`, mais `organization` e `account`) tem RLS ligado e forçado e uma única política, `tenant_isolation`, com a expressão da variante dela; as tabelas com `account_id` têm a chave composta para `account`; nenhum papel de runtime altera coluna de tenant, e em `organization` e `account` eles só leem; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap`, `app_queue`, `app_migrator` ou o dono do banco; só o `app_bootstrap` tem `BYPASSRLS`, e ele e o `app_queue` não fazem login; as migrações rodam num segundo banco do mesmo cluster. |
 | `BootstrapCatalogIT` | As funções `SECURITY DEFINER` são exatamente as da lista de bootstrap e da lista de transição, comparadas por schema, nome e argumentos de identidade em todos os schemas; cada uma tem o dono da lista, o `EXECUTE` listado e `search_path = pg_catalog, pg_temp`; a `claim_jobs` devolve só job, tenant, tentativa e token, e a `resolve_credential` só credencial, tenant, hash, escopos, expiração e os estados da conta e da organização; só o `app_api` executa a `resolve_credential`; funções-isca e um operador-isca no `pg_temp` e no `public` não mudam o resultado de nenhuma função listada. |
+| `ApiKeyAuthIT` | Pela cadeia real, os casos de 401 iguais byte a byte, a chave malformada sem ir ao banco, o 403 da conta e da organização desativadas em leitura e escrita, o 403 do escopo antes do corpo do método, a conta-alvo no escopo `account` dela, o 404 igual para conta de outra organização, de outro ambiente ou inexistente, produção e sandbox separados, valores forjados em cabeçalho, parâmetro e corpo ignorados e o contexto limpo entre requisições num Tomcat de uma thread. |
+| `ApiKeyCacheIT` | Com relógio simulado: revogação, conta e organização desativadas valem em até 16 segundos; expiração a cada requisição; segredo errado recusado com a linha em cache; `key_id` desconhecido fora do cache e teto respeitado; nenhum `UPDATE` em `api_credential`. |
+| `ApiKeyLogScanIT` | A chave em cabeçalho, query string, caminho, corpo e `X-Request-Id`, de 200 a 500 e numa exceção dentro do filtro, não aparece no log nem nas respostas de erro. |
+| `ApiSecurityConfigIT` | Sem `UserDetailsService`, `PasswordEncoder` nem senha gerada; filtro de chave uma vez por requisição e fora do contêiner; sem `Set-Cookie`; `POST` sem token CSRF aceito; `Basic`, `/login` e `/logout` recusados; 404 fora de `/v1/**`; 400 do firewall; 401 e 403 no modelo de erro, nunca 500. |
 | `CredentialSchemaIT` | `api_credential` tem as colunas fixas, o hash com 32 bytes e nenhuma coluna com o segredo ou a chave, conferido por varredura de todas as tabelas; como `app_api`, contas irmãs, organizações e ambientes não veem as credenciais umas das outras, o escopo `account` não vê nem grava credencial de organização, sem contexto nada aparece e o hash não é lido; a conta de outra organização é recusada com o mesmo erro da conta inexistente; a `resolve_credential` devolve as colunas fixas, nenhuma linha para credencial revogada ou `key_id` desconhecido, a expiração e os dois estados, e recusa os outros papéis. |
 | `QueueTransitionIT` | Matriz de grants de coluna de `job`; `app_worker` e `app_seal` não leem o token nem alteram `job`; um worker com SQL no contexto da conta não toma o job de outro; token errado, nulo ou anterior, contexto de outra conta, organização ou ambiente e escopo `org` não mudam nada; limites do atraso; só `app_worker` e `app_seal` executam as funções. |
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
