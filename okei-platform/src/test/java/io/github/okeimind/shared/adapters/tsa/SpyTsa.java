@@ -78,9 +78,14 @@ final class SpyTsa implements AutoCloseable {
   }
 
   static SpyTsa https(SSLContext serverContext, Behavior behavior) {
+    return https(
+        serverContext, behavior, new InetSocketAddress(InetAddress.getLoopbackAddress(), 0));
+  }
+
+  /** Espiã HTTPS no endereço e na porta dados. */
+  static SpyTsa https(SSLContext serverContext, Behavior behavior, InetSocketAddress address) {
     try {
-      HttpsServer server =
-          HttpsServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 100);
+      HttpsServer server = HttpsServer.create(address, 100);
       server.setHttpsConfigurator(new HttpsConfigurator(serverContext));
       return new SpyTsa(server, "https", behavior);
     } catch (IOException e) {
@@ -111,7 +116,16 @@ final class SpyTsa implements AutoCloseable {
   }
 
   URI uri() {
-    return URI.create(scheme + "://127.0.0.1:" + server.getAddress().getPort() + PATH);
+    return URI.create(scheme + "://127.0.0.1:" + port() + PATH);
+  }
+
+  /** URL com o nome dado no lugar do endereço. */
+  URI uri(String host) {
+    return URI.create(scheme + "://" + host + ":" + port() + PATH);
+  }
+
+  int port() {
+    return server.getAddress().getPort();
   }
 
   List<Received> received() {

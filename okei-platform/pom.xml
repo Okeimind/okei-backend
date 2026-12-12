@@ -107,6 +107,12 @@
       <groupId>org.bouncycastle</groupId>
       <artifactId>bcpkix-jdk18on</artifactId>
     </dependency>
+    <!-- Cliente HTTP da TSA, com o DnsResolver que fixa o IP aprovado. É o mesmo que o
+         dss-service traz; declarado direto porque o adaptador o usa. -->
+    <dependency>
+      <groupId>org.apache.httpcomponents.client5</groupId>
+      <artifactId>httpclient5</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>org.springframework.boot</groupId>

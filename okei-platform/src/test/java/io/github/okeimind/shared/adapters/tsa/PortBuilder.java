@@ -2,10 +2,12 @@ package io.github.okeimind.shared.adapters.tsa;
 
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.net.InetAddress;
 import java.net.URI;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.function.Predicate;
 import org.jspecify.annotations.Nullable;
 import org.springframework.util.unit.DataSize;
 
@@ -21,6 +23,9 @@ final class PortBuilder {
   private DataSize maxResponseSize = DataSize.ofKilobytes(256);
   private Duration maxRetryAfter = Duration.ofMinutes(10);
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+  private boolean localOrTest = true;
+  private TsaEndpoint.Resolver resolver = TsaEndpoint.Resolver.system();
+  private @Nullable Predicate<InetAddress> approvedAddress;
 
   private PortBuilder(Clock clock) {
     this.clock = clock;
@@ -81,6 +86,22 @@ final class PortBuilder {
     return this;
   }
 
+  /** Liga a guarda de fora de local e teste: só https e endereço público. */
+  PortBuilder outsideLocalAndTest() {
+    localOrTest = false;
+    return this;
+  }
+
+  PortBuilder resolver(TsaEndpoint.Resolver value) {
+    resolver = value;
+    return this;
+  }
+
+  PortBuilder approvedAddress(Predicate<InetAddress> value) {
+    approvedAddress = value;
+    return this;
+  }
+
   SimpleMeterRegistry registry() {
     return registry;
   }
@@ -92,6 +113,12 @@ final class PortBuilder {
 
   TsaTimestampAdapter build() {
     return TsaTimestampAdapter.create(
-        properties(), clock, registry, true, TestTls.get().client, TsaEndpoint.Resolver.system());
+        properties(),
+        clock,
+        registry,
+        localOrTest,
+        TestTls.get().client,
+        resolver,
+        approvedAddress != null ? approvedAddress : GuardedDnsResolver.policy(localOrTest));
   }
 }

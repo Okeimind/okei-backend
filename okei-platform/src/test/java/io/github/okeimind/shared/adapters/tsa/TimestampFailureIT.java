@@ -337,7 +337,8 @@ class TimestampFailureIT {
                 READ,
                 (int) MAX.toBytes(),
                 Duration.ofMinutes(10),
-                CLOCK),
+                CLOCK,
+                new GuardedDnsResolver(TsaEndpoint.Resolver.system(), address -> true)),
             failing,
             new TsaMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()))) {
       TimestampException failure = invoke(port, PRODUCTION);

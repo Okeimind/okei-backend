@@ -21,12 +21,17 @@ import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
 /**
- * TLS de teste para as espiãs HTTPS: um certificado autoassinado para {@code localhost} e {@code
- * 127.0.0.1}, gerado em memória a cada execução, com o contexto do servidor e o do cliente que
- * confia só nele. Usa a hora real do sistema só para a validade do certificado TLS, que o cliente
- * do JDK confere com a hora real.
+ * TLS de teste para as espiãs HTTPS: um certificado autoassinado para {@code localhost}, {@code
+ * 127.0.0.1} e os nomes de teste da guarda de DNS, gerado em memória a cada execução, com o
+ * contexto do servidor e o do cliente que confia só nele. Usa a hora real do sistema só para a
+ * validade do certificado TLS, que o cliente do JDK confere com a hora real.
  */
 final class TestTls {
+
+  /** Nomes de teste da guarda de DNS, cobertos pelo certificado das espiãs. */
+  static final String REBINDING_HOST = "tsa-rebinding.test";
+
+  static final String PINNED_HOST = "tsa-pinned.test";
 
   private static volatile TestTls instance;
 
@@ -55,6 +60,8 @@ final class TestTls {
           new GeneralNames(
               new GeneralName[] {
                 new GeneralName(GeneralName.dNSName, "localhost"),
+                new GeneralName(GeneralName.dNSName, REBINDING_HOST),
+                new GeneralName(GeneralName.dNSName, PINNED_HOST),
                 new GeneralName(GeneralName.iPAddress, "127.0.0.1")
               }));
       X509Certificate certificate =

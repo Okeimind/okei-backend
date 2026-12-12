@@ -6,46 +6,61 @@ import io.github.okeimind.shared.TimestampUnavailableException;
 import io.github.okeimind.shared.TimestampUnavailableException.Reason;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpResponse.BodySubscriber;
-import java.net.http.HttpResponse.ResponseInfo;
-import java.net.http.HttpTimeoutException;
-import java.nio.ByteBuffer;
+import java.net.SocketTimeoutException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
-import java.util.List;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionStage;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.Flow;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import javax.net.ssl.SSLContext;
+import org.apache.hc.client5.http.ConnectTimeoutException;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.ssl.DefaultClientTlsStrategy;
+import org.apache.hc.core5.http.ClassicHttpResponse;
+import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.util.Timeout;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Cliente HTTP da TSA, sobre o {@link HttpClient} do JDK. Seguro para uso concorrente.
+ * Cliente HTTP da TSA, sobre o Apache HttpClient 5 (o mesmo que o DSS traz). Seguro para uso
+ * concorrente.
  *
- * <p>Regras: o pedido vai só à URL configurada do ambiente; redirecionamento nunca é seguido e vira
+ * <p>Regras: o pedido vai só à URL configurada do ambiente; o nome é resolvido a cada conexão pelo
+ * {@link GuardedDnsResolver}, que devolve só endereços aprovados, e a conexão usa exatamente esses
+ * endereços, com a verificação TLS contra o nome da URL; redirecionamento nunca é seguido e vira
  * indisponibilidade; o cabeçalho {@code Authorization} só vai por {@code https}; a conexão tem o
- * prazo {@code connectTimeout} e a resposta inteira, depois disso, o prazo {@code readTimeout},
+ * prazo {@code connectTimeout} e a troca inteira, o prazo {@code connectTimeout + readTimeout},
  * mesmo que a TSA mande um byte de cada vez; a leitura é cortada assim que passa de {@code
- * maxResponseSize}, sem ler o resto. Toda falha vira {@link TimestampUnavailableException} ou
- * {@link TimestampRejectedException}, sem causa e sem o texto da resposta.
+ * maxResponseSize}, sem ler o resto. Sem retry automático e sem proxy das propriedades do sistema.
+ * Toda falha vira {@link TimestampUnavailableException} ou {@link TimestampRejectedException}, sem
+ * causa e sem o texto da resposta.
  */
 final class TsaHttpClient implements AutoCloseable {
 
   static final String TIMESTAMP_QUERY = "application/timestamp-query";
 
-  private final HttpClient client;
+  /** Conexões por TSA: cobre as chamadas simultâneas de uma instância sem fila no pool. */
+  private static final int MAX_CONNECTIONS = 64;
+
+  private final CloseableHttpClient client;
+  private final ScheduledExecutorService deadlines;
   private final Duration connectTimeout;
   private final Duration readTimeout;
   private final int maxResponseSize;
@@ -58,14 +73,36 @@ final class TsaHttpClient implements AutoCloseable {
       Duration readTimeout,
       int maxResponseSize,
       Duration maxRetryAfter,
-      Clock clock) {
+      Clock clock,
+      DnsResolver dnsResolver) {
     this.client =
-        HttpClient.newBuilder()
-            .version(HttpClient.Version.HTTP_1_1)
-            .followRedirects(HttpClient.Redirect.NEVER)
-            .connectTimeout(connectTimeout)
-            .sslContext(sslContext)
+        HttpClients.custom()
+            .setConnectionManager(
+                PoolingHttpClientConnectionManagerBuilder.create()
+                    .setDnsResolver(dnsResolver)
+                    .setTlsSocketStrategy(new DefaultClientTlsStrategy(sslContext))
+                    .setDefaultConnectionConfig(
+                        ConnectionConfig.custom()
+                            .setConnectTimeout(Timeout.of(connectTimeout))
+                            .setSocketTimeout(Timeout.of(readTimeout))
+                            .build())
+                    .setMaxConnPerRoute(MAX_CONNECTIONS)
+                    .setMaxConnTotal(MAX_CONNECTIONS * 2)
+                    .build())
+            .setDefaultRequestConfig(
+                RequestConfig.custom()
+                    .setConnectionRequestTimeout(Timeout.of(connectTimeout))
+                    .setResponseTimeout(Timeout.of(readTimeout))
+                    .build())
+            .disableRedirectHandling()
+            .disableAutomaticRetries()
+            .disableCookieManagement()
+            .disableAuthCaching()
+            .disableContentCompression()
             .build();
+    this.deadlines =
+        Executors.newSingleThreadScheduledExecutor(
+            Thread.ofPlatform().daemon().name("tsa-deadline").factory());
     this.connectTimeout = connectTimeout;
     this.readTimeout = readTimeout;
     this.maxResponseSize = maxResponseSize;
@@ -76,52 +113,81 @@ final class TsaHttpClient implements AutoCloseable {
   /** Envia o pedido de carimbo e devolve o corpo da resposta 2xx. */
   byte[] post(TsaEndpoint endpoint, byte[] timestampQuery) {
     TimestampEnvironment environment = endpoint.environment();
-    HttpRequest.Builder request =
-        HttpRequest.newBuilder(endpoint.url())
-            .timeout(readTimeout.plus(connectTimeout))
-            .header("Content-Type", TIMESTAMP_QUERY)
-            .POST(HttpRequest.BodyPublishers.ofByteArray(timestampQuery));
+    HttpPost post = new HttpPost(endpoint.url());
+    post.setEntity(new ByteArrayEntity(timestampQuery, ContentType.create(TIMESTAMP_QUERY)));
     String authorization = endpoint.authorization();
     if (authorization != null && endpoint.https()) {
-      request.header("Authorization", authorization);
+      post.setHeader("Authorization", authorization);
     }
-    CompletableFuture<HttpResponse<byte[]>> future =
-        client.sendAsync(request.build(), this::bodySubscriber);
-    HttpResponse<byte[]> response;
-    try {
-      response = future.get(connectTimeout.plus(readTimeout).toMillis(), TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
-      future.cancel(true);
-      throw new TimestampUnavailableException(environment, Reason.READ_TIMEOUT);
-    } catch (InterruptedException e) {
-      future.cancel(true);
-      Thread.currentThread().interrupt();
-      throw new TimestampUnavailableException(environment, Reason.CONNECTION_FAILED);
-    } catch (ExecutionException e) {
-      throw new TimestampUnavailableException(environment, classify(e.getCause()));
+    AtomicBoolean expired = new AtomicBoolean();
+    ScheduledFuture<?> deadline =
+        deadlines.schedule(
+            () -> {
+              expired.set(true);
+              post.cancel();
+            },
+            connectTimeout.plus(readTimeout).toMillis(),
+            TimeUnit.MILLISECONDS);
+    try (ClassicHttpResponse response = client.executeOpen(null, post, null)) {
+      return handle(environment, post, response);
+    } catch (IOException e) {
+      if (expired.get()) {
+        throw new TimestampUnavailableException(environment, Reason.READ_TIMEOUT);
+      }
+      throw new TimestampUnavailableException(environment, classify(e));
+    } finally {
+      deadline.cancel(false);
     }
-    return handle(environment, response);
   }
 
-  private byte[] handle(TimestampEnvironment environment, HttpResponse<byte[]> response) {
-    int status = response.statusCode();
-    if (status >= 200 && status < 300) {
-      return response.body();
+  private byte[] handle(
+      TimestampEnvironment environment, HttpPost post, ClassicHttpResponse response)
+      throws IOException {
+    int status = response.getCode();
+    if (status < 200 || status >= 300) {
+      // O corpo de erro não interessa: a conexão é descartada sem lê-lo.
+      post.cancel();
+      throw failure(environment, status, response.getFirstHeader("Retry-After"));
     }
+    HttpEntity entity = response.getEntity();
+    if (entity == null) {
+      return new byte[0];
+    }
+    if (entity.getContentLength() > maxResponseSize) {
+      post.cancel();
+      throw new TimestampUnavailableException(environment, Reason.RESPONSE_TOO_LARGE);
+    }
+    ByteArrayOutputStream body = new ByteArrayOutputStream();
+    byte[] buffer = new byte[8192];
+    try (InputStream in = entity.getContent()) {
+      int read;
+      while ((read = in.read(buffer)) >= 0) {
+        if (body.size() + read > maxResponseSize) {
+          post.cancel();
+          throw new TimestampUnavailableException(environment, Reason.RESPONSE_TOO_LARGE);
+        }
+        body.write(buffer, 0, read);
+      }
+    }
+    return body.toByteArray();
+  }
+
+  private RuntimeException failure(
+      TimestampEnvironment environment, int status, @Nullable Header retryAfter) {
     if (status >= 300 && status < 400) {
-      throw new TimestampUnavailableException(environment, Reason.REDIRECT);
+      return new TimestampUnavailableException(environment, Reason.REDIRECT);
     }
     if (status == 429 || status == 503) {
-      throw new TimestampUnavailableException(
+      return new TimestampUnavailableException(
           environment,
           Reason.HTTP_STATUS,
-          retryAfter(response.headers().firstValue("Retry-After").orElse(null)));
+          retryAfter(retryAfter == null ? null : retryAfter.getValue()));
     }
     if (status >= 400 && status < 500) {
-      throw new TimestampRejectedException(
+      return new TimestampRejectedException(
           environment, TimestampRejectedException.Reason.HTTP_STATUS);
     }
-    throw new TimestampUnavailableException(environment, Reason.HTTP_STATUS);
+    return new TimestampUnavailableException(environment, Reason.HTTP_STATUS);
   }
 
   /**
@@ -150,15 +216,15 @@ final class TsaHttpClient implements AutoCloseable {
     return wait.compareTo(maxRetryAfter) > 0 ? maxRetryAfter : wait;
   }
 
-  private static Reason classify(@Nullable Throwable failure) {
+  private static Reason classify(IOException failure) {
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof ResponseTooLargeException) {
-        return Reason.RESPONSE_TOO_LARGE;
+      if (cause instanceof GuardedDnsResolver.BlockedAddressException) {
+        return Reason.BLOCKED_ADDRESS;
       }
-      if (cause instanceof HttpConnectTimeoutException) {
+      if (cause instanceof ConnectTimeoutException) {
         return Reason.CONNECT_TIMEOUT;
       }
-      if (cause instanceof HttpTimeoutException) {
+      if (cause instanceof SocketTimeoutException) {
         return Reason.READ_TIMEOUT;
       }
       if (cause instanceof ConnectException) {
@@ -168,101 +234,13 @@ final class TsaHttpClient implements AutoCloseable {
     return Reason.CONNECTION_FAILED;
   }
 
-  private BodySubscriber<byte[]> bodySubscriber(ResponseInfo info) {
-    int status = info.statusCode();
-    if (status < 200 || status >= 300) {
-      // O corpo de erro não interessa: lê no máximo o limite e descarta.
-      return new LimitedBodySubscriber(maxResponseSize, true);
-    }
-    long declared = info.headers().firstValueAsLong("Content-Length").orElse(-1);
-    if (declared > maxResponseSize) {
-      return new LimitedBodySubscriber(-1, false);
-    }
-    return new LimitedBodySubscriber(maxResponseSize, false);
-  }
-
   @Override
   public void close() {
-    client.close();
-  }
-
-  /** Corpo maior que o limite. Só circula dentro deste cliente. */
-  static final class ResponseTooLargeException extends IOException {
-    private static final long serialVersionUID = 1L;
-
-    ResponseTooLargeException() {
-      super("response too large");
-    }
-  }
-
-  /**
-   * Junta o corpo até o limite. Com limite negativo, cancela logo na inscrição. No modo de
-   * descarte, o corpo de erro é lido até o limite e jogado fora.
-   */
-  private static final class LimitedBodySubscriber implements BodySubscriber<byte[]> {
-
-    private final long limit;
-    private final boolean discard;
-    private final CompletableFuture<byte[]> result = new CompletableFuture<>();
-    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
-    private long received;
-    private Flow.@Nullable Subscription subscription;
-
-    LimitedBodySubscriber(long limit, boolean discard) {
-      this.limit = limit;
-      this.discard = discard;
-    }
-
-    @Override
-    public CompletionStage<byte[]> getBody() {
-      return result;
-    }
-
-    @Override
-    public void onSubscribe(Flow.Subscription subscription) {
-      this.subscription = subscription;
-      if (limit < 0) {
-        subscription.cancel();
-        result.completeExceptionally(new ResponseTooLargeException());
-        return;
-      }
-      subscription.request(1);
-    }
-
-    @Override
-    public void onNext(List<ByteBuffer> buffers) {
-      Flow.Subscription current = subscription;
-      if (current == null || result.isDone()) {
-        return;
-      }
-      for (ByteBuffer buffer : buffers) {
-        received += buffer.remaining();
-        if (received > limit) {
-          current.cancel();
-          if (discard) {
-            result.complete(new byte[0]);
-          } else {
-            result.completeExceptionally(new ResponseTooLargeException());
-          }
-          return;
-        }
-        if (!discard) {
-          byte[] chunk = new byte[buffer.remaining()];
-          buffer.get(chunk);
-          body.writeBytes(chunk);
-        }
-      }
-      current.request(1);
-    }
-
-    @Override
-    public void onError(Throwable failure) {
-      result.completeExceptionally(failure);
-    }
-
-    @Override
-    public void onComplete() {
-      result.complete(discard ? new byte[0] : body.toByteArray());
+    deadlines.shutdownNow();
+    try {
+      client.close();
+    } catch (IOException e) {
+      // nada a fazer no encerramento
     }
   }
 }

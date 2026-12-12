@@ -16,7 +16,11 @@ import io.github.okeimind.shared.TimestampException;
 import io.github.okeimind.shared.TimestampRejectedException;
 import io.github.okeimind.shared.TimestampUnavailableException;
 import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.UnknownHostException;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -24,6 +28,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -31,6 +36,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Stream;
@@ -509,6 +515,128 @@ class TimestampAttackIT {
               e -> assertThat(e.kind()).isEqualTo(TimestampUnavailableException.Reason.REDIRECT));
       assertThat(redirecting.received()).hasSize(1);
       assertThat(target.received()).isEmpty();
+    }
+  }
+
+  // Guarda de endereço na conexão (DNS rebinding)
+
+  /**
+   * O resolvedor alterna, a cada consulta, um IP público (documentação, sem rota) e o {@code
+   * 127.0.0.1}, onde a espiã tem um certificado válido para o nome e responde com carimbo válido.
+   * Com a guarda de fora de local e teste, nenhuma chamada chega à espiã, nem com a credencial.
+   */
+  @Test
+  void dnsRebindingNeverTakesTheConnectionToAnInternalAddress() throws Exception {
+    TestTls tls = TestTls.get();
+    AtomicInteger lookups = new AtomicInteger();
+    InetAddress publicAddress = InetAddress.getByName("203.0.113.7");
+    InetAddress internal = InetAddress.getByName("127.0.0.1");
+    TsaEndpoint.Resolver rebinding =
+        host -> {
+          if (!host.equals(TestTls.REBINDING_HOST)) {
+            throw new UnknownHostException("unknown");
+          }
+          return List.of(lookups.getAndIncrement() % 2 == 0 ? publicAddress : internal);
+        };
+    try (SpyTsa internalTsa = SpyTsa.https(tls.server, valid(fixtures.production));
+        TsaTimestampAdapter guarded =
+            PortBuilder.with(CLOCK)
+                .environment(
+                    PRODUCTION,
+                    PortBuilder.withCredentials(
+                        internalTsa.uri(TestTls.REBINDING_HOST),
+                        "okei",
+                        "senha-" + UUID.randomUUID(),
+                        fixtures.anchorOf(fixtures.production)))
+                .outsideLocalAndTest()
+                .resolver(rebinding)
+                .connectTimeout(Duration.ofMillis(300))
+                .readTimeout(Duration.ofMillis(600))
+                .build()) {
+      List<String> reasons = new ArrayList<>();
+      for (int i = 0; i < 6; i++) {
+        reasons.add(TimestampFailureIT.invoke(guarded, PRODUCTION).reason());
+      }
+
+      assertThat(internalTsa.received()).isEmpty();
+      assertThat(reasons).contains("blocked_address").doesNotContain("ok");
+      assertThat(lookups.get()).as("uma consulta na subida e uma por conexão").isGreaterThan(6);
+    }
+  }
+
+  /**
+   * A conexão vai exatamente ao endereço aprovado. Aqui a política aprova só o {@code 127.0.0.1}, e
+   * o {@code ::1} faz o papel do endereço interno, com outra espiã na mesma porta: quando o nome
+   * resolve para os dois, só a espiã do endereço aprovado recebe o pedido; quando uma conexão nova
+   * resolve só para o interno, ninguém recebe.
+   */
+  @Test
+  void connectionGoesExactlyToTheApprovedAddress() throws Exception {
+    TestTls tls = TestTls.get();
+    InetAddress approved = InetAddress.getByName("127.0.0.1");
+    InetAddress internal = InetAddress.getByName("::1");
+    AtomicReference<List<InetAddress>> answer = new AtomicReference<>(List.of(internal, approved));
+    try (SpyTsa approvedTsa = SpyTsa.https(tls.server, valid(fixtures.production));
+        SpyTsa internalTsa =
+            SpyTsa.https(
+                tls.server,
+                valid(fixtures.production),
+                new InetSocketAddress(internal, approvedTsa.port()));
+        TsaTimestampAdapter pinned =
+            PortBuilder.with(CLOCK)
+                .production(
+                    approvedTsa.uri(TestTls.PINNED_HOST), fixtures.anchorOf(fixtures.production))
+                .resolver(host -> answer.get())
+                .approvedAddress(approved::equals)
+                .build()) {
+      for (int i = 0; i < 3; i++) {
+        pinned.timestamp(PRODUCTION, "SHA-256", digest("fixado " + i));
+      }
+      // Conexão nova, sem a do pool: a conexão já aberta continua presa ao endereço aprovado.
+      answer.set(List.of(internal));
+      TimestampException blocked;
+      try (TsaTimestampAdapter fresh =
+          PortBuilder.with(CLOCK)
+              .production(
+                  approvedTsa.uri(TestTls.PINNED_HOST), fixtures.anchorOf(fixtures.production))
+              .resolver(host -> answer.get())
+              .approvedAddress(approved::equals)
+              .build()) {
+        blocked = TimestampFailureIT.invoke(fresh, PRODUCTION);
+      }
+
+      assertThat(approvedTsa.received()).hasSize(3);
+      assertThat(internalTsa.received()).isEmpty();
+      assertThat(blocked)
+          .isInstanceOfSatisfying(
+              TimestampUnavailableException.class,
+              e ->
+                  assertThat(e.kind())
+                      .isEqualTo(TimestampUnavailableException.Reason.BLOCKED_ADDRESS));
+    }
+  }
+
+  /** O TLS confere o nome da URL, e não o IP aprovado: nome fora do certificado não conecta. */
+  @Test
+  void tlsIsCheckedAgainstTheHostnameOfTheUrl() throws Exception {
+    InetAddress approved = InetAddress.getByName("127.0.0.1");
+    try (SpyTsa spy = SpyTsa.https(TestTls.get().server, valid(fixtures.production));
+        TsaTimestampAdapter port =
+            PortBuilder.with(CLOCK)
+                .production(
+                    spy.uri("tsa-sem-certificado.test"), fixtures.anchorOf(fixtures.production))
+                .resolver(host -> List.of(approved))
+                .approvedAddress(approved::equals)
+                .build()) {
+      TimestampException failure = TimestampFailureIT.invoke(port, PRODUCTION);
+
+      assertThat(failure)
+          .isInstanceOfSatisfying(
+              TimestampUnavailableException.class,
+              e ->
+                  assertThat(e.kind())
+                      .isEqualTo(TimestampUnavailableException.Reason.CONNECTION_FAILED));
+      assertThat(spy.received()).isEmpty();
     }
   }
 

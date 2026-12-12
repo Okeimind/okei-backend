@@ -16,6 +16,8 @@ public final class TimestampUnavailableException extends TimestampException {
   /** Motivos de indisponibilidade. */
   public enum Reason {
     CONNECTION_FAILED("connection_failed"),
+    /** O nome da TSA resolveu, na hora da conexão, só para endereços que a guarda recusa. */
+    BLOCKED_ADDRESS("blocked_address"),
     CONNECT_TIMEOUT("connect_timeout"),
     READ_TIMEOUT("read_timeout"),
     HTTP_STATUS("http_status"),

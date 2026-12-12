@@ -20,6 +20,7 @@ import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Verified
 import io.github.okeimind.shared.adapters.tsa.TsaMetrics.Outcome;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
+import java.net.InetAddress;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Clock;
@@ -28,6 +29,7 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
@@ -103,6 +105,28 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
       boolean localOrTest,
       SSLContext tls,
       TsaEndpoint.Resolver resolver) {
+    return create(
+        properties,
+        clock,
+        registry,
+        localOrTest,
+        tls,
+        resolver,
+        GuardedDnsResolver.policy(localOrTest));
+  }
+
+  /**
+   * Como o anterior, com a política de endereços aprovados na conexão dada pelo chamador (os testes
+   * usam endereços de loopback como se fossem públicos).
+   */
+  static TsaTimestampAdapter create(
+      TsaProperties properties,
+      Clock clock,
+      MeterRegistry registry,
+      boolean localOrTest,
+      SSLContext tls,
+      TsaEndpoint.Resolver resolver,
+      Predicate<InetAddress> approvedAddress) {
     Map<TimestampEnvironment, TsaEndpoint> endpoints = new EnumMap<>(TimestampEnvironment.class);
     TsaProperties.Endpoint production = properties.production();
     TsaProperties.Endpoint sandbox = properties.sandbox();
@@ -122,7 +146,8 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
             properties.readTimeout(),
             (int) properties.maxResponseSize().toBytes(),
             properties.maxRetryAfter(),
-            clock);
+            clock,
+            new GuardedDnsResolver(resolver, approvedAddress));
     return new TsaTimestampAdapter(
         endpoints,
         http,
