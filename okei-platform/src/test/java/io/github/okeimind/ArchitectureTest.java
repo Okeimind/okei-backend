@@ -15,6 +15,7 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.domain.JavaCodeUnit;
 import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
+import com.tngtech.archunit.core.domain.JavaConstructor;
 import com.tngtech.archunit.core.domain.JavaEnumConstant;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -31,9 +32,12 @@ import java.net.URLConnection;
 import java.nio.channels.AsynchronousSocketChannel;
 import java.nio.channels.DatagramChannel;
 import java.nio.channels.SocketChannel;
+import java.time.Clock;
+import java.time.InstantSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.Deque;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -102,6 +106,11 @@ class ArchitectureTest {
       Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
 
   private static final Set<String> URL_OPENING_METHODS = Set.of("openStream", "openConnection");
+
+  /** Métodos de {@link Clock} que criam um relógio ligado ao relógio do sistema. */
+  private static final Set<String> SYSTEM_CLOCK_FACTORIES =
+      Set.of(
+          "systemUTC", "systemDefaultZone", "system", "tickMillis", "tickSeconds", "tickMinutes");
 
   /**
    * Bibliotecas que o validator pode usar, além dos próprios pacotes e de {@code shared}: o JDK, as
@@ -352,7 +361,66 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 7: a hora atual vem só do {@link Clock} injetado. Recusa {@code now} de {@code java.time}
+   * sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
+   * System.currentTimeMillis}, {@code new Date()} sem argumentos e a criação de relógio do sistema
+   * ({@code Clock.systemUTC}, {@code systemDefaultZone}, {@code system}, {@code tickMillis}, {@code
+   * tickSeconds}, {@code tickMinutes} e {@code InstantSource.system}) fora do módulo {@code
+   * shared}, que cria o relógio único. {@code System.nanoTime} fica de fora: mede duração e não dá
+   * data.
+   */
+  static ArchRule timeComesOnlyFromTheInjectedClock(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "read the current time only from the injected Clock, and create the system "
+                    + "clock only in module shared") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                boolean inShared = origin.getPackageName().equals(root + ".shared");
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                accesses.addAll(origin.getConstructorCallsFromSelf());
+                accesses.addAll(origin.getConstructorReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  if (readsSystemTime(access) || createsSystemClock(access) && !inShared) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
   // Predicados
+
+  private static boolean readsSystemTime(JavaCodeUnitAccess<?> access) {
+    String owner = access.getTargetOwner().getName();
+    String name = access.getName();
+    List<String> parameters =
+        access.getTarget().getRawParameterTypes().stream().map(JavaClass::getName).toList();
+    if (name.equals("now") && owner.startsWith("java.time.")) {
+      return !parameters.contains(Clock.class.getName());
+    }
+    if (owner.equals(System.class.getName())) {
+      return name.equals("currentTimeMillis");
+    }
+    return owner.equals(Date.class.getName())
+        && name.equals(JavaConstructor.CONSTRUCTOR_NAME)
+        && parameters.isEmpty();
+  }
+
+  private static boolean createsSystemClock(JavaCodeUnitAccess<?> access) {
+    String owner = access.getTargetOwner().getName();
+    String name = access.getName();
+    if (owner.equals(Clock.class.getName())) {
+      return SYSTEM_CLOCK_FACTORIES.contains(name);
+    }
+    return owner.equals(InstantSource.class.getName()) && name.equals("system");
+  }
 
   private static Optional<String> moduleOf(String root, String packageName) {
     if (!packageName.startsWith(root + ".")) {
@@ -529,7 +597,8 @@ class ArchitectureTest {
             repositoriesAreTenantScoped(ROOT, NON_TENANT_REPOSITORIES.keySet())),
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
-        Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)));
+        Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
+        Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -699,6 +768,22 @@ class ArchitectureTest {
             base + "DocumentValidator",
             base + "web.ValidationPageController",
             base + "EnvelopeLookupValidator"));
+  }
+
+  @Test
+  void readingTheTimeWithoutTheInjectedClockIsRejected() {
+    String base = FIXTURES + ".clock.";
+    assertViolations(
+        timeComesOnlyFromTheInjectedClock(FIXTURES + ".clock"),
+        fixtures("clock"),
+        List.of(
+            base + "envelopes.InstantNowCaller",
+            base + "envelopes.ZoneNowCaller",
+            base + "envelopes.NowReference",
+            base + "envelopes.CurrentTimeMillisCaller",
+            base + "envelopes.NewDateCaller",
+            base + "envelopes.SystemClockCaller"),
+        List.of(base + "envelopes.ClockInjectedService", base + "shared.ServerClock"));
   }
 
   /**
