@@ -112,21 +112,53 @@ class RlsCatalogIT {
         """);
   }
 
-  /** Papéis com login que podem assumir o app_bootstrap ou, se de runtime, o app_migrator. */
-  static List<String> loginRolesThatCanAssumePrivilegedRoles(Connection connection)
-      throws SQLException {
-    return strings(
-        connection,
-        """
-        SELECT member.rolname || ' -> ' || target.rolname
-          FROM pg_catalog.pg_roles member
-          JOIN pg_catalog.pg_roles target
-            ON target.rolname IN ('app_bootstrap', 'app_migrator') AND target.oid <> member.oid
-         WHERE member.rolname LIKE 'app\\_%'
-           AND member.rolcanlogin
-           AND pg_catalog.pg_has_role(member.oid, target.oid, 'MEMBER')
-         ORDER BY 1
-        """);
+  /**
+   * Papéis de runtime e o app_migrator que são membros, direto ou por herança, de um papel
+   * privilegiado: com SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB ou REPLICATION, o app_bootstrap, o
+   * app_migrator ou dono de schema, relação ou função fora dos schemas do sistema. O membro
+   * chegaria ao privilégio por SET ROLE.
+   */
+  static List<String> rolesThatReachPrivilegedRoles(Connection connection) throws SQLException {
+    List<String> members = new ArrayList<>(RUNTIME_ROLES);
+    members.add(MIGRATOR);
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            """
+            WITH application_owners AS (
+              SELECT c.relowner AS owner
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                 AND n.nspname NOT LIKE 'pg\\_toast%'
+              UNION
+              SELECT p.proowner
+                FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+               WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+              UNION
+              SELECT n.nspowner
+                FROM pg_catalog.pg_namespace n
+               WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+                 AND n.nspname NOT LIKE 'pg\\_%'
+            ),
+            privileged AS (
+              SELECT r.oid, r.rolname
+                FROM pg_catalog.pg_roles r
+               WHERE r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
+                  OR r.rolreplication
+                  OR r.rolname IN ('app_bootstrap', 'app_migrator')
+                  OR r.oid IN (SELECT owner FROM application_owners)
+            )
+            SELECT member.rolname || ' -> ' || target.rolname
+              FROM pg_catalog.pg_roles member
+              JOIN privileged target ON target.oid <> member.oid
+             WHERE member.rolname::text = ANY (?)
+               AND pg_catalog.pg_has_role(member.oid, target.oid, 'MEMBER')
+             ORDER BY 1
+            """)) {
+      statement.setArray(1, connection.createArrayOf("text", members.toArray()));
+      return strings(statement);
+    }
   }
 
   /** Valores por papel que voltariam numa conexão nova: variáveis app.* e row_security. */
@@ -333,23 +365,46 @@ class RlsCatalogIT {
   }
 
   @Test
-  void loginRolesCannotAssumeTheBootstrapOrMigratorRoles() throws SQLException {
+  void runtimeRolesAndTheMigratorAreNotMembersOfPrivilegedRoles() throws SQLException {
     try (Connection admin = database.admin()) {
-      assertThat(loginRolesThatCanAssumePrivilegedRoles(admin)).isEmpty();
+      assertThat(rolesThatReachPrivilegedRoles(admin)).isEmpty();
+    }
+  }
 
+  @Test
+  void membershipCheckPointsToPrivilegedRolesReachedByMembership() throws SQLException {
+    try (Connection admin = database.admin()) {
       admin.setAutoCommit(false);
       try (Statement statement = admin.createStatement()) {
         statement.execute("GRANT app_bootstrap TO app_api");
         statement.execute("GRANT app_migrator TO app_seal");
         statement.execute("GRANT app_bootstrap TO app_migrator");
+        // Superusuário: o administrador do contêiner.
+        statement.execute("GRANT " + POSTGRES.getUsername() + " TO app_validator");
+        // BYPASSRLS fora do prefixo app_, alcançado por um papel intermediário sem atributo.
+        statement.execute("CREATE ROLE bait_bypass NOLOGIN BYPASSRLS");
+        statement.execute("CREATE ROLE bait_group NOLOGIN");
+        statement.execute("GRANT bait_bypass TO bait_group");
+        statement.execute("GRANT bait_group TO app_worker");
+        // Dono de objeto da aplicação, sem atributo nenhum.
+        statement.execute("CREATE ROLE bait_owner NOLOGIN");
+        statement.execute("CREATE TABLE bait_owned_table (id uuid)");
+        statement.execute("ALTER TABLE bait_owned_table OWNER TO bait_owner");
+        statement.execute("GRANT bait_owner TO app_api");
 
-        // app_seal chega ao app_bootstrap pelo app_migrator: a checagem segue a herança.
-        assertThat(loginRolesThatCanAssumePrivilegedRoles(admin))
+        // A checagem segue a herança: app_seal chega ao app_bootstrap pelo app_migrator,
+        // app_worker chega ao bait_bypass pelo bait_group, e app_validator, pelo administrador
+        // dono do banco, chega ao pg_database_owner, dono do schema public.
+        assertThat(rolesThatReachPrivilegedRoles(admin))
             .containsExactly(
                 "app_api -> app_bootstrap",
+                "app_api -> bait_owner",
                 "app_migrator -> app_bootstrap",
                 "app_seal -> app_bootstrap",
-                "app_seal -> app_migrator");
+                "app_seal -> app_migrator",
+                "app_validator -> " + POSTGRES.getUsername(),
+                "app_validator -> pg_database_owner",
+                "app_worker -> bait_bypass");
       } finally {
         admin.rollback();
       }

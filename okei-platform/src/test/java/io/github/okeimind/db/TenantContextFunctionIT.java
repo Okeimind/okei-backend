@@ -121,6 +121,8 @@ class TenantContextFunctionIT {
       throws SQLException {
     try (Connection connection = database.connectAs("app_api")) {
       connection.setAutoCommit(false);
+      // Com a marca da transação certa, a falta vem só das variáveis do caso.
+      markCurrentTransaction(connection);
       setLocal(connection, variables);
 
       assertThat(visibleLabels(connection)).isEmpty();
@@ -130,22 +132,43 @@ class TenantContextFunctionIT {
   }
 
   @Test
-  void completeContextSetDirectlySeesTheAccountRows() throws SQLException {
+  void completeContextSetDirectlyAndMarkedWithTheCurrentTransactionSeesTheAccountRows()
+      throws SQLException {
     try (Connection connection = database.connectAs("app_api")) {
       connection.setAutoCommit(false);
-      setLocal(
-          connection,
-          Map.of(
-              "app.scope",
-              "account",
-              "app.env",
-              PRODUCTION,
-              "app.org_id",
-              ORG_A.toString(),
-              "app.account_id",
-              ACCOUNT_A1.toString()));
+      setLocal(connection, accountA1Context());
+      markCurrentTransaction(connection);
 
       assertThat(visibleLabels(connection)).containsExactly("a1-first", "a1-second");
+
+      connection.rollback();
+    }
+  }
+
+  @Test
+  void completeContextWithoutTheTransactionMarkSeesNoRows() throws SQLException {
+    try (Connection connection = database.connectAs("app_api")) {
+      connection.setAutoCommit(false);
+      setLocal(connection, accountA1Context());
+
+      assertThat(visibleLabels(connection)).isEmpty();
+
+      connection.rollback();
+    }
+  }
+
+  @Test
+  void completeContextMarkedWithAnotherTransactionSeesNoRows() throws SQLException {
+    try (Connection connection = database.connectAs("app_api")) {
+      connection.setAutoCommit(false);
+      String previousTransaction = currentTransactionId(connection);
+      connection.commit();
+
+      setLocal(connection, accountA1Context());
+      setLocal(connection, Map.of("app.xact_id", previousTransaction));
+      currentTransactionId(connection);
+
+      assertThat(visibleLabels(connection)).isEmpty();
 
       connection.rollback();
     }
@@ -285,6 +308,54 @@ class TenantContextFunctionIT {
     }
   }
 
+  // Variáveis gravadas na sessão, fora da função
+
+  /**
+   * Um papel de runtime grava app.* em nível de sessão, que sobrevive ao COMMIT e volta na conexão
+   * reaproveitada. A marca da transação faz a transação seguinte ignorar esses valores.
+   */
+  @Test
+  void sessionLevelTenantVariablesAreIgnoredInTheNextTransactionOfAReusedConnection()
+      throws SQLException {
+    try (HikariDataSource pool = singleConnectionPool("app_api")) {
+      int firstBackend;
+      try (Connection connection = pool.getConnection();
+          Statement statement = connection.createStatement()) {
+        statement.execute("SET app.scope = 'org'");
+        statement.execute("SET app.env = '" + PRODUCTION + "'");
+        statement.execute("SET app.org_id = '" + ORG_B + "'");
+        statement.execute("SELECT set_config('app.xact_id', pg_current_xact_id()::text, false)");
+        openContext(connection, "account", PRODUCTION, ORG_A, ACCOUNT_A1);
+        assertThat(visibleLabels(connection)).containsExactly("a1-first", "a1-second");
+        firstBackend = backendPid(connection);
+        connection.commit();
+      }
+
+      try (Connection connection = pool.getConnection()) {
+        assertThat(backendPid(connection)).isEqualTo(firstBackend);
+        assertThat(setting(connection, "app.scope")).isEqualTo("org");
+        assertThat(setting(connection, "app.org_id")).isEqualTo(ORG_B.toString());
+        assertThat(setting(connection, "app.xact_id")).isNotEmpty();
+
+        assertThat(visibleLabels(connection)).isEmpty();
+        currentTransactionId(connection);
+        assertThat(visibleLabels(connection)).isEmpty();
+        assertThatThrownBy(() -> insert(connection, ORG_B, ACCOUNT_B1, PRODUCTION, "b1-new"))
+            .isInstanceOf(SQLException.class)
+            .extracting(error -> ((SQLException) error).getSQLState())
+            .isEqualTo("42501");
+        connection.rollback();
+      }
+
+      try (Connection connection = pool.getConnection()) {
+        assertThat(backendPid(connection)).isEqualTo(firstBackend);
+        assertThat(setting(connection, "app.org_id")).isEqualTo(ORG_B.toString());
+        assertThat(visibleLabels(connection)).isEmpty();
+        connection.rollback();
+      }
+    }
+  }
+
   // Combinações inválidas
 
   static Stream<Arguments> invalidCombinations() {
@@ -354,6 +425,32 @@ class TenantContextFunctionIT {
       statement.setObject(3, organizationId, Types.OTHER);
       statement.setObject(4, accountId, Types.OTHER);
       statement.execute();
+    }
+  }
+
+  private static Map<String, String> accountA1Context() {
+    return Map.of(
+        "app.scope",
+        "account",
+        "app.env",
+        PRODUCTION,
+        "app.org_id",
+        ORG_A.toString(),
+        "app.account_id",
+        ACCOUNT_A1.toString());
+  }
+
+  /** Grava em app.xact_id o id da transação corrente, como faz open_tenant_context. */
+  private static void markCurrentTransaction(Connection connection) throws SQLException {
+    setLocal(connection, Map.of("app.xact_id", currentTransactionId(connection)));
+  }
+
+  /** Id da transação corrente; atribui um se a transação ainda não tem. */
+  private static String currentTransactionId(Connection connection) throws SQLException {
+    try (Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT pg_current_xact_id()::text")) {
+      result.next();
+      return result.getString(1);
     }
   }
 
