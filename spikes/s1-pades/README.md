@@ -1,0 +1,52 @@
+# Spike S1, parte 1: pré-selo, manifesto e selo PAdES
+
+Prova, com código e testes, o fluxo de selo do documento antes do código de produção:
+
+1. gera um PDF de teste com texto e imagem fictícios;
+2. gera o pré-selo com o PDFBox, com a imagem de assinatura na página, e grava os bytes uma vez;
+3. acrescenta a página de manifesto, que declara o SHA-256 do pré-selo gravado, por gravação incremental;
+4. sela o PDF com PAdES B-B e /DocMDP P=1 pelo DSS, por assinatura externa: o DSS entrega os dados a assinar, o fluxo calcula o SHA-256 e o assinante recebe só esse digest de 32 bytes.
+
+As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
+
+## Forma do módulo
+
+- Módulo Maven fora do reactor: o `pom.xml` da raiz não o lista em `<modules>`, e `./mvnw verify` na raiz não o compila.
+- Herda o pom pai por `relativePath` (`../../pom.xml`), com o enforcer (JDK 25, Maven do wrapper, dependências banidas por licença), o Spotless, o JaCoCo e o perfil `license-check`.
+- Põe `okei.devtools-ban.skip` em `false`: a regra do enforcer recusa o `okei-devtools` em escopo `compile` e `runtime`. O `okei-devtools` entra só em `test`.
+- O pom pai define `okei.root` por `maven.multiModuleProjectDirectory`. Com `-f spikes/s1-pades/pom.xml` a partir da raiz, e também com `../../mvnw` a partir deste diretório, o Maven acha o `.mvn/` da raiz e a propriedade aponta para a raiz do repositório. A checagem de licença lê `build/license-policy.xml` por ela.
+
+## Como rodar
+
+O spike resolve o `okei-devtools` pelo repositório Maven local. Antes de cada execução, instale o `okei-devtools` atual, para não usar um jar antigo:
+
+```bash
+./mvnw -B -pl okei-devtools -am install -DskipTests
+./mvnw -B -f spikes/s1-pades/pom.xml verify
+./mvnw -B -f spikes/s1-pades/pom.xml -Plicense-check verify
+```
+
+Todos os comandos rodam na raiz do repositório, no JDK 25. Nenhum teste sobe Docker nem banco, e nenhum acessa rede externa: a LCR da AC de teste é servida em porta livre do loopback.
+
+## Código
+
+| Arquivo | Conteúdo |
+|---|---|
+| `src/main/java/io/github/okeimind/spikes/s1/S1Pades.java` | O fluxo: documento de teste, pré-selo, manifesto, selo por assinatura externa, leitura do hash declarado e recuperação do pré-selo. |
+| `src/main/java/io/github/okeimind/spikes/s1/signer/` | `DigestSigner` e `SignatureAlgorithmId`: o assinante de digest. Usa só o JDK. |
+| `src/test/java/.../PreSealTest.java` | Pré-selo gravado uma vez, manifesto com o hash, regeração do pré-selo. |
+| `src/test/java/.../signer/DigestSignerTest.java` | Tamanho do digest, equivalência com `SHA256withRSA` e com o `signDigest` do DSS, isolamento de classes. |
+| `src/test/java/.../SealTest.java` | Selo, validação pelo DSS, /DocMDP P=1, anotação depois do selo, recuperação do pré-selo. |
+| `src/test/java/archfixtures/leakysigner/` | Classe-isca que abre PDF, para provar que a regra de isolamento do assinante falha. |
+
+## Dependências
+
+- `dss-pades-pdfbox` 6.5.1 e PDFBox 3.0.8, nas versões do pom pai. O `dss-pades-openpdf` e o iText são banidos pelo enforcer.
+- `dss-cms-object`: o DSS 6.5.1 exige escolher a implementação de CMS (`dss-cms-object` ou `dss-cms-stream`); sem uma delas, o `getDataToSign` falha.
+- Em teste: `okei-devtools` (AC de teste), `dss-validation`, `dss-policy-jaxb`, `dss-crl-parser-x509crl` e `dss-service` (validação), `dss-token` (só para comparar a assinatura do assinante com a do DSS) e ArchUnit.
+
+## Material gerado
+
+A AC de teste é gerada a cada execução pelo `okei-devtools`, num diretório temporário do teste, com o `seal.p12` gravado pelo `PkiStore`. Nenhuma chave nem `.p12` vai para o repositório.
+
+Os testes gravam em `target/s1-output/` o PDF selado (`selado.pdf`), a cópia com uma anotação acrescentada depois do selo (`selado-com-anotacao.pdf`), o SHA-256 do pré-selo e os resumos das validações do DSS. Esses arquivos servem para a verificação manual no Adobe Reader e no validador do ITI. Capturas de tela e relatórios baixados dos validadores ficam fora do repositório.

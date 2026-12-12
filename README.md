@@ -11,6 +11,8 @@ Serviço de assinatura eletrônica do Okeimind, escrito em Java com Spring Boot.
 | `okei-seal-signer` | Processo `seal-signer`, empacotado como artefato próprio. Depende só do `okei-signer-protocol`. |
 | `okei-devtools` | AC, TSA e LCR de teste para o ambiente local. Não vai para produção. |
 
+Os spikes ficam em `spikes/`, fora do reactor: cada um tem pom próprio, herda o pom pai por `relativePath` e roda com `./mvnw -f spikes/<nome>/pom.xml verify`. O `spikes/s1-pades` prova o pré-selo, o manifesto e o selo PAdES por assinatura externa; o resultado está em `spikes/s1-pades/RESULTADO.md`.
+
 ## Pacotes do okei-platform
 
 O código fica em `io.github.okeimind.<módulo>`, um pacote por módulo lógico: `shared`, `tenancy`, `iam`, `idempotency`, `files`, `envelopes`, `signing`, `notifications`, `privacy`, `audit`, `sealing`, `webhooks`, `validator`, `usage`, `api` e `ops`. Cada pacote tem um `package-info.java` anotado com `@NullMarked` (JSpecify).
