@@ -104,6 +104,7 @@ RESET ROLE;
 
 Regras:
 
+- Tabela de tenant é toda tabela com a coluna `organization_id` ou `account_id`, mais `organization` e `account` por nome. Uma tabela só com `organization_id` também é de tenant e segue todas as regras abaixo.
 - `organization_id`, `account_id` e `environment` são copiados da conta na criação e não mudam. O `GRANT UPDATE` lista as colunas que podem mudar e deixa as três de fora; em escopo `org`, um `UPDATE` sem essa restrição conseguiria mover a linha entre contas da mesma organização.
 - `ENABLE` e `FORCE ROW LEVEL SECURITY` sempre juntos. Sem o `FORCE`, o dono da tabela não passa pela política.
 - Uma política por tabela, `tenant_isolation`, permissiva. Uma segunda política permissiva entraria por OR e abriria o acesso.
@@ -157,11 +158,18 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 
 `RlsCatalogIT` confere no catálogo:
 
-- toda tabela com `account_id` tem `relrowsecurity` e `relforcerowsecurity`;
-- nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela com `account_id`;
+- as tabelas de tenant são as de uma lista fixa no teste, e as que têm `account_id` também; quem cria tabela de tenant acrescenta a linha;
+- toda tabela de tenant tem `relrowsecurity` e `relforcerowsecurity`;
+- toda tabela de tenant tem uma única política, `tenant_isolation`, permissiva, para todos os comandos e todos os papéis, com `USING` e `WITH CHECK` iguais à expressão da variante dela (padrão, `account` ou `organization`). A expressão de cada variante fica fixa no teste, nunca lida das migrações: o teste cria uma política de referência com esse texto numa transação desfeita e compara a saída do `pg_get_expr`. Iscas cobrem política sem a condição de `app.xact_id`, segunda política permissiva, política `RESTRICTIVE`, `WITH CHECK` ausente, `ELSE true` no `CASE` do escopo, política só de `SELECT` ou só para um papel e tabela só com `organization_id` e sem RLS;
+- toda tabela de tenant com `account_id` tem a chave composta para `account (id, organization_id, environment)`, validada; onde `account_id` aceita nulo, e na própria `account`, há também `organization_id` para `organization (id)`;
+- nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
+- em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`;
+- nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator` ou do `app_bootstrap`;
 - atributos dos papéis; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_migrator` ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel;
 - a V1 roda num segundo banco do mesmo cluster, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
+
+As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` varre: cada teste sobe o próprio contêiner, e a do `TenancySchemaIT` também tem a chave composta.
 
 `TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, contexto sem a marca da transação ou com a marca de outra, conexão reaproveitada do pool, `app.*` gravado na sessão que volta na conexão reaproveitada sem dar acesso, e as combinações que a função recusa.
 
