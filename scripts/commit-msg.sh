@@ -10,6 +10,10 @@
 # commit -v, depois da linha de corte, fica de fora, porque o pre-commit já
 # confere o stage.
 #
+# Antes da lista, o hook recusa atribuição a IA na mensagem, com as regras de
+# scripts/check-ai-attribution.sh, as mesmas que o CI aplica ao histórico. A
+# saída mostra só o nome da regra que pegou.
+#
 # Instalação: scripts/install-hooks.sh
 set -euo pipefail
 
@@ -27,15 +31,47 @@ if [ $# -lt 1 ] || [ ! -r "$1" ]; then
   exit 1
 fi
 
+# O hook instalado é um link para este arquivo; o script de regras fica ao lado
+# do original.
+self="$0"
+while [ -L "$self" ]; do
+  target="$(readlink "$self")"
+  case "$target" in
+    /*) self="$target" ;;
+    *) self="$(dirname "$self")/$target" ;;
+  esac
+done
+attribution="$(dirname "$self")/check-ai-attribution.sh"
+if [ ! -r "$attribution" ]; then
+  echo "commit-msg: não foi possível ler $attribution." >&2
+  exit 1
+fi
+
+message="$(mktemp)"
 patterns="$(mktemp)"
-trap 'rm -f "$patterns"' EXIT
+trap 'rm -f "$message" "$patterns"' EXIT
+sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" >"$message"
+
+status=0
+hits="$(bash "$attribution" "$message")" || status=$?
+if [ "$status" -eq 1 ]; then
+  while IFS= read -r hit; do
+    echo "commit-msg: atribuição a IA na mensagem, regra $hit" >&2
+  done <<<"$hits"
+  echo "commit-msg: commit bloqueado." >&2
+  exit 1
+elif [ "$status" -ne 0 ]; then
+  echo "commit-msg: a checagem de atribuição a IA falhou." >&2
+  exit 1
+fi
+
 grep -v '^[[:space:]]*#' "$list" | tr -d '\r' | sed '/^[[:space:]]*$/d' >"$patterns" || true
 if [ ! -s "$patterns" ]; then
   echo "commit-msg: a lista apontada por OKEI_FORBIDDEN_TERMS_FILE está vazia." >&2
   exit 1
 fi
 
-count="$(sed '/^# -\{24\} >8 -\{24\}$/,$d' "$1" | grep -ciF -f "$patterns" || true)"
+count="$(grep -ciF -f "$patterns" "$message" || true)"
 if [ "$count" -gt 0 ]; then
   echo "commit-msg: termo proibido na mensagem ($count linha(s) com ocorrência)" >&2
   echo "commit-msg: commit bloqueado." >&2
