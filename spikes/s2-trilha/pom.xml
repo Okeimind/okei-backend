@@ -24,6 +24,11 @@
   </properties>
 
   <dependencies>
+    <dependency>
+      <groupId>org.postgresql</groupId>
+      <artifactId>postgresql</artifactId>
+      <scope>runtime</scope>
+    </dependency>
     <!-- Leitura do JSON gravado em jsonb para recalcular o hash -->
     <dependency>
       <groupId>tools.jackson.core</groupId>
@@ -47,6 +52,16 @@
       <scope>test</scope>
     </dependency>
     <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-postgresql</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.testcontainers</groupId>
+      <artifactId>testcontainers-junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
       <scope>test</scope>
@@ -65,6 +80,17 @@
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
           <systemPropertyVariables>
+            <okei.spike.output>${project.build.directory}/s2-output</okei.spike.output>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <!-- A V1 é lida da árvore do repositório, sem cópia -->
+            <okei.v1.migration>${okei.root}/okei-platform/src/main/resources/db/migration/V1__baseline_roles.sql</okei.v1.migration>
             <okei.spike.output>${project.build.directory}/s2-output</okei.spike.output>
           </systemPropertyVariables>
         </configuration>

@@ -2,7 +2,8 @@
 
 Prova, com código e testes, o desenho da trilha de auditoria antes do código de produção:
 
-1. o hash de cada evento é o SHA-256 da forma canônica JCS (RFC 8785) do evento sem o campo `hash`.
+1. o hash de cada evento é o SHA-256 da forma canônica JCS (RFC 8785) do evento sem o campo `hash`;
+2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant.
 
 As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
 
@@ -23,7 +24,13 @@ O spike resolve o `okei-devtools` pelo repositório Maven local. Antes de cada e
 ./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-check verify
 ```
 
-Todos os comandos rodam na raiz do repositório, no JDK 25.
+Todos os comandos rodam na raiz do repositório, no JDK 25. Os testes `*IT` sobem um PostgreSQL 18 (`postgres:18`, a imagem do Compose) pelo Testcontainers e precisam do Docker. Nenhum teste acessa rede externa.
+
+## Banco
+
+- A V1 (`okei-platform/src/main/resources/db/migration/V1__baseline_roles.sql`) é lida da árvore do repositório, sem cópia. O Failsafe recebe o caminho em `okei.v1.migration`, montado a partir de `okei.root`. O superusuário da imagem aplica a V1, como no guia `docs/dev/tenant-isolation.md`.
+- Em seguida o mesmo administrador aplica `src/main/resources/s2/trail-schema.sql`, o esquema do spike, que troca para o `app_migrator` e cria as tabelas no padrão do guia. Não é migração do `okei-platform` e não usa número de versão.
+- O contêiner sobe uma vez por execução, com `max_connections=200` para os 50 escritores simultâneos com folga.
 
 ## Código
 
@@ -31,9 +38,15 @@ Todos os comandos rodam na raiz do repositório, no JDK 25.
 |---|---|
 | `src/main/java/.../s2/jcs/Jcs.java` | Canonicalização JCS sobre valores Java. Números no formato do ECMAScript a partir do `Double.toString` do JDK. |
 | `src/main/java/.../s2/jcs/JsonText.java` | Leitura de texto JSON (Jackson) para os valores da `Jcs`, com todo número tratado como double. |
+| `src/main/java/.../s2/trail/AuditEvent.java` | O evento, sua forma sem o hash e o cálculo do hash. |
+| `src/main/java/.../s2/trail/AuditTrail.java` | Contexto de tenant, criação da cabeça do escopo, append encadeado e leitura do escopo. |
+| `src/main/resources/s2/trail-schema.sql` | Tabelas `audit_chain` e `audit_event` com RLS forçada e a política `tenant_isolation` do guia. |
 | `src/test/java/.../s2/jcs/JcsTest.java` | Vetores da RFC 8785 e conferência diferencial dos números contra outra implementação. |
+| `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
 
 ## Dependências
 
 - Jackson 3 (`jackson-databind`), na versão do BOM do Spring Boot 4.2.0, para ler JSON.
+- Driver JDBC do PostgreSQL, em `runtime`, na versão do BOM.
+- Em teste: Testcontainers 2.0.5 (`testcontainers-postgresql` e `testcontainers-junit-jupiter`).
 - Em teste: `java-json-canonicalization` 1.1 (Apache-2.0), a implementação Java citada no Apêndice G da RFC 8785, usada só como oráculo na conferência dos números.
