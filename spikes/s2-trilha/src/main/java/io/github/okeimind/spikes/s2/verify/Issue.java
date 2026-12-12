@@ -20,6 +20,8 @@ public record Issue(Kind kind, @Nullable String scope, long seq, long checkpoint
     HASH_MISMATCH(true),
     // Âncora
     CHECKPOINT_MISSING(false),
+    CHECKPOINT_HASH_MISMATCH(false),
+    PREVIOUS_CHECKPOINT_MISMATCH(false),
     LEAF_SET_INVALID(false),
     ROOT_MISMATCH(false),
     TIMESTAMP_INVALID(false),

@@ -6,9 +6,11 @@ import io.github.okeimind.spikes.s2.trail.AuditEvent;
 import io.github.okeimind.spikes.s2.verify.Issue.Kind;
 import io.github.okeimind.spikes.s2.verify.RootTimestampValidator.TimestampCheck;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -22,10 +24,13 @@ import org.jspecify.annotations.Nullable;
  * contíguo a partir de 1, {@code prev_hash} igual ao hash recalculado do anterior e hash gravado
  * igual ao recalculado. Aponta o primeiro registro inválido.
  *
- * <p>Âncora: para cada checkpoint, confere ids contíguos, o conjunto de folhas, a raiz recalculada
- * com todas as folhas, o carimbo da raiz contra o TrustStore e a distância entre o {@code genTime}
- * do carimbo e o instante do checkpoint. Para cada folha do escopo, confere a prova de inclusão até
- * a raiz e compara a cabeça ancorada com o hash recalculado do evento no {@code seq} ancorado.
+ * <p>Âncora: para cada checkpoint, confere ids contíguos, o {@code checkpoint_hash} recalculado do
+ * cabeçalho, o encadeamento ({@code prev_checkpoint_hash} igual ao {@code checkpoint_hash}
+ * recalculado do anterior, nulo só no primeiro), o conjunto de folhas (zero folhas no checkpoint de
+ * batimento), a raiz recalculada com todas as folhas, o carimbo do {@code checkpoint_hash} contra o
+ * TrustStore e o {@code genTime} do carimbo entre o instante do checkpoint e a tolerância depois
+ * dele. Para cada folha do escopo, confere a prova de inclusão até a raiz e compara a cabeça
+ * ancorada com o hash recalculado do evento no {@code seq} ancorado.
  *
  * <p>Uma reescrita completa e consistente da cadeia passa na primeira etapa e é pega na segunda: a
  * cabeça recalculada deixa de bater com a folha carimbada.
@@ -36,7 +41,8 @@ public final class TrailVerifier {
    * @param compareAnchoredHeads compara a cabeça recalculada no {@code seq} ancorado com a folha, o
    *     que inclui apontar o evento ancorado que sumiu; desligar serve só ao controle negativo dos
    *     testes
-   * @param maxStampDelay distância máxima entre o instante do checkpoint e o {@code genTime}
+   * @param maxStampDelay tolerância do {@code genTime}: entre o instante do checkpoint e esse
+   *     intervalo depois dele
    */
   public record Options(boolean compareAnchoredHeads, Duration maxStampDelay) {
 
@@ -59,12 +65,18 @@ public final class TrailVerifier {
     List<Issue> checkpointIssues = new ArrayList<>();
     Map<Long, List<Kind>> failuresById = new HashMap<>();
     long expectedId = 1;
+    @Nullable Checkpoint previous = null;
     for (Checkpoint checkpoint : checkpoints) {
-      if (checkpoint.id() != expectedId) {
+      boolean contiguous = checkpoint.id() == expectedId;
+      if (!contiguous) {
         checkpointIssues.add(new Issue(Kind.CHECKPOINT_MISSING, null, 0, expectedId));
       }
       expectedId = checkpoint.id() + 1;
       List<Kind> failures = checkCheckpoint(checkpoint);
+      if (contiguous && !linksTo(checkpoint, previous)) {
+        failures.add(Kind.PREVIOUS_CHECKPOINT_MISMATCH);
+      }
+      previous = checkpoint;
       failuresById.put(checkpoint.id(), failures);
       failures.forEach(kind -> checkpointIssues.add(new Issue(kind, null, 0, checkpoint.id())));
     }
@@ -75,10 +87,22 @@ public final class TrailVerifier {
     return new VerificationReport(checkpointIssues, scopes);
   }
 
+  /** O encadeamento: o primeiro não tem anterior; os demais apontam o hash do anterior. */
+  private static boolean linksTo(Checkpoint checkpoint, @Nullable Checkpoint previous) {
+    if (previous == null) {
+      return checkpoint.prevCheckpointHash() == null;
+    }
+    return previous.recomputeHash().equals(checkpoint.prevCheckpointHash());
+  }
+
   private List<Kind> checkCheckpoint(Checkpoint checkpoint) {
     List<Kind> failures = new ArrayList<>();
+    String recomputedHash = checkpoint.recomputeHash();
+    if (!recomputedHash.equals(checkpoint.checkpointHash())) {
+      failures.add(Kind.CHECKPOINT_HASH_MISMATCH);
+    }
     List<Checkpoint.StoredLeaf> leaves = checkpoint.leaves();
-    boolean leafSetValid = !leaves.isEmpty() && leaves.size() == checkpoint.leafCount();
+    boolean leafSetValid = leaves.size() == checkpoint.leafCount();
     for (int i = 0; leafSetValid && i < leaves.size(); i++) {
       leafSetValid = leaves.get(i).index() == i;
     }
@@ -91,14 +115,18 @@ public final class TrailVerifier {
       }
     }
 
-    TimestampCheck stamp = timestampValidator.check(checkpoint.tsaToken(), checkpoint.rootBytes());
+    // O carimbo vale para o cabeçalho recalculado, e não para o hash gravado na linha
+    TimestampCheck stamp =
+        timestampValidator.check(checkpoint.tsaToken(), HexFormat.of().parseHex(recomputedHash));
     if (!stamp.valid()) {
       failures.add(Kind.TIMESTAMP_INVALID);
     }
-    if (stamp.genTime() != null) {
-      Duration distance = Duration.between(checkpoint.createdAt(), stamp.genTime()).abs();
-      if (distance.compareTo(options.maxStampDelay()) > 0
-          || !stamp.genTime().equals(checkpoint.tsaGenTime())) {
+    Instant genTime = stamp.genTime();
+    if (genTime != null) {
+      boolean inWindow =
+          !genTime.isBefore(checkpoint.createdAt())
+              && !genTime.isAfter(checkpoint.createdAt().plus(options.maxStampDelay()));
+      if (!inWindow || !genTime.equals(checkpoint.tsaGenTime())) {
         failures.add(Kind.STAMP_TIME_MISMATCH);
       }
     }

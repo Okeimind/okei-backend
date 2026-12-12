@@ -124,6 +124,8 @@ Achado: a prova de inclusão sozinha não fixa o tamanho da árvore. A prova da 
 
 ### 8. Checkpoint e carimbo da raiz
 
+> Nota (parte 2b): o carimbo passou a ser do `checkpoint_hash` do cabeçalho encadeado, e não da raiz; o job grava um checkpoint de batimento, sem folhas, quando o último tem 1 h e nenhuma cabeça avançou; o objeto vai primeiro à WORM do spike. Ver as seções 25 e 26. O texto abaixo é o registro da parte 1.
+
 O checkpoint roda com o `app_worker`, sem contexto de tenant. As cabeças que avançaram desde o último checkpoint vêm de `list_advanced_heads()`, `SECURITY DEFINER` com dono `app_bootstrap` e `search_path` fixo, que devolve só escopo, `seq` e hash. O `app_worker` não lê `audit_event` nem `audit_chain` diretamente (zero linhas sem contexto), e o `app_api` não executa a função (`42501`). Sem cabeça que avançou, nenhum checkpoint é gravado.
 
 O checkpoint monta a árvore, pede o carimbo da raiz pelo `OnlineTSPSource` do DSS à TSA local (`DevTsa` do `okei-devtools` em loopback, com relógio simulado) e grava, numa transação, o checkpoint (raiz, carimbo, `genTime`, instante do checkpoint, número de folhas) e as folhas com as provas. O message imprint do pedido é `SHA-256(raiz)`: os dados carimbados são os 32 bytes da raiz. O id do checkpoint é o último id + 1, atribuído sob uma trava consultiva, e os ids ficam contíguos.
@@ -140,6 +142,8 @@ Validação do carimbo (`verify/DssRootTimestampValidator`): o message imprint p
 Conferência com ferramenta comum: o `AnchorIT` grava em `target/s2-output/` a raiz de um checkpoint, o carimbo e os certificados públicos da raiz e da intermediária de teste. Com o OpenSSL 4.1.1, `openssl ts -verify -data checkpoint-root.bin -in checkpoint-token.der -token_in -CAfile ca-root.pem -untrusted ca-intermediate.pem` respondeu `Verification: OK`; com outro arquivo em `-data`, `message imprint mismatch` e `Verification: FAILED`.
 
 ### 9. Verificação e ataques
+
+> Nota (parte 2b): os limites medidos abaixo viraram testes que reprovam na verificação completa, que parte da WORM (seções 27 e 28). Os dois testes que mostram os ataques passando continuam, como controle negativo do modo só com o banco. O texto abaixo é o registro da parte 1.
 
 O verificador (`verify/TrailVerifier`) tem duas etapas.
 

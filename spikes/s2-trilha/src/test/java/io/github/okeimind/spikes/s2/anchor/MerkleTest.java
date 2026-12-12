@@ -128,7 +128,11 @@ class MerkleTest {
   }
 
   @Test
-  void emptyTreeIsRejected() {
-    assertThatThrownBy(() -> Merkle.root(List.of())).isInstanceOf(IllegalArgumentException.class);
+  void emptyTreeHasTheRootOfTheEmptyListAndNoProof() {
+    // RFC 9162, seção 2.1.1: MTH({}) = SHA-256()
+    assertThat(HexFormat.of().formatHex(Merkle.root(List.of())))
+        .isEqualTo("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assertThatThrownBy(() -> Merkle.inclusionProof(List.of(), 0))
+        .isInstanceOf(IllegalArgumentException.class);
   }
 }
