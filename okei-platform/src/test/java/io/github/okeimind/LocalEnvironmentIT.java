@@ -1,0 +1,310 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.abort;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.Reader;
+import java.math.BigInteger;
+import java.net.InetSocketAddress;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509CRL;
+import java.security.cert.X509Certificate;
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
+import java.sql.Statement;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Properties;
+import java.util.UUID;
+import javax.sql.DataSource;
+import org.bouncycastle.asn1.cmp.PKIStatus;
+import org.bouncycastle.tsp.TSPAlgorithms;
+import org.bouncycastle.tsp.TimeStampRequest;
+import org.bouncycastle.tsp.TimeStampRequestGenerator;
+import org.bouncycastle.tsp.TimeStampResponse;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.core.env.Environment;
+import org.springframework.mail.SimpleMailMessage;
+import org.springframework.mail.javamail.JavaMailSender;
+import org.springframework.test.context.ActiveProfiles;
+import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
+import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
+import software.amazon.awssdk.core.sync.RequestBody;
+import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
+import software.amazon.awssdk.regions.Region;
+import software.amazon.awssdk.services.s3.S3Client;
+import software.amazon.awssdk.services.s3.model.BucketVersioningStatus;
+import software.amazon.awssdk.services.s3.model.GetBucketVersioningResponse;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Ambiente do {@code compose.yaml} de ponta a ponta, com a aplicação no perfil {@code local}
+ * rodando no host.
+ *
+ * <p>Precisa do Compose de pé ({@code docker compose up -d --wait}). Sem ele, o teste é pulado com
+ * aviso; com {@code -Dokei.local.required=true}, falha.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@ActiveProfiles("local")
+class LocalEnvironmentIT {
+
+  private static final List<String> BUCKETS =
+      List.of(
+          "okei-production-documents",
+          "okei-production-manifests",
+          "okei-production-evidence-images",
+          "okei-production-anchors",
+          "okei-sandbox-documents",
+          "okei-sandbox-manifests",
+          "okei-sandbox-evidence-images",
+          "okei-sandbox-anchors");
+
+  private static final URI MAILPIT_API = URI.create("http://localhost:18025/api/v1/");
+  private static final URI TSA = URI.create("http://localhost:18318/tsa");
+
+  /** Portas publicadas pelo Compose: bancos, S3, SMTP, API do Mailpit, TSA e LCR. */
+  private static final int[] PUBLISHED_PORTS = {15432, 15433, 18333, 11025, 18025, 18318, 18319};
+
+  private static final Path LOCAL_DIR = repositoryRoot().resolve(".okei-local");
+
+  private static HttpClient http;
+
+  @Autowired private DataSource dataSource;
+  @Autowired private Environment environment;
+  @Autowired private JavaMailSender mailSender;
+
+  private static Path repositoryRoot() {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    return module.toAbsolutePath().getParent();
+  }
+
+  @BeforeAll
+  static void requireTheComposeEnvironment() {
+    List<String> missing = new ArrayList<>();
+    if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
+      missing.add(".okei-local/compose.env");
+    }
+    if (!Files.isRegularFile(LOCAL_DIR.resolve("pki/pki.properties"))) {
+      missing.add(".okei-local/pki");
+    }
+    for (int port : PUBLISHED_PORTS) {
+      try (Socket socket = new Socket()) {
+        socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+      } catch (IOException e) {
+        missing.add("127.0.0.1:" + port);
+      }
+    }
+    if (!missing.isEmpty()) {
+      String message =
+          "Ambiente local fora do ar (faltam "
+              + missing
+              + "). Rode scripts/dev-credentials.sh, scripts/dev-pki.sh e"
+              + " docker compose up -d --wait.";
+      if (Boolean.getBoolean("okei.local.required")) {
+        fail(message);
+      }
+      System.err.println("LocalEnvironmentIT pulado: " + message);
+      abort(message);
+    }
+    http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+  }
+
+  @AfterAll
+  static void closeHttp() {
+    if (http != null) {
+      http.close();
+    }
+  }
+
+  @Test
+  void connectsToTheMainDatabaseAsTheRuntimeRoleAfterTheMigrations() throws Exception {
+    try (Connection connection = dataSource.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT current_user, current_database(),"
+                    + " to_regprocedure('public.open_tenant_context(text,text,uuid,uuid)')"
+                    + " IS NOT NULL")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("app_api");
+      assertThat(result.getString(2)).isEqualTo("okei");
+      assertThat(result.getBoolean(3)).as("V1 applied").isTrue();
+    }
+  }
+
+  @Test
+  void connectsToTheKeystoreDatabase() throws Exception {
+    try (Connection connection =
+            DriverManager.getConnection(
+                environment.getRequiredProperty("okei.keystore.datasource.url"),
+                environment.getRequiredProperty("okei.keystore.datasource.username"),
+                environment.getRequiredProperty("okei.keystore.datasource.password"));
+        Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT current_database()")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("okei_keystore");
+    }
+  }
+
+  private S3Client s3() {
+    return S3Client.builder()
+        .endpointOverride(URI.create(environment.getRequiredProperty("okei.storage.s3.endpoint")))
+        .region(Region.of(environment.getRequiredProperty("okei.storage.s3.region")))
+        .forcePathStyle(
+            environment.getRequiredProperty("okei.storage.s3.path-style-access", Boolean.class))
+        .credentialsProvider(
+            StaticCredentialsProvider.create(
+                AwsBasicCredentials.create(
+                    environment.getRequiredProperty("okei.storage.s3.access-key"),
+                    environment.getRequiredProperty("okei.storage.s3.secret-key"))))
+        .httpClient(UrlConnectionHttpClient.create())
+        .build();
+  }
+
+  @Test
+  void everyEnvironmentAndDataClassHasABucketWithoutVersioning() {
+    try (S3Client s3 = s3()) {
+      for (String bucket : BUCKETS) {
+        s3.headBucket(request -> request.bucket(bucket));
+        GetBucketVersioningResponse versioning =
+            s3.getBucketVersioning(request -> request.bucket(bucket));
+        assertThat(versioning.status()).as(bucket).isNotEqualTo(BucketVersioningStatus.ENABLED);
+        assertThat(versioning.status()).as(bucket).isNotEqualTo(BucketVersioningStatus.SUSPENDED);
+      }
+    }
+  }
+
+  @Test
+  void writesAndReadsAnObjectInATestBucket() {
+    String bucket = "okei-it-" + UUID.randomUUID();
+    String key = "local-environment/" + UUID.randomUUID() + ".txt";
+    byte[] content = ("objeto de teste " + UUID.randomUUID()).getBytes(StandardCharsets.UTF_8);
+    try (S3Client s3 = s3()) {
+      s3.createBucket(request -> request.bucket(bucket));
+      try {
+        s3.putObject(request -> request.bucket(bucket).key(key), RequestBody.fromBytes(content));
+
+        byte[] read = s3.getObjectAsBytes(request -> request.bucket(bucket).key(key)).asByteArray();
+
+        assertThat(read).isEqualTo(content);
+      } finally {
+        s3.deleteObject(request -> request.bucket(bucket).key(key));
+        s3.deleteBucket(request -> request.bucket(bucket));
+      }
+    }
+  }
+
+  @Test
+  void sendsAnEmailThatShowsUpInTheMailpitApi() throws Exception {
+    String subject = "Ambiente local " + UUID.randomUUID();
+    SimpleMailMessage message = new SimpleMailMessage();
+    message.setFrom("okei-local@example.com");
+    message.setTo("destinatario@example.com");
+    message.setSubject(subject);
+    message.setText("Mensagem de teste do ambiente local.");
+
+    mailSender.send(message);
+
+    URI search =
+        MAILPIT_API.resolve(
+            "search?query="
+                + URLEncoder.encode("subject:\"" + subject + "\"", StandardCharsets.UTF_8));
+    JsonNode found = null;
+    long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    while (System.nanoTime() < deadline) {
+      HttpResponse<String> response =
+          http.send(
+              HttpRequest.newBuilder(search).GET().build(), HttpResponse.BodyHandlers.ofString());
+      assertThat(response.statusCode()).isEqualTo(200);
+      JsonNode messages = JsonMapper.shared().readTree(response.body()).path("messages");
+      if (!messages.isEmpty()) {
+        found = messages.get(0);
+        break;
+      }
+      Thread.sleep(200);
+    }
+
+    assertThat(found).as("message in Mailpit").isNotNull();
+    assertThat(found.path("Subject").asString()).isEqualTo(subject);
+    assertThat(found.path("To").get(0).path("Address").asString())
+        .isEqualTo("destinatario@example.com");
+  }
+
+  private static X509Certificate certificate(Path file) throws Exception {
+    try (InputStream in = Files.newInputStream(file)) {
+      return (X509Certificate) CertificateFactory.getInstance("X.509").generateCertificate(in);
+    }
+  }
+
+  @Test
+  void downloadsTheIntermediateCrlFromTheUrlInTheGeneratedMaterial() throws Exception {
+    Path pki = LOCAL_DIR.resolve("pki");
+    Properties properties = new Properties();
+    try (Reader in = Files.newBufferedReader(pki.resolve("pki.properties"))) {
+      properties.load(in);
+    }
+    URI crlBase = URI.create(properties.getProperty("crl.base-url"));
+    X509Certificate intermediate = certificate(pki.resolve("intermediate.crt"));
+
+    HttpResponse<byte[]> response =
+        http.send(
+            HttpRequest.newBuilder(crlBase.resolve("/crl/intermediate.crl")).GET().build(),
+            HttpResponse.BodyHandlers.ofByteArray());
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.headers().firstValue("Content-Type")).hasValue("application/pkix-crl");
+    X509CRL crl =
+        (X509CRL)
+            CertificateFactory.getInstance("X.509")
+                .generateCRL(new ByteArrayInputStream(response.body()));
+    assertThat(crl.getIssuerX500Principal()).isEqualTo(intermediate.getSubjectX500Principal());
+    crl.verify(intermediate.getPublicKey());
+  }
+
+  @Test
+  void theTsaAnswersATimestampRequest() throws Exception {
+    TimeStampRequest request =
+        new TimeStampRequestGenerator()
+            .generate(
+                TSPAlgorithms.SHA256,
+                MessageDigest.getInstance("SHA-256")
+                    .digest("ambiente local".getBytes(StandardCharsets.UTF_8)),
+                BigInteger.valueOf(System.nanoTime()));
+
+    HttpResponse<byte[]> response =
+        http.send(
+            HttpRequest.newBuilder(TSA)
+                .header("Content-Type", "application/timestamp-query")
+                .POST(HttpRequest.BodyPublishers.ofByteArray(request.getEncoded()))
+                .build(),
+            HttpResponse.BodyHandlers.ofByteArray());
+
+    assertThat(response.statusCode()).isEqualTo(200);
+    assertThat(response.headers().firstValue("Content-Type"))
+        .hasValue("application/timestamp-reply");
+    TimeStampResponse reply = new TimeStampResponse(response.body());
+    reply.validate(request);
+    assertThat(reply.getStatus()).isEqualTo(PKIStatus.GRANTED);
+  }
+}
