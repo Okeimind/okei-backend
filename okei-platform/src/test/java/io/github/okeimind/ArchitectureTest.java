@@ -143,7 +143,9 @@ class ArchitectureTest {
   private static final Map<String, String> NON_TENANT_REPOSITORIES =
       Map.of(
           "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
-          "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant");
+          "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
+          "io.github.okeimind.files.internal.StorageLocationRepository",
+          "tabela sem tenant: rotas de storage em storage_location");
 
   private static JavaClasses production;
 
