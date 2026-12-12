@@ -1,0 +1,354 @@
+package io.github.okeimind.iam.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import io.github.okeimind.iam.AuthenticationResult;
+import io.github.okeimind.iam.AuthenticationResult.Authenticated;
+import io.github.okeimind.iam.AuthenticationResult.Refusal;
+import io.github.okeimind.iam.GeneratedApiKey;
+import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.SecretHash;
+import io.github.okeimind.shared.MutableClock;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.TransactionCallback;
+
+/**
+ * Ordem das checagens do autenticador, com o resolvedor, o repositório da conta-alvo e o {@code
+ * TenantContext} simulados e o comparador espiado.
+ */
+class KeyAuthenticatorTest {
+
+  private static final SecureApiKeyGenerator KEYS = new SecureApiKeyGenerator();
+  private static final Instant NOW = Instant.parse("2026-05-04T10:00:00Z");
+
+  private final UUID organization = UUID.randomUUID();
+  private final UUID account = UUID.randomUUID();
+  private final MutableClock clock = new MutableClock(NOW, ZoneOffset.UTC);
+  private final CredentialResolver resolver = mock(CredentialResolver.class);
+  private final TargetAccountRepository targets = mock(TargetAccountRepository.class);
+  private final TenantContext tenants = mock(TenantContext.class);
+  private final SecretComparator comparator = spy(new SecretComparator());
+
+  private KeyAuthenticator authenticator;
+
+  @BeforeEach
+  @SuppressWarnings("unchecked")
+  void setUp() {
+    when(resolver.resolve(anyString())).thenReturn(Optional.empty());
+    when(tenants.call(any(TenantScope.class), any(TransactionDefinition.class), any()))
+        .thenAnswer(
+            call -> ((TransactionCallback<Object>) call.getArgument(2)).doInTransaction(null));
+    authenticator =
+        new KeyAuthenticator(
+            new CredentialCache(clock, 100), resolver, comparator, targets, tenants, clock);
+  }
+
+  // Formato e comparação
+
+  @Test
+  void malformedHeaderIsRefusedWithoutDatabaseNorComparison() {
+    assertThat(authenticate(List.of("Bearer not-a-key"))).isEqualTo(Refusal.UNAUTHENTICATED);
+    assertThat(authenticate(List.of())).isEqualTo(Refusal.UNAUTHENTICATED);
+
+    verify(resolver, never()).resolve(anyString());
+    verify(comparator, never()).matches(any(), any());
+  }
+
+  @Test
+  void unknownKeyIdStillRunsExactlyOneComparison() {
+    GeneratedApiKey key = KEYS.generate("production");
+
+    assertThat(authenticate(bearer(key))).isEqualTo(Refusal.UNAUTHENTICATED);
+
+    verify(comparator, times(1)).matches(any(), eq(null));
+    verify(comparator, times(1)).matches(any(), any());
+  }
+
+  @Test
+  void wrongSecretForAnExistingKeyIdRunsExactlyOneComparison() {
+    GeneratedApiKey key = KEYS.generate("production");
+    GeneratedApiKey other = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+
+    String forged = "Bearer ak_live_" + key.keyId() + "." + secretOf(other);
+
+    assertThat(authenticator.authenticate(List.of(forged), null))
+        .isEqualTo(Refusal.UNAUTHENTICATED);
+    verify(comparator, times(1)).matches(any(), any());
+  }
+
+  @Test
+  void validKeyRunsExactlyOneComparisonAndGivesTheOwnAccountScope() {
+    GeneratedApiKey key = KEYS.generate("production");
+    ResolvedCredential row = accountCredential(key.secretHash());
+    store(key, row);
+
+    RequestActor actor = actorOf(authenticate(bearer(key)));
+
+    verify(comparator, times(1)).matches(any(), any());
+    assertThat(actor.credentialId()).isEqualTo(row.id());
+    assertThat(actor.scope()).isEqualTo(TenantScope.account("production", organization, account));
+    assertThat(actor.onBehalfOf()).isNull();
+    assertThat(actor.apiScopes()).containsExactlyInAnyOrder("envelopes:read", "envelopes:write");
+  }
+
+  @Test
+  void organizationCredentialWithoutTargetGetsTheOrgScope() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+
+    RequestActor actor = actorOf(authenticate(bearer(key)));
+
+    assertThat(actor.scope()).isEqualTo(TenantScope.org("production", organization));
+    assertThat(actor.onBehalfOf()).isNull();
+  }
+
+  @Test
+  void prefixOfTheOtherEnvironmentIsRefusedLikeAnInvalidKey() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+    String swapped = "Bearer ak_test_" + key.keyId() + "." + secretOf(key);
+
+    assertThat(authenticator.authenticate(List.of(swapped), null))
+        .isEqualTo(Refusal.UNAUTHENTICATED);
+  }
+
+  @Test
+  void cacheWarmedByAValidKeyDoesNotAcceptAWrongSecret() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+    assertThat(authenticate(bearer(key))).isInstanceOf(Authenticated.class);
+
+    String forged = "Bearer ak_live_" + key.keyId() + "." + secretOf(KEYS.generate("production"));
+
+    assertThat(authenticator.authenticate(List.of(forged), null))
+        .isEqualTo(Refusal.UNAUTHENTICATED);
+    verify(resolver, times(1)).resolve(key.keyId());
+  }
+
+  // Expiração e estados
+
+  @Test
+  void expirationIsCheckedAgainstTheClockOnEveryRequestEvenFromTheCache() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash(), NOW.plusSeconds(5), "active", "active"));
+
+    assertThat(authenticate(bearer(key))).isInstanceOf(Authenticated.class);
+    clock.advance(Duration.ofSeconds(5));
+
+    assertThat(authenticate(bearer(key))).isEqualTo(Refusal.UNAUTHENTICATED);
+    verify(resolver, times(1)).resolve(key.keyId());
+  }
+
+  @Test
+  void deactivatedOrganizationIsForbiddenForAccountAndOrganizationCredentials() {
+    GeneratedApiKey accountKey = KEYS.generate("production");
+    GeneratedApiKey orgKey = KEYS.generate("sandbox");
+    store(accountKey, accountCredential(accountKey.secretHash(), null, "active", "deactivated"));
+    store(orgKey, organizationCredential(orgKey.secretHash(), "deactivated", "sandbox"));
+
+    assertThat(authenticate(bearer(accountKey))).isEqualTo(Refusal.FORBIDDEN);
+    assertThat(authenticate(bearer(orgKey))).isEqualTo(Refusal.FORBIDDEN);
+    assertThat(authenticator.authenticate(bearer(orgKey), account.toString()))
+        .isEqualTo(Refusal.FORBIDDEN);
+    verify(tenants, never()).call(any(), any(TransactionDefinition.class), any());
+  }
+
+  @Test
+  void expiredCredentialOfADeactivatedOrganizationIsUnauthorized() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash(), NOW, "active", "deactivated"));
+
+    assertThat(authenticate(bearer(key))).isEqualTo(Refusal.UNAUTHENTICATED);
+  }
+
+  @Test
+  void deactivatedAccountIsForbidden() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash(), null, "deactivated", "active"));
+
+    assertThat(authenticate(bearer(key))).isEqualTo(Refusal.FORBIDDEN);
+  }
+
+  // Conta-alvo
+
+  @Test
+  void targetAccountIsCheckedInTheOrgScopeAndThenDeclaredAsAccountScope() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+    UUID target = UUID.randomUUID();
+    when(targets.statusOf(target)).thenReturn(Optional.of("active"));
+
+    RequestActor actor = actorOf(authenticator.authenticate(bearer(key), target.toString()));
+
+    verify(tenants)
+        .call(
+            eq(TenantScope.org("production", organization)),
+            any(TransactionDefinition.class),
+            any());
+    assertThat(actor.scope()).isEqualTo(TenantScope.account("production", organization, target));
+    assertThat(actor.onBehalfOf()).isEqualTo(target);
+  }
+
+  @Test
+  void targetAccountTheOrgScopeDoesNotSeeIsNotFound() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+    when(targets.statusOf(any())).thenReturn(Optional.empty());
+
+    assertThat(authenticator.authenticate(bearer(key), UUID.randomUUID().toString()))
+        .isEqualTo(Refusal.NOT_FOUND);
+  }
+
+  @Test
+  void deactivatedTargetAccountIsForbidden() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+    when(targets.statusOf(any())).thenReturn(Optional.of("deactivated"));
+
+    assertThat(authenticator.authenticate(bearer(key), UUID.randomUUID().toString()))
+        .isEqualTo(Refusal.FORBIDDEN);
+  }
+
+  @Test
+  void malformedTargetAccountIsNotFoundWithoutDatabase() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+
+    for (String target :
+        List.of("", "x", UUID.randomUUID().toString().toUpperCase(), "' OR 1=1 --")) {
+      assertThat(authenticator.authenticate(bearer(key), target)).isEqualTo(Refusal.NOT_FOUND);
+    }
+    verify(tenants, never()).call(any(), any(TransactionDefinition.class), any());
+  }
+
+  @Test
+  void accountCredentialNamingAnotherAccountIsNotFoundAndItsOwnIsAccepted() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+
+    assertThat(authenticator.authenticate(bearer(key), UUID.randomUUID().toString()))
+        .isEqualTo(Refusal.NOT_FOUND);
+    RequestActor own = actorOf(authenticator.authenticate(bearer(key), account.toString()));
+    assertThat(own.scope()).isEqualTo(TenantScope.account("production", organization, account));
+    assertThat(own.onBehalfOf()).isNull();
+    verify(tenants, never()).call(any(), any(TransactionDefinition.class), any());
+  }
+
+  @Test
+  void organizationOnlyScopeReachesOnlyTheOrgScope() {
+    GeneratedApiKey orgKey = KEYS.generate("production");
+    GeneratedApiKey accountKey = KEYS.generate("production");
+    store(orgKey, organizationCredential(orgKey.secretHash(), "active"));
+    store(
+        accountKey,
+        new ResolvedCredential(
+            UUID.randomUUID(),
+            organization,
+            account,
+            "production",
+            accountKey.secretHash(),
+            List.of("accounts:manage", "envelopes:read"),
+            null,
+            "active",
+            "active"));
+    UUID target = UUID.randomUUID();
+    when(targets.statusOf(target)).thenReturn(Optional.of("active"));
+
+    assertThat(actorOf(authenticate(bearer(orgKey))).apiScopes()).contains("accounts:manage");
+    assertThat(actorOf(authenticator.authenticate(bearer(orgKey), target.toString())).apiScopes())
+        .containsExactly("envelopes:read");
+    assertThat(actorOf(authenticate(bearer(accountKey))).apiScopes())
+        .containsExactly("envelopes:read");
+  }
+
+  @Test
+  void actorTextLeavesIdentifiersOut() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+
+    RequestActor actor = actorOf(authenticate(bearer(key)));
+
+    assertThat(actor).hasToString("RequestActor[redacted]");
+  }
+
+  // Apoio
+
+  private AuthenticationResult authenticate(List<@Nullable String> header) {
+    return authenticator.authenticate(header, null);
+  }
+
+  private static List<@Nullable String> bearer(GeneratedApiKey key) {
+    return List.of("Bearer " + key.key().reveal());
+  }
+
+  private static String secretOf(GeneratedApiKey key) {
+    String text = key.key().reveal();
+    return text.substring(text.indexOf('.') + 1);
+  }
+
+  private void store(GeneratedApiKey key, ResolvedCredential row) {
+    when(resolver.resolve(key.keyId())).thenReturn(Optional.of(row));
+  }
+
+  private static RequestActor actorOf(AuthenticationResult result) {
+    assertThat(result).isInstanceOf(Authenticated.class);
+    return ((Authenticated) result).actor();
+  }
+
+  private ResolvedCredential accountCredential(SecretHash hash) {
+    return accountCredential(hash, null, "active", "active");
+  }
+
+  private ResolvedCredential accountCredential(
+      SecretHash hash, @Nullable Instant expiresAt, String accountStatus, String orgStatus) {
+    return new ResolvedCredential(
+        UUID.randomUUID(),
+        organization,
+        account,
+        "production",
+        hash,
+        List.of("envelopes:read", "envelopes:write"),
+        expiresAt,
+        accountStatus,
+        orgStatus);
+  }
+
+  private ResolvedCredential organizationCredential(SecretHash hash, String orgStatus) {
+    return organizationCredential(hash, orgStatus, "production");
+  }
+
+  private ResolvedCredential organizationCredential(
+      SecretHash hash, String orgStatus, String environment) {
+    return new ResolvedCredential(
+        UUID.randomUUID(),
+        organization,
+        null,
+        environment,
+        hash,
+        List.of("accounts:manage", "envelopes:read"),
+        null,
+        null,
+        orgStatus);
+  }
+}

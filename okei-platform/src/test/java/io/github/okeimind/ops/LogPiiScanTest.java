@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
 import jakarta.servlet.Filter;
@@ -52,7 +53,11 @@ import tools.jackson.databind.json.JsonMapper;
  * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@Import({LogScanTestController.class, LogPiiScanTest.FailingFilters.class})
+@Import({
+  LogScanTestController.class,
+  LogPiiScanTest.FailingFilters.class,
+  TestRoutesSecurity.class
+})
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LogPiiScanTest {
 

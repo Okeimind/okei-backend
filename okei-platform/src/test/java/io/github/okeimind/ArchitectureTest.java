@@ -184,6 +184,37 @@ class ArchitectureTest {
           "java.util.random.RandomGenerator",
           "java.util.random.RandomGeneratorFactory");
 
+  /** O comparador único do segredo da chave de API. */
+  private static final String SECRET_COMPARATOR = "iam.internal.SecretComparator";
+
+  /** Métodos que comparam arrays de bytes, de {@code Arrays} e de {@code ByteBuffer}. */
+  private static final Set<String> BYTE_COMPARISONS =
+      Set.of("equals", "compare", "compareUnsigned", "mismatch", "deepEquals", "compareTo");
+
+  /** Métodos que comparam texto. */
+  private static final Set<String> TEXT_COMPARISONS =
+      Set.of(
+          "equals",
+          "equalsIgnoreCase",
+          "contentEquals",
+          "compareTo",
+          "compareToIgnoreCase",
+          "regionMatches",
+          "startsWith",
+          "endsWith",
+          "contains",
+          "indexOf",
+          "matches");
+
+  /** Expressão do escopo de API exigida em cada método de controller da {@code /v1}. */
+  private static final java.util.regex.Pattern SCOPE_EXPRESSION =
+      java.util.regex.Pattern.compile("hasAuthority\\('SCOPE_[a-z]+(:[a-z]+)?'\\)");
+
+  private static final String PRE_AUTHORIZE =
+      "org.springframework.security.access.prepost.PreAuthorize";
+  private static final String REQUEST_MAPPING =
+      "org.springframework.web.bind.annotation.RequestMapping";
+
   /** Classes de {@code Math.random}: o método usa um {@code Random} comum. */
   private static final Set<String> MATH_CLASSES =
       Set.of(Math.class.getName(), StrictMath.class.getName());
@@ -593,7 +624,157 @@ class ArchitectureTest {
             root + ".devtools..");
   }
 
+  /**
+   * Regra 12: o segredo da chave de API é comparado só pelo comparador único, com {@code
+   * MessageDigest.isEqual}. No {@code iam}, nenhuma classe compara bytes por {@code Arrays} ou
+   * {@code ByteBuffer} (nem o comparador); só o comparador chama {@code MessageDigest.isEqual}; e a
+   * classe que recorta o texto da chave ({@code Matcher.group}) não compara texto.
+   */
+  static ArchRule iamComparesTheSecretOnlyInTheComparator(String root) {
+    String comparator = root + "." + SECRET_COMPARATOR;
+    return classes()
+        .that()
+        .resideInAPackage(root + ".iam..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "compare the api key secret only in the single comparator, with "
+                    + "MessageDigest.isEqual, and never as bytes or text elsewhere") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                boolean isComparator =
+                    origin.getName().equals(comparator)
+                        || origin.getName().startsWith(comparator + "$");
+                boolean cutsKeyText =
+                    origin.getMethodCallsFromSelf().stream()
+                        .anyMatch(call ->
+                            call.getTargetOwner().getName().equals("java.util.regex.Matcher")
+                                && call.getName().equals("group"));
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  String owner = access.getTargetOwner().getName();
+                  String name = access.getName();
+                  boolean bytes =
+                      (owner.equals(Arrays.class.getName())
+                              || owner.equals(java.nio.ByteBuffer.class.getName()))
+                          && BYTE_COMPARISONS.contains(name);
+                  boolean digest =
+                      owner.equals(java.security.MessageDigest.class.getName())
+                          && name.equals("isEqual")
+                          && !isComparator;
+                  boolean text =
+                      cutsKeyText
+                          && ((owner.equals(String.class.getName())
+                                  && TEXT_COMPARISONS.contains(name))
+                              || (owner.equals(java.util.Objects.class.getName())
+                                  && name.equals("equals")));
+                  if (bytes || digest || text) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Regra 13: todo método de controller em {@code /v1/**} declara o escopo de API exigido, com
+   * {@code @PreAuthorize("hasAuthority('SCOPE_<escopo>')")}. O caminho é o do {@code
+   * RequestMapping} da classe somado ao do método, inclusive pelas anotações compostas ({@code
+   * GetMapping} e as outras).
+   */
+  static ArchRule apiControllerMethodsDeclareTheApiScope(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and()
+        .areAnnotatedWith(Controller.class)
+        .or()
+        .resideInAPackage(root + "..")
+        .and()
+        .areMetaAnnotatedWith(Controller.class)
+        .should(
+            new ArchCondition<JavaClass>(
+                "declare the api scope on every handler method under /v1 with "
+                    + "@PreAuthorize(\"hasAuthority('SCOPE_<scope>')\")") {
+              @Override
+              public void check(JavaClass controller, ConditionEvents events) {
+                List<String> classPaths = mappingPaths(controller.getAnnotations());
+                for (JavaMethod method : controller.getMethods()) {
+                  if (!isHandler(method)) {
+                    continue;
+                  }
+                  List<String> methodPaths = mappingPaths(method.getAnnotations());
+                  if (!underV1(classPaths, methodPaths)) {
+                    continue;
+                  }
+                  Optional<String> expression =
+                      method.getAnnotations().stream()
+                          .filter(a -> a.getRawType().getName().equals(PRE_AUTHORIZE))
+                          .findFirst()
+                          .flatMap(a -> a.get("value"))
+                          .map(String::valueOf);
+                  if (expression.isEmpty()
+                      || !SCOPE_EXPRESSION.matcher(expression.get()).matches()) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            method,
+                            method.getFullName()
+                                + " handles /v1 without @PreAuthorize(\"hasAuthority('SCOPE_...')\")"));
+                  }
+                }
+              }
+            });
+  }
+
   // Predicados
+
+  /** Método com {@code RequestMapping}, direto ou por anotação composta. */
+  private static boolean isHandler(JavaMethod method) {
+    return method.getAnnotations().stream()
+        .anyMatch(a ->
+            a.getRawType().getName().equals(REQUEST_MAPPING)
+                || a.getRawType().isMetaAnnotatedWith(REQUEST_MAPPING));
+  }
+
+  /**
+   * Caminhos de {@code RequestMapping} (ou anotação composta) entre as anotações; vazio vira "".
+   */
+  private static List<String> mappingPaths(Iterable<? extends JavaAnnotation<?>> annotations) {
+    List<String> paths = new ArrayList<>();
+    for (JavaAnnotation<?> annotation : annotations) {
+      JavaClass type = annotation.getRawType();
+      if (!type.getName().equals(REQUEST_MAPPING) && !type.isMetaAnnotatedWith(REQUEST_MAPPING)) {
+        continue;
+      }
+      for (String attribute : List.of("value", "path")) {
+        annotation
+            .get(attribute)
+            .ifPresent(value -> {
+              if (value instanceof String[] texts) {
+                paths.addAll(Arrays.asList(texts));
+              } else if (value instanceof Object[] texts) {
+                for (Object text : texts) {
+                  paths.add(String.valueOf(text));
+                }
+              }
+            });
+      }
+    }
+    return paths.isEmpty() ? List.of("") : paths;
+  }
+
+  private static boolean underV1(List<String> classPaths, List<String> methodPaths) {
+    for (String classPath : classPaths) {
+      for (String methodPath : methodPaths) {
+        String path = ("/" + classPath + "/" + methodPath).replaceAll("/+", "/");
+        if (path.equals("/v1") || path.equals("/v1/") || path.startsWith("/v1/")) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
 
   /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
   private static boolean setsHoldability(JavaCodeUnitAccess<?> access) {
@@ -826,7 +1007,9 @@ class ArchitectureTest {
             "tenant repositories without programmatic transactions",
             tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)),
         Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
-        Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)));
+        Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
+        Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
+        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1145,6 +1328,60 @@ class ArchitectureTest {
   void productionKeyGeneratorIsCheckedByTheIamRules() {
     assertThat(production.contain("io.github.okeimind.iam.internal.SecureApiKeyGenerator"))
         .isTrue();
+  }
+
+  @Test
+  void comparingTheSecretOutsideTheComparatorIsRejected() {
+    String base = FIXTURES + ".secretcompare.";
+    assertViolations(
+        iamComparesTheSecretOnlyInTheComparator(FIXTURES + ".secretcompare"),
+        fixtures("secretcompare"),
+        List.of(
+            base + "iam.internal.ArraysEqualsCheck",
+            base + "iam.internal.ArraysCompareCheck",
+            base + "iam.internal.ArraysMismatchCheck",
+            base + "iam.internal.BufferCheck",
+            base + "iam.internal.SecondDigestCheck",
+            base + "iam.internal.TextSecretParser"),
+        List.of(
+            base + "iam.internal.SecretComparator",
+            base + "iam.internal.QuietParser",
+            base + "envelopes.ChecksumMatcher"));
+  }
+
+  /** O controller de teste da API, com rotas reais em {@code /v1}, cumpre a regra do escopo. */
+  @Test
+  void apiTestControllerDeclaresTheScopeOnEveryV1Method() {
+    JavaClasses apiTests = new ClassFileImporter().importPackages(ROOT + ".api.security");
+    assertThat(apiTests.contain(ROOT + ".api.security.ApiTestController")).isTrue();
+
+    apiControllerMethodsDeclareTheApiScope(ROOT).check(apiTests);
+  }
+
+  @Test
+  void productionComparatorIsTheOneTheRuleExempts() {
+    assertThat(production.contain(ROOT + "." + SECRET_COMPARATOR)).isTrue();
+  }
+
+  @Test
+  void v1HandlerWithoutTheApiScopeIsRejected() {
+    String base = FIXTURES + ".scopes.api.";
+    ArchRule rule = apiControllerMethodsDeclareTheApiScope(FIXTURES + ".scopes");
+    assertThatThrownBy(() -> rule.check(fixtures("scopes")))
+        .isInstanceOf(AssertionError.class)
+        .satisfies(error -> {
+          String message = error.getMessage();
+          assertThat(message)
+              .contains(
+                  base + "EnvelopeController.create(",
+                  base + "EnvelopeController.remove(",
+                  base + "EnvelopeController.rename(",
+                  base + "UsageController.usage(")
+              .doesNotContain(base + "EnvelopeController.list(")
+              .doesNotContain(base + "EnvelopeController.helper(")
+              .doesNotContain(base + "StatusController.status(")
+              .contains("was violated (4 times)");
+        });
   }
 
   /**

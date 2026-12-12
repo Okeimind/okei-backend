@@ -215,6 +215,8 @@ Chave composta com `account_id` anulável: `(account_id, organization_id, enviro
 
 Com a política padrão, o escopo `account` vê só as credenciais da própria conta: a credencial da organização tem `account_id` nulo e não aparece, e o `WITH CHECK` recusa gravá-la nesse escopo. O escopo `org` vê as credenciais da organização no ambiente do contexto, as de conta e as da organização.
 
+Na requisição da API, a autenticação abre o escopo pela credencial: `account` da própria conta para a credencial de conta, `org` para a de organização e `account` da conta-alvo para a de organização que indica uma conta. A conta-alvo é conferida antes, numa leitura de `account` no escopo `org` da credencial, numa transação própria do `TenantContext`; o escopo `account` da conta-alvo é uma segunda chamada, feita pelo serviço. As duas chamadas são em sequência, nunca aninhadas. O detalhe está em `docs/dev/credenciais-de-api.md`.
+
 `app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
 
 ## Funções de bootstrap

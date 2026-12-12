@@ -156,6 +156,11 @@ class ProfilesHealthTest {
     }
 
     @Test
+    void springSecurityLoggersStayAtInfoOrAbove() {
+      SecurityLoggerLevels.assertInfoOrAbove(profile);
+    }
+
+    @Test
     void timestampPortExistsOnlyInWorkerAndSeal() {
       assertThat(context.getBeanNamesForType(TimestampPort.class))
           .hasSize(WITH_TIMESTAMP_PORT.contains(profile) ? 1 : 0);

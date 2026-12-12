@@ -4,6 +4,7 @@ import static io.github.okeimind.shared.HttpCalls.json;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.TestRoutesSecurity;
 import java.net.http.HttpResponse;
 import java.time.Clock;
 import java.time.Instant;
@@ -35,7 +36,11 @@ import tools.jackson.databind.json.JsonMapper;
  * contexto é trocado por um relógio fixo na zona de São Paulo.
  */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@Import({KernelTestController.class, DateTimeSerializationTest.SaoPauloClock.class})
+@Import({
+  KernelTestController.class,
+  TestRoutesSecurity.class,
+  DateTimeSerializationTest.SaoPauloClock.class
+})
 class DateTimeSerializationTest {
 
   private static final ZoneId SAO_PAULO = ZoneId.of("America/Sao_Paulo");

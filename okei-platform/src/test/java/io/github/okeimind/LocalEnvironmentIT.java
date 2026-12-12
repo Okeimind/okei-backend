@@ -151,6 +151,11 @@ class LocalEnvironmentIT {
   }
 
   @Test
+  void springSecurityLoggersStayAtInfoOrAbove() {
+    SecurityLoggerLevels.assertInfoOrAbove("local");
+  }
+
+  @Test
   void connectsToTheMainDatabaseAsTheRuntimeRoleAfterTheMigrations() throws Exception {
     try (Connection connection = dataSource.getConnection();
         Statement statement = connection.createStatement();

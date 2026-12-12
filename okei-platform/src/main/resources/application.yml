@@ -28,6 +28,9 @@ logging:
     # O OnlineTSPSource grava em INFO o texto de estado devolvido pela TSA. A porta registra o
     # resultado por conta própria, sem esse texto.
     eu.europa.esig.dss.service.tsp.OnlineTSPSource: WARN
+    # Em DEBUG, o Spring Security registra o caminho e a query string de cada requisição, por onde
+    # uma chave de API pode chegar. Fica em INFO em todo perfil.
+    org.springframework.security: INFO
 
 management:
   endpoints:

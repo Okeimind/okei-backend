@@ -25,6 +25,9 @@ import org.junit.jupiter.api.Test;
  * constante de holdability do JDBC, que o compilador copia como número e a regra do {@code
  * ArchitectureTest} não enxerga.
  *
+ * <p>Localização da credencial de API: só o módulo {@code iam} chama a função {@code
+ * resolve_credential}.
+ *
  * <p>As classes são lidas como bytes: as strings ficam no pool de constantes em UTF-8, e um texto
  * em várias linhas continua com os espaços entre as palavras.
  */
@@ -38,6 +41,9 @@ class TenantSqlScanTest {
           "SET SESSION", Pattern.compile("(?i)\\bset\\s+session\\b"),
           "SET app.", Pattern.compile("(?i)\\b(re)?set\\s+(session\\s+|local\\s+)?app\\."),
           "pg_settings", Pattern.compile("(?i)\\bpg_settings\\b"));
+
+  private static final Map<String, Pattern> CREDENTIAL_LOOKUP =
+      Map.of("resolve_credential", Pattern.compile("(?i)\\bresolve_credential\\b"));
 
   private static final Map<String, Pattern> HOLD_SQL =
       Map.of("WITH HOLD", Pattern.compile("(?i)\\bwith\\s+hold\\b"));
@@ -91,6 +97,34 @@ class TenantSqlScanTest {
               "envelopes/ResetCaller" + extension + ": SET app.",
               "envelopes/RoleSettingCaller" + extension + ": SET app.",
               "envelopes/PgSettingsCaller" + extension + ": pg_settings");
+    }
+  }
+
+  // Localização da credencial de API
+
+  @Test
+  void productionCodeCallsTheCredentialLookupOnlyInsideIam() throws IOException {
+    Path sources = module.resolve("src/main/java/io/github/okeimind");
+    Path classes = module.resolve("target/classes/io/github/okeimind");
+
+    assertThat(scan(sources, ".java", CREDENTIAL_LOOKUP, "iam")).isEmpty();
+    assertThat(scan(classes, ".class", CREDENTIAL_LOOKUP, "iam")).isEmpty();
+    // A varredura enxerga o iam, que chama a função.
+    assertThat(scan(classes.resolve("iam"), ".class", CREDENTIAL_LOOKUP, null))
+        .containsExactly("internal/CredentialResolver.class: resolve_credential");
+  }
+
+  @Test
+  void credentialLookupOutsideIamIsFoundInTheBaits() throws IOException {
+    for (String extension : List.of(".java", ".class")) {
+      Path root =
+          extension.equals(".java")
+              ? module.resolve("src/test/java/archfixtures/credentiallookup")
+              : module.resolve("target/test-classes/archfixtures/credentiallookup");
+
+      assertThat(scan(root, extension, CREDENTIAL_LOOKUP, "iam"))
+          .as(extension)
+          .containsExactly("envelopes/CredentialPeek" + extension + ": resolve_credential");
     }
   }
 

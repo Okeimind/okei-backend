@@ -3,6 +3,7 @@ package io.github.okeimind.shared;
 import static io.github.okeimind.shared.HttpCalls.json;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.TestRoutesSecurity;
 import java.net.http.HttpResponse;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,7 +15,7 @@ import tools.jackson.databind.JsonNode;
 
 /** Respostas de erro da API, pelo servidor real, no modelo estruturado. */
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
-@Import(KernelTestController.class)
+@Import({KernelTestController.class, TestRoutesSecurity.class})
 class ErrorModelTest {
 
   @LocalServerPort private int port;
