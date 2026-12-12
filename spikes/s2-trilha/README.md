@@ -3,7 +3,8 @@
 Prova, com código e testes, o desenho da trilha de auditoria antes do código de produção:
 
 1. o hash de cada evento é o SHA-256 da forma canônica JCS (RFC 8785) do evento sem o campo `hash`;
-2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant.
+2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant;
+3. o checkpoint monta uma árvore de Merkle (RFC 9162) com as cabeças `(escopo, seq, hash)` que avançaram.
 
 As respostas do spike estão em [RESULTADO.md](RESULTADO.md).
 
@@ -40,8 +41,11 @@ Todos os comandos rodam na raiz do repositório, no JDK 25. Os testes `*IT` sobe
 | `src/main/java/.../s2/jcs/JsonText.java` | Leitura de texto JSON (Jackson) para os valores da `Jcs`, com todo número tratado como double. |
 | `src/main/java/.../s2/trail/AuditEvent.java` | O evento, sua forma sem o hash e o cálculo do hash. |
 | `src/main/java/.../s2/trail/AuditTrail.java` | Contexto de tenant, criação da cabeça do escopo, append encadeado e leitura do escopo. |
+| `src/main/java/.../s2/anchor/Merkle.java` | Árvore de Merkle da RFC 9162: hash de folha e de nó, raiz, prova de inclusão e verificação. |
+| `src/main/java/.../s2/anchor/AnchorLeaf.java` | Folha do checkpoint: JCS de `(escopo, seq, hash)`. |
 | `src/main/resources/s2/trail-schema.sql` | Tabelas `audit_chain` e `audit_event` com RLS forçada e a política `tenant_isolation` do guia. |
 | `src/test/java/.../s2/jcs/JcsTest.java` | Vetores da RFC 8785 e conferência diferencial dos números contra outra implementação. |
+| `src/test/java/.../s2/anchor/MerkleTest.java` | Vetores de raiz do Certificate Transparency e provas de inclusão. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
 
 ## Dependências
