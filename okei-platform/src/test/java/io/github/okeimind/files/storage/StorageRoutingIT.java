@@ -290,6 +290,36 @@ class StorageRoutingIT {
         .hasMessageContaining("storage_location_route_key");
   }
 
+  /**
+   * A restrição de bucket único compara o endpoint como texto, então o endpoint só entra na forma
+   * normalizada: grafias do mesmo endereço não abrem uma segunda rota para o mesmo bucket.
+   */
+  @Test
+  void endpointIsAcceptedOnlyInTheNormalizedForm() throws SQLException {
+    for (String endpoint :
+        List.of(
+            "https://storage.test",
+            "http://storage.test:8333",
+            "https://storage.test:8443/s3",
+            "http://127.0.0.1:18333",
+            "http://localhost:18333")) {
+      assertThat(endpointAccepted(endpoint)).as(endpoint).isTrue();
+    }
+    for (String endpoint :
+        List.of(
+            "https://storage.test/",
+            "https://Storage.test",
+            "HTTPS://storage.test",
+            "https://storage.test:443",
+            "http://storage.test:80",
+            "https://user:secret@storage.test",
+            "https://storage.test/s3/",
+            "https://storage.test?x=1",
+            "ftp://storage.test")) {
+      assertThat(endpointAccepted(endpoint)).as(endpoint).isFalse();
+    }
+  }
+
   @Test
   void migrationsApplyInOrderAndOnlyRuntimeRolesThatStoreObjectsReadTheRoutes()
       throws SQLException {
@@ -302,7 +332,7 @@ class StorageRoutingIT {
       while (result.next()) {
         versions.add(result.getString(1));
       }
-      assertThat(versions).containsExactly("1", "2", "3");
+      assertThat(versions).containsExactly("1", "2", "3", "4");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();
@@ -330,6 +360,31 @@ class StorageRoutingIT {
       statement.executeUpdate();
     }
     return id;
+  }
+
+  /** Tenta gravar uma rota com o endpoint e desfaz. Falso se o CHECK do endpoint recusar. */
+  private static boolean endpointAccepted(String endpoint) throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (PreparedStatement statement =
+          admin.prepareStatement(
+              "INSERT INTO public.storage_location"
+                  + " (id, provider, endpoint, region, bucket, environment, data_class)"
+                  + " VALUES (?, 'seaweedfs', ?, ?, 'okei-endpoint-check', 'sandbox', 'anchors')")) {
+        statement.setObject(1, IDS.next());
+        statement.setString(2, endpoint);
+        statement.setString(3, REGION);
+        statement.executeUpdate();
+        return true;
+      } catch (SQLException error) {
+        if (String.valueOf(error.getMessage()).contains("storage_location_endpoint_check")) {
+          return false;
+        }
+        throw error;
+      } finally {
+        admin.rollback();
+      }
+    }
   }
 
   private static boolean canSelectRoutes(String role) throws SQLException {
