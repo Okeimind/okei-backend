@@ -16,6 +16,8 @@
 
   <properties>
     <okei.devtools-ban.skip>false</okei.devtools-ban.skip>
+    <!-- Base do argLine dos testes; o JaCoCo acrescenta o agente dele -->
+    <argLine/>
   </properties>
 
   <dependencies>
@@ -88,6 +90,35 @@
 
   <build>
     <plugins>
+      <!-- Grava o caminho de cada dependência numa propriedade, como
+           ${org.mockito:mockito-core:jar}, para carregar o Mockito como agente nos testes.
+           Sem isso o Mockito se anexa sozinho, o que o JDK 25 avisa e um JDK futuro vai recusar. -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>dependency-paths</id>
+            <goals>
+              <goal>properties</goal>
+            </goals>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+        </configuration>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <argLine>@{argLine} -javaagent:${org.mockito:mockito-core:jar}</argLine>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.springframework.boot</groupId>
         <artifactId>spring-boot-maven-plugin</artifactId>
