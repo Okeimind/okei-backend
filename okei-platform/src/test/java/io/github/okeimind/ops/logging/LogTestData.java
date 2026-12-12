@@ -50,6 +50,33 @@ public final class LogTestData {
     return "+55\u00A0" + (11 + RANDOM.nextInt(89)) + "\u00A09" + digits(4) + "\u00A0" + digits(4);
   }
 
+  /**
+   * Telefone fictício em E.164 com o separador dado entre os grupos, por exemplo o espaço fino não
+   * separável (U+202F) ou a tabulação.
+   */
+  public static String phoneSeparatedBy(String separator) {
+    return "+55"
+        + separator
+        + (11 + RANDOM.nextInt(89))
+        + separator
+        + "9"
+        + digits(4)
+        + separator
+        + digits(4);
+  }
+
+  /**
+   * Telefone fictício com barra entre o DDD e o número, com ou sem hífen: {@code DD/9XXXX-XXXX}.
+   */
+  public static String phoneWithSlashAfterTheAreaCode(boolean hyphen) {
+    return (11 + RANDOM.nextInt(89)) + "/9" + digits(4) + (hyphen ? "-" : "") + digits(4);
+  }
+
+  /** Telefone fixo fictício com barra entre o DDD e o número de 8 dígitos: {@code DD/XXXX-XXXX}. */
+  public static String landlineWithSlashAfterTheAreaCode() {
+    return (11 + RANDOM.nextInt(89)) + "/" + (2 + RANDOM.nextInt(4)) + digits(3) + "-" + digits(4);
+  }
+
   /** E-mail fictício com acento no usuário, no domínio reservado {@code example.com}. */
   public static String emailWithAccentInTheUser() {
     return "usuário." + digits(6) + "@example.com";

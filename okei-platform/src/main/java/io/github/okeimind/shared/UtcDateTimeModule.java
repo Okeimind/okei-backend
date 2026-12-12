@@ -20,11 +20,11 @@ import tools.jackson.databind.ser.std.StdSerializer;
  * (por exemplo {@code 2026-12-11T13:15:30Z}), qualquer que seja a zona do valor, do {@link
  * java.time.Clock} que o criou ou da JVM.
  *
- * <p>Vale para {@link Instant}, {@link OffsetDateTime}, {@link ZonedDateTime} e {@link Date}, e
- * também para {@link OffsetDateTime} e {@link ZonedDateTime} usados como chave de mapa. {@link
- * OffsetTime}, como valor ou chave, sai convertido para UTC com {@code Z} ({@code 13:15:30Z}). A
- * fração de segundo aparece só quando não é zero, com 3, 6 ou 9 dígitos. {@link LocalDateTime} não
- * tem offset e por isso é recusado: a serialização falha.
+ * <p>Vale para {@link Instant}, {@link OffsetDateTime}, {@link ZonedDateTime} e {@link Date}, como
+ * valor e como chave de mapa. {@link OffsetTime}, como valor ou chave, sai convertido para UTC com
+ * {@code Z} ({@code 13:15:30Z}). A fração de segundo aparece só quando não é zero, com 3, 6 ou 9
+ * dígitos. {@link LocalDateTime} não tem offset e por isso é recusado, como valor e como chave: a
+ * serialização falha.
  */
 public final class UtcDateTimeModule extends SimpleModule {
 
@@ -41,6 +41,9 @@ public final class UtcDateTimeModule extends SimpleModule {
     addSerializer(
         OffsetTime.class, new TextSerializer<>(OffsetTime.class, UtcDateTimeModule::format));
     addSerializer(LocalDateTime.class, new RejectingSerializer());
+    addKeySerializer(Instant.class, new KeySerializer<>(Instant.class, UtcDateTimeModule::format));
+    addKeySerializer(
+        Date.class, new KeySerializer<>(Date.class, value -> format(value.toInstant())));
     addKeySerializer(
         OffsetDateTime.class,
         new KeySerializer<>(OffsetDateTime.class, value -> format(value.toInstant())));
@@ -49,6 +52,7 @@ public final class UtcDateTimeModule extends SimpleModule {
         new KeySerializer<>(ZonedDateTime.class, value -> format(value.toInstant())));
     addKeySerializer(
         OffsetTime.class, new KeySerializer<>(OffsetTime.class, UtcDateTimeModule::format));
+    addKeySerializer(LocalDateTime.class, new RejectingSerializer());
   }
 
   /** Formata o instante em UTC, RFC 3339, com {@code Z}. */

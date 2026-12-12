@@ -183,3 +183,20 @@ docker compose up -d --wait
 O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA em `http://localhost:18318/tsa` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
 
 Os testes com Testcontainers (`*IT` do banco) usam a mesma imagem `postgres:18` e não dependem do Compose.
+
+O prazo de subida de todo contêiner dos testes com Testcontainers é um só, definido em `ContainerStartup` (pacote `testing` dos testes do `okei-platform`): 5 minutos por padrão, trocados pela propriedade de sistema `okei.test.container-startup-timeout` ou, sem ela, pela variável de ambiente `OKEI_TEST_CONTAINER_STARTUP_TIMEOUT`, em ISO-8601 (`PT5M`) ou em segundos (`300`). Zero, negativo ou texto que não é duração impede o teste de começar. Por exemplo:
+
+```sh
+./mvnw -B -pl okei-platform -am verify -Dit.test=StorageRoutingIT -Dokei.test.container-startup-timeout=PT10M
+```
+
+Numa medição com 18 contêineres no daemon, o SeaweedFS do `StorageRoutingIT` ficou pronto em 4 a 4,4 s, sozinho e com 8 subidas ao mesmo tempo, e o PostgreSQL em 1,3 a 3,2 s. O prazo de 5 minutos só pesa quando o Docker trava. Quando o contêiner não sobe no prazo, a falha traz um diagnóstico com o estado do contêiner, o prazo e o tempo esperado, a quantidade de contêineres em execução no daemon e as últimas 50 linhas do log do contêiner. No log, o valor de toda variável de ambiente do contêiner com `PASSWORD`, `SECRET`, `ACCESS_KEY` ou `TOKEN` no nome, e o valor de todo par `NOME=valor` ou `NOME: valor` com esses termos no nome, saem como `[redacted]`. O próprio Testcontainers também escreve o log do contêiner que falhou, sem essa troca, na saída do teste.
+
+## Docker disputado
+
+Vários agentes podem usar o mesmo daemon do Docker ao mesmo tempo. Cada um segue este procedimento:
+
+1. Antes de subir o Compose, confira se as portas fixas dele estão livres: `lsof -nP -iTCP:15432,15433,18333,11025,18025,18318,18319 -sTCP:LISTEN`. Com qualquer uma ocupada, espere e confira de novo. Nunca derrube o Compose de outro agente.
+2. Suba o Compose com nome de projeto próprio, por exemplo `docker compose -p okei-<agente> up -d --wait`, e derrube o seu com `docker compose -p okei-<agente> down -v` ao terminar.
+3. Prefira os testes com Testcontainers, que usam portas aleatórias e não disputam as portas do Compose.
+4. Quando um contêiner não sobe no prazo, repita o teste uma vez e registre a falha e o diagnóstico. Não afrouxe asserção nem aumente o prazo para fazer o teste passar; o diagnóstico mostra se o daemon estava cheio ou se o contêiner falhou.
