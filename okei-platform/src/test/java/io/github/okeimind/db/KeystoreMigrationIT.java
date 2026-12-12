@@ -77,7 +77,12 @@ class KeystoreMigrationIT {
           "ks_maintainer signer_key MAINTAIN");
 
   /** Funções do keystore e quem as executa. Lista fixa. */
-  private static final Set<String> FUNCTION_GRANTS = Set.of("destroy_signer_key ks_app EXECUTE");
+  private static final Set<String> FUNCTION_GRANTS =
+      Set.of("destroy_signer_key ks_app EXECUTE", "secret_column_statistics ks_maintainer EXECUTE");
+
+  /** Colunas de material secreto do keystore, fora das estatísticas do planejador. Lista fixa. */
+  private static final Set<String> SECRET_COLUMNS =
+      Set.of("kek.wrapped_data_key", "signer_key.wrapped_key");
 
   private static final List<String> KEYSTORE_ROLES =
       List.of("ks_migrator", "ks_app", "ks_maintainer");
@@ -327,6 +332,125 @@ class KeystoreMigrationIT {
     }
   }
 
+  // Colunas secretas fora das estatísticas do planejador
+
+  @Test
+  void secretColumnsHaveStatisticsTargetZeroAndEveryByteaColumnIsListed() throws Exception {
+    Set<String> bytea = new TreeSet<>();
+    Set<String> targetZero = new TreeSet<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT c.relname || '.' || a.attname, a.attstattarget = 0"
+                    + " FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid"
+                    + " JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'"
+                    + " WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped"
+                    + " AND a.atttypid = 'bytea'::regtype"
+                    + " AND c.relname <> 'flyway_schema_history'")) {
+      while (result.next()) {
+        bytea.add(result.getString(1));
+        if (result.getBoolean(2)) {
+          targetZero.add(result.getString(1));
+        }
+      }
+    }
+
+    assertThat(bytea).isEqualTo(SECRET_COLUMNS);
+    assertThat(targetZero).isEqualTo(SECRET_COLUMNS);
+  }
+
+  @Test
+  void analyzeLeavesNoStatisticsRowForASecretColumn() throws Exception {
+    try (Connection app = keystore.app()) {
+      insertKek(app, 77);
+      for (int i = 0; i < 120; i++) {
+        insertSignerKey(
+            app, UUID.randomUUID(), UUID.randomUUID(), "production", randomBytes(60), 77);
+      }
+    }
+    keystore.executeAsAdmin("ANALYZE public.signer_key");
+    keystore.executeAsAdmin("ANALYZE public.kek");
+
+    try (Connection admin = keystore.admin()) {
+      assertThat(secretStatisticsRows(admin)).isZero();
+      assertThat(statisticsRows(admin, "signer_key", "key_ref")).as("controle").isPositive();
+    }
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement();
+        ResultSet result = statement.executeQuery("SELECT public.secret_column_statistics()")) {
+      result.next();
+      assertThat(result.getInt(1)).isZero();
+    }
+  }
+
+  @Test
+  void migrationClearsStatisticsGatheredBeforeIt() throws Exception {
+    String database = "okei_keystore_statistics";
+    keystore.executeAsAdmin("CREATE DATABASE " + database);
+    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .target("3")
+        .load()
+        .migrate();
+    try (Connection admin =
+        DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())) {
+      insertKek(admin, 1);
+      for (int i = 0; i < 120; i++) {
+        insertSignerKey(admin, UUID.randomUUID(), UUID.randomUUID(), "sandbox", randomBytes(60), 1);
+      }
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("ANALYZE public.signer_key");
+        statement.execute("ANALYZE public.kek");
+      }
+      assertThat(secretStatisticsRows(admin)).as("antes da migração").isEqualTo(2);
+    }
+
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .load()
+        .migrate();
+
+    try (Connection admin =
+        DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())) {
+      assertThat(secretStatisticsRows(admin)).isZero();
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("ANALYZE public.signer_key");
+      }
+      assertThat(secretStatisticsRows(admin)).isZero();
+    }
+  }
+
+  private static long secretStatisticsRows(Connection admin) throws SQLException {
+    return statisticsRows(admin, "signer_key", "wrapped_key")
+        + statisticsRows(admin, "kek", "wrapped_data_key");
+  }
+
+  private static long statisticsRows(Connection admin, String table, String column)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "SELECT count(*) FROM pg_statistic s"
+                + " JOIN pg_attribute a ON a.attrelid = s.starelid AND a.attnum = s.staattnum"
+                + " WHERE s.starelid = ('public.' || ?)::regclass AND a.attname = ?")) {
+      statement.setString(1, table);
+      statement.setString(2, column);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getLong(1);
+      }
+    }
+  }
+
+  private static byte[] randomBytes(int length) {
+    byte[] bytes = new byte[length];
+    new java.security.SecureRandom().nextBytes(bytes);
+    return bytes;
+  }
+
   // Lápide do banco principal
 
   @Test
@@ -479,7 +603,8 @@ class KeystoreMigrationIT {
   @Test
   void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
     assertThat(history(keystore.admin()))
-        .containsExactly("1 keystore", "2 destroy signer key", "3 rewrite role");
+        .containsExactly(
+            "1 keystore", "2 destroy signer key", "3 rewrite role", "4 secret column statistics");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 
@@ -523,6 +648,29 @@ class KeystoreMigrationIT {
       statement.setString(3, environment);
       statement.setBytes(4, wrapped);
       statement.setTimestamp(5, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
+      statement.executeUpdate();
+    }
+  }
+
+  private static void insertSignerKey(
+      Connection connection,
+      UUID keyRef,
+      UUID account,
+      String environment,
+      byte[] wrapped,
+      int kekVersion)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "INSERT INTO signer_key"
+                + " (key_ref, account_id, environment, wrapped_key, kek_version, created_at)"
+                + " VALUES (?, ?, ?, ?, ?, ?)")) {
+      statement.setObject(1, keyRef);
+      statement.setObject(2, account);
+      statement.setString(3, environment);
+      statement.setBytes(4, wrapped);
+      statement.setInt(5, kekVersion);
+      statement.setTimestamp(6, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
       statement.executeUpdate();
     }
   }

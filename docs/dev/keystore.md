@@ -165,6 +165,10 @@ O `DELETE` deixa a tupla morta na página, e o `VACUUM` comum compacta a página
 
 O papel vem de `okei.keystore.maintenance.username` e `.password` (no perfil `local`, `ks_maintainer` com `OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD`), no banco de `okei.keystore.datasource.url` ou de `okei.keystore.maintenance.url`. O tamanho medido é de cerca de 193 bytes por chave com o índice, com 10 mil chaves.
 
+### Estatísticas do planejador
+
+O `ANALYZE`, inclusive o do autovacuum, guarda amostras das colunas em `pg_statistic` (até 101 valores no histograma), e a reescrita não mexe nelas. Sem cuidado, uma `wrapped_key` amostrada sobrevive à destruição e à reescrita, e qualquer papel com `SELECT` na tabela a lê por `pg_stats`. A V4 do keystore põe alvo de estatística 0 nas colunas de material secreto (`signer_key.wrapped_key` e `kek.wrapped_data_key`), o que tira a coluna do `ANALYZE`, e apaga com `pg_clear_attribute_stats` o que já estava gravado: o alvo 0 sozinho não apaga as estatísticas antigas. Toda coluna `bytea` do keystore precisa estar nessa lista, e o `KeystoreMigrationIT` confere a lista, o alvo 0 e a ausência de linha em `pg_statistic` depois de um `ANALYZE`. Depois do `VACUUM FULL`, a reescrita chama `secret_column_statistics()` (só uma contagem, pelo `ks_maintainer`) e, se houver estatística ou alvo diferente de 0, a rodada falha com o alerta `keystore_secret_statistics` e a métrica `okei.keystore.rewrite.secret.statistics`. O `KeystoreRewriteIT` também procura os 60 bytes no arquivo de `pg_statistic` e no TOAST dela (`pg_toast_2619`) depois da destruição, de um `ANALYZE`, da reescrita e de um `CHECKPOINT`.
+
 ## Janela da chave destruída
 
 A destruição não apaga as cópias de recuperação do keystore. Depois dela, a chave embrulhada continua no WAL arquivado, nos backups-base e nos snapshots, e quem lê essas cópias ou os arquivos do banco e também tem `Decrypt` da KEK de dados no KMS reconstrói a chave. A união das lápides não protege desse caso, porque quem lê o WAL não passa por ela. A reescrita diária reduz a janela; ela não a fecha.

@@ -114,6 +114,78 @@ class KeystoreRewriteIT {
     assertThat(keys.subkeys(otherKey(last))).isNotNull();
   }
 
+  /**
+   * Ataque pelas estatísticas do planejador: o {@code ANALYZE} (manual ou do autovacuum) guardaria
+   * amostras da {@code wrapped_key} em {@code pg_statistic}, que a reescrita não apaga, e o {@code
+   * ks_app} as leria por {@code pg_stats}. Depois da destruição, de um {@code ANALYZE}, da
+   * reescrita e de um {@code CHECKPOINT}, o {@code ks_app} não acha nada, e os arquivos de {@code
+   * pg_statistic} e do TOAST dela não têm os 60 bytes.
+   */
+  @Test
+  void destroyedKeyDoesNotSurviveInThePlannerStatisticsAfterAnalyzeAndTheRewrite()
+      throws Exception {
+    KeyService keys = new KeyService(new JdbcSignerKeyRepository(app), kms, CLOCK);
+    UUID account = UUID.randomUUID();
+    for (int i = 0; i < 30; i++) {
+      keys.create(account, KeyEnvironment.PRODUCTION);
+    }
+    UUID destroyed = keys.create(account, KeyEnvironment.PRODUCTION);
+    byte[] wrapped = wrappedKey(destroyed);
+    admin("ANALYZE public.signer_key");
+    admin("ANALYZE public.kek");
+
+    destroy(destroyed);
+    assertThat(rewrite(new SimpleMeterRegistry()).run()).isEqualTo(Outcome.REWRITTEN);
+    admin("CHECKPOINT");
+
+    try (Connection reader = app.getConnection();
+        Statement statement = reader.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT count(*) FROM pg_stats WHERE schemaname = 'public'"
+                    + " AND (tablename, attname) IN (('signer_key', 'wrapped_key'),"
+                    + " ('kek', 'wrapped_data_key'))")) {
+      result.next();
+      assertThat(result.getInt(1)).as("estatísticas de coluna secreta lidas pelo ks_app").isZero();
+    }
+    assertThat(
+            contains(file(path("SELECT pg_relation_filepath('pg_catalog.pg_statistic')")), wrapped))
+        .as("pg_statistic")
+        .isFalse();
+    assertThat(
+            contains(
+                file(
+                    path(
+                        "SELECT pg_relation_filepath(reltoastrelid) FROM pg_class"
+                            + " WHERE oid = 'pg_catalog.pg_statistic'::regclass")),
+                wrapped))
+        .as("TOAST de pg_statistic")
+        .isFalse();
+    assertThat(contains(tableFile(), wrapped)).as("arquivo da signer_key").isFalse();
+  }
+
+  @Test
+  void rewriteFailsWithTheAlertWhenASecretColumnHasPlannerStatistics() throws Exception {
+    KeyService keys = new KeyService(new JdbcSignerKeyRepository(app), kms, CLOCK);
+    for (int i = 0; i < 5; i++) {
+      keys.create(UUID.randomUUID(), KeyEnvironment.SANDBOX);
+    }
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystoreRewrite rewrite = rewrite(registry);
+    try {
+      admin("ALTER TABLE public.signer_key ALTER COLUMN wrapped_key SET STATISTICS 100");
+      admin("ANALYZE public.signer_key");
+
+      assertThat(rewrite.run()).isEqualTo(Outcome.SECRET_STATISTICS);
+      assertThat(registry.get(KeystoreRewrite.STATISTICS_METRIC).counter().count()).isEqualTo(1);
+      assertThat(registry.get(KeystoreRewrite.FAILURES_METRIC).counter().count()).isEqualTo(1);
+    } finally {
+      admin("ALTER TABLE public.signer_key ALTER COLUMN wrapped_key SET STATISTICS 0");
+      admin("SELECT pg_clear_attribute_stats('public', 'signer_key', 'wrapped_key', false)");
+    }
+    assertThat(rewrite.run()).isEqualTo(Outcome.REWRITTEN);
+  }
+
   @Test
   void openTransactionThatSeesTheDeadTupleMakesTheRewriteCopyItUntilItEnds() throws Exception {
     KeyService keys = new KeyService(new JdbcSignerKeyRepository(app), kms, CLOCK);

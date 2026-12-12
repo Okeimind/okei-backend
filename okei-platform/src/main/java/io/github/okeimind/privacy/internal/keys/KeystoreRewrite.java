@@ -4,6 +4,7 @@ import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Timer;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
@@ -13,6 +14,7 @@ import java.util.Objects;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -27,6 +29,10 @@ import org.slf4j.LoggerFactory;
  * falha 24 h ou mais depois da última reescrita bem-sucedida (ou da subida da instância) emite o
  * alerta {@value #OVERDUE_ALERT}.
  *
+ * <p>Depois do {@code VACUUM FULL}, a rodada confere pela função {@code secret_column_statistics}
+ * que nenhuma coluna secreta tem estatística do planejador nem alvo de estatística diferente de 0;
+ * se tiver, a rodada falha com o alerta {@value #STATISTICS_ALERT}.
+ *
  * <p>Métricas: {@value #DURATION_METRIC} (duração das reescritas bem-sucedidas; acima de 5 s, o
  * método muda), {@value #LAST_SUCCESS_METRIC} (instante da última, em segundos desde a época),
  * {@value #FAILURES_METRIC} e {@value #OVERDUE_METRIC}.
@@ -38,6 +44,8 @@ public final class KeystoreRewrite {
   public static final String FAILURES_METRIC = "okei.keystore.rewrite.failures";
   public static final String OVERDUE_METRIC = "okei.keystore.rewrite.overdue";
   public static final String OVERDUE_ALERT = "keystore_rewrite_overdue";
+  public static final String STATISTICS_METRIC = "okei.keystore.rewrite.secret.statistics";
+  public static final String STATISTICS_ALERT = "keystore_secret_statistics";
   public static final Duration OVERDUE_AFTER = Duration.ofHours(24);
   public static final Duration DEFAULT_LOCK_TIMEOUT = Duration.ofSeconds(2);
 
@@ -47,6 +55,10 @@ public final class KeystoreRewrite {
   public enum Outcome {
     REWRITTEN,
     LOCK_TIMEOUT,
+    /**
+     * A reescrita rodou, mas há estatística de coluna secreta: alerta {@value #STATISTICS_ALERT}.
+     */
+    SECRET_STATISTICS,
     FAILED
   }
 
@@ -56,6 +68,7 @@ public final class KeystoreRewrite {
   private final Timer duration;
   private final Counter failures;
   private final Counter overdue;
+  private final Counter secretStatistics;
   private final AtomicLong lastSuccessEpochSeconds;
   private volatile Instant lastSuccessOrStart;
 
@@ -67,6 +80,7 @@ public final class KeystoreRewrite {
     this.duration = registry.timer(DURATION_METRIC);
     this.failures = registry.counter(FAILURES_METRIC);
     this.overdue = registry.counter(OVERDUE_METRIC);
+    this.secretStatistics = registry.counter(STATISTICS_METRIC);
     this.lastSuccessEpochSeconds =
         Objects.requireNonNull(registry.gauge(LAST_SUCCESS_METRIC, new AtomicLong()));
     this.lastSuccessOrStart = clock.instant();
@@ -80,6 +94,15 @@ public final class KeystoreRewrite {
       connection.setAutoCommit(true);
       statement.execute("SET lock_timeout = '" + lockTimeout.toMillis() + "ms'");
       statement.execute("VACUUM (FULL) public.signer_key");
+      int statistics = secretStatistics(statement);
+      if (statistics != 0) {
+        secretStatistics.increment();
+        LOG.atError()
+            .addKeyValue("alert", STATISTICS_ALERT)
+            .addKeyValue("count", statistics)
+            .log("{}: planner statistics hold secret keystore columns", STATISTICS_ALERT);
+        return failed(Outcome.SECRET_STATISTICS, null);
+      }
     } catch (SQLException e) {
       return failed("55P03".equals(e.getSQLState()) ? Outcome.LOCK_TIMEOUT : Outcome.FAILED, e);
     }
@@ -94,9 +117,17 @@ public final class KeystoreRewrite {
     return Outcome.REWRITTEN;
   }
 
-  private Outcome failed(Outcome outcome, SQLException e) {
+  /** Linhas de estatística e alvos diferentes de 0 nas colunas secretas, só a contagem. */
+  private static int secretStatistics(Statement statement) throws SQLException {
+    try (ResultSet result = statement.executeQuery("SELECT public.secret_column_statistics()")) {
+      result.next();
+      return result.getInt(1);
+    }
+  }
+
+  private Outcome failed(Outcome outcome, @Nullable SQLException e) {
     failures.increment();
-    String state = e.getSQLState() == null ? "unknown" : e.getSQLState();
+    String state = e == null || e.getSQLState() == null ? "none" : e.getSQLState();
     LOG.atWarn()
         .addKeyValue("outcome", outcome.name())
         .addKeyValue("sql_state", state)
