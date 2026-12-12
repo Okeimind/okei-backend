@@ -36,6 +36,8 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. |
+| `OpenApiLintTest` | Nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
+| `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
 
 Cada regra tem uma isca que precisa falhar. As iscas do contrato alteram uma cópia do contrato em memória. As iscas de rota são controllers do pacote `contractbaits`, em `okei-platform/src/test/java/contractbaits/`, fora de `io.github.okeimind`: nem a varredura de componentes da aplicação nem o `ArchitectureTest` as alcançam, e só o contexto à parte do `OpenApiConformanceTest` as registra. Elas cobrem rota sem entrada no contrato, método a mais num caminho documentado, variável de caminho com outro nome, mapeamento curinga (`/v1/.../**` e `{*path}`), rota sem método declarado, operação `planned` com rota, escopo diferente nos dois sentidos, alias por barra final e por extensão (`/v1/envelopes/` e `/v1/envelopes.json` respondem 404 pela aplicação) e resposta com campo fora do contrato.
 
@@ -67,5 +69,7 @@ A leitura do YAML usa o `jackson-dataformat-yaml` (versão do BOM do Spring Boot
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest=OpenApiConformanceTest
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,RequestIdContractTest'
 ```
+
+Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

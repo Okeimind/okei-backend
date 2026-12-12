@@ -83,6 +83,8 @@ O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, e o escopo de cada método contra o `x-scopes`. |
+| `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado e conteúdo público (sem identificador interno, host real nem dado pessoal). |
+| `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato e o filtro de request id dão o mesmo resultado num corpus fixo. |
 
 Como atualizar o contrato, a lista de exceções do teste de conformidade e as iscas estão em `docs/dev/api.md`.
 
