@@ -70,6 +70,10 @@ jobs:
 
   jdk21-rejected:
     name: Build recusa o JDK 21
+    # Depois do build: o cache do Maven é por hash dos pom.xml, e quem salva primeiro fica com a
+    # chave. Rodando depois, este job acha no cache o que o build baixou e não o substitui por um
+    # cache parcial.
+    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -96,4 +100,8 @@ jobs:
       - name: Conferir a recusa do JDK 21
         env:
           JAVA21_HOME: ${{ steps.jdk21.outputs.path }}
+          # Mais tentativas e espera maior quando o Maven Central responde 429 ou 503.
+          MAVEN_ARGS: >-
+            -Daether.connector.http.retryHandler.count=6
+            -Daether.connector.http.retryHandler.interval=10000
         run: ./scripts/check-jdk21-rejected.sh

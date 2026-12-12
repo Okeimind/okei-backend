@@ -169,7 +169,7 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 
 | Workflow | O que faz |
 |---|---|
-| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. |
+| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e passa. |
 
 ## Hook de pre-commit
