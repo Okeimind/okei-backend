@@ -54,7 +54,7 @@ O módulo `shared` reúne o que os outros módulos usam para identificador, temp
 | Relógio | `SharedConfiguration` | Declara o único `Clock` do servidor, `Clock.systemUTC()`. O resto do código recebe o `Clock` por injeção, e os testes trocam por um relógio simulado. |
 | Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
 | Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
-| Request id | `RequestIdFilter`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele tem de 1 a 64 caracteres de `[A-Za-z0-9._-]`; senão, gera um UUIDv7. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. |
+| Request id | `RequestIdFilter`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. |
 
 Toda resposta de erro tem este corpo:
 
@@ -73,6 +73,7 @@ O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é te
 
 - Corpo ou parâmetro inválido sai com 422 e `validation_failed`, com um item em `fields` por problema. O `reason` é o código da regra em snake_case (`NotBlank` vira `not_blank`). Parâmetro ausente tem `reason` igual a `required`, e parâmetro com tipo errado, `invalid_format`.
 - `DomainException` sai com o status, o código e os campos da exceção. Quando ela traz um tempo de espera, a resposta tem `Retry-After` em segundos, arredondado para cima.
+- Parâmetro que o Tomcat não consegue ler, como percent-encoding inválido na query string, sai com o status 4xx que o Tomcat indica, em geral 400 e `bad_request`, sem registro no log.
 - As demais exceções do Spring MVC saem com o status delas e o código igual ao nome do status em snake_case, como `not_found` e `method_not_allowed`.
 - Exceção inesperada sai com 500 e `internal_error`, sem detalhe da exceção no corpo; o detalhe vai para o log.
 
@@ -90,16 +91,27 @@ Só saem os campos da allowlist. A lista padrão fica em `LogFields`:
 | `level` | Nível do evento. |
 | `logger` | Nome do logger. |
 | `thread` | Nome da thread. |
-| `message` | Mensagem formatada, com e-mail e telefone mascarados. |
+| `message` | Mensagem formatada, mascarada e sem a mensagem da exceção do evento. |
 | `request_id` | Request id do MDC, gravado pelo `RequestIdFilter`. |
 | `error_type` | Classe da exceção. |
 | `error_stack` | Pilha da exceção, das causas e das suprimidas, sem as mensagens delas. |
 
-A propriedade `okei.logging.allowed-fields` troca a lista inteira, por exemplo `okei.logging.allowed-fields=timestamp,level,logger,message,request_id,error_type,error_stack`. Um nome fora dos campos acima sai com o valor do par chave e valor do evento (`LOG.atInfo().addKeyValue(...)`) ou, sem ele, da chave do MDC. Chave do MDC e par chave e valor fora da lista não saem. Acrescentar um campo é mudança de configuração revisada.
+A propriedade `okei.logging.allowed-fields` troca a lista inteira, por exemplo `okei.logging.allowed-fields=timestamp,level,logger,message,request_id,error_type,error_stack`. Um nome fora dos campos acima sai com o valor do par chave e valor do evento (`LOG.atInfo().addKeyValue(...)`) ou, sem ele, da chave do MDC. Chave do MDC e par chave e valor fora da lista não saem. Acrescentar um campo é mudança de configuração revisada. A propriedade presente e sem nenhum campo (por exemplo, variável de ambiente vazia) impede a aplicação de subir, porque toda linha sairia como `{}`.
 
-O `PiiMasker` passa por todo valor de texto que sai. E-mail vira `a***@***.com`. Telefone, ou qualquer número de 8 a 15 dígitos, fica só com os dois últimos dígitos (`+***********21`). O caminho `/s/<valor>` vira o template `/s/{token}`. A mensagem de exceção não sai, porque pode trazer valor de entrada.
+O `PiiMasker` passa por todo valor de texto que sai, menos `timestamp`, `level` e `error_type`:
 
-O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone e e-mail em requisições reais, por caminho, cabeçalho, corpo e parâmetro, inclusive em requisições que terminam em 4xx e 5xx, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, telefone e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
+- E-mail vira `a***@***.com`.
+- Telefone, CPF ou qualquer número com 8 dígitos ou mais fica só com os dois últimos dígitos (`+***********21`, `***.***.***-09`). A máscara pega o número também quando ele vem colado a letra, sublinhado ou outro número; nesse caso a sequência inteira é mascarada.
+- O caminho `/s/<valor>`, e `s/<valor>` no começo de uma palavra, vira o template `/s/{token}`.
+- `%40`, `%2F`, `%2B` e `%25` são decodificados antes, para que e-mail, caminho e telefone codificados em URL também sejam mascarados.
+
+A máscara erra para o lado de esconder. Também são mascarados epoch, id numérico de 8 dígitos ou mais, IPv4, tamanho em bytes e valor decimal longo, e um caminho de arquivo com `/s/` é reescrito. Ficam intactos UUIDs (inclusive o `request_id`) e datas `yyyy-MM-dd`, com ou sem a hora.
+
+A mensagem de exceção não sai. A pilha vai sem as mensagens, e quando o texto da mensagem de log traz a mensagem da exceção do evento, de uma causa ou de uma suprimida (como faz o Tomcat com a `ServletException` que sai de um filtro), ela é trocada pelo nome da classe. O Tomcat registra essa `ServletException` só com a causa raiz; por isso, no texto `threw exception [...] with root cause` do Tomcat, o trecho entre colchetes vira sempre `jakarta.servlet.ServletException`. A troca só pega a mensagem da exceção anexada ao evento: `LOG.warn("falhou: " + e.getMessage())`, sem passar `e`, sai com a mensagem.
+
+Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie em INFO. O `application.yml` põe o logger `org.apache.tomcat.util.http.parser.Cookie` em WARN, e essa linha não sai.
+
+O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx e em `ServletException` lançada por filtro, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
 
 Limitação conhecida: a exceção lançada num filtro é registrada pelo Tomcat depois que o `RequestIdFilter` já limpou o MDC, e essa linha sai sem `request_id`.
 
