@@ -2,6 +2,7 @@ package io.github.okeimind.ops.logging;
 
 import static io.github.okeimind.ops.logging.LogEvents.event;
 import static io.github.okeimind.ops.logging.LogEvents.eventFrom;
+import static io.github.okeimind.ops.logging.LogEvents.eventOnThread;
 import static io.github.okeimind.ops.logging.LogEvents.parse;
 import static io.github.okeimind.ops.logging.LogEvents.withPair;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -221,6 +222,73 @@ class AllowlistJsonFormatterTest {
             "Servlet.service() for servlet [dispatcherServlet] in context with path [] threw"
                 + " exception [jakarta.servlet.ServletException] with root cause");
     assertThat(line).doesNotContain(token).doesNotContain(secret).doesNotContain("disk full");
+  }
+
+  @Test
+  void oneLetterExceptionMessageLeavesTheLineReadable() {
+    IllegalStateException failure = new IllegalStateException("e");
+
+    String line =
+        formatter.format(event("Envelope rejected", failure, Map.of("request_id", "req-4")));
+
+    JsonNode json = parse(line);
+    assertThat(json.get("logger").asString())
+        .isEqualTo("io.github.okeimind.envelopes.EnvelopeService");
+    assertThat(json.get("thread").asString()).isEqualTo("worker-1");
+    assertThat(json.get("message").asString()).isEqualTo("Envelope rejected");
+    assertThat(json.get("request_id").asString()).isEqualTo("req-4");
+    assertThat(json.get("error_stack").asString())
+        .startsWith(
+            "java.lang.IllegalStateException\n"
+                + "\tat io.github.okeimind.ops.logging.AllowlistJsonFormatterTest."
+                + "oneLetterExceptionMessageLeavesTheLineReadable(");
+  }
+
+  @Test
+  void exceptionMessageShorterThanFourCharactersIsNotReplaced() {
+    IllegalStateException failure = new IllegalStateException("abc");
+
+    String line = formatter.format(event("step abc failed", failure, Map.of()));
+
+    assertThat(parse(line).get("message").asString()).isEqualTo("step abc failed");
+  }
+
+  @Test
+  void sixDigitOneTimeCodeAsExceptionMessageIsStillReplaced() {
+    String otp = LogTestData.otp();
+    IllegalStateException failure = new IllegalStateException(otp);
+    AllowlistJsonFormatter withContext =
+        new AllowlistJsonFormatter(List.of("message", "attempt", "code"));
+
+    String line =
+        formatter.format(event("code {} rejected", failure, Map.of(), failure.getMessage()));
+    String contextLine =
+        withContext.format(
+            withPair(event("Code rejected", failure, Map.of("code", otp)), "attempt", otp));
+
+    assertThat(parse(line).get("message").asString())
+        .isEqualTo("code java.lang.IllegalStateException rejected");
+    assertThat(parse(contextLine).get("attempt").asString())
+        .isEqualTo("java.lang.IllegalStateException");
+    assertThat(parse(contextLine).get("code").asString())
+        .isEqualTo("java.lang.IllegalStateException");
+    assertThat(line).doesNotContain(otp);
+    assertThat(contextLine).doesNotContain(otp);
+  }
+
+  @Test
+  void exceptionMessageInsideTheLoggerOrThreadNameDoesNotChangeThem() {
+    IllegalStateException failure = new IllegalStateException("okeimind");
+    AllowlistJsonFormatter withStack =
+        new AllowlistJsonFormatter(List.of("logger", "thread", "error_stack"));
+    JsonNode json =
+        parse(withStack.format(eventOnThread("okeimind-worker", "Envelope rejected", failure)));
+
+    assertThat(json.get("logger").asString())
+        .isEqualTo("io.github.okeimind.envelopes.EnvelopeService");
+    assertThat(json.get("thread").asString()).isEqualTo("okeimind-worker");
+    assertThat(json.get("error_stack").asString())
+        .contains("\tat io.github.okeimind.ops.logging.AllowlistJsonFormatterTest.");
   }
 
   @Test
