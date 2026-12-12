@@ -7,6 +7,7 @@ import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.ArrayList;
 import java.util.List;
+import org.apache.tomcat.util.http.InvalidParameterException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -41,6 +42,8 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  *       fields}.
  *   <li>{@link DomainException}: o status, o código e os campos da exceção, com {@code Retry-After}
  *       quando ela traz um.
+ *   <li>Parâmetro que o Tomcat não consegue ler (percent-encoding inválido, parâmetros demais): o
+ *       status 4xx que o Tomcat indica, ou 400, sem registro no log, porque o erro é do cliente.
  *   <li>Demais exceções do Spring MVC: o status delas e um código derivado do status.
  *   <li>Qualquer outra exceção: 500 com {@code internal_error}, registrada no log.
  * </ul>
@@ -65,6 +68,17 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         ErrorResponses.of(request, exception.toErrorDetail()),
         headers,
         HttpStatusCode.valueOf(exception.status().httpStatus()));
+  }
+
+  @ExceptionHandler(InvalidParameterException.class)
+  ResponseEntity<ErrorResponse> handleInvalidParameter(
+      InvalidParameterException exception, HttpServletRequest request) {
+    int code = exception.getErrorCode();
+    int status = code >= 400 && code < 500 ? code : HttpStatus.BAD_REQUEST.value();
+    return respond(
+        ErrorResponses.forStatus(request, status),
+        new HttpHeaders(),
+        HttpStatusCode.valueOf(status));
   }
 
   @ExceptionHandler(Exception.class)
