@@ -84,6 +84,19 @@ Todo bean do Spring que implementa `TenantScoped` recebe um proxy com o intercep
 
 O método que chama só função de bootstrap, como a reivindicação da fila, é anotado com `@TenantScoped.Bootstrap` e passa sem conferência. Nenhum outro acesso a tabela pode entrar num método com essa anotação; a revisão de código confere. Uma instância de repositório criada fora do Spring não tem o interceptor e fica só com a barreira do banco.
 
+### Só o tenancy fala com o contexto
+
+O `TenantSqlScanTest` varre as fontes e as classes compiladas do código de produção e falha se `open_tenant_context`, `set_config(`, `SET LOCAL` ou `SET SESSION` aparecerem fora do pacote `tenancy`. A função do banco aceitaria sobrescrever o contexto na mesma transação; quem recusa o escopo diferente é o `TenantContext`, e a varredura impede o código de chamar a função por fora dele. Classes-isca em `archfixtures` mostram que a varredura pega cada termo, também com o comando quebrado em duas linhas.
+
+### Cursor que sobrevive ao commit
+
+A camada de dados não abre cursor `WITH HOLD`. O PostgreSQL materializa esse cursor no `COMMIT`, e ele pode ser lido na transação seguinte da mesma conexão com as linhas que o contexto da transação anterior mostrava. Duas regras de build cobrem o código da aplicação, cada uma com iscas:
+
+- a regra do `ArchitectureTest` recusa `Connection.setHoldability`, as sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability e o acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`;
+- o `TenantSqlScanTest` procura `WITH HOLD` nas classes, nas fontes e nos recursos SQL de produção, e a constante `HOLD_CURSORS_OVER_COMMIT` nas fontes. O compilador copia o valor da constante como número, e só a fonte mostra o uso dela.
+
+O banco não impede `DECLARE ... WITH HOLD`. As regras alcançam o código da aplicação, e não quem monta SQL arbitrário em tempo de execução. O mesmo limite vale para o contexto: um `set_config` em SQL dinâmico, ou em código fora da varredura, escapa das regras de build, e a barreira contra a montagem deliberada do contexto é a revisão de código.
+
 ### Jobs
 
 O `JobRunner` roda cada job no `TenantContext`, com o escopo `account` do próprio job, e a mesma coisa ao registrar a falha. A reivindicação (`claim_jobs`) continua sem contexto. Um job cujo tenant não fecha, como um ambiente inválido, não chega ao tratador: a abertura falha e o job segue o caminho de falha da fila. Sem contexto, a falha não pode ser gravada na linha; o job fica com o lease e volta à fila quando ele vence.
