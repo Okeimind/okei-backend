@@ -142,6 +142,38 @@ class AiAttributionHistoryTest {
         .contains("commit " + byMessage + ": mensagem com mais de 64 KiB, não analisada");
   }
 
+  /**
+   * Um autor com 1 milhão de espaços no meio, montado com git hash-object como faria quem pula os
+   * hooks. O --history precisa acusá-lo pelo tamanho em menos de 2 s.
+   */
+  @Test
+  void reportsAnAuthorOfOneMegabyteOfSpacesInLessThanTwoSeconds() throws Exception {
+    String tree = git("rev-parse", "main^{tree}").output().strip();
+    String parent = git("rev-parse", "main").output().strip();
+    String object =
+        "tree "
+            + tree
+            + "\nparent "
+            + parent
+            + "\n"
+            + "author x"
+            + " ".repeat(1_000_000)
+            + "x <a@example.com> 1700000000 +0000\n"
+            + "committer Teste <teste@example.com> 1700000000 +0000\n\n"
+            + "feat: nota\n\nCorpo neutro.\n";
+    Path file = outside.resolve("objeto.txt");
+    Files.writeString(file, object, StandardCharsets.UTF_8);
+    String sha = git("hash-object", "-t", "commit", "-w", file.toString()).output().strip();
+    assertThat(sha).matches("[0-9a-f]{40}");
+    assertThat(git("update-ref", "refs/heads/espacos", sha).exitCode()).isZero();
+
+    Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
+
+    assertThat(scan.exitCode()).isEqualTo(1);
+    assertThat(scan.output())
+        .contains("commit " + sha + ": autor, nome ou e-mail com mais de 256 caracteres");
+  }
+
   @Test
   void refusesWithoutArguments() throws Exception {
     Result scan = run(List.of("bash", script().toString()));

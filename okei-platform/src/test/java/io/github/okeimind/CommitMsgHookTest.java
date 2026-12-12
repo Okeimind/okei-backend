@@ -8,10 +8,12 @@ import io.github.okeimind.HookTestRepository.Result;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardOpenOption;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -503,6 +505,30 @@ class CommitMsgHookTest {
         .contains(
             "commit-msg: atribuição a IA no autor, regra nome ou e-mail com mais de 256 caracteres");
     assertThat(allowed.exitCode()).as(allowed.output()).isZero();
+  }
+
+  /**
+   * Um user.name de 1 MB com espaços no meio não cabe em variável de ambiente nem em argumento, mas
+   * cabe no config. O hook precisa recusar pelo tamanho em menos de 2 s, sem aparar o nome inteiro.
+   */
+  @Test
+  void refusesAnAuthorOfOneMegabyteOfSpacesInLessThanTwoSeconds() throws Exception {
+    Files.writeString(
+        repo.resolve(".git/config"),
+        "[user]\n\tname = x" + " ".repeat(1_000_000) + "x\n\temail = a@example.com\n",
+        StandardOpenOption.APPEND);
+    List<String> command = List.of("git", "commit", "-m", "feat: incluir nota", "-m", "Corpo.");
+
+    Result commit =
+        assertTimeoutPreemptively(
+            Duration.ofSeconds(2),
+            () -> git.run(command, Map.of(), Set.of("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL")));
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output())
+        .contains(
+            "commit-msg: atribuição a IA no autor, regra nome ou e-mail com mais de 256 caracteres");
+    assertThat(git.lastCommitSubject()).isEqualTo("inicial");
   }
 
   private static byte[] atMost(String text, int bytes) {

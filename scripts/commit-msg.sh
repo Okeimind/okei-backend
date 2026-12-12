@@ -83,7 +83,8 @@ for who in AUTHOR:autor COMMITTER:committer; do
     echo "commit-msg: não foi possível ler o ${who#*:} do commit." >&2
     exit 1
   fi
-  attribution_check "no ${who#*:}" --ident "$ident"
+  # Pela entrada padrão: um nome grande não cabe num argumento.
+  attribution_check "no ${who#*:}" --ident - <<<"$ident"
 done
 if [ "$blocked" -ne 0 ]; then
   echo "commit-msg: commit bloqueado." >&2

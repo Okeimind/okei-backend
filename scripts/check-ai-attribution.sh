@@ -7,7 +7,8 @@
 #                                               entrada padrão)
 #   scripts/check-ai-attribution.sh --ident "Nome <e-mail> [data]"
 #                                               confere um autor ou committer,
-#                                               no formato do git var
+#                                               no formato do git var ("-" lê
+#                                               a entrada padrão)
 #   scripts/check-ai-attribution.sh --history   confere mensagem, autor e
 #                                               committer de cada commit de
 #                                               todos os refs, e mensagem e
@@ -259,8 +260,14 @@ sub near_tool {
 sub ident_hit {
   my ($name, $email) = @_;
   $email //= '';
-  $name =~ s/^\s+|\s+$//g;
-  $email =~ s/^\s+|\s+$//g;
+  # O tamanho é conferido antes de aparar: com muitos espaços no meio, aparar um
+  # texto grande com alternância custaria tempo quadrático. A folga de 2 vezes
+  # deixa passar espaços nas pontas; aparar fica em substituições ancoradas.
+  return 2 if length($name) > 2 * $MAX_IDENT || length($email) > 2 * $MAX_IDENT;
+  $name =~ s/^\s+//;
+  $name =~ s/\s+$//;
+  $email =~ s/^\s+//;
+  $email =~ s/\s+$//;
   return 2 if length($name) > $MAX_IDENT || length($email) > $MAX_IDENT;
   $name = prepare($name);
   my (undef, $email_norm) = fold(prepare($email));
@@ -397,7 +404,14 @@ if ($mode eq '--history' && !@ARGV) {
 }
 
 if ($mode eq '--ident' && @ARGV == 1) {
-  my @hits = check_ident($ARGV[0]);
+  # "-" lê a identidade da entrada padrão: um nome grande não cabe num argumento.
+  my $ident = $ARGV[0];
+  if ($ident eq '-') {
+    binmode STDIN;
+    $ident = do { local $/; <STDIN> } // '';
+    $ident =~ s/\n\z//;
+  }
+  my @hits = check_ident($ident);
   print "$_\n" for @hits;
   exit(@hits ? 1 : 0);
 }
