@@ -9,6 +9,7 @@ import io.github.okeimind.spikes.s2.SimulatedClock;
 import io.github.okeimind.spikes.s2.anchor.Checkpointer.Divergence;
 import io.github.okeimind.spikes.s2.anchor.Checkpointer.Outcome;
 import io.github.okeimind.spikes.s2.verify.EventStatus;
+import io.github.okeimind.spikes.s2.verify.Gap;
 import io.github.okeimind.spikes.s2.verify.Issue.Kind;
 import io.github.okeimind.spikes.s2.verify.VerificationReport;
 import java.time.Duration;
@@ -119,6 +120,16 @@ class AnchorAttackIT {
     assertThat(full.scope(scope).statusOf(5)).isEqualTo(EventStatus.FAILED);
 
     assertDatabaseOnlyModeDoesNotFail();
+    // No modo só com o banco, a variante de três dias deixa uma lacuna como sinal; a de 4 minutos,
+    // não
+    List<Gap> gaps = f.verify(f.verifier, scope, untouched).gaps();
+    if (restamp == Restamp.THREE_DAYS_LATER_WITH_THE_NEW_TIME) {
+      assertThat(gaps)
+          .extracting(Gap::fromCheckpointId, Gap::toCheckpointId)
+          .containsExactly(tuple(2L, 3L));
+    } else {
+      assertThat(gaps).isEmpty();
+    }
   }
 
   // (b) Último checkpoint apagado

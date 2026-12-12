@@ -32,6 +32,7 @@ public record Issue(Kind kind, @Nullable String scope, long seq, long checkpoint
     ROOT_MISMATCH(false),
     TIMESTAMP_INVALID(false),
     STAMP_TIME_MISMATCH(false),
+    GEN_TIME_OUT_OF_ORDER(false),
     INCLUSION_PROOF_INVALID(false),
     ANCHORED_EVENT_MISSING(false),
     ANCHORED_HEAD_MISMATCH(false);

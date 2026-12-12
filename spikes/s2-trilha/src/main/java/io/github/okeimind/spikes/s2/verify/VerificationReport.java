@@ -4,11 +4,11 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Resultado da verificação: o modo, o que ele não cobre, os problemas dos checkpoints e o resultado
- * de cada escopo.
+ * Resultado da verificação: o modo, o que ele não cobre, os problemas dos checkpoints, o resultado
+ * de cada escopo e as lacunas entre os {@code genTime}, que são sinal e não reprovam.
  */
 public record VerificationReport(
-    Mode mode, List<Issue> checkpointIssues, Map<String, ScopeReport> scopes) {
+    Mode mode, List<Issue> checkpointIssues, Map<String, ScopeReport> scopes, List<Gap> gaps) {
 
   /** Modo da verificação. */
   public enum Mode {
@@ -29,6 +29,7 @@ public record VerificationReport(
   public VerificationReport {
     checkpointIssues = List.copyOf(checkpointIssues);
     scopes = Map.copyOf(scopes);
+    gaps = List.copyOf(gaps);
   }
 
   public List<Limitation> notCovered() {

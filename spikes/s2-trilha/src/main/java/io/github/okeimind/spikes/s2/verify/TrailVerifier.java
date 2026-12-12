@@ -31,8 +31,10 @@ import org.jspecify.annotations.Nullable;
  * recalculado do anterior, nulo só no primeiro), o conjunto de folhas (zero folhas no checkpoint de
  * batimento), a raiz recalculada com todas as folhas, o carimbo do {@code checkpoint_hash} contra o
  * TrustStore e o {@code genTime} do carimbo entre o instante do checkpoint e a tolerância depois
- * dele. Para cada folha do escopo, confere a prova de inclusão até a raiz e compara a cabeça
- * ancorada com o hash recalculado do evento no {@code seq} ancorado.
+ * dele. Entre checkpoints consecutivos, o {@code genTime} precisa crescer com o id, e um intervalo
+ * acima de {@link Options#maxInterval()} entra no relatório como lacuna, sem reprovar. Para cada
+ * folha do escopo, confere a prova de inclusão até a raiz e compara a cabeça ancorada com o hash
+ * recalculado do evento no {@code seq} ancorado.
  *
  * <p>Uma reescrita completa e consistente da cadeia passa na primeira etapa e é pega na segunda: a
  * cabeça recalculada deixa de bater com a folha carimbada.
@@ -44,12 +46,24 @@ public final class TrailVerifier {
    *     que inclui apontar o evento ancorado que sumiu; desligar serve só ao controle negativo dos
    *     testes
    * @param maxStampDelay tolerância do {@code genTime}: entre o instante do checkpoint e esse
-   *     intervalo depois dele
+   *     intervalo depois dele; fora disso, reprova
+   * @param maxInterval intervalo máximo entre os {@code genTime} de checkpoints consecutivos; acima
+   *     dele, o relatório mostra uma lacuna, que não reprova sozinha
    */
-  public record Options(boolean compareAnchoredHeads, Duration maxStampDelay) {
+  public record Options(
+      boolean compareAnchoredHeads, Duration maxStampDelay, Duration maxInterval) {
 
+    /** Valores do spike: 5 minutos de tolerância e 1 h + 15 min entre checkpoints. */
     public static Options defaults() {
-      return new Options(true, Duration.ofMinutes(5));
+      return new Options(true, Duration.ofMinutes(5), Duration.ofMinutes(75));
+    }
+
+    public Options withCompareAnchoredHeads(boolean compare) {
+      return new Options(compare, maxStampDelay, maxInterval);
+    }
+
+    public Options withMaxStampDelay(Duration delay) {
+      return new Options(compareAnchoredHeads, delay, maxInterval);
     }
   }
 
@@ -133,19 +147,34 @@ public final class TrailVerifier {
       List<Issue> checkpointIssues,
       Map<Long, List<Kind>> failuresById,
       VerificationReport.Mode mode) {
+    List<Gap> gaps = new ArrayList<>();
     long expectedId = 1;
     @Nullable Checkpoint previous = null;
+    @Nullable Instant previousGenTime = null;
     for (Checkpoint checkpoint : checkpoints) {
       boolean contiguous = checkpoint.id() == expectedId;
       if (!contiguous) {
         checkpointIssues.add(new Issue(Kind.CHECKPOINT_MISSING, null, 0, expectedId));
       }
       expectedId = checkpoint.id() + 1;
-      List<Kind> failures = checkCheckpoint(checkpoint);
+      List<Kind> failures = new ArrayList<>();
+      Instant genTime = checkCheckpoint(checkpoint, failures);
       if (contiguous && !linksTo(checkpoint, previous)) {
         failures.add(Kind.PREVIOUS_CHECKPOINT_MISMATCH);
       }
+      // genTime crescente com o id; intervalo longo entre consecutivos vira lacuna
+      if (previous != null && previousGenTime != null && genTime != null) {
+        if (genTime.isBefore(previousGenTime)) {
+          failures.add(Kind.GEN_TIME_OUT_OF_ORDER);
+        } else {
+          Duration interval = Duration.between(previousGenTime, genTime);
+          if (interval.compareTo(options.maxInterval()) > 0) {
+            gaps.add(new Gap(previous.id(), checkpoint.id(), interval));
+          }
+        }
+      }
       previous = checkpoint;
+      previousGenTime = genTime;
       failures.forEach(kind -> checkpointIssues.add(new Issue(kind, null, 0, checkpoint.id())));
       failuresById.computeIfAbsent(checkpoint.id(), key -> new ArrayList<>()).addAll(failures);
     }
@@ -153,7 +182,7 @@ public final class TrailVerifier {
     Map<String, ScopeReport> scopes = new LinkedHashMap<>();
     eventsByScope.forEach((scope, events) ->
         scopes.put(scope, verifyScope(scope, events, checkpoints, failuresById)));
-    return new VerificationReport(mode, checkpointIssues, scopes);
+    return new VerificationReport(mode, checkpointIssues, scopes, gaps);
   }
 
   /** O encadeamento: o primeiro não tem anterior; os demais apontam o hash do anterior. */
@@ -164,8 +193,8 @@ public final class TrailVerifier {
     return previous.recomputeHash().equals(checkpoint.prevCheckpointHash());
   }
 
-  private List<Kind> checkCheckpoint(Checkpoint checkpoint) {
-    List<Kind> failures = new ArrayList<>();
+  /** Confere o checkpoint e devolve o {@code genTime} lido do carimbo, quando legível. */
+  private @Nullable Instant checkCheckpoint(Checkpoint checkpoint, List<Kind> failures) {
     String recomputedHash = checkpoint.recomputeHash();
     if (!recomputedHash.equals(checkpoint.checkpointHash())) {
       failures.add(Kind.CHECKPOINT_HASH_MISMATCH);
@@ -199,7 +228,7 @@ public final class TrailVerifier {
         failures.add(Kind.STAMP_TIME_MISMATCH);
       }
     }
-    return failures;
+    return genTime;
   }
 
   private ScopeReport verifyScope(

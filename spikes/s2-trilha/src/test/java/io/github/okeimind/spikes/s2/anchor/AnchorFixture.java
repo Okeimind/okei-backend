@@ -57,8 +57,7 @@ final class AnchorFixture {
     this.verifier = new TrailVerifier(tsa.validator(clock), TrailVerifier.Options.defaults());
     this.verifierWithoutAnchorComparison =
         new TrailVerifier(
-            tsa.validator(clock),
-            new TrailVerifier.Options(false, TrailVerifier.Options.defaults().maxStampDelay()));
+            tsa.validator(clock), TrailVerifier.Options.defaults().withCompareAnchoredHeads(false));
     this.attacker = new DatabaseAttacker(db);
   }
 

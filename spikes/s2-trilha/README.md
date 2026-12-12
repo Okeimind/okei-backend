@@ -68,6 +68,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/java/.../s2/anchor/TspRootStamper.java` | Carimbo pelo `OnlineTSPSource` (na parte 1, da raiz; na parte 2b, do `checkpoint_hash`). |
 | `src/main/java/.../s2/anchor/CheckpointStore.java` | Leitura e gravação das linhas de checkpoint. |
 | `src/main/java/.../s2/verify/TrailVerifier.java` | Verificação da cadeia e contra os checkpoints, com a situação de cada evento. Dois modos: a verificação completa, que parte da listagem da WORM e exige igualdade nos dois sentidos, e o modo só com o banco, que declara o que não cobre. |
+| `src/main/java/.../s2/verify/Gap.java` | Lacuna entre os `genTime` de checkpoints consecutivos, que entra no relatório sem reprovar. |
 | `src/main/java/.../s2/verify/DssRootTimestampValidator.java` | Validação do carimbo da raiz pelo DSS contra o TrustStore. |
 | `src/main/resources/s2/trail-schema.sql` | Tabelas `audit_chain` e `audit_event` com RLS forçada e a política `tenant_isolation` do guia. |
 | `src/test/java/.../s2/jcs/JcsTest.java` | Vetores da RFC 8785 e conferência diferencial dos números contra outra implementação. |
@@ -76,6 +77,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
 | `src/test/java/.../s2/anchor/AnchorFixture.java` | Montagem dos testes da âncora: banco novo, trilha, WORM, checkpointer, verificadores e atacante. |
 | `src/test/java/.../s2/anchor/AnchorAttackIT.java` | Ataques à âncora: carimbo novo da mesma TSA (três dias e 4 minutos), último checkpoint apagado e cauda apagada e reancorada pelo job, com o modo só com o banco como controle negativo. |
+| `src/test/java/.../s2/anchor/GenTimeSignalIT.java` | Sinal do `genTime` no modo só com o banco, com batimento: fora de ordem reprova, lacuna sem reprovar, tolerância configurável. |
 | `src/test/java/.../s2/anchor/WormVerificationIT.java` | Verificação completa: linha que falta no banco, linha sem chave na WORM, chaves fora de sequência, segunda versão. |
 | `src/test/java/.../s2/anchor/ChainedCheckpointIT.java` | Encadeamento, objeto na WORM antes da linha, batimento e o job diante da WORM (queda, cauda apagada, último diferente, só o último apagado). |
 | `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever, refazer checkpoints com carimbo novo e apagar checkpoints. Não escreve na WORM. |
