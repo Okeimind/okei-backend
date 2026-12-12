@@ -102,6 +102,11 @@ class KernelTestController {
     return Map.of("at", LocalDateTime.now(clock));
   }
 
+  @GetMapping("/local-time-key")
+  Map<LocalDateTime, String> localTimeKey() {
+    return Map.of(LocalDateTime.now(clock), "at");
+  }
+
   record Times(Instant instant, OffsetDateTime offset, ZonedDateTime zoned, Date date) {}
 
   /** Corpo com getters, para o {@link Validator} do Spring navegar por {@code signers[i]}. */
