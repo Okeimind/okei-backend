@@ -54,6 +54,8 @@ public class KeysAutoConfiguration {
     dataSource.setJdbcUrl(url);
     dataSource.setUsername(username);
     dataSource.setPassword(password);
+    // O detalhe do servidor numa violação de restrição traz a linha, com a wrapped_key
+    dataSource.addDataSourceProperty("logServerErrorDetail", "false");
     dataSource.setMaximumPoolSize(
         environment.getProperty(DATASOURCE + "maximum-pool-size", Integer.class, 4));
     dataSource.setConnectionTimeout(

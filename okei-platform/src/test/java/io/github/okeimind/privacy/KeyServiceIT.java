@@ -254,6 +254,45 @@ class KeyServiceIT {
     assertThat(service().subkeys(keyRef)).isNotNull();
   }
 
+  // Falha do JDBC sem a linha na mensagem nem na causa
+
+  @Test
+  void constraintViolationInTheRepositoryKeepsTheWrappedKeyOutOfTheStackTrace() throws Exception {
+    JdbcSignerKeyRepository repository = new JdbcSignerKeyRepository(runtime);
+    Row existing = read(service().create(UUID.randomUUID(), KeyEnvironment.PRODUCTION));
+    byte[] shortWrapped = TestMasterKeys.randomBytes(59);
+    byte[] validWrapped = TestMasterKeys.randomBytes(60);
+
+    List<Object[]> cases =
+        List.of(
+            new Object[] {"23514", UUID.randomUUID(), shortWrapped},
+            new Object[] {"23505", existing.keyRef(), validWrapped});
+    for (Object[] attempt : cases) {
+      byte[] wrapped = (byte[]) attempt[2];
+      Throwable error =
+          org.assertj.core.api.Assertions.catchThrowable(() ->
+              repository.insertSignerKey(
+                  new io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey(
+                      (UUID) attempt[1],
+                      existing.accountId(),
+                      KeyEnvironment.PRODUCTION,
+                      wrapped,
+                      1),
+                  CLOCK.instant()));
+      assertThat(error)
+          .isInstanceOfSatisfying(
+              KeystoreAccessException.class, e -> assertThat(e.sqlState()).isEqualTo(attempt[0]))
+          .hasNoCause()
+          .hasMessage("keystore write failed with SQLSTATE " + attempt[0]);
+      java.io.StringWriter trace = new java.io.StringWriter();
+      error.printStackTrace(new java.io.PrintWriter(trace));
+      assertThat(trace.toString())
+          .doesNotContain(forms(wrapped))
+          .doesNotContain(forms(existing.wrapped()))
+          .doesNotContain("Failing row");
+    }
+  }
+
   // Cache
 
   @Test

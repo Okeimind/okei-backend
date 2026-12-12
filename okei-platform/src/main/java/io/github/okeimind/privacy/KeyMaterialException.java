@@ -5,7 +5,7 @@ package io.github.okeimind.privacy;
  * wrapped_key}, de AAD nem da chave mestra, e a causa do JCE não é anexada.
  */
 public abstract sealed class KeyMaterialException extends RuntimeException
-    permits SignerKeyNotFoundException, KeyUnwrapException {
+    permits SignerKeyNotFoundException, KeyUnwrapException, KeystoreAccessException {
 
   private static final long serialVersionUID = 1L;
 
