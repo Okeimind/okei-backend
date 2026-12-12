@@ -1,0 +1,391 @@
+package io.github.okeimind.db;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
+import java.sql.Timestamp;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Esquema, papéis e separação do keystore, com o banco principal e o keystore em duas instâncias
+ * {@code postgres:18}. As listas esperadas (colunas, grants, papéis) ficam fixas neste teste e
+ * nunca são lidas da migração.
+ */
+@Testcontainers
+class KeystoreMigrationIT {
+
+  @Container private static final PostgreSQLContainer KEYSTORE = KeystorePostgres.newContainer();
+
+  @Container private static final PostgreSQLContainer MAIN = MigratedPostgres.newContainer();
+
+  private static KeystorePostgres keystore;
+  private static MigratedPostgres main;
+
+  /** Tabela, coluna e tipo, na ordem das colunas. Lista fixa. */
+  private static final Map<String, List<String>> COLUMNS =
+      Map.of(
+          "kek",
+          List.of(
+              "version integer",
+              "wrapped_data_key bytea",
+              "created_at timestamp with time zone",
+              "retired_at timestamp with time zone"),
+          "signer_key",
+          List.of(
+              "key_ref uuid",
+              "account_id uuid",
+              "environment text",
+              "wrapped_key bytea",
+              "kek_version integer",
+              "created_at timestamp with time zone"),
+          "tombstone_log",
+          List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"));
+
+  /** Grants de quem não é dono, por tabela. Matriz fixa; o ks_app não tem UPDATE em nada. */
+  private static final Set<String> GRANTS =
+      Set.of(
+          "ks_app kek INSERT",
+          "ks_app kek SELECT",
+          "ks_app signer_key DELETE",
+          "ks_app signer_key INSERT",
+          "ks_app signer_key SELECT",
+          "ks_app tombstone_log INSERT",
+          "ks_app tombstone_log SELECT");
+
+  private static final List<String> KEYSTORE_ROLES = List.of("ks_migrator", "ks_app");
+
+  private static final List<String> MAIN_ROLES =
+      List.of(
+          "app_migrator", "app_api", "app_worker", "app_seal", "app_validator", "app_bootstrap");
+
+  @BeforeAll
+  static void migrate() {
+    keystore = KeystorePostgres.migrate(KEYSTORE);
+    main = MigratedPostgres.migrate(MAIN);
+  }
+
+  // Esquema
+
+  @Test
+  void keystoreHasExactlyTheThreeTablesWithTheFixedColumnsAndNoPersonalData() throws Exception {
+    Map<String, List<String>> columns = new LinkedHashMap<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT table_name, column_name, data_type FROM information_schema.columns"
+                    + " WHERE table_schema = 'public' AND table_name <> 'flyway_schema_history'"
+                    + " ORDER BY table_name, ordinal_position")) {
+      while (result.next()) {
+        columns
+            .computeIfAbsent(result.getString(1), table -> new ArrayList<>())
+            .add(result.getString(2) + " " + result.getString(3));
+      }
+    }
+
+    assertThat(columns).isEqualTo(COLUMNS);
+  }
+
+  @Test
+  void signerKeyAcceptsOnlyTheTwoTenantEnvironmentsAndSixtyByteWrappedKeys() throws Exception {
+    try (Connection app = keystore.app()) {
+      insertKek(app, 1);
+      UUID account = UUID.randomUUID();
+      insertSignerKey(app, UUID.randomUUID(), account, "production", new byte[60]);
+      insertSignerKey(app, UUID.randomUUID(), account, "sandbox", new byte[60]);
+
+      assertThat(
+              sqlState(
+                  () -> insertSignerKey(app, UUID.randomUUID(), account, "local", new byte[60])))
+          .isEqualTo("23514");
+      assertThat(
+              sqlState(() ->
+                  insertSignerKey(app, UUID.randomUUID(), account, "production", new byte[59])))
+          .isEqualTo("23514");
+      assertThat(
+              sqlState(
+                  () -> insertSignerKey(app, UUID.randomUUID(), account, "sandbox", new byte[61])))
+          .isEqualTo("23514");
+    }
+  }
+
+  // Papéis e grants
+
+  @Test
+  void grantsAreExactlyTheFixedMatrix() throws Exception {
+    Set<String> grants = new TreeSet<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT grantee.rolname, c.relname, acl.privilege_type"
+                    + " FROM pg_class c"
+                    + " JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'"
+                    + " CROSS JOIN LATERAL aclexplode(c.relacl) acl"
+                    + " JOIN pg_roles grantee ON grantee.oid = acl.grantee"
+                    + " WHERE c.relkind IN ('r', 'p', 'v', 'S') AND acl.grantee <> c.relowner")) {
+      while (result.next()) {
+        grants.add(result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
+      }
+    }
+
+    assertThat(grants).isEqualTo(GRANTS);
+  }
+
+  @Test
+  void tablesBelongToTheMigratorAndNoKeystoreRoleHasDangerousAttributes() throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet owners =
+          statement.executeQuery(
+              "SELECT DISTINCT tableowner FROM pg_tables WHERE schemaname = 'public'"
+                  + " AND tablename <> 'flyway_schema_history'")) {
+        assertThat(owners.next()).isTrue();
+        assertThat(owners.getString(1)).isEqualTo("ks_migrator");
+        assertThat(owners.next()).isFalse();
+      }
+      for (String role : KEYSTORE_ROLES) {
+        try (ResultSet attributes =
+            statement.executeQuery(
+                "SELECT rolcanlogin, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb,"
+                    + " rolreplication FROM pg_roles WHERE rolname = '"
+                    + role
+                    + "'")) {
+          assertThat(attributes.next()).as(role).isTrue();
+          assertThat(attributes.getBoolean(1)).as(role + " login").isTrue();
+          for (int column = 2; column <= 6; column++) {
+            assertThat(attributes.getBoolean(column)).as(role + " attribute " + column).isFalse();
+          }
+        }
+      }
+    }
+  }
+
+  @Test
+  void runtimeRoleCannotUpdateKeysTouchTheKekOrCreateObjects() throws Exception {
+    try (Connection app = keystore.app();
+        Statement statement = app.createStatement()) {
+      assertThat(sqlState(() -> statement.execute("UPDATE signer_key SET account_id = account_id")))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("UPDATE kek SET retired_at = now()")))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("DELETE FROM kek"))).isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("TRUNCATE signer_key"))).isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("CREATE TABLE stolen (k bytea)")))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("SELECT * FROM flyway_schema_history")))
+          .isEqualTo("42501");
+    }
+  }
+
+  /** Papel errado: um login do mesmo cluster sem grant não abre o banco nem lê as chaves. */
+  @Test
+  void anotherRoleOfTheClusterCannotConnectNorReadTheKeys() throws Exception {
+    String password = KeystorePostgres.generatedPassword();
+    keystore.executeAsAdmin("CREATE ROLE ks_probe LOGIN PASSWORD '" + password + "'");
+
+    assertThatThrownBy(() -> DriverManager.getConnection(keystore.jdbcUrl(), "ks_probe", password))
+        .isInstanceOf(SQLException.class)
+        .extracting(e -> ((SQLException) e).getSQLState())
+        .isEqualTo("42501");
+
+    keystore.executeAsAdmin(
+        "GRANT CONNECT ON DATABASE " + KeystorePostgres.DATABASE + " TO ks_probe");
+    try (Connection probe = DriverManager.getConnection(keystore.jdbcUrl(), "ks_probe", password);
+        Statement statement = probe.createStatement()) {
+      for (String table : List.of("signer_key", "kek", "tombstone_log")) {
+        assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM " + table)))
+            .as(table)
+            .isEqualTo("42501");
+      }
+    } finally {
+      keystore.executeAsAdmin(
+          "REVOKE CONNECT ON DATABASE " + KeystorePostgres.DATABASE + " FROM ks_probe");
+      keystore.executeAsAdmin("DROP ROLE ks_probe");
+    }
+  }
+
+  // Lápides só por inserção
+
+  @Test
+  void tombstoneLogAcceptsInsertsAndRefusesUpdateDeleteAndTruncateEvenForTheAdmin()
+      throws Exception {
+    UUID keyRef = UUID.randomUUID();
+    try (Connection app = keystore.app();
+        PreparedStatement insert =
+            app.prepareStatement(
+                "INSERT INTO tombstone_log (key_ref, destroyed_at, reason) VALUES (?, ?, ?)")) {
+      insert.setObject(1, keyRef);
+      insert.setTimestamp(2, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
+      insert.setString(3, "retention");
+      insert.executeUpdate();
+    }
+
+    for (String role : List.of("admin", "ks_migrator")) {
+      try (Connection connection =
+              role.equals("admin") ? keystore.admin() : keystore.connectAs(role);
+          Statement statement = connection.createStatement()) {
+        assertThat(sqlState(() -> statement.execute("UPDATE tombstone_log SET reason = 'changed'")))
+            .as(role + " update")
+            .isEqualTo("42501");
+        assertThat(sqlState(() -> statement.execute("DELETE FROM tombstone_log")))
+            .as(role + " delete")
+            .isEqualTo("42501");
+        assertThat(sqlState(() -> statement.execute("TRUNCATE tombstone_log")))
+            .as(role + " truncate")
+            .isEqualTo("42501");
+      }
+    }
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT reason FROM tombstone_log WHERE key_ref = '" + keyRef + "'")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("retention");
+    }
+  }
+
+  // Separação entre os dois bancos
+
+  @Test
+  void rolesOfOneDatabaseDoNotExistInTheOther() throws Exception {
+    assertThat(roles(keystore.admin())).doesNotContainAnyElementsOf(MAIN_ROLES);
+    assertThat(roles(keystore.admin())).containsAll(KEYSTORE_ROLES);
+    assertThat(roles(main.admin())).doesNotContainAnyElementsOf(KEYSTORE_ROLES);
+    assertThat(roles(main.admin())).containsAll(MAIN_ROLES);
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"app_api", "app_worker", "app_validator"})
+  void mainRuntimeCredentialsDoNotOpenTheKeystore(String role) throws Exception {
+    String password = main.passwordOf(role);
+    try (Connection works = main.connectAs(role)) {
+      assertThat(works.isValid(2)).isTrue();
+    }
+
+    assertThatThrownBy(() -> DriverManager.getConnection(keystore.jdbcUrl(), role, password))
+        .isInstanceOf(SQLException.class);
+  }
+
+  @Test
+  void keystoreRuntimeCredentialsDoNotOpenTheMainDatabase() throws Exception {
+    String password = keystore.passwordOf("ks_app");
+    try (Connection works = keystore.app()) {
+      assertThat(works.isValid(2)).isTrue();
+    }
+
+    assertThatThrownBy(() -> DriverManager.getConnection(MAIN.getJdbcUrl(), "ks_app", password))
+        .isInstanceOf(SQLException.class);
+  }
+
+  @Test
+  void noTableOfOneDatabaseAppearsInTheOther() throws Exception {
+    Set<String> keystoreTables = tables(keystore.admin());
+    Set<String> mainTables = tables(main.admin());
+
+    assertThat(keystoreTables).containsAll(COLUMNS.keySet());
+    assertThat(mainTables).doesNotContainAnyElementsOf(COLUMNS.keySet());
+    Set<String> shared = new TreeSet<>(keystoreTables);
+    shared.retainAll(mainTables);
+    assertThat(shared).containsExactly("flyway_schema_history");
+  }
+
+  @Test
+  void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
+    assertThat(history(keystore.admin())).containsExactly("1 keystore");
+    assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
+  }
+
+  // Apoio
+
+  @FunctionalInterface
+  private interface SqlAction {
+    void run() throws SQLException;
+  }
+
+  private static String sqlState(SqlAction action) {
+    try {
+      action.run();
+    } catch (SQLException e) {
+      return e.getSQLState();
+    }
+    return "no error";
+  }
+
+  private static void insertKek(Connection connection, int version) throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "INSERT INTO kek (version, wrapped_data_key, created_at) VALUES (?, ?, ?)")) {
+      statement.setInt(1, version);
+      statement.setBytes(2, new byte[60]);
+      statement.setTimestamp(3, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
+      statement.executeUpdate();
+    }
+  }
+
+  private static void insertSignerKey(
+      Connection connection, UUID keyRef, UUID account, String environment, byte[] wrapped)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "INSERT INTO signer_key"
+                + " (key_ref, account_id, environment, wrapped_key, kek_version, created_at)"
+                + " VALUES (?, ?, ?, ?, 1, ?)")) {
+      statement.setObject(1, keyRef);
+      statement.setObject(2, account);
+      statement.setString(3, environment);
+      statement.setBytes(4, wrapped);
+      statement.setTimestamp(5, Timestamp.from(Instant.parse("2026-12-12T10:00:00Z")));
+      statement.executeUpdate();
+    }
+  }
+
+  private static Set<String> roles(Connection connection) throws SQLException {
+    return strings(connection, "SELECT rolname FROM pg_roles");
+  }
+
+  private static Set<String> tables(Connection connection) throws SQLException {
+    return strings(connection, "SELECT tablename FROM pg_tables WHERE schemaname = 'public'");
+  }
+
+  private static List<String> history(Connection connection) throws SQLException {
+    return new ArrayList<>(
+        strings(
+            connection,
+            "SELECT version || ' ' || description FROM flyway_schema_history"
+                + " WHERE version IS NOT NULL"));
+  }
+
+  private static Set<String> strings(Connection connection, String sql) throws SQLException {
+    Set<String> values = new TreeSet<>();
+    try (connection;
+        Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery(sql)) {
+      while (result.next()) {
+        values.add(result.getString(1));
+      }
+    }
+    return values;
+  }
+}

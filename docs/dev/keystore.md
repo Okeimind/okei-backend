@@ -2,6 +2,27 @@
 
 Este guia descreve o material de chave que protege o dado pessoal do signatário: o keystore separado, a `KmsPort`, o `KeyService`, a `WormPort` e o que cada adaptador local prova e não prova. A destruição de chave e as lápides chegam depois e completam este guia.
 
+## Keystore
+
+O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador da instância, porque a V1 cria os papéis.
+
+| Tabela | Colunas |
+|---|---|
+| `kek` | `version` (chave primária, a partir de 1), `wrapped_data_key`, `created_at`, `retired_at` |
+| `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment` (`production` ou `sandbox`), `wrapped_key` (60 bytes), `kek_version`, `created_at` |
+| `tombstone_log` | `key_ref`, `destroyed_at`, `reason` |
+
+Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+
+| Papel | Uso | Grants |
+|---|---|---|
+| `ks_migrator` | Dono das tabelas; nunca usado em runtime | Dono |
+| `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek` e `tombstone_log`; `SELECT`, `INSERT` e `DELETE` em `signer_key`; nenhum `UPDATE` |
+
+Os dois papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as duas. Só os dois papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
+
+O `KeystoreMigrationIT` confere, com listas fixas no teste, as colunas e os tipos, a matriz de grants, os atributos dos papéis, a separação entre os dois bancos e o gatilho do `tombstone_log`.
+
 ## Modo local
 
 Os adaptadores locais deste guia (KMS e WORM) só existem no modo local: perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`). Os dois são `@LocalAdapter` e `@Profile({"local", "test"})` e não repetem a regra. O `LocalEnvironmentGuard` recusa a subida em toda combinação parcial; a lista está em `docs/dev/ambiente-local.md`.

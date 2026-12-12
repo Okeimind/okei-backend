@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Gera as credenciais do ambiente local em .okei-local/compose.env: senhas
-# aleatórias dos dois PostgreSQL, dos papéis de runtime do banco principal e as
-# chaves do S3 local. O perfil local do okei-platform importa esse arquivo. O
-# diretório .okei-local/ é ignorado pelo git.
+# aleatórias dos dois PostgreSQL, dos papéis de runtime do banco principal, dos
+# dois papéis do keystore e as chaves do S3 local. O perfil local do
+# okei-platform importa esse arquivo. O diretório .okei-local/ é ignorado pelo
+# git.
 #
 # Cada serviço do compose.yaml lê por env_file só as variáveis que usa, num
 # arquivo próprio em .okei-local/compose/<serviço>.env. Esses arquivos saem do
@@ -10,9 +11,10 @@
 #
 # Uso: scripts/dev-credentials.sh [--force]
 #
-# Sem --force, não refaz o compose.env existente. Os bancos guardam a senha no
-# volume na primeira subida; depois de --force, recrie os volumes com
-# docker compose down -v.
+# Sem --force, não refaz o compose.env existente; só acrescenta as variáveis que
+# faltam nele, como as que chegaram depois da primeira execução. Os bancos
+# guardam a senha no volume na primeira subida; depois de --force, ou quando uma
+# variável de banco foi acrescentada, recrie os volumes com docker compose down -v.
 set -euo pipefail
 
 if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--force" ]; }; then
@@ -58,20 +60,42 @@ service_env() {
   tmp=""
 }
 
+# Variável e tamanho do valor gerado, na ordem do arquivo.
+variables=(
+  OKEI_DB_ADMIN_PASSWORD:32
+  OKEI_DB_API_PASSWORD:32
+  OKEI_DB_WORKER_PASSWORD:32
+  OKEI_DB_SEAL_PASSWORD:32
+  OKEI_DB_VALIDATOR_PASSWORD:32
+  OKEI_KEYSTORE_DB_ADMIN_PASSWORD:32
+  OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD:32
+  OKEI_KEYSTORE_DB_APP_PASSWORD:32
+  OKEI_S3_ACCESS_KEY:20
+  OKEI_S3_SECRET_KEY:40
+)
+
 if [ -e "$file" ] && [ "${1:-}" != "--force" ]; then
-  echo "Credenciais já existem em $file; o arquivo não muda. Use --force para gerar outras."
+  added=""
+  for entry in "${variables[@]}"; do
+    name="${entry%%:*}"
+    if ! grep -qE "^$name=" "$file"; then
+      echo "$name=$(secret "${entry##*:}")" >>"$file"
+      added="$added $name"
+    fi
+  done
+  if [ -z "$added" ]; then
+    echo "Credenciais já existem em $file; o arquivo não muda. Use --force para gerar outras."
+  else
+    echo "Acrescentadas a $file:$added. Os valores que já existiam não mudam."
+    echo "Os bancos criam os papéis só com o volume vazio: recrie os volumes com docker compose down -v."
+  fi
 else
   tmp="$(mktemp "$dir/compose.env.XXXXXX")"
   {
     echo "# Gerado por scripts/dev-credentials.sh. Fica fora do git; não copie para o repositório."
-    echo "OKEI_DB_ADMIN_PASSWORD=$(secret 32)"
-    echo "OKEI_DB_API_PASSWORD=$(secret 32)"
-    echo "OKEI_DB_WORKER_PASSWORD=$(secret 32)"
-    echo "OKEI_DB_SEAL_PASSWORD=$(secret 32)"
-    echo "OKEI_DB_VALIDATOR_PASSWORD=$(secret 32)"
-    echo "OKEI_KEYSTORE_DB_ADMIN_PASSWORD=$(secret 32)"
-    echo "OKEI_S3_ACCESS_KEY=$(secret 20)"
-    echo "OKEI_S3_SECRET_KEY=$(secret 40)"
+    for entry in "${variables[@]}"; do
+      echo "${entry%%:*}=$(secret "${entry##*:}")"
+    done
   } >"$tmp"
   chmod 600 "$tmp"
   mv "$tmp" "$file"
@@ -81,6 +105,7 @@ fi
 
 service_env postgres OKEI_DB_ADMIN_PASSWORD OKEI_DB_API_PASSWORD OKEI_DB_WORKER_PASSWORD \
   OKEI_DB_SEAL_PASSWORD OKEI_DB_VALIDATOR_PASSWORD
-service_env postgres-keystore OKEI_KEYSTORE_DB_ADMIN_PASSWORD
+service_env postgres-keystore OKEI_KEYSTORE_DB_ADMIN_PASSWORD OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD \
+  OKEI_KEYSTORE_DB_APP_PASSWORD
 service_env seaweedfs OKEI_S3_ACCESS_KEY OKEI_S3_SECRET_KEY
 echo "Variáveis de cada serviço do Compose em $services/."

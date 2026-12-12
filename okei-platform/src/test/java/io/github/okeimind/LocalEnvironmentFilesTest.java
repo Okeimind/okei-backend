@@ -266,6 +266,38 @@ class LocalEnvironmentFilesTest {
   }
 
   @Test
+  void anExistingCredentialsFileOnlyGainsTheMissingVariables() throws Exception {
+    Path scripts = Files.createDirectories(copy.resolve("scripts"));
+    Files.copy(ROOT.resolve("scripts/dev-credentials.sh"), scripts.resolve("dev-credentials.sh"));
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+    Path generated = copy.resolve(".okei-local/compose.env");
+    Map<String, String> before = envValues(generated);
+    List<String> older =
+        Files.readAllLines(generated).stream()
+            .filter(line -> !line.startsWith("OKEI_KEYSTORE_DB_APP_PASSWORD="))
+            .filter(line -> !line.startsWith("OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD="))
+            .toList();
+    Files.write(generated, older);
+
+    assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
+
+    Map<String, String> after = envValues(generated);
+    assertThat(after.keySet()).isEqualTo(before.keySet());
+    before.forEach((name, value) -> {
+      if (!name.startsWith("OKEI_KEYSTORE_DB_APP")
+          && !name.startsWith("OKEI_KEYSTORE_DB_MIGRATOR")) {
+        assertThat(after.get(name)).as(name).isEqualTo(value);
+      }
+    });
+    assertThat(after.get("OKEI_KEYSTORE_DB_APP_PASSWORD")).matches("[A-Za-z0-9]{32}");
+    assertThat(envValues(copy.resolve(serviceEnvFile("postgres-keystore"))))
+        .containsOnlyKeys(
+            "OKEI_KEYSTORE_DB_ADMIN_PASSWORD",
+            "OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD",
+            "OKEI_KEYSTORE_DB_APP_PASSWORD");
+  }
+
+  @Test
   void everyPublishedPortIsBoundToLoopback() throws Exception {
     List<String> ports = new ArrayList<>();
     services()

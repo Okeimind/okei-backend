@@ -53,7 +53,8 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 |---|---|
 | `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
 | `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
-| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore |
+| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore; as migrações de `db/keystore` rodam com ele |
+| `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
 
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
@@ -61,12 +62,12 @@ Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/comp
 | Arquivo | Variáveis |
 |---|---|
 | `postgres.env` | `OKEI_DB_ADMIN_PASSWORD` e as quatro senhas dos papéis de runtime |
-| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` |
+| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` e as senhas de `ks_migrator` e `ks_app` |
 | `seaweedfs.env` | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
 
 O Mailpit e o `okei-devtools` não recebem credencial. O `LocalEnvironmentFilesTest` confere que o arquivo de cada serviço tem exatamente as variáveis citadas na definição dele e nos scripts que ele monta. O perfil `local` da aplicação continua lendo o `compose.env` inteiro. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
 
-Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo.
+Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose down -v` antes de subir de novo. Sem `--force`, o script acrescenta ao `compose.env` as variáveis que faltam, como as senhas dos papéis do keystore, e mantém as que já existem; quando ele avisa que acrescentou alguma, recrie os volumes, porque o PostgreSQL só cria os papéis com o volume vazio.
 
 ## Papéis do banco principal
 
@@ -76,7 +77,11 @@ A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente loc
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 
-O banco do keystore ainda não tem migração nem papel próprio; o perfil `local` o acessa com o administrador do keystore até a migração dele existir.
+## Papéis do keystore
+
+O keystore tem migrações próprias em `db/keystore`, com histórico do Flyway separado do banco principal. A `V1__keystore.sql` cria os papéis `ks_migrator`, dono das tabelas, e `ks_app`, o runtime, sem senha. No ambiente local, o PostgreSQL do keystore roda `scripts/compose/postgres-keystore-roles.sh` na primeira subida, que cria os dois papéis com as senhas de `.okei-local/compose/postgres-keystore.env`; as migrações rodam com o administrador `okei_keystore_admin`, e a aplicação conecta como `ks_app`. O esquema e os grants estão em `docs/dev/keystore.md`.
+
+Quem já tinha o volume do keystore de antes dos papéis recria o volume: `docker compose down -v`, ou só `docker volume rm` do volume `postgres-keystore-data` do projeto.
 
 ## Buckets do S3
 
@@ -101,7 +106,7 @@ java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profile
 O `application-local.yml` importa `.okei-local/compose.env` como arquivo de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. O perfil:
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost:15432`;
-- define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`);
+- define o banco do keystore em `okei.keystore.datasource.*` (`localhost:15433`, papel `ks_app`);
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS em `http://localhost:18333`, região `us-east-1`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
 - manda e-mail pelo SMTP do Mailpit em `localhost:11025`;
