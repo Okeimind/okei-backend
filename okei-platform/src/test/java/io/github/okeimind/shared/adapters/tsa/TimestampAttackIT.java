@@ -190,6 +190,43 @@ class TimestampAttackIT {
     }
   }
 
+  // Política aceita
+
+  @Test
+  void timestampUnderAnotherPolicyIsRefusedWhenThePolicyIsConfigured() throws Exception {
+    try (TsaTimestampAdapter withPolicy =
+        PortBuilder.with(CLOCK)
+            .environment(
+                PRODUCTION,
+                new TsaProperties.Endpoint(
+                    productionSpy.uri().toString(),
+                    List.of(fixtures.anchorOf(fixtures.production)),
+                    null,
+                    null,
+                    TokenMinter.POLICY))
+            .build()) {
+      for (Caller caller : Caller.values()) {
+        productionSpy.behavior(valid(fixtures.production));
+        byte[] token = caller.stamp(withPolicy, PRODUCTION, digest("política certa"));
+        assertThat(
+                new TimeStampToken(ContentInfo.getInstance(token)).getTimeStampInfo().getPolicy())
+            .hasToString(TokenMinter.POLICY);
+
+        productionSpy.behavior(withFields(fields -> fields.withPolicy("2.999.9.9")));
+        assertRefused(
+            caller, withPolicy, PRODUCTION, digest("outra política"), Reason.POLICY_MISMATCH);
+      }
+    }
+  }
+
+  @Test
+  void timestampUnderAnotherPolicyIsAcceptedWithoutAConfiguredPolicy() {
+    productionSpy.behavior(withFields(fields -> fields.withPolicy("2.999.9.9")));
+    for (Caller caller : Caller.values()) {
+      assertThat(caller.stamp(port, PRODUCTION, digest("sem política"))).isNotEmpty();
+    }
+  }
+
   // Nonce diferente
 
   @Test
@@ -484,8 +521,17 @@ class TimestampAttackIT {
 
   private static void assertRefused(
       Caller caller, TimestampEnvironment environment, byte[] digest, Reason reason) {
+    assertRefused(caller, port, environment, digest, reason);
+  }
+
+  private static void assertRefused(
+      Caller caller,
+      TsaTimestampAdapter target,
+      TimestampEnvironment environment,
+      byte[] digest,
+      Reason reason) {
     try {
-      caller.stamp(port, environment, digest);
+      caller.stamp(target, environment, digest);
       fail("%s: o carimbo adulterado passou", caller);
     } catch (InvalidTimestampException e) {
       assertThat(e.kind()).as(caller.name()).isEqualTo(reason);
