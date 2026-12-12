@@ -4,13 +4,17 @@ import eu.europa.esig.dss.model.InMemoryDocument;
 import eu.europa.esig.dss.model.x509.CertificateToken;
 import eu.europa.esig.dss.service.crl.OnlineCRLSource;
 import eu.europa.esig.dss.service.http.commons.CommonsDataLoader;
+import eu.europa.esig.dss.service.tsp.OnlineTSPSource;
 import eu.europa.esig.dss.spi.validation.CommonCertificateVerifier;
 import eu.europa.esig.dss.spi.x509.CommonCertificateSource;
 import eu.europa.esig.dss.spi.x509.CommonTrustedCertificateSource;
+import eu.europa.esig.dss.spi.x509.tsp.TSPSource;
 import eu.europa.esig.dss.validation.SignedDocumentValidator;
 import eu.europa.esig.dss.validation.reports.Reports;
 import io.github.okeimind.devtools.CrlPublisher;
 import io.github.okeimind.devtools.DevPkiHttpServer;
+import io.github.okeimind.devtools.DevTsa;
+import io.github.okeimind.devtools.IssuedCertificate;
 import io.github.okeimind.devtools.PkiOptions;
 import io.github.okeimind.devtools.PkiStore;
 import io.github.okeimind.devtools.TestPki;
@@ -20,6 +24,7 @@ import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -31,8 +36,17 @@ import java.util.List;
 
 /**
  * AC de teste do okei-devtools para o spike: material gravado por {@link PkiStore} num diretório
- * temporário, LCR servida em porta livre do loopback e relógio simulado. O assinante abre o {@code
- * seal.p12} gravado; o TrustStore da validação é só a raiz de teste.
+ * temporário, LCR e TSA servidas em portas livres do loopback e relógio simulado. O assinante abre
+ * o {@code .p12} gravado; o TrustStore da validação é só a raiz de teste.
+ *
+ * <p>O relógio simulado parte de duas horas antes da hora real, por dois motivos. O primeiro é o
+ * DSS 6.5.1: ao estender para B-LT e B-LTA, o {@code PAdESService} coleta os dados de validação com
+ * o {@code PDFDocumentAnalyzer}, cujo instante de validação é a hora real ({@code new Date()} no
+ * {@code DefaultDocumentAnalyzer.getValidationTime}) e não pode ser trocado pela API do serviço.
+ * Certificados, LCRs e carimbos precisam estar válidos e no passado em relação à hora real. O
+ * segundo é a verificação manual: os PDFs gravados em {@code target/s1-output/} são abertos no
+ * Adobe Reader no mesmo dia e precisam de certificados dentro da validade. Nenhuma asserção usa a
+ * hora real: os testes usam o relógio simulado e fixam o instante de validação do DSS.
  */
 final class SpikePki implements AutoCloseable {
 
@@ -48,44 +62,114 @@ final class SpikePki implements AutoCloseable {
 
   final SimulatedClock clock;
   final TestPki pki;
+
+  /** Certificado da TSA em uso. */
+  final IssuedCertificate tsa;
+
   final Path pkiDir;
   private final DevPkiHttpServer crlServer;
+  private final DevPkiHttpServer tsaServer;
 
-  private SpikePki(SimulatedClock clock, TestPki pki, Path pkiDir, DevPkiHttpServer crlServer) {
+  private SpikePki(
+      SimulatedClock clock,
+      TestPki pki,
+      IssuedCertificate tsa,
+      Path pkiDir,
+      DevPkiHttpServer crlServer,
+      DevPkiHttpServer tsaServer) {
     this.clock = clock;
     this.pki = pki;
+    this.tsa = tsa;
     this.pkiDir = pkiDir;
     this.crlServer = crlServer;
+    this.tsaServer = tsaServer;
   }
 
-  /** Gera a AC duas horas antes do instante atual, com o relógio parado nesse ponto. */
+  /** Gera a AC com as validades padrão, duas horas antes da hora real. */
   static SpikePki start(Path dir) throws IOException {
+    return start(dir, PkiOptions.DEFAULT_LEAF_VALIDITY);
+  }
+
+  /**
+   * Gera a AC duas horas antes da hora real, com o relógio parado nesse ponto, e sobe a LCR e a TSA
+   * no loopback com o mesmo relógio.
+   *
+   * @param leafValidity validade do selo e da TSA; curta para simular o vencimento
+   */
+  static SpikePki start(Path dir, Duration leafValidity) throws IOException {
     SimulatedClock clock =
         new SimulatedClock(
             Instant.now().truncatedTo(ChronoUnit.SECONDS).minus(Duration.ofHours(2)));
     DevPkiHttpServer crlServer = DevPkiHttpServer.bind(0);
+    DevPkiHttpServer tsaServer = null;
     try {
-      TestPki pki = TestPkiGenerator.generate(new PkiOptions(clock, crlServer.baseUri()));
+      TestPki pki =
+          TestPkiGenerator.generate(
+              new PkiOptions(
+                  clock, crlServer.baseUri(), PkiOptions.DEFAULT_CA_VALIDITY, leafValidity));
+      IssuedCertificate tsa = pki.tsa();
       CrlPublisher crls = new CrlPublisher(pki, clock);
       crlServer.startCrls(crls);
+      tsaServer = DevPkiHttpServer.startTsa(0, new DevTsa(tsa, pki.chainOf(tsa), clock));
       Path pkiDir = dir.resolve("pki");
       PkiStore.write(pki, crls, pkiDir);
-      return new SpikePki(clock, pki, pkiDir, crlServer);
+      return new SpikePki(clock, pki, tsa, pkiDir, crlServer, tsaServer);
     } catch (IOException | RuntimeException e) {
       crlServer.close();
+      if (tsaServer != null) {
+        tsaServer.close();
+      }
       throw e;
     }
   }
 
   /** Assinante aberto a partir do {@code seal.p12} gravado. */
   DigestSigner sealSigner() throws IOException {
+    return signer(PkiStore.SEAL_PKCS12, PkiStore.SEAL_ALIAS);
+  }
+
+  private DigestSigner signer(String file, String alias) throws IOException {
     char[] password =
         Files.readString(pkiDir.resolve(PkiStore.PASSWORD_FILE), StandardCharsets.UTF_8)
             .strip()
             .toCharArray();
-    try (InputStream in = Files.newInputStream(pkiDir.resolve(PkiStore.SEAL_PKCS12))) {
-      return DigestSigner.fromPkcs12(in, password, PkiStore.SEAL_ALIAS);
+    try (InputStream in = Files.newInputStream(pkiDir.resolve(file))) {
+      return DigestSigner.fromPkcs12(in, password, alias);
     }
+  }
+
+  /** Endereço base do servidor de LCR, o mesmo gravado nos certificados. */
+  URI crlBaseUri() {
+    return crlServer.baseUri();
+  }
+
+  /** Endereço da TSA local. */
+  URI tsaUri() {
+    return tsaServer.tsaUri();
+  }
+
+  /** Fonte de carimbo do DSS apontada para a TSA local. Pede o carimbo com {@code certReq}. */
+  TSPSource tspSource() {
+    return new OnlineTSPSource(tsaServer.tsaUri().toString());
+  }
+
+  /**
+   * Verificador usado na extensão para B-LT e B-LTA: TrustStore só com a raiz de teste e LCR
+   * buscada no servidor local pelo {@code OnlineCRLSource}. Sem OCSP e sem busca por AIA.
+   */
+  CommonCertificateVerifier extensionVerifier() {
+    CommonCertificateVerifier verifier = new CommonCertificateVerifier();
+    verifier.setTrustedCertSources(trustedRoot());
+    verifier.setCrlSource(new OnlineCRLSource(new CommonsDataLoader()));
+    verifier.setOcspSource(null);
+    verifier.setAIASource(null);
+    return verifier;
+  }
+
+  /** Para a TSA e a LCR. Depois disso só a validação offline faz sentido. */
+  void stopServers() {
+    tsaServer.close();
+    crlServer.close();
   }
 
   /**
@@ -93,14 +177,61 @@ final class SpikePki implements AutoCloseable {
    * intermediária como certificado auxiliar e a LCR buscada no servidor local.
    */
   Reports validate(byte[] pdf) {
-    return validator(pdf).validateDocument();
+    return onlineValidator(pdf).validateDocument();
   }
 
   /** Como {@link #validate}, com a {@link #platformPolicy() política da plataforma}. */
   Reports validateWithPlatformPolicy(byte[] pdf) {
-    return validator(pdf)
-        .validateDocument(
-            new ByteArrayInputStream(platformPolicy().getBytes(StandardCharsets.UTF_8)));
+    return onlineValidator(pdf).validateDocument(policyStream(platformPolicy()));
+  }
+
+  private SignedDocumentValidator onlineValidator(byte[] pdf) {
+    CommonCertificateSource adjunct = new CommonCertificateSource();
+    adjunct.addCertificate(new CertificateToken(pki.intermediate().certificate()));
+
+    CommonCertificateVerifier verifier = new CommonCertificateVerifier();
+    verifier.setTrustedCertSources(trustedRoot());
+    verifier.setAdjunctCertSources(adjunct);
+    verifier.setCrlSource(new OnlineCRLSource(new CommonsDataLoader()));
+    verifier.setOcspSource(null);
+    verifier.setAIASource(null);
+
+    SignedDocumentValidator validator =
+        SignedDocumentValidator.fromDocument(new InMemoryDocument(pdf));
+    validator.setCertificateVerifier(verifier);
+    validator.setValidationTime(Date.from(clock.instant()));
+    return validator;
+  }
+
+  /**
+   * Verificador da validação offline: TrustStore só com a raiz de teste e nenhuma fonte online (sem
+   * LCR, sem OCSP, sem AIA) nem certificado auxiliar. O DSS usa só o que está no PDF.
+   */
+  CommonCertificateVerifier offlineVerifier() {
+    CommonCertificateVerifier verifier = new CommonCertificateVerifier();
+    verifier.setTrustedCertSources(trustedRoot());
+    verifier.setCrlSource(null);
+    verifier.setOcspSource(null);
+    verifier.setAIASource(null);
+    return verifier;
+  }
+
+  /** Validação offline com a {@link #platformPolicy() política da plataforma}, no instante dado. */
+  Reports validateOffline(byte[] pdf, Instant validationTime) {
+    return offlineValidator(pdf, validationTime).validateDocument(policyStream(platformPolicy()));
+  }
+
+  /** Validação offline com a política padrão do DSS 6.5.1, para os controles. */
+  Reports validateOfflineWithDssDefaultPolicy(byte[] pdf, Instant validationTime) {
+    return offlineValidator(pdf, validationTime).validateDocument();
+  }
+
+  private SignedDocumentValidator offlineValidator(byte[] pdf, Instant validationTime) {
+    SignedDocumentValidator validator =
+        SignedDocumentValidator.fromDocument(new InMemoryDocument(pdf));
+    validator.setCertificateVerifier(offlineVerifier());
+    validator.setValidationTime(Date.from(validationTime));
+    return validator;
   }
 
   /**
@@ -129,28 +260,18 @@ final class SpikePki implements AutoCloseable {
     }
   }
 
-  private SignedDocumentValidator validator(byte[] pdf) {
+  private static InputStream policyStream(String policy) {
+    return new ByteArrayInputStream(policy.getBytes(StandardCharsets.UTF_8));
+  }
+
+  private CommonTrustedCertificateSource trustedRoot() {
     CommonTrustedCertificateSource trusted = new CommonTrustedCertificateSource();
     trusted.addCertificate(new CertificateToken(pki.root().certificate()));
-    CommonCertificateSource adjunct = new CommonCertificateSource();
-    adjunct.addCertificate(new CertificateToken(pki.intermediate().certificate()));
-
-    CommonCertificateVerifier verifier = new CommonCertificateVerifier();
-    verifier.setTrustedCertSources(trusted);
-    verifier.setAdjunctCertSources(adjunct);
-    verifier.setCrlSource(new OnlineCRLSource(new CommonsDataLoader()));
-    verifier.setOcspSource(null);
-    verifier.setAIASource(null);
-
-    SignedDocumentValidator validator =
-        SignedDocumentValidator.fromDocument(new InMemoryDocument(pdf));
-    validator.setCertificateVerifier(verifier);
-    validator.setValidationTime(Date.from(clock.instant()));
-    return validator;
+    return trusted;
   }
 
   @Override
   public void close() {
-    crlServer.close();
+    stopServers();
   }
 }
