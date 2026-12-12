@@ -16,11 +16,14 @@ import java.sql.Statement;
 import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
 /**
- * PostgreSQL 18 de teste, um por execução da JVM, com a V1 do okei-platform e o esquema do spike.
+ * PostgreSQL 18 de teste, um contêiner por execução da JVM, com a V1 do okei-platform e o esquema
+ * do spike. {@link #newDatabase()} cria outro banco no mesmo cluster, para os testes que mexem nos
+ * checkpoints, que não têm tenant e seriam vistos por todos os testes do mesmo banco.
  *
  * <p>A V1 é lida da árvore do repositório pelo caminho da propriedade {@code okei.v1.migration}
  * (definida no pom), sem cópia, e aplicada pelo superusuário da imagem, que tem {@code CREATEROLE}
@@ -34,13 +37,16 @@ public final class TrailDatabase {
       "../../okei-platform/src/main/resources/db/migration/V1__baseline_roles.sql";
   private static final SecureRandom RANDOM = new SecureRandom();
 
+  private static final Map<String, String> ROLE_PASSWORDS = new ConcurrentHashMap<>();
+  private static final AtomicInteger DATABASES = new AtomicInteger();
   private static TrailDatabase shared;
 
   private final PostgreSQLContainer container;
-  private final Map<String, String> rolePasswords = new ConcurrentHashMap<>();
+  private final String jdbcUrl;
 
-  private TrailDatabase(PostgreSQLContainer container) {
+  private TrailDatabase(PostgreSQLContainer container, String jdbcUrl) {
     this.container = container;
+    this.jdbcUrl = jdbcUrl;
   }
 
   /** Sobe o contêiner na primeira chamada e aplica a V1 e o esquema da trilha. */
@@ -53,12 +59,33 @@ public final class TrailDatabase {
               .withPassword(generatedPassword())
               .withCommand("postgres", "-c", "max_connections=200");
       container.start();
-      TrailDatabase database = new TrailDatabase(container);
-      database.executeAsAdmin(v1Migration());
-      database.executeAsAdmin(resource("/s2/trail-schema.sql"));
+      TrailDatabase database = new TrailDatabase(container, container.getJdbcUrl());
+      database.applySchema();
       shared = database;
     }
     return shared;
+  }
+
+  /** Banco novo no mesmo cluster, com a V1 e o esquema do spike. */
+  public TrailDatabase newDatabase() {
+    String name = "okei_s2_" + DATABASES.incrementAndGet();
+    executeAsAdmin("CREATE DATABASE " + name);
+    String url =
+        "jdbc:postgresql://"
+            + container.getHost()
+            + ":"
+            + container.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/"
+            + name;
+    TrailDatabase database = new TrailDatabase(container, url);
+    database.applySchema();
+    return database;
+  }
+
+  private void applySchema() {
+    executeAsAdmin(v1Migration());
+    executeAsAdmin(resource("/s2/trail-schema.sql"));
+    executeAsAdmin(resource("/s2/anchor-schema.sql"));
   }
 
   public PostgreSQLContainer container() {
@@ -67,13 +94,12 @@ public final class TrailDatabase {
 
   /** Conexão com o administrador do banco, que é superusuário e ignora a RLS. */
   public Connection admin() throws SQLException {
-    return DriverManager.getConnection(
-        container.getJdbcUrl(), container.getUsername(), container.getPassword());
+    return DriverManager.getConnection(jdbcUrl, container.getUsername(), container.getPassword());
   }
 
   /** Conexão nova com um dos papéis da V1. A senha é definida no primeiro uso. */
   public Connection connectAs(String role) throws SQLException {
-    return DriverManager.getConnection(container.getJdbcUrl(), role, passwordOf(role));
+    return DriverManager.getConnection(jdbcUrl, role, passwordOf(role));
   }
 
   /** Conexão do papel {@code app_api} numa transação aberta, com o contexto do tenant. */
@@ -94,20 +120,23 @@ public final class TrailDatabase {
   }
 
   private String passwordOf(String role) throws SQLException {
-    String existing = rolePasswords.get(role);
-    if (existing != null) {
-      return existing;
-    }
     if (!role.matches("app_[a-z]+")) {
       throw new IllegalArgumentException("unexpected role name");
     }
-    String password = generatedPassword();
-    try (Connection admin = admin();
-        Statement statement = admin.createStatement()) {
-      statement.execute("ALTER ROLE " + role + " PASSWORD '" + password + "'");
+    // Papéis são do cluster: a senha vale para todos os bancos do contêiner
+    synchronized (ROLE_PASSWORDS) {
+      String existing = ROLE_PASSWORDS.get(role);
+      if (existing != null) {
+        return existing;
+      }
+      String password = generatedPassword();
+      try (Connection admin = admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute("ALTER ROLE " + role + " PASSWORD '" + password + "'");
+      }
+      ROLE_PASSWORDS.put(role, password);
+      return password;
     }
-    rolePasswords.put(role, password);
-    return password;
   }
 
   private static String v1Migration() {
