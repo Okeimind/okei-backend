@@ -1,4 +1,7 @@
-/** Implementação do módulo {@code iam}: gerador da chave de API. */
+/**
+ * Implementação do módulo {@code iam}: gerador da chave de API, analisador, comparador, cache,
+ * cliente da {@code resolve_credential}, leitura da conta-alvo e autenticador.
+ */
 @NullMarked
 package io.github.okeimind.iam.internal;
 

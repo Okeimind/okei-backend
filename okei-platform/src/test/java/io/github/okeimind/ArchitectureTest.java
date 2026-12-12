@@ -184,6 +184,28 @@ class ArchitectureTest {
           "java.util.random.RandomGenerator",
           "java.util.random.RandomGeneratorFactory");
 
+  /** O comparador único do segredo da chave de API. */
+  private static final String SECRET_COMPARATOR = "iam.internal.SecretComparator";
+
+  /** Métodos que comparam arrays de bytes, de {@code Arrays} e de {@code ByteBuffer}. */
+  private static final Set<String> BYTE_COMPARISONS =
+      Set.of("equals", "compare", "compareUnsigned", "mismatch", "deepEquals", "compareTo");
+
+  /** Métodos que comparam texto. */
+  private static final Set<String> TEXT_COMPARISONS =
+      Set.of(
+          "equals",
+          "equalsIgnoreCase",
+          "contentEquals",
+          "compareTo",
+          "compareToIgnoreCase",
+          "regionMatches",
+          "startsWith",
+          "endsWith",
+          "contains",
+          "indexOf",
+          "matches");
+
   /** Classes de {@code Math.random}: o método usa um {@code Random} comum. */
   private static final Set<String> MATH_CLASSES =
       Set.of(Math.class.getName(), StrictMath.class.getName());
@@ -593,6 +615,59 @@ class ArchitectureTest {
             root + ".devtools..");
   }
 
+  /**
+   * Regra 12: o segredo da chave de API é comparado só pelo comparador único, com {@code
+   * MessageDigest.isEqual}. No {@code iam}, nenhuma classe compara bytes por {@code Arrays} ou
+   * {@code ByteBuffer} (nem o comparador); só o comparador chama {@code MessageDigest.isEqual}; e a
+   * classe que recorta o texto da chave ({@code Matcher.group}) não compara texto.
+   */
+  static ArchRule iamComparesTheSecretOnlyInTheComparator(String root) {
+    String comparator = root + "." + SECRET_COMPARATOR;
+    return classes()
+        .that()
+        .resideInAPackage(root + ".iam..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "compare the api key secret only in the single comparator, with "
+                    + "MessageDigest.isEqual, and never as bytes or text elsewhere") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                boolean isComparator =
+                    origin.getName().equals(comparator)
+                        || origin.getName().startsWith(comparator + "$");
+                boolean cutsKeyText =
+                    origin.getMethodCallsFromSelf().stream()
+                        .anyMatch(call ->
+                            call.getTargetOwner().getName().equals("java.util.regex.Matcher")
+                                && call.getName().equals("group"));
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  String owner = access.getTargetOwner().getName();
+                  String name = access.getName();
+                  boolean bytes =
+                      (owner.equals(Arrays.class.getName())
+                              || owner.equals(java.nio.ByteBuffer.class.getName()))
+                          && BYTE_COMPARISONS.contains(name);
+                  boolean digest =
+                      owner.equals(java.security.MessageDigest.class.getName())
+                          && name.equals("isEqual")
+                          && !isComparator;
+                  boolean text =
+                      cutsKeyText
+                          && ((owner.equals(String.class.getName())
+                                  && TEXT_COMPARISONS.contains(name))
+                              || (owner.equals(java.util.Objects.class.getName())
+                                  && name.equals("equals")));
+                  if (bytes || digest || text) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
   // Predicados
 
   /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
@@ -826,7 +901,8 @@ class ArchitectureTest {
             "tenant repositories without programmatic transactions",
             tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)),
         Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
-        Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)));
+        Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
+        Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1145,6 +1221,30 @@ class ArchitectureTest {
   void productionKeyGeneratorIsCheckedByTheIamRules() {
     assertThat(production.contain("io.github.okeimind.iam.internal.SecureApiKeyGenerator"))
         .isTrue();
+  }
+
+  @Test
+  void comparingTheSecretOutsideTheComparatorIsRejected() {
+    String base = FIXTURES + ".secretcompare.";
+    assertViolations(
+        iamComparesTheSecretOnlyInTheComparator(FIXTURES + ".secretcompare"),
+        fixtures("secretcompare"),
+        List.of(
+            base + "iam.internal.ArraysEqualsCheck",
+            base + "iam.internal.ArraysCompareCheck",
+            base + "iam.internal.ArraysMismatchCheck",
+            base + "iam.internal.BufferCheck",
+            base + "iam.internal.SecondDigestCheck",
+            base + "iam.internal.TextSecretParser"),
+        List.of(
+            base + "iam.internal.SecretComparator",
+            base + "iam.internal.QuietParser",
+            base + "envelopes.ChecksumMatcher"));
+  }
+
+  @Test
+  void productionComparatorIsTheOneTheRuleExempts() {
+    assertThat(production.contain(ROOT + "." + SECRET_COMPARATOR)).isTrue();
   }
 
   /**

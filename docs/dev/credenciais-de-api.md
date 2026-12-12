@@ -41,15 +41,18 @@ O módulo `iam` expõe na raiz do pacote:
 
 A implementação é a `SecureApiKeyGenerator`, em `iam.internal`. Ela sorteia o `key_id` e o segredo com `SecureRandom`, apaga do array os bytes do segredo depois de codificá-los e não escreve em log, nem em caso de recusa.
 
-O `toString()` de `ApiKey`, `SecretHash` e `GeneratedApiKey` não mostra a chave, o segredo, o hash nem o `key_id`; o de `GeneratedApiKey` mostra só o ambiente. `ApiKey` e `SecretHash` não redefinem `equals`: a comparação do segredo fica com um comparador de tempo constante, que chega com a autenticação da API.
+O `toString()` de `ApiKey`, `SecretHash` e `GeneratedApiKey` não mostra a chave, o segredo, o hash nem o `key_id`; o de `GeneratedApiKey` mostra só o ambiente. `ApiKey` e `SecretHash` não redefinem `equals`: a comparação do segredo fica com o `SecretComparator`, o comparador único do `iam`, que compara os dois resumos com `MessageDigest.isEqual`.
 
 Chave de teste nasce por código a cada execução, pelo gerador de produção. Nenhum fonte, recurso ou documento traz chave literal, nem de exemplo.
 
 ## Regras de build
 
-O `ArchitectureTest` tem duas regras para o módulo `iam`, cada uma com iscas em `archfixtures`:
+O `ArchitectureTest` tem três regras para o módulo `iam`, cada uma com iscas em `archfixtures`:
 
 - o `iam` tira valor aleatório só do `SecureRandom`: a regra recusa dependência de `Random`, `SplittableRandom`, `ThreadLocalRandom`, `RandomGenerator` e `RandomGeneratorFactory`, a chamada a `Math.random` e o `UuidV7Generator` do `shared`;
-- o `iam` não depende da web nem do Spring Security: a regra recusa `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, `org.springframework.security`, `jakarta.servlet`, o Tomcat, o módulo `api` e o `okei-devtools`. O filtro HTTP da autenticação fica fora do `iam` e usa o formato, o gerador e o comparador dele.
+- o `iam` não depende da web nem do Spring Security: a regra recusa `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, `org.springframework.security`, `jakarta.servlet`, o Tomcat, o módulo `api` e o `okei-devtools`. O filtro HTTP da autenticação fica fora do `iam` e usa o formato, o gerador e o comparador dele;
+- o segredo é comparado só pelo comparador único (regra 12): a regra recusa, no `iam`, comparação de bytes por `Arrays` (`equals`, `compare`, `compareUnsigned`, `mismatch`) e por `ByteBuffer`, inclusive no comparador; `MessageDigest.isEqual` fora do `SecretComparator`; e comparação de texto (`String.equals` e afins, `Objects.equals`) na classe que recorta o texto da chave com `Matcher.group`.
+
+O `TenantSqlScanTest` recusa a chamada da `resolve_credential` fora do `iam`, nas fontes e nas classes, com isca.
 
 O `iam` é um pacote do `okei-platform`, e o enforcer do `okei-platform` recusa o `okei-devtools` nos escopos `compile` e `runtime`.
