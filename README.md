@@ -37,6 +37,8 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Repositório de tenant sem transação por código | Repositório que implementa `TenantScoped`, fora do `tenancy`, que alcança `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo, como uma classe aninhada ou um ajudante. A transação aberta assim dentro do método não passa pelo interceptor do contexto de tenant. |
 | Cursor que sobrevive ao commit | Chamada a `Connection.setHoldability`, às sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability, ou acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`. |
 | Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis`, `new Date()` sem argumentos, `Calendar.getInstance` (todas as sobrecargas, também chamado pela subclasse) e os construtores de `GregorianCalendar` sem data (sem argumentos, só com zona, só com idioma, ou com zona e idioma). O `GregorianCalendar` com ano, mês e dia continua aceito. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
+| Aleatório no `iam` | Classe do `iam` que depende de `Random`, `SplittableRandom`, `ThreadLocalRandom`, `RandomGenerator`, `RandomGeneratorFactory` ou do `UuidV7Generator`, ou que chama `Math.random`. O `key_id` e o segredo da chave de API saem só do `SecureRandom`. |
+| `iam` sem web | Classe do `iam` que depende de `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, do Spring Security, de `jakarta.servlet`, do Tomcat, do módulo `api` ou do `okei-devtools`. |
 
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
@@ -51,6 +53,10 @@ O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES n
 - O compilador copia o valor de `ResultSet.HOLD_CURSORS_OVER_COMMIT` como número, e a regra de cursor não vê o uso solto da constante. O `TenantSqlScanTest` cobre esse caso nas fontes e procura `WITH HOLD` nas classes, nas fontes e nos recursos SQL; ele também recusa `open_tenant_context`, `set_config(`, `SET LOCAL`, `SET SESSION`, `SET` ou `RESET` de variável `app.*` e `pg_settings` fora do pacote `tenancy`.
 - A regra de repositório de tenant sem transação por código segue só as classes do mesmo módulo do repositório. Não pega a transação aberta por uma classe de outro módulo, o gerenciador buscado por nome de bean ou por reflexão, nem a conexão crua de `DataSource.getConnection()`, que roda em autocommit sem contexto; esses casos ficam com a revisão de código, e o banco devolve zero linhas para eles.
 - A regra transitiva do validator segue só as classes do `okei-platform`. O que acontece dentro de uma biblioteca permitida, como o DSS, fica com a lista de proibidos e com a configuração do perfil `validator`.
+
+## Credenciais de API
+
+O módulo `iam` gera a chave de API: `ak_live_<key_id>.<segredo>` em produção e `ak_test_<key_id>.<segredo>` no sandbox, com `key_id` de 128 bits e segredo de 256 bits, os dois do `SecureRandom`. O banco guarda só o `key_id` e o SHA-256 do segredo. O `toString()` dos tipos que carregam a chave ou o hash não mostra o conteúdo, e o gerador não escreve em log. O formato e as regras estão em `docs/dev/credenciais-de-api.md`.
 
 ## Kernel compartilhado
 

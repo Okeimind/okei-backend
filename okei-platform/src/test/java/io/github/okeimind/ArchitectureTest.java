@@ -5,6 +5,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.assignableTo
 import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyPackage;
 import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -169,6 +170,23 @@ class ArchitectureTest {
           "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
           "io.github.okeimind.files.internal.StorageLocationRepository",
           "tabela sem tenant: rotas de storage em storage_location");
+
+  /**
+   * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
+   * do {@code SecureRandom}, que não está aqui: o {@code SecureRandom} estende {@code Random}, mas
+   * a regra olha o tipo que a classe referencia.
+   */
+  private static final Set<String> NON_CRYPTOGRAPHIC_RANDOM =
+      Set.of(
+          "java.util.Random",
+          "java.util.SplittableRandom",
+          "java.util.concurrent.ThreadLocalRandom",
+          "java.util.random.RandomGenerator",
+          "java.util.random.RandomGeneratorFactory");
+
+  /** Classes de {@code Math.random}: o método usa um {@code Random} comum. */
+  private static final Set<String> MATH_CLASSES =
+      Set.of(Math.class.getName(), StrictMath.class.getName());
 
   private static JavaClasses production;
 
@@ -511,6 +529,67 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 10: o módulo {@code iam} tira valor aleatório só do {@code SecureRandom}. Recusa
+   * dependência de {@code Random}, {@code SplittableRandom}, {@code ThreadLocalRandom}, {@code
+   * RandomGenerator} e {@code RandomGeneratorFactory}, a chamada a {@code Math.random} e o gerador
+   * de UUIDv7 do {@code shared}, que é previsível em parte (relógio e contador).
+   */
+  static ArchRule iamDrawsRandomValuesOnlyFromSecureRandom(String root) {
+    String uuidV7 = root + ".shared.UuidV7Generator";
+    return classes()
+        .that()
+        .resideInAPackage(root + ".iam..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "draw random values only from SecureRandom, never from Random, SplittableRandom, "
+                    + "ThreadLocalRandom, RandomGenerator, Math.random or the UUIDv7 generator") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                  String target = dependency.getTargetClass().getBaseComponentType().getName();
+                  if (NON_CRYPTOGRAPHIC_RANDOM.contains(target) || target.equals(uuidV7)) {
+                    events.add(SimpleConditionEvent.violated(origin, dependency.getDescription()));
+                  }
+                }
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  if (MATH_CLASSES.contains(access.getTargetOwner().getName())
+                      && access.getName().equals("random")) {
+                    events.add(SimpleConditionEvent.violated(access, access.getDescription()));
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Regra 11: o módulo {@code iam} não depende da web nem do Spring Security. Formato, gerador e
+   * comparador da chave ficam no {@code iam}; o filtro HTTP fica fora dele. Também recusa o módulo
+   * {@code api} e o {@code okei-devtools}. O Spring Security entra por qualquer pacote com {@code
+   * org.springframework.security} no nome, para a isca poder imitá-lo antes de ele chegar ao
+   * classpath.
+   */
+  static ArchRule iamDependsOnNeitherTheWebNorSpringSecurity(String root) {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + ".iam..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAnyPackage(
+            "org.springframework.web..",
+            "org.springframework.http..",
+            "org.springframework.boot.web..",
+            "..org.springframework.security..",
+            "jakarta.servlet..",
+            "org.apache.catalina..",
+            "org.apache.tomcat..",
+            root + ".api..",
+            root + ".devtools..");
+  }
+
   // Predicados
 
   /** Chamada que define a holdability: o setter e as sobrecargas com o parâmetro dela. */
@@ -739,7 +818,9 @@ class ArchitectureTest {
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
         Named.of(
             "tenant repositories without programmatic transactions",
-            tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)));
+            tenantRepositoriesDoNotOpenTransactionsInCode(ROOT)),
+        Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
+        Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1013,6 +1094,43 @@ class ArchitectureTest {
             base + "envelopes.internal.PlainEnvelopeRepository",
             base + "envelopes.EnvelopeService",
             base + "tenancy.internal.ScopedTransactions"));
+  }
+
+  @Test
+  void iamDrawingRandomValuesOutsideSecureRandomIsRejected() {
+    String base = FIXTURES + ".iamrandom.";
+    assertViolations(
+        iamDrawsRandomValuesOnlyFromSecureRandom(FIXTURES + ".iamrandom"),
+        fixtures("iamrandom"),
+        List.of(
+            base + "iam.internal.RandomKeyIds",
+            base + "iam.internal.MathRandomKeyIds",
+            base + "iam.internal.ThreadLocalKeyIds",
+            base + "iam.internal.SplittableKeyIds",
+            base + "iam.internal.DefaultGeneratorKeyIds",
+            base + "iam.internal.UuidV7KeyIds"),
+        List.of(base + "iam.internal.SecureKeyIds", base + "envelopes.EnvelopeSampler"));
+  }
+
+  @Test
+  void iamDependingOnTheWebOrSpringSecurityIsRejected() {
+    String base = FIXTURES + ".iamweb.";
+    assertViolations(
+        iamDependsOnNeitherTheWebNorSpringSecurity(FIXTURES + ".iamweb"),
+        fixtures("iamweb"),
+        List.of(
+            base + "iam.internal.ServletKeyReader",
+            base + "iam.internal.ResponseKeyWriter",
+            base + "iam.internal.SecurityKeyAuthentication",
+            base + "iam.internal.ApiShortcut",
+            base + "iam.internal.DevtoolsShortcut"),
+        List.of(base + "iam.KeyFormat", base + "api.KeyController"));
+  }
+
+  @Test
+  void productionKeyGeneratorIsCheckedByTheIamRules() {
+    assertThat(production.contain("io.github.okeimind.iam.internal.SecureApiKeyGenerator"))
+        .isTrue();
   }
 
   /**
