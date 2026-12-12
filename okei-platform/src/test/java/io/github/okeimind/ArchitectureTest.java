@@ -172,6 +172,8 @@ class ArchitectureTest {
     production =
         new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            // O okei-devtools entra só em escopo test e não é código de produção.
+            .withImportOption(location -> !location.contains("/io/github/okeimind/devtools/"))
             .importPackages(ROOT);
   }
 
@@ -643,6 +645,7 @@ class ArchitectureTest {
   void productionImportLeavesTestClassesAndFixturesOut() {
     assertThat(production.contain(OkeiApplication.class)).isTrue();
     assertThat(production.contain(ArchitectureTest.class)).isFalse();
+    assertThat(production.containPackage("io.github.okeimind.devtools")).isFalse();
     assertThat(production.stream().map(JavaClass::getPackageName))
         .noneMatch(name -> name.startsWith(FIXTURES));
   }

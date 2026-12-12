@@ -91,6 +91,22 @@
       <artifactId>postgresql</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Carimbo do tempo: o OnlineTSPSource do DSS faz o pedido e o Bouncy Castle confere a
+         resposta. A versão vem do dss-bom e a do Bouncy Castle, do pom pai. O dss-utils precisa
+         de uma implementação em runtime. -->
+    <dependency>
+      <groupId>eu.europa.ec.joinup.sd-dss</groupId>
+      <artifactId>dss-service</artifactId>
+    </dependency>
+    <dependency>
+      <groupId>eu.europa.ec.joinup.sd-dss</groupId>
+      <artifactId>dss-utils-apache-commons</artifactId>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+    </dependency>
 
     <dependency>
       <groupId>org.springframework.boot</groupId>
@@ -112,15 +128,17 @@
       <artifactId>testcontainers-junit-jupiter</artifactId>
       <scope>test</scope>
     </dependency>
-    <!-- Ambiente local (LocalEnvironmentIT): SMTP e pedido de carimbo; o cliente S3 vem das dependências de produção -->
+    <!-- Ambiente local (LocalEnvironmentIT): SMTP; o cliente S3 e o Bouncy Castle vêm das dependências de produção -->
     <dependency>
       <groupId>org.springframework.boot</groupId>
       <artifactId>spring-boot-starter-mail</artifactId>
       <scope>test</scope>
     </dependency>
+    <!-- AC e TSA de teste. Só em test: o enforcer recusa o okei-devtools em compile e runtime -->
     <dependency>
-      <groupId>org.bouncycastle</groupId>
-      <artifactId>bcpkix-jdk18on</artifactId>
+      <groupId>io.github.okeimind</groupId>
+      <artifactId>okei-devtools</artifactId>
+      <version>${project.version}</version>
       <scope>test</scope>
     </dependency>
     <!-- YAML: o Spring Boot lê o application.yml com ele e o CiWorkflowTest e o

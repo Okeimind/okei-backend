@@ -319,6 +319,8 @@ A LCR da intermediária lista o certificado de selo revogado. Cada pedido recebe
 
 Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHttpServer` recebem um `Clock`: o relógio define o início da validade dos certificados, a data das LCRs e a hora do carimbo, e a validade dos certificados finais é configurável, o que permite simular vencimento. O `DevTsaIT` pede carimbos pelo `OnlineTSPSource` do DSS e o `DevCrlIT` valida o certificado de selo com a LCR servida, as duas em portas livres escolhidas no teste.
 
+O `okei-platform` usa o `okei-devtools` nos testes, em escopo `test`. A importação do código de produção no `ArchitectureTest` deixa de fora as classes do `okei-devtools`.
+
 O `DevPkiJarIT` roda o jar como processo e confere as opções `--bind` e `--crl-host`.
 
 Os testes de integração do módulo rodam com `./mvnw -B -pl okei-devtools -am verify -Dit.test='Dev*IT'`. O `IntegrationTestNamesTest` falha se alguma classe `*IT` do módulo não casar com `Dev*IT` e ficar fora desse comando.
