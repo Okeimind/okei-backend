@@ -337,8 +337,9 @@ class ArchitectureTest {
 
   /**
    * Regra 6, transitiva: nenhuma classe que o validator alcança, direto ou por outras classes da
-   * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, socket ou cliente
-   * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
+   * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, da porta do carimbo
+   * do tempo e do adaptador da TSA, de socket ou cliente HTTP, nem chama {@code URL.openStream} ou
+   * {@code URL.openConnection}.
    */
   static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
     DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
@@ -576,6 +577,7 @@ class ArchitectureTest {
             root + ".sealing..",
             root + ".webhooks..",
             "..keystore..",
+            root + ".shared.adapters.tsa..",
             "software.amazon.awssdk..",
             "java.net.http..",
             "javax.net..",
@@ -591,7 +593,9 @@ class ArchitectureTest {
         .or(assignableTo(SocketChannel.class))
         .or(assignableTo(DatagramChannel.class))
         .or(assignableTo(AsynchronousSocketChannel.class))
-        .or(assignableToTypeNamed("KmsPort", "StoragePort", "NativeHTTPDataLoader"));
+        .or(
+            assignableToTypeNamed(
+                "KmsPort", "StoragePort", "TimestampPort", "NativeHTTPDataLoader"));
   }
 
   private static boolean opensUrl(JavaCodeUnitAccess<?> access) {
@@ -796,13 +800,15 @@ class ArchitectureTest {
             base + "FileReadingValidator",
             base + "SignerKeysValidator",
             base + "SocketOpeningValidator",
-            base + "EnvelopeLookupValidator"),
+            base + "EnvelopeLookupValidator",
+            base + "TimestampingValidator"),
         List.of(
             base + "DocumentValidator",
             base + "web.ValidationPageController",
             base + "UrlOpeningValidator",
             base + "StoredDocumentsValidator",
-            base + "RemoteDocumentsValidator"));
+            base + "RemoteDocumentsValidator",
+            base + "StampedDocumentsValidator"));
   }
 
   @Test
@@ -828,7 +834,12 @@ class ArchitectureTest {
             base
                 + "RemoteDocumentsValidator> via <"
                 + FIXTURES
-                + ".validatordeps.shared.RemoteDocuments"),
+                + ".validatordeps.shared.RemoteDocuments",
+            base + "TimestampingValidator",
+            base
+                + "StampedDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.StampedDocuments"),
         List.of(
             base + "DocumentValidator",
             base + "web.ValidationPageController",

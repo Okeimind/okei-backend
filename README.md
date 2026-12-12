@@ -33,7 +33,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Repositórios de tenant | Repositório que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
 | Transação | Chamada a `append` do módulo `audit` ou a `outbox` do módulo `webhooks` vinda de método ou classe sem `@Transactional`, ou com `@Transactional(propagation = NEVER)` ou `NOT_SUPPORTED`. O `@Transactional` do método vale sobre o da classe. Também recusa a autochamada: o método transacional que faz a chamada é chamado por outro método da mesma classe que não roda em transação. |
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
-| Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
+| Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, a `TimestampPort` e o pacote `shared.adapters.tsa`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis`, `new Date()` sem argumentos, `Calendar.getInstance` (todas as sobrecargas, também chamado pela subclasse) e os construtores de `GregorianCalendar` sem data (sem argumentos, só com zona, só com idioma, ou com zona e idioma). O `GregorianCalendar` com ano, mês e dia continua aceito. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
 
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
@@ -58,6 +58,7 @@ O módulo `shared` reúne o que os outros módulos usam para identificador, temp
 | Relógio | `SharedConfiguration` | Declara o único `Clock` do servidor, `Clock.systemUTC()`. O resto do código recebe o `Clock` por injeção, e os testes trocam por um relógio simulado. |
 | Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. `OffsetDateTime` e `ZonedDateTime` usados como chave de mapa saem do mesmo jeito. `OffsetTime`, como valor ou chave, sai convertido para UTC com `Z`, por exemplo `13:15:30Z`. A fração de segundo aparece só quando não é zero. `LocalDateTime` não tem offset, e a serialização dele falha. |
 | Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
+| Carimbo do tempo | `TimestampPort` | Pede o carimbo RFC 3161 de um resumo à TSA do ambiente e confere a resposta antes de entregá-la. Existe só nos perfis `worker` e `seal`. Descrita em "Carimbo do tempo" e em `docs/dev/tsa.md`. |
 | Request id | `RequestIdFilter`, `RequestIdValve`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. No Tomcat, a `RequestIdValve`, no motor, escolhe o id antes da cadeia de filtros e o mantém no MDC até o Tomcat terminar a requisição; assim a linha que o Tomcat escreve sobre a exceção que sai de um filtro leva o mesmo id do cabeçalho. No fim, a válvula limpa o MDC da thread, e nenhuma chave passa para a requisição seguinte. |
 
 Toda resposta de erro tem este corpo:
@@ -319,13 +320,27 @@ A LCR da intermediária lista o certificado de selo revogado. Cada pedido recebe
 
 Nos testes, as classes `TestPkiGenerator`, `CrlPublisher`, `DevTsa` e `DevPkiHttpServer` recebem um `Clock`: o relógio define o início da validade dos certificados, a data das LCRs e a hora do carimbo, e a validade dos certificados finais é configurável, o que permite simular vencimento. O `DevTsaIT` pede carimbos pelo `OnlineTSPSource` do DSS e o `DevCrlIT` valida o certificado de selo com a LCR servida, as duas em portas livres escolhidas no teste.
 
-O `okei-platform` usa o `okei-devtools` nos testes, em escopo `test`. A importação do código de produção no `ArchitectureTest` deixa de fora as classes do `okei-devtools`.
+O `okei-platform` usa o `okei-devtools` nos testes da TSA, em escopo `test`. A importação do código de produção no `ArchitectureTest` e no `TimestampSourceRuleTest` deixa de fora as classes do `okei-devtools`.
 
 O `DevPkiJarIT` roda o jar como processo e confere as opções `--bind` e `--crl-host`.
 
 Os testes de integração do módulo rodam com `./mvnw -B -pl okei-devtools -am verify -Dit.test='Dev*IT'`. O `IntegrationTestNamesTest` falha se alguma classe `*IT` do módulo não casar com `Dev*IT` e ficar fora desse comando.
 
 O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pem` com chave privada, estiver versionado. A lista vem de `git ls-files`; fora de um checkout git, o teste percorre a árvore sem `.git/`, `.okei-local/` e `target/`.
+
+## Carimbo do tempo
+
+A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o carimbo de um resumo SHA-256, SHA-384 ou SHA-512 à TSA do ambiente (`production` ou `sandbox`) pelo `OnlineTSPSource` do DSS e, antes de entregar o carimbo, confere a assinatura, a cadeia até as âncoras do ambiente, o uso estendido `timeStamping` crítico e a validade do certificado da TSA no `genTime`, o algoritmo e o resumo, o nonce, a política aceita e o desvio do `genTime` (até 5 minutos). Toda falha é uma `TimestampException`: indisponível (com retry pela fila), recusada ou inválida. A porta não repete pedido, recusa a chamada com transação do banco ativa e publica o desvio em `okei.tsa.skew.seconds` e os pedidos em `okei.tsa.requests`. Revogação do certificado da TSA e mTLS ficam para depois. O guia, com a configuração `okei.tsa.*`, a guarda de URL e de credenciais e a classificação das falhas, está em `docs/dev/tsa.md`.
+
+| Teste | O que confere |
+|---|---|
+| `TimestampPortIT` | Carimbo da TSA do `okei-devtools` no loopback, com relógio simulado, pela porta e pelo `TSPSource` do DSS |
+| `TimestampAttackIT` | Carimbo de outra TSA, nonce e resumo diferentes, concorrência, isolamento entre ambientes, credenciais e redirecionamento |
+| `TimestampFailureIT` | TSA fora do ar, lenta, com 5xx, 429, 4xx, resposta vazia, truncada, ilegível ou grande demais |
+| `TimestampJobRetryIT` | Retry pela fila de jobs e carimbo inválido sem retry, com o PostgreSQL do Testcontainers |
+| `TimestampConfigTest`, `TimestampTransactionGuardTest`, `TimestampSkewMetricTest`, `TimestampSourceRuleTest`, `TimestampLogScanTest` | Configuração e perfis, guarda de transação, métricas, regra do ArchUnit e varredura de log com canário |
+
+Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.test='Timestamp*IT'`; só o `TimestampJobRetryIT` precisa de Docker.
 
 ## Ambiente local
 
@@ -351,6 +366,8 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 | Mailpit, interface e API | 18025 |
 | TSA do `okei-devtools` | 18318 |
 | LCR do `okei-devtools` | 18319 |
+
+Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
 O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 

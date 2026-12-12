@@ -1,0 +1,389 @@
+package io.github.okeimind.shared.adapters.tsa;
+
+import static io.github.okeimind.shared.TimestampEnvironment.PRODUCTION;
+import static io.github.okeimind.shared.TimestampEnvironment.SANDBOX;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.okeimind.OkeiApplication;
+import io.github.okeimind.shared.TimestampPort;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.math.BigInteger;
+import java.net.InetAddress;
+import java.net.URI;
+import java.net.UnknownHostException;
+import java.security.SecureRandom;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.util.unit.DataSize;
+
+/**
+ * Configuração da TSA por ambiente: valores padrão, guarda de URL e de credenciais, âncoras em PEM,
+ * isolamento entre ambientes e presença do bean só nos perfis {@code worker} e {@code seal}.
+ */
+class TimestampConfigTest {
+
+  private static final Clock CLOCK = Clock.fixed(TsaTestPki.START, ZoneOffset.UTC);
+
+  /** Resolução de nomes falsa: só os nomes daqui resolvem. */
+  private static final TsaEndpoint.Resolver RESOLVER =
+      host -> {
+        Map<String, String> names =
+            Map.of(
+                "tsa.example.com", "203.0.113.10",
+                "internal.example.com", "10.1.2.3",
+                "metadata.example.com", "169.254.169.254",
+                "203.0.113.10", "203.0.113.10");
+        String address = names.get(host);
+        if (address == null) {
+          if (host.matches("[0-9.]+") || host.contains(":")) {
+            return List.of(InetAddress.getByName(host));
+          }
+          throw new UnknownHostException("unknown");
+        }
+        return List.of(InetAddress.getByName(address));
+      };
+
+  private static String anchor;
+  private static String canary;
+
+  @BeforeAll
+  static void fixtures() {
+    TsaTestPki pki = TsaTestPki.get();
+    anchor = pki.anchorOf(pki.production);
+    canary = "canario" + new BigInteger(64, new SecureRandom()).toString(36);
+  }
+
+  @Test
+  void defaultsFollowTheArchitectureValues() {
+    new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+        .withBean(Clock.class, () -> CLOCK)
+        .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+        .withPropertyValues(
+            "okei.environment=test",
+            "okei.tsa.production.url=http://localhost:18318/tsa",
+            "okei.tsa.production.trust-anchors=" + anchor)
+        .run(context -> {
+          TsaProperties properties = context.getBean(TsaProperties.class);
+          assertThat(properties.maxSkew()).isEqualTo(Duration.ofMinutes(5));
+          assertThat(properties.connectTimeout()).isEqualTo(Duration.ofSeconds(5));
+          assertThat(properties.readTimeout()).isEqualTo(Duration.ofSeconds(10));
+          assertThat(properties.maxResponseSize()).isEqualTo(DataSize.ofKilobytes(256));
+          assertThat(context.getBean(TsaTimestampAdapter.class).configuredEnvironments())
+              .containsExactly(PRODUCTION);
+        });
+  }
+
+  // Guarda de URL fora dos ambientes local e de teste
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "http://tsa.example.com/tsa",
+        "https://127.0.0.1/tsa",
+        "https://localhost/tsa",
+        "https://api.localhost/tsa",
+        "https://[::1]/tsa",
+        "https://10.0.0.5/tsa",
+        "https://172.16.4.4/tsa",
+        "https://192.168.1.1/tsa",
+        "https://169.254.169.254/tsa",
+        "https://100.64.0.1/tsa",
+        "https://0.0.0.0/tsa",
+        "https://[fd00::1]/tsa",
+        "https://[fe80::1]/tsa",
+        "https://[::ffff:10.0.0.1]/tsa",
+        "https://internal.example.com/tsa",
+        "https://metadata.example.com/tsa",
+        "https://unresolvable.example.com/tsa",
+        "ftp://tsa.example.com/tsa",
+        "tsa.example.com/tsa",
+        "https:///tsa"
+      })
+  void outsideLocalAndTestOnlyPublicHttpsIsAccepted(String url) {
+    String withCanary = url.replace("/tsa", "/tsa/" + canary);
+    assertThatThrownBy(() -> read(endpoint(withCanary, null, null), false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("okei.tsa.production")
+        .hasMessageNotContaining(canary)
+        .hasMessageNotContaining(url);
+  }
+
+  @Test
+  void publicHttpsIsAcceptedOutsideLocalAndTest() {
+    TsaEndpoint endpoint = read(endpoint("https://tsa.example.com/tsa", null, null), false);
+    assertThat(endpoint.url()).isEqualTo(URI.create("https://tsa.example.com/tsa"));
+    assertThat(endpoint.https()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "https://okei:%s@tsa.example.com/tsa",
+        "https://%s@tsa.example.com/tsa",
+        "http://okei:%s@localhost:18318/tsa"
+      })
+  void urlWithUserAndPasswordIsRefusedWithoutRepeatingIt(String template) {
+    String url = template.formatted(canary);
+    for (boolean local : new boolean[] {true, false}) {
+      assertThatThrownBy(() -> read(endpoint(url, null, null), local))
+          .isInstanceOf(IllegalStateException.class)
+          .hasMessageContaining("must not carry credentials")
+          .hasMessageNotContaining(canary);
+    }
+  }
+
+  // Ambientes local e de teste
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"http://localhost:18318/tsa", "http://127.0.0.1:1/tsa", "http://[::1]:1/tsa"})
+  void httpOnTheLoopbackIsAcceptedInLocalAndTest(String url) {
+    assertThat(read(endpoint(url, null, null), true).https()).isFalse();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"http://tsa.example.com/tsa", "http://10.0.0.5/tsa"})
+  void httpOutsideTheLoopbackIsRefusedEvenInLocalAndTest(String url) {
+    assertThatThrownBy(() -> read(endpoint(url, null, null), true))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("loopback");
+  }
+
+  // Credenciais
+
+  @Test
+  void credentialsAreRefusedOverHttp() {
+    assertThatThrownBy(() -> read(endpoint("http://localhost:18318/tsa", "okei", canary), true))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("only over https")
+        .hasMessageNotContaining(canary);
+  }
+
+  @Test
+  void credentialsOverHttpsBecomeABasicHeader() {
+    TsaEndpoint endpoint = read(endpoint("https://tsa.example.com/tsa", "okei", canary), false);
+    assertThat(endpoint.authorization()).startsWith("Basic ");
+    assertThat(endpoint.toString()).doesNotContain(canary).doesNotContain("tsa.example.com");
+  }
+
+  @Test
+  void userAndPasswordGoTogether() {
+    assertThatThrownBy(() -> read(endpoint("https://tsa.example.com/tsa", "okei", null), false))
+        .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> read(endpoint("https://tsa.example.com/tsa", null, canary), false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining(canary);
+    assertThatThrownBy(() -> read(endpoint("https://tsa.example.com/tsa", "ok:ei", canary), false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageNotContaining(canary);
+  }
+
+  @Test
+  void passwordNeverAppearsInTheTextOfTheConfiguration() {
+    TsaProperties.Endpoint endpoint =
+        endpoint("https://tsa.example.com/tsa/" + canary, "usuario" + canary, canary);
+    TsaProperties properties =
+        new TsaProperties(
+            Duration.ofMinutes(5),
+            Duration.ofSeconds(5),
+            Duration.ofSeconds(10),
+            DataSize.ofKilobytes(256),
+            Duration.ofMinutes(10),
+            endpoint,
+            null);
+    assertThat(endpoint.toString()).doesNotContain(canary);
+    assertThat(properties.toString()).doesNotContain(canary);
+  }
+
+  // Âncoras e política
+
+  @Test
+  void trustAnchorsAreRequiredAndRead() {
+    assertThatThrownBy(() ->
+            read(
+                new TsaProperties.Endpoint(
+                    "https://tsa.example.com/tsa", List.of(), null, null, null),
+                false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("trust-anchors is required");
+    assertThatThrownBy(() ->
+            read(
+                new TsaProperties.Endpoint(
+                    "https://tsa.example.com/tsa",
+                    List.of("file:/nao/existe/" + canary + ".pem"),
+                    null,
+                    null,
+                    null),
+                false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("not found")
+        .hasMessageNotContaining(canary);
+    assertThatThrownBy(() ->
+            read(
+                new TsaProperties.Endpoint(
+                    "https://tsa.example.com/tsa",
+                    List.of("classpath:application.yml"),
+                    null,
+                    null,
+                    null),
+                false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("not a PEM certificate");
+  }
+
+  @Test
+  void optionalAnchorThatDoesNotExistIsSkippedButOneAnchorIsRequired() {
+    TsaEndpoint endpoint =
+        read(
+            new TsaProperties.Endpoint(
+                "https://tsa.example.com/tsa",
+                List.of("optional:file:/nao/existe.pem", anchor),
+                null,
+                null,
+                null),
+            false);
+    assertThat(endpoint.trustAnchors()).hasSize(1);
+    assertThatThrownBy(() ->
+            read(
+                new TsaProperties.Endpoint(
+                    "https://tsa.example.com/tsa",
+                    List.of("optional:file:/nao/existe.pem"),
+                    null,
+                    null,
+                    null),
+                false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("no certificate could be read");
+  }
+
+  @Test
+  void acceptedPolicyMustBeAnOid() {
+    assertThatThrownBy(() ->
+            read(
+                new TsaProperties.Endpoint(
+                    "https://tsa.example.com/tsa", List.of(anchor), null, null, "politica"),
+                false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("accepted-policy");
+    assertThat(
+            read(
+                    new TsaProperties.Endpoint(
+                        "https://tsa.example.com/tsa", List.of(anchor), null, null, "2.999.1.1"),
+                    false)
+                .acceptedPolicy())
+        .hasToString("2.999.1.1");
+  }
+
+  @Test
+  void environmentWithoutAnyValueIsNotConfigured() {
+    assertThat(TsaEndpoint.read(SANDBOX, null, false, RESOLVER)).isNull();
+    assertThat(
+            TsaEndpoint.read(
+                SANDBOX, new TsaProperties.Endpoint(null, null, null, null, null), false, RESOLVER))
+        .isNull();
+    assertThatThrownBy(() ->
+            TsaEndpoint.read(
+                SANDBOX,
+                new TsaProperties.Endpoint(null, List.of(anchor), null, null, null),
+                false,
+                RESOLVER))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("okei.tsa.sandbox.url is required");
+  }
+
+  // Perfis
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "validator"})
+  void apiAndValidatorHaveNoPortAndNeedNoTsaProperties(String profile) {
+    runner(profile)
+        .withPropertyValues("okei.tsa.production.url=http://tsa.example.com/tsa")
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(context).doesNotHaveBean(TimestampPort.class);
+          assertThat(context).doesNotHaveBean(TsaProperties.class);
+        });
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "seal"})
+  void workerAndSealHaveThePort(String profile) {
+    runner(profile)
+        .withPropertyValues(
+            "okei.tsa.sandbox.url=https://203.0.113.10/tsa",
+            "okei.tsa.sandbox.trust-anchors=" + anchor)
+        .run(context -> assertThat(context).hasSingleBean(TimestampPort.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "seal"})
+  void workerAndSealOutsideLocalDoNotStartWithoutTsaConfiguration(String profile) {
+    runner(profile)
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .rootCause()
+                .hasMessageContaining("configure okei.tsa.production or okei.tsa.sandbox"));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "seal"})
+  void workerAndSealOutsideLocalDoNotStartWithAnHttpTsa(String profile) {
+    runner(profile)
+        .withPropertyValues(
+            "okei.tsa.production.url=http://203.0.113.10/tsa/" + canary,
+            "okei.tsa.production.trust-anchors=" + anchor)
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .rootCause()
+                .hasMessageContaining("must use https")
+                .hasMessageNotContaining(canary));
+  }
+
+  @Test
+  void theApplicationInTheWorkerProfileDoesNotStartWithoutTsaConfiguration() {
+    SpringApplicationBuilder application =
+        new SpringApplicationBuilder(OkeiApplication.class)
+            .profiles("worker")
+            .web(WebApplicationType.NONE);
+    assertThatThrownBy(() -> application.run().close())
+        .rootCause()
+        .hasMessageContaining("configure okei.tsa.production or okei.tsa.sandbox");
+  }
+
+  // Apoio
+
+  private static ApplicationContextRunner runner(String profile) {
+    return new ApplicationContextRunner()
+        .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+        .withBean(Clock.class, () -> CLOCK)
+        .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile));
+  }
+
+  private static TsaProperties.Endpoint endpoint(String url, String username, String password) {
+    return new TsaProperties.Endpoint(url, List.of(anchor), username, password, null);
+  }
+
+  private static TsaEndpoint read(TsaProperties.Endpoint endpoint, boolean localOrTest) {
+    TsaEndpoint read = TsaEndpoint.read(PRODUCTION, endpoint, localOrTest, RESOLVER);
+    assertThat(read).isNotNull();
+    return read;
+  }
+}

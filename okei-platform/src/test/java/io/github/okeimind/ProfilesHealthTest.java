@@ -2,20 +2,42 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.shared.TimestampPort;
+import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.KeyPair;
+import java.security.KeyPairGenerator;
+import java.security.cert.X509Certificate;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.Base64;
+import java.util.Date;
+import java.util.Set;
+import org.bouncycastle.asn1.x500.X500Name;
+import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
+import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.ApplicationContext;
 import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
-/** Sobe a aplicação em cada perfil de papel e confere que o health responde UP. */
+/**
+ * Sobe a aplicação em cada perfil de papel e confere que o health responde UP e que a porta do
+ * carimbo do tempo existe só nos perfis worker e seal.
+ */
 class ProfilesHealthTest {
 
   @Nested
@@ -32,6 +54,11 @@ class ProfilesHealthTest {
     Worker() {
       super("worker");
     }
+
+    @DynamicPropertySource
+    static void tsa(DynamicPropertyRegistry registry) {
+      registerTsa(registry);
+    }
   }
 
   @Nested
@@ -39,6 +66,55 @@ class ProfilesHealthTest {
   class Seal extends HealthCheck {
     Seal() {
       super("seal");
+    }
+
+    @DynamicPropertySource
+    static void tsa(DynamicPropertyRegistry registry) {
+      registerTsa(registry);
+    }
+  }
+
+  /** Perfis em que a porta do carimbo do tempo existe. */
+  private static final Set<String> WITH_TIMESTAMP_PORT = Set.of("worker", "seal");
+
+  /**
+   * Fora de local e teste, os perfis worker e seal só sobem com a TSA configurada: URL https
+   * pública (um endereço de documentação, sem tráfego) e uma âncora em PEM gerada no teste.
+   */
+  static void registerTsa(DynamicPropertyRegistry registry) {
+    registry.add("okei.tsa.production.url", () -> "https://203.0.113.10/tsa");
+    registry.add("okei.tsa.production.trust-anchors", ProfilesHealthTest::anchorPem);
+  }
+
+  private static String anchorPem() {
+    try {
+      KeyPairGenerator generator = KeyPairGenerator.getInstance("RSA");
+      generator.initialize(2048);
+      KeyPair keys = generator.generateKeyPair();
+      X500Name name = new X500Name("CN=Ancora TESTE");
+      Instant start = Instant.parse("2026-01-01T00:00:00Z");
+      X509Certificate certificate =
+          new JcaX509CertificateConverter()
+              .getCertificate(
+                  new JcaX509v3CertificateBuilder(
+                          name,
+                          BigInteger.ONE,
+                          Date.from(start),
+                          Date.from(start.plus(Duration.ofDays(3650))),
+                          name,
+                          keys.getPublic())
+                      .build(
+                          new JcaContentSignerBuilder("SHA256withRSA").build(keys.getPrivate())));
+      Path file = Files.createTempFile("okei-anchor", ".pem");
+      file.toFile().deleteOnExit();
+      Files.writeString(
+          file,
+          "-----BEGIN CERTIFICATE-----\n"
+              + Base64.getMimeEncoder().encodeToString(certificate.getEncoded())
+              + "\n-----END CERTIFICATE-----\n");
+      return "file:" + file.toAbsolutePath();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
     }
   }
 
@@ -59,6 +135,8 @@ class ProfilesHealthTest {
 
     @Autowired private Environment environment;
 
+    @Autowired private ApplicationContext context;
+
     HealthCheck(String profile) {
       this.profile = profile;
     }
@@ -67,6 +145,12 @@ class ProfilesHealthTest {
     void startsWithTheRoleProfile() {
       assertThat(environment.getActiveProfiles()).containsExactly(profile);
       assertThat(environment.getProperty("okei.role")).isEqualTo(profile);
+    }
+
+    @Test
+    void timestampPortExistsOnlyInWorkerAndSeal() {
+      assertThat(context.getBeanNamesForType(TimestampPort.class))
+          .hasSize(WITH_TIMESTAMP_PORT.contains(profile) ? 1 : 0);
     }
 
     @Test

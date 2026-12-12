@@ -129,6 +129,8 @@ java -jar okei-devtools/target/okei-devtools-*.jar serve
 
 Os dois caminhos usam o mesmo material, e quem só precisa da TSA e da LCR não depende do Docker.
 
+Nos perfis `worker` e `seal` com o perfil `local`, a `TimestampPort` fala com a TSA do Compose: o `application-local.yml` define `okei.tsa.production` e `okei.tsa.sandbox` com `http://localhost:18318/tsa` e a raiz da AC de teste (`.okei-local/pki/root.crt`) como âncora de confiança. O `http` vale só porque o ambiente é `local` e o endereço é de loopback; fora de `local` e `test`, a porta exige `https` com endereço público. O guia da porta está em `docs/dev/tsa.md`.
+
 A porta da LCR é a gravada no material (`OKEI_DEVTOOLS_CRL_PORT`, padrão 18319), e o Compose publica `18319`. Se gerar o material com outra porta, ajuste a porta publicada e o healthcheck do serviço no `compose.yaml`.
 
 ### Aplicação em contêiner
@@ -162,6 +164,6 @@ docker compose up -d --wait
 ./mvnw -B -pl okei-platform -am verify -Dit.test=LocalEnvironmentIT -Dokei.local.required=true
 ```
 
-O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material e um carimbo da TSA em `http://localhost:18318/tsa`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
+O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA em `http://localhost:18318/tsa` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
 
 Os testes com Testcontainers (`*IT` do banco) usam a mesma imagem `postgres:18` e não dependem do Compose.

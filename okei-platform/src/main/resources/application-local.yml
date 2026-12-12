@@ -42,3 +42,17 @@ okei:
       path-style-access: true
       access-key: ${OKEI_S3_ACCESS_KEY}
       secret-key: ${OKEI_S3_SECRET_KEY}
+  # TSA do okei-devtools no Compose, igual para os dois ambientes. A âncora é a raiz da AC de
+  # teste gerada por scripts/dev-pki.sh; os dois caminhos cobrem a raiz do repositório e o
+  # diretório do módulo, como no import do compose.env. Só os perfis worker e seal leem.
+  tsa:
+    production:
+      url: http://localhost:18318/tsa
+      trust-anchors:
+        - optional:file:.okei-local/pki/root.crt
+        - optional:file:../.okei-local/pki/root.crt
+    sandbox:
+      url: http://localhost:18318/tsa
+      trust-anchors:
+        - optional:file:.okei-local/pki/root.crt
+        - optional:file:../.okei-local/pki/root.crt

@@ -7,6 +7,11 @@ import static org.junit.jupiter.api.Assumptions.abort;
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.StorageEnvironment;
 import io.github.okeimind.files.StoragePort;
+import io.github.okeimind.shared.TimestampEnvironment;
+import io.github.okeimind.shared.TimestampResult;
+import io.github.okeimind.shared.adapters.tsa.TsaProperties;
+import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -31,6 +36,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +52,7 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.mail.SimpleMailMessage;
@@ -98,6 +105,7 @@ class LocalEnvironmentIT {
   @Autowired private Environment environment;
   @Autowired private JavaMailSender mailSender;
   @Autowired private StoragePort storage;
+  @Autowired private Clock clock;
 
   private static Path repositoryRoot() {
     Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
@@ -349,5 +357,25 @@ class LocalEnvironmentIT {
     TimeStampResponse reply = new TimeStampResponse(response.body());
     reply.validate(request);
     assertThat(reply.getStatus()).isEqualTo(PKIStatus.GRANTED);
+  }
+
+  @Test
+  void theTimestampPortGetsAndChecksATimestampFromTheComposeTsa() throws Exception {
+    TsaProperties properties = Binder.get(environment).bind("okei.tsa", TsaProperties.class).get();
+    byte[] digest =
+        MessageDigest.getInstance("SHA-256")
+            .digest("porta do carimbo no ambiente local".getBytes(StandardCharsets.UTF_8));
+    try (TsaTimestampAdapter port =
+        TsaTimestampAdapter.create(properties, clock, new SimpleMeterRegistry(), true)) {
+      for (TimestampEnvironment tsaEnvironment : TimestampEnvironment.values()) {
+        TimestampResult result = port.timestamp(tsaEnvironment, "SHA-256", digest);
+
+        assertThat(result.environment()).isEqualTo(tsaEnvironment);
+        assertThat(result.digest()).isEqualTo(digest);
+        assertThat(result.policyOid()).isEqualTo("2.999.1.1");
+        assertThat(Duration.between(clock.instant(), result.genTime()).abs())
+            .isLessThan(Duration.ofMinutes(5));
+      }
+    }
   }
 }
