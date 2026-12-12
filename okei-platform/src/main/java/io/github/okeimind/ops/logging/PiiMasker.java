@@ -1,5 +1,6 @@
 package io.github.okeimind.ops.logging;
 
+import java.util.Locale;
 import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -9,38 +10,96 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>E-mail: fica a primeira letra do usuário e o domínio de topo ({@code a***@***.com}).
- *   <li>Telefone (de 8 a 15 dígitos, com ou sem {@code +}, espaço, ponto, hífen e parênteses): todo
- *       dígito vira {@code *}, menos os dois últimos.
- *   <li>Caminho de link de assinatura ({@code /s/<valor>}): vira o template {@code /s/{token}}.
+ *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com ou sem {@code +},
+ *       espaço, ponto, hífen e parênteses entre os dígitos: todo dígito vira {@code *}, menos os
+ *       dois últimos. O número é mascarado também quando vem colado a letra, sublinhado ou outro
+ *       número.
+ *   <li>Caminho de link de assinatura ({@code /s/<valor>} ou {@code s/<valor>} no começo de uma
+ *       palavra): vira o template {@code /s/{token}}.
  * </ul>
  *
- * <p>A máscara erra para o lado de esconder: um número qualquer com 8 a 15 dígitos também é
- * mascarado.
+ * <p>Antes da máscara, {@code %40}, {@code %2F}, {@code %2B} e {@code %25} são decodificados, para
+ * que e-mail, caminho e telefone codificados em URL também sejam reconhecidos.
+ *
+ * <p>Ficam intactos UUIDs ({@code 8-4-4-4-12} em hexadecimal) e datas {@code yyyy-MM-dd}, que
+ * seriam confundidos com número longo. A máscara erra para o lado de esconder: um id numérico, um
+ * epoch, um IPv4 ou um valor com 8 dígitos ou mais também são mascarados.
  */
 public final class PiiMasker {
 
-  static final String LINK_TEMPLATE = "/s/{token}";
+  private static final String LINK_TEMPLATE = "s/{token}";
 
-  private static final Pattern LINK_PATH = Pattern.compile("/s/[^/\\s?#&\"'<>\\[\\]{}]+");
+  /** Percent-encoding dos caracteres que separam e-mail, caminho e telefone. */
+  private static final Pattern ENCODED = Pattern.compile("%(?:40|2[FfBb5])");
+
+  private static final int MAX_DECODING_PASSES = 3;
+
+  private static final Pattern LINK_PATH =
+      Pattern.compile("(/|(?<![\\w/.~%-]))s/[^/\\s?#&\"'<>\\[\\]{}]+");
 
   private static final Pattern EMAIL =
       Pattern.compile("([A-Za-z0-9._%+-]+)@[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*\\.([A-Za-z]{2,})");
 
-  /** Começo do número fora de palavra; {@code %2B} é o {@code +} codificado em URL. */
-  private static final Pattern PHONE =
-      Pattern.compile("(?:(?<=%2[Bb])|(?<![\\w-]))\\+?\\(?\\d[\\d ().-]{6,}\\d(?![\\w-])");
+  private static final String HEX = "[0-9A-Fa-f]";
 
-  private static final int PHONE_MIN_DIGITS = 8;
-  private static final int PHONE_MAX_DIGITS = 15;
-  private static final int PHONE_VISIBLE_DIGITS = 2;
+  /**
+   * UUID e data ficam no grupo {@code keep} e saem como estão; o resto é sequência de dígitos com
+   * separadores, no grupo {@code number}.
+   */
+  private static final Pattern NUMBER =
+      Pattern.compile(
+          "(?<keep>(?<![0-9A-Fa-f])"
+              + HEX
+              + "{8}-"
+              + HEX
+              + "{4}-"
+              + HEX
+              + "{4}-"
+              + HEX
+              + "{4}-"
+              + HEX
+              + "{12}(?![0-9A-Fa-f])"
+              + "|(?<!\\d)(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?!\\d))"
+              + "|(?<number>\\+?\\(?\\d[\\d ().-]*\\d)");
+
+  private static final int MIN_MASKED_DIGITS = 8;
+  private static final int VISIBLE_DIGITS = 2;
 
   private PiiMasker() {}
 
-  /** Devolve o texto com links de assinatura, e-mails e telefones mascarados. */
+  /** Devolve o texto com links de assinatura, e-mails e números longos mascarados. */
   public static String mask(String text) {
-    String masked = LINK_PATH.matcher(text).replaceAll(Matcher.quoteReplacement(LINK_TEMPLATE));
+    String masked = decodeSeparators(text);
+    masked = LINK_PATH.matcher(masked).replaceAll(PiiMasker::maskLink);
     masked = EMAIL.matcher(masked).replaceAll(PiiMasker::maskEmail);
-    return PHONE.matcher(masked).replaceAll(PiiMasker::maskPhone);
+    return NUMBER.matcher(masked).replaceAll(PiiMasker::maskNumber);
+  }
+
+  private static String decodeSeparators(String text) {
+    String decoded = text;
+    for (int pass = 0; pass < MAX_DECODING_PASSES; pass++) {
+      String next = ENCODED.matcher(decoded).replaceAll(PiiMasker::decode);
+      if (next.equals(decoded)) {
+        break;
+      }
+      decoded = next;
+    }
+    return decoded;
+  }
+
+  private static String decode(MatchResult match) {
+    String decoded =
+        switch (match.group().toUpperCase(Locale.ROOT)) {
+          case "%40" -> "@";
+          case "%2F" -> "/";
+          case "%2B" -> "+";
+          default -> "%";
+        };
+    return Matcher.quoteReplacement(decoded);
+  }
+
+  private static String maskLink(MatchResult match) {
+    return Matcher.quoteReplacement(match.group(1) + LINK_TEMPLATE);
   }
 
   private static String maskEmail(MatchResult match) {
@@ -49,14 +108,14 @@ public final class PiiMasker {
     return Matcher.quoteReplacement(user.charAt(0) + "***@***." + topLevelDomain);
   }
 
-  private static String maskPhone(MatchResult match) {
+  private static String maskNumber(MatchResult match) {
     String candidate = match.group();
     long digits = candidate.chars().filter(Character::isDigit).count();
-    if (digits < PHONE_MIN_DIGITS || digits > PHONE_MAX_DIGITS) {
+    if (match.start("number") < 0 || digits < MIN_MASKED_DIGITS) {
       return Matcher.quoteReplacement(candidate);
     }
     StringBuilder masked = new StringBuilder(candidate.length());
-    long hidden = digits - PHONE_VISIBLE_DIGITS;
+    long hidden = digits - VISIBLE_DIGITS;
     for (char c : candidate.toCharArray()) {
       if (Character.isDigit(c) && hidden > 0) {
         masked.append('*');

@@ -40,9 +40,44 @@ public final class LogTestData {
     return "(" + (11 + RANDOM.nextInt(89)) + ") 9" + digits(4) + "-" + digits(4);
   }
 
+  /** CPF fictício com dígitos verificadores válidos, só com dígitos. */
+  public static String cpf() {
+    int[] digits = new int[11];
+    for (int i = 0; i < 9; i++) {
+      digits[i] = RANDOM.nextInt(10);
+    }
+    digits[9] = cpfCheckDigit(digits, 9);
+    digits[10] = cpfCheckDigit(digits, 10);
+    StringBuilder cpf = new StringBuilder(11);
+    for (int digit : digits) {
+      cpf.append(digit);
+    }
+    return cpf.toString();
+  }
+
+  /** CPF no formato {@code 000.000.000-00}. */
+  public static String formattedCpf(String cpf) {
+    return cpf.substring(0, 3)
+        + "."
+        + cpf.substring(3, 6)
+        + "."
+        + cpf.substring(6, 9)
+        + "-"
+        + cpf.substring(9);
+  }
+
   /** E-mail fictício no domínio reservado {@code example.com}. */
   public static String email() {
     return "signer" + digits(6) + "@example.com";
+  }
+
+  private static int cpfCheckDigit(int[] digits, int length) {
+    int sum = 0;
+    for (int i = 0; i < length; i++) {
+      sum += digits[i] * (length + 1 - i);
+    }
+    int rest = sum % 11;
+    return rest < 2 ? 0 : 11 - rest;
   }
 
   private static String digits(int count) {
