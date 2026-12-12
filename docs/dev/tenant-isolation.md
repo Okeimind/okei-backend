@@ -113,6 +113,35 @@ Regras:
 - Índice começando por `(organization_id, account_id)`: `current_setting` é estável na consulta, e a comparação de `organization_id` pode usar o índice.
 - Função criada pelo `app_migrator` nasce sem `EXECUTE` para `PUBLIC` (privilégio padrão definido na V1). Cada migração concede o `EXECUTE` a quem precisa.
 - Migração com `executeInTransaction=false` (por exemplo `CREATE INDEX CONCURRENTLY`) não aceita `SET LOCAL`. Nela, use `SET ROLE app_migrator` e `RESET ROLE`. O índice segue o dono da tabela.
+- Toda tabela de tenant com `account_id` referencia `account (id, organization_id, environment)` por chave estrangeira composta, `(account_id, organization_id, environment)`. Onde `account_id` aceita nulo, a chave composta não confere a linha com conta nula (`MATCH SIMPLE`), e a tabela também referencia `organization (id)` por `organization_id`. A política compara a linha só com o contexto; a chave recusa um trio que não existe, como a conta de uma organização gravada com o `organization_id` de outra. A checagem da chave ignora a RLS e não pede privilégio em `account`. Para quem grava, o erro é o mesmo (`23503`, sem os valores no detalhe) para conta de outra organização e para conta inexistente.
+
+## Organização e conta
+
+A `V5__tenancy.sql` cria `organization` e `account`, as duas com RLS forçada, e a chave composta de `job` para `account`.
+
+| Tabela | Colunas |
+|---|---|
+| `organization` | `id`, `name`, `status` (`active` ou `deactivated`, padrão `active`), `created_at` |
+| `account` | `id`, `organization_id` (chave para `organization`), `environment` (`production` ou `sandbox`), `name`, `status` (`active` ou `deactivated`, padrão `active`), `document_retention_years` e `image_retention_days` (maiores que zero, obrigatórias e sem valor padrão), `requires_unique_external_reference` e `requires_geolocation` (padrão `false`), `otp_moment` (`before_content`, padrão, ou `before_signing`), `created_at` |
+
+`created_at` vem do `Clock` da aplicação, sem `DEFAULT` do relógio do banco. As retenções vêm da configuração da conta na criação. `account` tem `UNIQUE (id, organization_id, environment)`, que é o alvo da chave composta.
+
+As duas tabelas usam variantes da política padrão, com `USING` igual ao `WITH CHECK`:
+
+- `account`: a coluna que identifica a conta é o `id`. O `CASE` do escopo compara `id` com `app.account_id`; o resto é igual ao padrão. O escopo `account` vê só a própria conta, e o escopo `org` vê as contas da organização no ambiente do contexto.
+- `organization`: não tem coluna de ambiente, porque a organização tem contas dos dois ambientes. A política exige a marca da transação, `app.env` igual a `production` ou `sandbox`, `id` igual a `app.org_id` e escopo `org`. O escopo `account` não vê nenhuma linha nem coluna de `organization`, nem a da própria organização.
+
+```sql
+CREATE POLICY tenant_isolation ON public.organization
+  USING (
+    NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+    AND NULLIF(current_setting('app.env', true), '') IN ('production', 'sandbox')
+    AND id = NULLIF(current_setting('app.org_id', true), '')::uuid
+    AND NULLIF(current_setting('app.scope', true), '') = 'org')
+  WITH CHECK ( /* a mesma expressão */ );
+```
+
+`app_api`, `app_worker` e `app_seal` só leem as duas tabelas (`GRANT SELECT`); o `app_validator` não tem acesso. Nenhum papel de runtime grava nelas: a escrita chega com as rotas de conta e com a ferramenta de operação, cada uma com o grant por coluna dela. Até lá, os testes criam organizações e contas como administrador do banco.
 
 ## Funções de bootstrap
 
@@ -135,5 +164,7 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 - a V1 roda num segundo banco do mesmo cluster, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.
 
 `TenantContextFunctionIT` cria uma tabela-isca num schema de teste, com a política acima, e confere zero linhas sem contexto ou com contexto incompleto, isolamento entre contas irmãs, organizações e ambientes, recusa de escrita fora do contexto, contexto sem a marca da transação ou com a marca de outra, conexão reaproveitada do pool, `app.*` gravado na sessão que volta na conexão reaproveitada sem dar acesso, e as combinações que a função recusa.
+
+`TenancySchemaIT` cria duas organizações, contas irmãs de produção e uma conta de sandbox, e uma tabela-isca no padrão com a chave composta. Confere, como `app_api`, `app_worker` e `app_seal`, zero linhas em `organization` e `account` sem contexto ou com contexto incompleto, e a recusa do `INSERT` pelo `WITH CHECK` nesses casos; contas irmãs, organizações e ambientes que não se veem; o escopo `account` sem nenhuma linha de `organization`; o contexto com a organização de uma e a conta de outra, aceito pela função e sem nenhuma linha; ambiente malformado; os valores aceitos e os padrões das colunas; e o `job` com conta de outra organização recusado pela chave com o mesmo erro da conta inexistente. Para exercitar o `WITH CHECK`, o teste concede `INSERT` ao papel numa transação desfeita.
 
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.

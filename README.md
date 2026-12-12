@@ -207,12 +207,15 @@ As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration
 
 Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e a aplicação sobe sem banco. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
-Dois testes com banco guardam o isolamento:
+A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
+
+Três testes com banco guardam o isolamento:
 
 | Teste | O que confere |
 |---|---|
 | `RlsCatalogIT` | Toda tabela com `account_id` tem RLS ligado e forçado; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
+| `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
@@ -235,7 +238,7 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
-O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
 
 ## Storage de objetos
 
