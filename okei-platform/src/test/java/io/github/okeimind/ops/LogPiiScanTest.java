@@ -77,6 +77,9 @@ class LogPiiScanTest {
       Map.of(
           "underscored-phone", LogTestData.underscoredPhone(),
           "no-break-space-phone", LogTestData.phoneWithNoBreakSpaces(),
+          "narrow-no-break-space-phone", LogTestData.phoneSeparatedBy("\u202F"),
+          "tab-phone", LogTestData.phoneSeparatedBy("\t"),
+          "slash-phone", LogTestData.phoneWithSlashAfterTheAreaCode(true),
           "accented-user-email", LogTestData.emailWithAccentInTheUser(),
           "accented-domain-email", LogTestData.emailWithAccentInTheDomain(),
           "encoded-dot-email", LogTestData.emailWithEncodedDot());
@@ -375,6 +378,15 @@ class LogPiiScanTest {
     assertThat(messageOf("rare-formats", "Contact no-break-space-phone: "))
         .isEqualTo(
             "Contact no-break-space-phone: +**\u00A0**\u00A0*****\u00A0**" + lastTwo(noBreak));
+    String narrow = rareFormats.get("narrow-no-break-space-phone");
+    assertThat(messageOf("rare-formats", "Contact narrow-no-break-space-phone: "))
+        .isEqualTo(
+            "Contact narrow-no-break-space-phone: +**\u202F**\u202F*****\u202F**"
+                + lastTwo(narrow));
+    assertThat(messageOf("rare-formats", "Contact tab-phone: "))
+        .isEqualTo("Contact tab-phone: +**\t**\t*****\t**" + lastTwo(rareFormats.get("tab-phone")));
+    assertThat(messageOf("rare-formats", "Contact slash-phone: "))
+        .isEqualTo("Contact slash-phone: **/*****-**" + lastTwo(rareFormats.get("slash-phone")));
     assertThat(messageOf("rare-formats", "Contact accented-user-email: "))
         .isEqualTo("Contact accented-user-email: u***@***.com");
     assertThat(messageOf("rare-formats", "Contact accented-domain-email: "))
@@ -472,6 +484,8 @@ class LogPiiScanTest {
     byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
     Set<String> forms = new LinkedHashSet<>();
     forms.add(value);
+    String json = JSON.writeValueAsString(value);
+    forms.add(json.substring(1, json.length() - 1));
     forms.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
     forms.add(Base64.getEncoder().encodeToString(bytes));
     forms.add(Base64.getEncoder().withoutPadding().encodeToString(bytes));

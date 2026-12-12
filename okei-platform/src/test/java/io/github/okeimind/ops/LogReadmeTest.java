@@ -29,6 +29,20 @@ class LogReadmeTest {
         .contains("não concatenar nada dela ao texto");
   }
 
+  @Test
+  void readmeListsThePhoneSeparatorsAndTheFullWidthLimit() throws IOException {
+    String section = logSection();
+
+    assertThat(section)
+        .contains("separador de espaço do Unicode (`\\p{Zs}`")
+        .contains("U+202F")
+        .contains("tabulação")
+        .contains("`71/99999-1234` vira `**/*****-**34`")
+        .contains("`12/12/2026`")
+        .contains("Dígitos e arroba de largura total (U+FF10 a U+FF19 e U+FF20)")
+        .contains("saem sem máscara");
+  }
+
   private static String logSection() throws IOException {
     String readme = Files.readString(README, StandardCharsets.UTF_8);
     int start = readme.indexOf("## Log de aplicação");
