@@ -23,12 +23,17 @@ import org.junit.jupiter.api.Test;
 
 /**
  * {@link KeyService} com criação e leitura concorrentes, varredura e o relógio pulando o limite dos
- * 60 s. Depois da corrida, um serviço novo (sem cache) abre cada chave criada, e cada subchave lida
- * na corrida precisa ser a mesma que o serviço novo deriva.
+ * 60 s, até um volume fixo de chaves criadas e de leituras. Depois da corrida, um serviço novo (sem
+ * cache) abre cada chave criada, e cada subchave lida na corrida precisa ser a mesma que o serviço
+ * novo deriva.
  */
 class KeyServiceConcurrencyTest {
 
-  private static final Duration RUN = Duration.ofSeconds(8);
+  /** Volume da corrida, perto do medido no gate; o teto de tempo só evita um teste sem fim. */
+  private static final int TARGET_CREATED = 200_000;
+
+  private static final long TARGET_READS = 1_000_000;
+  private static final Duration LIMIT = Duration.ofSeconds(60);
 
   @Test
   void everyKeyReadIsTheRightOneAndEveryCreatedKeyStillOpens() throws Exception {
@@ -106,8 +111,13 @@ class KeyServiceConcurrencyTest {
             }));
 
     threads.forEach(Thread::start);
+    long began = System.nanoTime();
     start.countDown();
-    Thread.sleep(RUN.toMillis());
+    while ((created.size() < TARGET_CREATED || reads.get() < TARGET_READS)
+        && System.nanoTime() - began < LIMIT.toNanos()) {
+      Thread.sleep(50);
+    }
+    long seconds = Duration.ofNanos(System.nanoTime() - began).toSeconds();
     running.set(false);
     for (Thread thread : threads) {
       thread.join();
@@ -139,12 +149,12 @@ class KeyServiceConcurrencyTest {
                 wrongSubkeys.get(),
                 differentFromTheRace,
                 lost,
-                RUN.toSeconds());
+                seconds);
     Path out = Path.of("target", "key-service-concurrency.txt");
     Files.createDirectories(out.getParent());
     Files.writeString(out, report);
-    assertThat(created.size()).as(report).isGreaterThan(150_000);
-    assertThat(reads.get()).as(report).isGreaterThan(100_000);
+    assertThat(created.size()).as(report).isGreaterThanOrEqualTo(TARGET_CREATED);
+    assertThat(reads.get()).as(report).isGreaterThanOrEqualTo(TARGET_READS);
     assertThat(lost).as(report).isZero();
     assertThat(differentFromTheRace).as(report).isZero();
     assertThat(wrongSubkeys.get()).as(report).isZero();
