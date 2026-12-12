@@ -7,16 +7,29 @@
 --
 -- O id do checkpoint é atribuído pelo checkpointer como o último id + 1, sob uma trava
 -- consultiva, e os ids ficam contíguos: um checkpoint apagado no meio deixa um buraco visível.
+--
+-- Os checkpoints são encadeados: checkpoint_hash é o SHA-256 da JCS do cabeçalho (id,
+-- prev_checkpoint_hash, merkle_root, leaf_count, created_at), e é ele que a TSA carimba.
+-- prev_checkpoint_hash é o checkpoint_hash do anterior, nulo só no primeiro. O checkpoint de
+-- batimento tem zero folhas e a raiz da lista vazia. worm_key e worm_version_id apontam o objeto
+-- gravado antes na WORM; ficam nulos só nos checkpoints gravados sem a WORM, que existem apenas
+-- como controle dos testes.
 
 SET ROLE app_migrator;
 
 CREATE TABLE audit_checkpoint (
-  id           bigint PRIMARY KEY CHECK (id >= 1),
-  created_at   timestamptz NOT NULL,
-  leaf_count   integer NOT NULL CHECK (leaf_count >= 1),
-  merkle_root  text NOT NULL CHECK (merkle_root ~ '^[0-9a-f]{64}$'),
-  tsa_token    bytea NOT NULL,
-  tsa_gen_time timestamptz NOT NULL
+  id                   bigint PRIMARY KEY CHECK (id >= 1),
+  created_at           timestamptz NOT NULL,
+  prev_checkpoint_hash text CHECK (prev_checkpoint_hash ~ '^[0-9a-f]{64}$'),
+  leaf_count           integer NOT NULL CHECK (leaf_count >= 0),
+  merkle_root          text NOT NULL CHECK (merkle_root ~ '^[0-9a-f]{64}$'),
+  checkpoint_hash      text NOT NULL CHECK (checkpoint_hash ~ '^[0-9a-f]{64}$'),
+  tsa_token            bytea NOT NULL,
+  tsa_gen_time         timestamptz NOT NULL,
+  worm_key             text,
+  worm_version_id      text,
+  CHECK ((id = 1) = (prev_checkpoint_hash IS NULL)),
+  CHECK ((worm_key IS NULL) = (worm_version_id IS NULL))
 );
 
 CREATE TABLE audit_checkpoint_leaf (
@@ -55,3 +68,24 @@ ALTER FUNCTION public.list_advanced_heads() OWNER TO app_bootstrap;
 GRANT SELECT ON public.audit_chain, public.audit_checkpoint_leaf TO app_bootstrap;
 REVOKE ALL ON FUNCTION public.list_advanced_heads() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION public.list_advanced_heads() TO app_worker;
+
+-- Conferência das folhas de um checkpoint regravado a partir da WORM: o hash gravado do evento no
+-- seq da folha, no escopo dela. Como list_advanced_heads(), devolve só o hash, sem dado de tenant.
+SET ROLE app_migrator;
+
+CREATE FUNCTION public.event_hash_at(p_scope text, p_seq bigint)
+  RETURNS text
+  LANGUAGE sql
+  STABLE
+  SECURITY DEFINER
+  SET search_path = pg_catalog, pg_temp
+AS $$
+  SELECT e.hash FROM public.audit_event e WHERE e.scope = p_scope AND e.seq = p_seq
+$$;
+
+RESET ROLE;
+
+ALTER FUNCTION public.event_hash_at(text, bigint) OWNER TO app_bootstrap;
+GRANT SELECT ON public.audit_event TO app_bootstrap;
+REVOKE ALL ON FUNCTION public.event_hash_at(text, bigint) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.event_hash_at(text, bigint) TO app_worker;

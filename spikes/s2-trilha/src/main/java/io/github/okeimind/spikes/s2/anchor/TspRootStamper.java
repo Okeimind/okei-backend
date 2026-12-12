@@ -15,8 +15,8 @@ public final class TspRootStamper implements RootStamper {
   }
 
   @Override
-  public byte[] stamp(byte[] root) {
-    byte[] imprint = DSSUtils.digest(DigestAlgorithm.SHA256, root);
+  public byte[] stamp(byte[] data) {
+    byte[] imprint = DSSUtils.digest(DigestAlgorithm.SHA256, data);
     return source.getTimeStampResponse(DigestAlgorithm.SHA256, imprint).getBytes();
   }
 }

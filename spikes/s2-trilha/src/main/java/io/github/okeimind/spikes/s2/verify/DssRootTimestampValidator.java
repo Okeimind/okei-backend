@@ -21,10 +21,10 @@ import java.util.List;
 import java.util.Objects;
 
 /**
- * Validação do carimbo da raiz pelo DSS: o message imprint precisa ser o SHA-256 da raiz, e o
- * carimbo precisa ser validado como {@code PASSED} pela política padrão do DSS para carimbos, com o
- * TrustStore dado, os certificados auxiliares e a LCR buscada por HTTP. O instante de validação vem
- * do relógio injetado.
+ * Validação do carimbo do checkpoint pelo DSS: o message imprint precisa ser o SHA-256 dos dados
+ * carimbados (o {@code checkpoint_hash}; na parte 1, a raiz), e o carimbo precisa ser validado como
+ * {@code PASSED} pela política padrão do DSS para carimbos, com o TrustStore dado, os certificados
+ * auxiliares e a LCR buscada por HTTP. O instante de validação vem do relógio injetado.
  */
 public final class DssRootTimestampValidator implements RootTimestampValidator {
 
@@ -40,7 +40,7 @@ public final class DssRootTimestampValidator implements RootTimestampValidator {
   }
 
   @Override
-  public TimestampCheck check(byte[] tokenBytes, byte[] root) {
+  public TimestampCheck check(byte[] tokenBytes, byte[] stampedData) {
     TimestampToken token;
     try {
       token = TimestampTokens.parse(tokenBytes);
@@ -48,14 +48,14 @@ public final class DssRootTimestampValidator implements RootTimestampValidator {
       return new TimestampCheck(false, null, "unreadable token");
     }
     Instant genTime = token.getGenerationTime().toInstant();
-    if (!token.matchData(new InMemoryDocument(root))) {
-      return new TimestampCheck(false, genTime, "message imprint does not match the root");
+    if (!token.matchData(new InMemoryDocument(stampedData))) {
+      return new TimestampCheck(false, genTime, "message imprint does not match the stamped data");
     }
 
     DetachedTimestampValidator validator =
         new DetachedTimestampValidator(
             new InMemoryDocument(tokenBytes), TimestampType.CONTENT_TIMESTAMP);
-    validator.setTimestampedData(new InMemoryDocument(root));
+    validator.setTimestampedData(new InMemoryDocument(stampedData));
     validator.setCertificateVerifier(verifier());
     validator.setValidationTime(Date.from(clock.instant()));
     SimpleReport report = validator.validateDocument().getSimpleReport();

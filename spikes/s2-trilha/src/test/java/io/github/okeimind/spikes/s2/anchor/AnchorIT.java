@@ -1,7 +1,5 @@
 package io.github.okeimind.spikes.s2.anchor;
 
-import static io.github.okeimind.spikes.s2.TestEvents.newEnvelopeScope;
-import static io.github.okeimind.spikes.s2.TestEvents.newTenant;
 import static io.github.okeimind.spikes.s2.TestEvents.signedData;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -11,8 +9,6 @@ import io.github.okeimind.spikes.s2.DatabaseAttacker;
 import io.github.okeimind.spikes.s2.SimulatedClock;
 import io.github.okeimind.spikes.s2.TrailDatabase;
 import io.github.okeimind.spikes.s2.trail.AuditEvent;
-import io.github.okeimind.spikes.s2.trail.AuditTrail;
-import io.github.okeimind.spikes.s2.trail.TenantRef;
 import io.github.okeimind.spikes.s2.verify.EventStatus;
 import io.github.okeimind.spikes.s2.verify.Issue;
 import io.github.okeimind.spikes.s2.verify.Issue.Kind;
@@ -60,13 +56,11 @@ class AnchorIT {
   private static AnchorPki tsa;
   private static AnchorPki otherTsa;
 
+  private AnchorFixture f;
   private TrailDatabase db;
-  private AuditTrail trail;
-  private Checkpointer checkpointer;
   private TrailVerifier verifier;
   private TrailVerifier verifierWithoutAnchorComparison;
   private DatabaseAttacker attacker;
-  private final Map<String, TenantRef> tenants = new LinkedHashMap<>();
 
   @BeforeAll
   static void startTsas() throws Exception {
@@ -85,62 +79,29 @@ class AnchorIT {
   @BeforeEach
   void setUp() {
     clock.set(START);
-    db = TrailDatabase.shared().newDatabase();
-    trail = new AuditTrail(clock);
-    checkpointer = new Checkpointer(tsa.stamper(), clock);
-    verifier = new TrailVerifier(tsa.validator(clock), TrailVerifier.Options.defaults());
-    verifierWithoutAnchorComparison =
-        new TrailVerifier(
-            tsa.validator(clock),
-            new TrailVerifier.Options(false, TrailVerifier.Options.defaults().maxStampDelay()));
-    attacker = new DatabaseAttacker(db);
+    f = new AnchorFixture(clock, tsa);
+    db = f.db;
+    verifier = f.verifier;
+    verifierWithoutAnchorComparison = f.verifierWithoutAnchorComparison;
+    attacker = f.attacker;
   }
 
   // Apoio
 
   private String newScopeWithEvents(int count) throws SQLException {
-    TenantRef tenant = newTenant();
-    String scope = newEnvelopeScope();
-    tenants.put(scope, tenant);
-    try (Connection connection = db.apiTransaction(tenant)) {
-      trail.openScope(connection, tenant, scope);
-      connection.commit();
-    }
-    append(scope, count);
-    return scope;
+    return f.newScopeWithEvents(count);
   }
 
   private void append(String scope, int count) throws SQLException {
-    TenantRef tenant = tenants.get(scope);
-    for (int i = 0; i < count; i++) {
-      clock.advance(Duration.ofSeconds(1));
-      try (Connection connection = db.apiTransaction(tenant)) {
-        trail.append(connection, tenant, scope, "signer.signed", signedData(i));
-        connection.commit();
-      }
-    }
+    f.append(scope, count);
   }
 
   private Optional<Checkpoint> checkpoint() throws SQLException {
-    clock.advance(Duration.ofSeconds(30));
-    try (Connection worker = db.connectAs("app_worker")) {
-      return checkpointer.run(worker);
-    }
+    return f.checkpoint();
   }
 
   private VerificationReport verify(TrailVerifier with, String... scopes) throws SQLException {
-    Map<String, List<AuditEvent>> events = new LinkedHashMap<>();
-    for (String scope : scopes) {
-      try (Connection connection = db.apiTransaction(tenants.get(scope))) {
-        events.put(scope, AuditTrail.readScope(connection, scope));
-        connection.rollback();
-      }
-    }
-    List<Checkpoint> checkpoints;
-    try (Connection worker = db.connectAs("app_worker")) {
-      checkpoints = CheckpointStore.readAll(worker);
-    }
-    return with.verify(events, checkpoints);
+    return f.verify(with, scopes);
   }
 
   private static List<EventStatus> statuses(ScopeReport report, long upTo) {
@@ -172,9 +133,16 @@ class AnchorIT {
             org.assertj.core.groups.Tuple.tuple(second, 3L));
     assertThat(checkpoint.createdAt()).isEqualTo(clock.instant());
     assertThat(checkpoint.tsaGenTime()).isEqualTo(clock.instant());
-    assertThat(tsa.validator(clock).check(checkpoint.tsaToken(), checkpoint.rootBytes()).valid())
+    assertThat(checkpoint.prevCheckpointHash()).isNull();
+    assertThat(checkpoint.checkpointHash()).isEqualTo(checkpoint.recomputeHash());
+    // O carimbo é do checkpoint_hash do cabeçalho, e não da raiz
+    assertThat(
+            tsa.validator(clock)
+                .check(checkpoint.tsaToken(), checkpoint.checkpointHashBytes())
+                .valid())
         .isTrue();
-    // Controle: o mesmo carimbo não vale para outra raiz
+    assertThat(tsa.validator(clock).check(checkpoint.tsaToken(), checkpoint.rootBytes()).valid())
+        .isFalse();
     assertThat(tsa.validator(clock).check(checkpoint.tsaToken(), new byte[32]).valid()).isFalse();
 
     VerificationReport report = verify(verifier, first, second);
@@ -183,20 +151,21 @@ class AnchorIT {
     assertThat(report.scope(first).anchoredSeq()).isEqualTo(5);
     assertThat(report.scope(second).anchoredSeq()).isEqualTo(3);
 
-    // Nenhuma cabeça avançou: não há checkpoint novo
+    // Nenhuma cabeça avançou e o último tem menos de 1 h: não há checkpoint novo
     assertThat(checkpoint()).isEmpty();
 
     writeEvidenceForAnExternalCheck(checkpoint);
   }
 
   /**
-   * Grava a raiz, o carimbo e os certificados públicos da AC de teste em {@code target/s2-output},
-   * para conferir o carimbo com uma ferramenta comum ({@code openssl ts -verify}).
+   * Grava o {@code checkpoint_hash}, o carimbo e os certificados públicos da AC de teste em {@code
+   * target/s2-output}, para conferir o carimbo com uma ferramenta comum ({@code openssl ts
+   * -verify}).
    */
   private static void writeEvidenceForAnExternalCheck(Checkpoint checkpoint) throws Exception {
     Path dir = Path.of(System.getProperty("okei.spike.output", "target/s2-output"));
     Files.createDirectories(dir);
-    Files.write(dir.resolve("checkpoint-root.bin"), checkpoint.rootBytes());
+    Files.write(dir.resolve("checkpoint-hash.bin"), checkpoint.checkpointHashBytes());
     Files.write(dir.resolve("checkpoint-token.der"), checkpoint.tsaToken());
     Files.writeString(dir.resolve("ca-root.pem"), pem(tsa.pki.root().certificate()));
     Files.writeString(
@@ -211,7 +180,7 @@ class AnchorIT {
   }
 
   @Test
-  void timestampValidatorAcceptsOnlyTheTrustedTsaOverTheSameRoot() {
+  void timestampValidatorAcceptsOnlyTheTrustedTsaOverTheSameData() {
     byte[] root = Merkle.leafHash(new byte[] {7});
     byte[] trusted = tsa.stamper().stamp(root);
     byte[] untrusted = otherTsa.stamper().stamp(root);
@@ -221,7 +190,7 @@ class AnchorIT {
     assertThat(tsa.validator(clock).check(untrusted, root))
         .isEqualTo(new TimestampCheck(false, START, "INDETERMINATE/NO_CERTIFICATE_CHAIN_FOUND"));
     assertThat(tsa.validator(clock).check(trusted, Merkle.leafHash(new byte[] {8})).detail())
-        .isEqualTo("message imprint does not match the root");
+        .isEqualTo("message imprint does not match the stamped data");
     assertThat(tsa.validator(clock).check(new byte[] {1, 2, 3}, root).valid()).isFalse();
   }
 
@@ -234,13 +203,19 @@ class AnchorIT {
       assertThat(count(worker, "SELECT count(*) FROM audit_event")).isZero();
       assertThat(count(worker, "SELECT count(*) FROM audit_chain")).isZero();
       assertThat(count(worker, "SELECT count(*) FROM list_advanced_heads()")).isEqualTo(1);
+      assertThat(count(worker, "SELECT count(*) FROM event_hash_at('x', 1)")).isEqualTo(1);
       worker.rollback();
     }
     try (Connection api = db.connectAs("app_api")) {
-      assertThatThrownBy(() -> count(api, "SELECT count(*) FROM list_advanced_heads()"))
-          .isInstanceOf(SQLException.class)
-          .extracting(e -> ((SQLException) e).getSQLState())
-          .isEqualTo("42501");
+      for (String sql :
+          List.of(
+              "SELECT count(*) FROM list_advanced_heads()",
+              "SELECT count(*) FROM event_hash_at('x', 1)")) {
+        assertThatThrownBy(() -> count(api, sql))
+            .isInstanceOf(SQLException.class)
+            .extracting(e -> ((SQLException) e).getSQLState())
+            .isEqualTo("42501");
+      }
     }
   }
 
@@ -412,6 +387,7 @@ class AnchorIT {
         attacker.rewriteConsistently(scope, edit(Attack.ALTER, forgedEvent(scope, 1, null)));
     String newHead = rewritten.getLast().hash();
 
+    // Folhas, provas, raiz e checkpoint_hash são refeitos de forma consistente nos três últimos
     Kind expected =
         switch (forgery) {
           case LEAF_ONLY -> {
@@ -419,16 +395,16 @@ class AnchorIT {
             yield Kind.ROOT_MISMATCH;
           }
           case LEAVES_AND_ROOT -> {
-            attacker.forgeCheckpoint(original.id(), scope, newHead, null, null);
+            attacker.forgeCheckpoint(original.id(), null, clock, null);
             yield Kind.TIMESTAMP_INVALID;
           }
           case STAMP_FROM_ANOTHER_TSA -> {
-            attacker.forgeCheckpoint(original.id(), scope, newHead, otherTsa.stamper(), null);
+            attacker.forgeCheckpoint(original.id(), otherTsa.stamper(), clock, null);
             yield Kind.TIMESTAMP_INVALID;
           }
           case LATER_STAMP_FROM_THE_SAME_TSA -> {
             clock.advance(Duration.ofDays(3));
-            attacker.forgeCheckpoint(original.id(), scope, newHead, tsa.stamper(), null);
+            attacker.forgeCheckpoint(original.id(), tsa.stamper(), clock, null);
             yield Kind.STAMP_TIME_MISMATCH;
           }
         };
@@ -446,9 +422,9 @@ class AnchorIT {
   }
 
   /**
-   * Limite medido: quem tem escrita no banco e acesso à mesma TSA pode refazer o checkpoint com um
-   * carimbo novo e trocar também o instante do checkpoint. Sem uma cópia do checkpoint fora do
-   * banco, a verificação não tem como notar.
+   * Limite medido na parte 1, mantido como controle negativo do modo só com o banco: quem tem
+   * escrita no banco e acesso à mesma TSA pode refazer o checkpoint com um carimbo novo e trocar
+   * também o instante do checkpoint. Sem a WORM, a verificação não tem como notar.
    */
   @Test
   void restampWithForgedCheckpointTimeIsNotCaughtFromTheDatabaseAlone() throws Exception {
@@ -458,16 +434,15 @@ class AnchorIT {
         attacker.rewriteConsistently(scope, edit(Attack.ALTER, forgedEvent(scope, 1, null)));
 
     clock.advance(Duration.ofDays(3));
-    attacker.forgeCheckpoint(
-        original.id(), scope, rewritten.getLast().hash(), tsa.stamper(), clock.instant());
+    attacker.forgeCheckpoint(original.id(), tsa.stamper(), clock, clock.instant());
 
     VerificationReport report = verify(verifier, scope);
     assertThat(report.passed()).isTrue();
-    // A raiz original, guardada fora do banco, denunciaria a troca
-    try (Connection worker = db.connectAs("app_worker")) {
-      Checkpoint forged = CheckpointStore.readAll(worker).getFirst();
-      assertThat(forged.merkleRoot()).isNotEqualTo(original.merkleRoot());
-    }
+    assertThat(rewritten).hasSize(EVENTS);
+    // O objeto da WORM, gravado antes, denuncia a troca
+    Checkpoint forged = f.checkpoints().getFirst();
+    assertThat(forged.merkleRoot()).isNotEqualTo(original.merkleRoot());
+    assertThat(f.worm.oldest(original.id()).merkleRoot()).isEqualTo(original.merkleRoot());
   }
 
   @Test

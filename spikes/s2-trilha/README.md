@@ -4,8 +4,8 @@ Prova, com código e testes, o desenho da trilha de auditoria antes do código d
 
 1. o hash de cada evento é o SHA-256 da forma canônica JCS (RFC 8785) do evento sem o campo `hash`;
 2. o append trava a cabeça da cadeia do escopo com `SELECT ... FOR UPDATE`, grava `seq = último + 1` e `prev_hash = último hash` e atualiza a cabeça, na transação de negócio, com o papel `app_api` e a RLS de tenant;
-3. o checkpoint monta uma árvore de Merkle (RFC 9162) com as cabeças `(escopo, seq, hash)` que avançaram, pede o carimbo RFC 3161 da raiz à TSA local pelo `OnlineTSPSource` e grava checkpoint, folhas, provas e carimbo;
-4. a verificação recalcula a cadeia, confere cada checkpoint (raiz, carimbo contra o TrustStore de teste, prova de inclusão) e compara a cabeça recalculada no `seq` ancorado com a folha, o que pega a reescrita completa e consistente da cadeia.
+3. o checkpoint monta uma árvore de Merkle (RFC 9162) com as cabeças `(escopo, seq, hash)` que avançaram, pede o carimbo RFC 3161 à TSA local pelo `OnlineTSPSource` e grava checkpoint, folhas, provas e carimbo; desde a parte 2b, o carimbo é do cabeçalho encadeado ao checkpoint anterior, o objeto vai primeiro à WORM do spike e há um checkpoint de batimento por hora;
+4. a verificação recalcula a cadeia, confere cada checkpoint (raiz, carimbo contra o TrustStore de teste, prova de inclusão) e compara a cabeça recalculada no `seq` ancorado com a folha, o que pega a reescrita completa e consistente da cadeia; desde a parte 2b, a verificação completa parte da WORM do spike e compara cada linha com o objeto gravado antes.
 
 A parte 2a prova o keystore e a destruição de chaves:
 
@@ -45,7 +45,7 @@ Todos os comandos rodam na raiz do repositório, no JDK 25. Os testes `*IT` sobe
 - Segunda instância `postgres:18`, com administrador próprio e os papéis `ks_migrator` (dono) e `ks_app` (runtime), que não existem no cluster do banco principal. O esquema é `src/main/resources/s2/keystore/keystore-schema.sql`, aplicado pelo administrador do keystore; as senhas são geradas a cada execução.
 - O banco principal ganha `src/main/resources/s2/signer-schema.sql`: a tabela `signer`, com os campos pessoais cifrados e a RLS de tenant, e `signer_key_tombstone`.
 - O "KMS" é uma chave mestra AES-256 gerada em memória a cada execução, sem forma de sair do objeto.
-- O WORM do spike é um diretório em `target/s2-worm/`, com a regra de gravar uma vez no código de `WormStore`.
+- O WORM do spike é um diretório em `target/s2-worm/`, com a regra de gravar uma vez no código de `WormStore`. Os testes da âncora usam a mesma classe, com um diretório por teste, para os objetos de checkpoint.
 - Restauração: `Pitr` (teste) tira o backup-base com `pg_basebackup`, marca um ponto com `pg_create_restore_point`, arquiva o WAL e sobe, no mesmo contêiner, um segundo servidor restaurado até o ponto.
 
 ## AC e TSA de teste
@@ -62,23 +62,32 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/java/.../s2/trail/AuditTrail.java` | Contexto de tenant, criação da cabeça do escopo, append encadeado e leitura do escopo. |
 | `src/main/java/.../s2/anchor/Merkle.java` | Árvore de Merkle da RFC 9162: hash de folha e de nó, raiz, prova de inclusão e verificação. |
 | `src/main/java/.../s2/anchor/AnchorLeaf.java` | Folha do checkpoint: JCS de `(escopo, seq, hash)`. |
-| `src/main/java/.../s2/anchor/Checkpointer.java` | Checkpoint: cabeças por `list_advanced_heads()`, árvore, carimbo e gravação, com o papel `app_worker`. |
-| `src/main/java/.../s2/anchor/TspRootStamper.java` | Carimbo da raiz pelo `OnlineTSPSource`. |
-| `src/main/java/.../s2/anchor/CheckpointStore.java` | Leitura dos checkpoints gravados. |
-| `src/main/java/.../s2/verify/TrailVerifier.java` | Verificação da cadeia e contra os checkpoints, com a situação de cada evento. |
+| `src/main/java/.../s2/anchor/Checkpoint.java` | Checkpoint gravado: cabeçalho encadeado, `checkpoint_hash`, carimbo, folhas e a chave e a versão na WORM. |
+| `src/main/java/.../s2/anchor/Checkpointer.java` | Job do checkpoint, com o papel `app_worker`: confere o último do banco com a WORM, regrava da WORM o último que falta e confere as folhas dele, monta o cabeçalho, carimba o `checkpoint_hash`, grava na WORM e depois no banco; batimento de 1 h. |
+| `src/main/java/.../s2/anchor/CheckpointWorm.java` | Objeto do checkpoint na WORM, em `checkpoints/{ambiente}/{id com 20 dígitos}`: forma JCS, leitura e comparação com a linha. |
+| `src/main/java/.../s2/anchor/TspRootStamper.java` | Carimbo pelo `OnlineTSPSource` (na parte 1, da raiz; na parte 2b, do `checkpoint_hash`). |
+| `src/main/java/.../s2/anchor/CheckpointStore.java` | Leitura e gravação das linhas de checkpoint. |
+| `src/main/java/.../s2/verify/TrailVerifier.java` | Verificação da cadeia e contra os checkpoints, com a situação de cada evento. Dois modos: a verificação completa, que parte da listagem da WORM e exige igualdade nos dois sentidos, e o modo só com o banco, que declara o que não cobre. |
+| `src/main/java/.../s2/verify/Gap.java` | Lacuna entre os `genTime` de checkpoints consecutivos, que entra no relatório sem reprovar. |
 | `src/main/java/.../s2/verify/DssRootTimestampValidator.java` | Validação do carimbo da raiz pelo DSS contra o TrustStore. |
 | `src/main/resources/s2/trail-schema.sql` | Tabelas `audit_chain` e `audit_event` com RLS forçada e a política `tenant_isolation` do guia. |
 | `src/test/java/.../s2/jcs/JcsTest.java` | Vetores da RFC 8785 e conferência diferencial dos números contra outra implementação. |
 | `src/test/java/.../s2/anchor/MerkleTest.java` | Vetores de raiz do Certificate Transparency e provas de inclusão. |
-| `src/main/resources/s2/anchor-schema.sql` | Tabelas de checkpoint sem tenant e a função `list_advanced_heads()` com dono `app_bootstrap`. |
+| `src/main/resources/s2/anchor-schema.sql` | Tabelas de checkpoint sem tenant e as funções `list_advanced_heads()` e `event_hash_at(scope, seq)` com dono `app_bootstrap`. |
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
-| `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever e falsificar checkpoint. |
+| `src/test/java/.../s2/anchor/AnchorFixture.java` | Montagem dos testes da âncora: banco novo, trilha, WORM, checkpointer, verificadores e atacante. |
+| `src/test/java/.../s2/anchor/AnchorAttackIT.java` | Ataques à âncora: carimbo novo da mesma TSA (três dias e 4 minutos), último checkpoint apagado e cauda apagada e reancorada pelo job, com o modo só com o banco como controle negativo. |
+| `src/test/java/.../s2/anchor/GenTimePrecisionIT.java` | Relógio com fração de segundo: cadeia intacta passa com o `genTime` truncado no segundo; `genTime` mais de 5 minutos antes do instante do checkpoint reprova. |
+| `src/test/java/.../s2/anchor/GenTimeSignalIT.java` | Sinal do `genTime` no modo só com o banco, com batimento: fora de ordem reprova, lacuna sem reprovar, tolerância configurável. |
+| `src/test/java/.../s2/anchor/WormVerificationIT.java` | Verificação completa: linha que falta no banco, linha sem chave na WORM, chaves fora de sequência, segunda versão. |
+| `src/test/java/.../s2/anchor/ChainedCheckpointIT.java` | Encadeamento, objeto na WORM antes da linha, batimento e o job diante da WORM (queda, cauda apagada, último diferente, só o último apagado). |
+| `src/test/java/.../s2/DatabaseAttacker.java` | Modelo do atacante com escrita no banco: apagar, alterar, inserir, reordenar, reescrever, refazer checkpoints com carimbo novo e apagar checkpoints. Não escreve na WORM. |
 | `src/test/java/.../s2/trail/TrailAppendIT.java` | RLS, 50 apêndices concorrentes, rollback, escopos independentes e relógio injetado. |
 | `src/test/java/.../s2/trail/AppendLatencyIT.java` | Medição da latência do append, sem limite de aprovação. |
 | `src/main/java/.../s2/keystore/Keystore.java` | Criação, embrulho e desembrulho das chaves de signatário, com os caches de 60 s. |
 | `src/main/java/.../s2/keystore/InMemoryKms.java` | KMS do spike: chave mestra só em memória que embrulha a KEK de dados. |
 | `src/main/java/.../s2/keystore/Aead.java`, `Hkdf.java`, `SignerSubkeys.java`, `TtlCache.java` | AES-256-GCM, HKDF-SHA256, subchaves por rótulo e cache com validade pelo relógio. |
-| `src/main/java/.../s2/worm/WormStore.java` | Estrutura WORM em diretório: grava uma vez, recusa sobrescrita e remoção. |
+| `src/main/java/.../s2/worm/WormStore.java` | Estrutura WORM em diretório: grava uma vez, só se a chave não existir, recusa sobrescrita e remoção, lista as versões de uma chave; caminho só de teste que acrescenta versão. |
 | `src/main/java/.../s2/signer/` | Signatário com campos cifrados pela subchave de campo e HMAC do telefone na trilha. |
 | `src/main/java/.../s2/shred/KeyShredder.java` | Destruição em três passos, na ordem WORM, principal e keystore. |
 | `src/main/java/.../s2/shred/TombstoneUnion.java` | União das lápides das três fontes, verificação de invariante e reaplicação no keystore. |
@@ -86,7 +95,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/main/resources/s2/signer-schema.sql` | Tabelas `signer` e `signer_key_tombstone` do banco principal. |
 | `src/test/java/.../s2/KeystoreDatabase.java`, `Pitr.java` | Instância do keystore e restauração por backup-base e WAL. |
 | `src/test/java/.../s2/keystore/` | `KeyMaterialTest`, `TtlCacheTest`, `KeystoreIT` e `UnwrapLatencyIT`. |
-| `src/test/java/.../s2/worm/WormStoreTest.java` | Regras da estrutura WORM. |
+| `src/test/java/.../s2/worm/WormStoreTest.java` | Regras da estrutura WORM, escrita condicional e versões. |
 | `src/test/java/.../s2/shred/` | `ShreddingIT` (destruição e força bruta), `ShredCrashIT` (queda em cada passo) e `RestoreIT` (restaurações). |
 
 ## Material gerado
@@ -95,7 +104,7 @@ Os testes gravam em `target/s2-output/`:
 
 - `latency.md`: a tabela da medição de latência e a descrição do ambiente;
 - `event-sample.json` e `event-sample.sha256`: um evento de amostra com as chaves fora de ordem e o hash calculado pelo spike, para a conferência com outra implementação de JCS;
-- `checkpoint-root.bin`, `checkpoint-token.der`, `ca-root.pem` e `ca-intermediate.pem`: a raiz de um checkpoint, o carimbo dela e os certificados públicos da AC de teste, para conferir o carimbo com `openssl ts -verify`.
+- `checkpoint-hash.bin`, `checkpoint-token.der`, `ca-root.pem` e `ca-intermediate.pem`: o `checkpoint_hash` de um checkpoint, o carimbo dele e os certificados públicos da AC de teste, para conferir o carimbo com `openssl ts -verify` (na parte 1, o arquivo era a raiz, `checkpoint-root.bin`).
 - `unwrap-latency.md`: a tabela da medição de latência de unwrap e o tamanho da tabela de chaves;
 - `shred-crash.md`: o estado que fica depois de uma queda em cada passo da destruição.
 
