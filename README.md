@@ -219,12 +219,14 @@ Os perfis de papel ainda não têm configuração de banco: o `application.yml` 
 
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
-Três testes com banco guardam o isolamento:
+Cinco testes com banco guardam o isolamento:
 
 | Teste | O que confere |
 |---|---|
 | `RlsCatalogIT` | Toda tabela de tenant (com `organization_id` ou `account_id`, mais `organization` e `account`) tem RLS ligado e forçado e uma única política, `tenant_isolation`, com a expressão da variante dela; as tabelas com `account_id` têm a chave composta para `account`; nenhum papel de runtime altera coluna de tenant, e em `organization` e `account` eles só leem; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
+| `TenantContextIT` | O banco devolve zero linhas sem contexto, e o repositório de tenant sem escopo falha antes do SQL; a conexão reaproveitada do pool não vê nada depois de commit, rollback, exceção ou `app.*` gravado na sessão; escopo incompleto e recusa do banco viram a exceção do contexto; contas irmãs, organizações e ambientes não se veem; o contexto não abre sem transação e abre em transação somente leitura; escopo diferente na mesma transação é recusado; `REQUIRES_NEW` só tem contexto aberta pelo `TenantContext`; o escopo não passa para outra thread, tarefa assíncrona ou execução seguinte; mensagens e log sem identificador de tenant. |
+| `TenantJobIT` | O job roda no escopo `account` dele e não vê conta irmã nem outra organização; jobs em sequência na mesma conexão e thread não herdam contexto, nem depois de exceção do tratador; job com ambiente inválido não chega ao tratador; a reivindicação roda sem contexto. |
 | `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.

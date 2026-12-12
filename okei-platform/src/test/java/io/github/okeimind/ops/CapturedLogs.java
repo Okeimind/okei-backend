@@ -17,7 +17,7 @@ import org.slf4j.LoggerFactory;
  * {@code CONSOLE} do {@code logback-spring.xml} e guarda as linhas, que são exatamente o que iria
  * para a saída padrão.
  */
-final class CapturedLogs implements AutoCloseable {
+public final class CapturedLogs implements AutoCloseable {
 
   private final Logger root;
   private final Encoder<ILoggingEvent> consoleEncoder;
@@ -38,7 +38,7 @@ final class CapturedLogs implements AutoCloseable {
     this.consoleEncoder = consoleEncoder;
   }
 
-  static CapturedLogs start() {
+  public static CapturedLogs start() {
     LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
     Logger root = context.getLogger(Logger.ROOT_LOGGER_NAME);
     Encoder<ILoggingEvent> encoder = consoleEncoder(root.getAppender("CONSOLE"));
@@ -57,7 +57,7 @@ final class CapturedLogs implements AutoCloseable {
     throw new IllegalStateException("CONSOLE appender not found on the root logger");
   }
 
-  List<String> lines() {
+  public List<String> lines() {
     synchronized (lines) {
       return List.copyOf(lines);
     }
