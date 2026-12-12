@@ -77,6 +77,7 @@ A AC de teste é gerada a cada execução pelo `okei-devtools`, em memória, com
 | `src/test/java/.../s2/anchor/AnchorIT.java` | Checkpoint, eventos sem âncora, ataques à cadeia e ao checkpoint, controles negativos. |
 | `src/test/java/.../s2/anchor/AnchorFixture.java` | Montagem dos testes da âncora: banco novo, trilha, WORM, checkpointer, verificadores e atacante. |
 | `src/test/java/.../s2/anchor/AnchorAttackIT.java` | Ataques à âncora: carimbo novo da mesma TSA (três dias e 4 minutos), último checkpoint apagado e cauda apagada e reancorada pelo job, com o modo só com o banco como controle negativo. |
+| `src/test/java/.../s2/anchor/GenTimePrecisionIT.java` | Relógio com fração de segundo: cadeia intacta passa com o `genTime` truncado no segundo; `genTime` mais de 5 minutos antes do instante do checkpoint reprova. |
 | `src/test/java/.../s2/anchor/GenTimeSignalIT.java` | Sinal do `genTime` no modo só com o banco, com batimento: fora de ordem reprova, lacuna sem reprovar, tolerância configurável. |
 | `src/test/java/.../s2/anchor/WormVerificationIT.java` | Verificação completa: linha que falta no banco, linha sem chave na WORM, chaves fora de sequência, segunda versão. |
 | `src/test/java/.../s2/anchor/ChainedCheckpointIT.java` | Encadeamento, objeto na WORM antes da linha, batimento e o job diante da WORM (queda, cauda apagada, último diferente, só o último apagado). |

@@ -524,7 +524,7 @@ Os dois testes da parte 1 que mostram os ataques passando (`restampWithForgedChe
 
 O verificador confere, em cada checkpoint, nos dois modos:
 
-- `genTime` entre o `created_at` e 5 minutos depois; fora disso, `STAMP_TIME_MISMATCH`. Na parte 1, a regra era a distância absoluta; agora o `created_at` entra no cabeçalho carimbado e é lido antes do pedido;
+- distância entre o `genTime` e o `created_at` até 5 minutos, para antes ou para depois; fora disso, `STAMP_TIME_MISMATCH`. É a regra da parte 1. O `genTime` pode sair antes do `created_at`, mesmo com o `created_at` lido antes do pedido: a TSA de teste devolve o `genTime` truncado no segundo, o `created_at` guarda microssegundos, e o relógio da TSA pode estar atrás do relógio do job;
 - `genTime` crescente com o id; fora de ordem, `GEN_TIME_OUT_OF_ORDER`;
 - intervalo entre `genTime` consecutivos acima de 1 h + 15 min: lacuna (`anchor_gap`), no relatório com os dois ids e o intervalo, sem reprovar.
 
@@ -538,6 +538,10 @@ Testes (`GenTimeSignalIT`, cinco checkpoints com 1 h entre um e outro, dois com 
 | Último checkpoint refeito com instante e carimbo 10 minutos antes do `genTime` do anterior | reprova: `GEN_TIME_OUT_OF_ORDER` no 5 |
 | Evento coberto pelo 3 alterado, 3 a 5 refeitos e carimbados 10 minutos depois do último | passa; lacuna entre 2 e 3 com o intervalo; a verificação completa reprova |
 | Tolerância de 3 minutos e carimbos novos 4 minutos depois | reprova com `STAMP_TIME_MISMATCH` nos três; com a tolerância padrão, passa |
+
+Relógio com fração de segundo (`GenTimePrecisionIT`, relógio simulado em `10:00:00.500Z`): os outros testes usam segundos inteiros, e por isso não pegavam o caso. Com dois checkpoints com eventos e um de batimento, o `genTime` sai 0,5 s antes do `created_at`, e a cadeia intacta passa nos dois modos, sem nenhum problema de checkpoint. Um cabeçalho com instante 6 minutos depois do `genTime` reprova com `STAMP_TIME_MISMATCH`.
+
+Correção depois do gate: a primeira versão desta parte contava a janela só do `created_at` para frente. Com o relógio em fração de segundo, essa regra reprovava a cadeia intacta. A distância absoluta da parte 1 voltou.
 
 Esse sinal sozinho não basta. A variante de 4 minutos do ataque (a) cabe na tolerância e não deixa lacuna. Uma queda da TSA, da WORM ou do job produz a mesma lacuna que a troca de um checkpoint do meio. A lacuna é sinal para conferir contra a WORM, que decide.
 
@@ -564,6 +568,8 @@ Cada controle foi desligado, um de cada vez, por um script local que troca o tre
 | Sem checkpoint de batimento | `ChainedCheckpointIT.heartbeatWritesAnEmptyCheckpointWhenTheLastIsOneHourOldAndNothingAdvanced`; `GenTimeSignalIT.genTimeOutOfOrderFails`; `GenTimeSignalIT.intactChainWithHeartbeatHasNoGap`; `GenTimeSignalIT.middleCheckpointReplacedAndRestampedToTheEndShowsAGapWithoutFailing`; `GenTimeSignalIT.stampToleranceIsConfigurable` |
 | Carimbo sobre a raiz em vez do `checkpoint_hash` | `AnchorIT.checkpointStampsTheAdvancedHeadsAndAnIntactTrailVerifies`; `AnchorIT.consistentRewriteOfTheWholeChainIsCaughtOnlyByTheStampedCheckpoint` (4 casos); `AnchorIT.deletedCheckpointInTheMiddleIsCaughtAndTheLastOneLeavesEventsUnanchored`; `AnchorIT.eventsAfterTheLastCheckpointAreUnanchoredUntilTheNextCheckpoint`; `AnchorIT.forgingTheCheckpointForTheRewrittenChainIsCaught`; `ChainedCheckpointIT.checkpointsAreChainedAndAlteringThePreviousAfterTheNextIsStampedFailsTheNext`; `ChainedCheckpointIT.crashBetweenTheWormAndTheDatabaseIsRestoredFromTheWormAndTheJobGoesOn`; `ChainedCheckpointIT.heartbeatWritesAnEmptyCheckpointWhenTheLastIsOneHourOldAndNothingAdvanced`; `ChainedCheckpointIT.lastCheckpointDifferentFromItsWormObjectStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithACoveredEventAlteredIsRestoredThenStopsWithDivergence`; `ChainedCheckpointIT.onlyTheLastDeletedWithTheEventsIntactIsRestoredAndTheNextIsWritten` |
 | Escrita da WORM sem a condição (a chave existente ganha versão) | `WormStoreTest` (3 testes, numa primeira rodada); `ChainedCheckpointIT.deletedTailStopsWithDivergenceAndTheConditionalWriteRefusesToReuseAnId` (2 casos) |
+| Janela do `genTime` só do `created_at` para frente (a regra da primeira versão desta parte) | `GenTimePrecisionIT.intactChainTakenAtAFractionOfASecondPassesInBothModes` |
+| Janela do `genTime` sem limite para antes do `created_at` | `GenTimePrecisionIT.genTimeMoreThanTheToleranceBeforeTheCheckpointTimeFails` |
 
 ### 31. O que só o provedor real prova
 
@@ -580,7 +586,7 @@ Nenhuma dependência nova. `./mvnw -B -f spikes/s2-trilha/pom.xml -Plicense-chec
 - Versões da WORM do spike no mesmo diretório, com a primeira versão no arquivo da chave e as seguintes em `.versions/`.
 - Objeto do checkpoint como JCS, com a comparação entre linha e objeto feita pela forma JCS da linha.
 - Gravação na WORM dentro da transação do checkpoint, antes do `INSERT`, e regravação a partir da WORM em transação própria.
-- Janela do `genTime` contada do `created_at` para frente (até 5 minutos depois), no lugar da distância absoluta.
+- Janela do `genTime` com a distância absoluta da parte 1, até 5 minutos para antes ou para depois do `created_at`, configurável. A primeira versão contava só para frente e reprovava cadeias intactas com relógio em fração de segundo; foi corrigida depois do gate.
 - Leitura do hash gravado do evento pelo job por `event_hash_at(scope, seq)`, como a leitura das cabeças.
 - Checkpointer sem a WORM mantido só como controle dos testes.
 

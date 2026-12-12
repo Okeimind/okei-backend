@@ -30,11 +30,11 @@ import org.jspecify.annotations.Nullable;
  * cabeçalho, o encadeamento ({@code prev_checkpoint_hash} igual ao {@code checkpoint_hash}
  * recalculado do anterior, nulo só no primeiro), o conjunto de folhas (zero folhas no checkpoint de
  * batimento), a raiz recalculada com todas as folhas, o carimbo do {@code checkpoint_hash} contra o
- * TrustStore e o {@code genTime} do carimbo entre o instante do checkpoint e a tolerância depois
- * dele. Entre checkpoints consecutivos, o {@code genTime} precisa crescer com o id, e um intervalo
- * acima de {@link Options#maxInterval()} entra no relatório como lacuna, sem reprovar. Para cada
- * folha do escopo, confere a prova de inclusão até a raiz e compara a cabeça ancorada com o hash
- * recalculado do evento no {@code seq} ancorado.
+ * TrustStore e a distância entre o {@code genTime} do carimbo e o instante do checkpoint, até a
+ * tolerância, para antes ou para depois. Entre checkpoints consecutivos, o {@code genTime} precisa
+ * crescer com o id, e um intervalo acima de {@link Options#maxInterval()} entra no relatório como
+ * lacuna, sem reprovar. Para cada folha do escopo, confere a prova de inclusão até a raiz e compara
+ * a cabeça ancorada com o hash recalculado do evento no {@code seq} ancorado.
  *
  * <p>Uma reescrita completa e consistente da cadeia passa na primeira etapa e é pega na segunda: a
  * cabeça recalculada deixa de bater com a folha carimbada.
@@ -45,8 +45,8 @@ public final class TrailVerifier {
    * @param compareAnchoredHeads compara a cabeça recalculada no {@code seq} ancorado com a folha, o
    *     que inclui apontar o evento ancorado que sumiu; desligar serve só ao controle negativo dos
    *     testes
-   * @param maxStampDelay tolerância do {@code genTime}: entre o instante do checkpoint e esse
-   *     intervalo depois dele; fora disso, reprova
+   * @param maxStampDelay tolerância do {@code genTime}: distância máxima, para antes ou para
+   *     depois, entre o {@code genTime} e o instante do checkpoint; fora disso, reprova
    * @param maxInterval intervalo máximo entre os {@code genTime} de checkpoints consecutivos; acima
    *     dele, o relatório mostra uma lacuna, que não reprova sozinha
    */
@@ -221,9 +221,11 @@ public final class TrailVerifier {
     }
     Instant genTime = stamp.genTime();
     if (genTime != null) {
+      // Distância absoluta, como na parte 1: o genTime pode sair truncado no segundo e o relógio
+      // da TSA pode estar atrás do relógio do job
       boolean inWindow =
-          !genTime.isBefore(checkpoint.createdAt())
-              && !genTime.isAfter(checkpoint.createdAt().plus(options.maxStampDelay()));
+          Duration.between(checkpoint.createdAt(), genTime).abs().compareTo(options.maxStampDelay())
+              <= 0;
       if (!inWindow || !genTime.equals(checkpoint.tsaGenTime())) {
         failures.add(Kind.STAMP_TIME_MISMATCH);
       }
