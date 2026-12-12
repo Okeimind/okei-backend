@@ -94,10 +94,17 @@ class ArchitectureTest {
           "api",
           "ops");
 
-  /** Tipos de acesso a banco: a classe que usa um deles é um repositório (DAO). */
+  /**
+   * Tipos de acesso a banco: a classe que usa um tipo atribuível a um deles é um repositório (DAO).
+   * O {@code JdbcTemplate} entra pelo {@code JdbcOperations}, e o {@code
+   * NamedParameterJdbcTemplate} pelo {@code NamedParameterJdbcOperations}. O {@code DataSource}
+   * fica fora de propósito: a classe do {@code tenancy} que abre o contexto de tenant o usa sem ser
+   * repositório.
+   */
   private static final Set<String> DATA_ACCESS_TYPES =
       Set.of(
-          "org.springframework.jdbc.core.JdbcTemplate",
+          "org.springframework.jdbc.core.JdbcOperations",
+          "org.springframework.jdbc.core.namedparam.NamedParameterJdbcOperations",
           "org.springframework.jdbc.core.simple.JdbcClient",
           "jakarta.persistence.EntityManager");
 
@@ -468,7 +475,7 @@ class ArchitectureTest {
 
   /**
    * Repositório: anotado com {@code @Repository}, com nome terminado em {@code Repository} ou que
-   * usa um tipo de acesso a banco (DAO).
+   * usa um tipo atribuível a um tipo de acesso a banco (DAO).
    */
   static boolean isRepository(JavaClass type) {
     return type.isAnnotatedWith(Repository.class)
@@ -724,6 +731,36 @@ class ArchitectureTest {
         fixtures("tenant"),
         List.of(base + "files.internal.StoredObjectStore", base + "envelopes.internal.EnvelopeDao"),
         List.of(base + "audit.internal.AuditEventRepository"));
+  }
+
+  @Test
+  void daoWithEachDataAccessTypeIsRejectedOutsideInternalAndWithoutTenantScoped() {
+    String base = FIXTURES + ".dao.";
+    List<String> baits =
+        List.of(
+            base + "envelopes.NamedTemplateDao",
+            base + "signing.NamedOperationsDao",
+            base + "webhooks.JdbcOperationsDao");
+    List<String> compliant =
+        List.of(base + "envelopes.internal.EnvelopeStore", base + "tenancy.TenantContextOpener");
+
+    for (ArchRule rule :
+        List.of(
+            repositoriesAndEntitiesStayInternal(FIXTURES + ".dao"),
+            repositoriesAreTenantScoped(FIXTURES + ".dao", Set.of()))) {
+      assertViolations(rule, fixtures("dao"), baits, compliant);
+      assertThatThrownBy(() -> rule.check(fixtures("dao")))
+          .hasMessageContaining("Rule '" + rule.getDescription() + "' was violated (3 times)");
+    }
+  }
+
+  @Test
+  void classThatOnlyUsesADataSourceIsNotARepository() {
+    JavaClasses classes = fixtures("dao");
+    assertThat(isRepository(classes.get(FIXTURES + ".dao.tenancy.TenantContextOpener"))).isFalse();
+    assertThat(isRepository(classes.get(FIXTURES + ".dao.envelopes.NamedTemplateDao"))).isTrue();
+    assertThat(isRepository(classes.get(FIXTURES + ".dao.signing.NamedOperationsDao"))).isTrue();
+    assertThat(isRepository(classes.get(FIXTURES + ".dao.webhooks.JdbcOperationsDao"))).isTrue();
   }
 
   @Test

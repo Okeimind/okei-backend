@@ -23,7 +23,7 @@ Dentro de um módulo:
 - repositórios e entidades ficam em `<módulo>.internal`;
 - cada adaptador de uma dependência externa fica em `<módulo>.adapters.<nome>`, e a porta que ele implementa tem nome terminado em `Port`.
 
-O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, repositório é a classe anotada com `@Repository`, com nome terminado em `Repository` ou que usa `JdbcTemplate`, `JdbcClient` ou `EntityManager`; entidade é a classe anotada com `@Entity` (Jakarta Persistence) ou `@Table` (Spring Data); adaptador é a classe em `adapters` ou a classe concreta que implementa um tipo com nome terminado em `Port`.
+O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, repositório é a classe anotada com `@Repository`, com nome terminado em `Repository` ou que usa um tipo atribuível a `JdbcOperations`, `NamedParameterJdbcOperations`, `JdbcClient` ou `EntityManager`, o que inclui o `JdbcTemplate` e o `NamedParameterJdbcTemplate`; entidade é a classe anotada com `@Entity` (Jakarta Persistence) ou `@Table` (Spring Data); adaptador é a classe em `adapters` ou a classe concreta que implementa um tipo com nome terminado em `Port`.
 
 | Regra | O que o teste recusa |
 |---|---|
@@ -35,6 +35,8 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Relógio | Leitura da hora atual sem o `Clock` injetado: `now` de `java.time` sem um `Clock` nos argumentos (chamada ou referência de método), `System.currentTimeMillis`, `new Date()` sem argumentos, `Calendar.getInstance` (todas as sobrecargas, também chamado pela subclasse) e os construtores de `GregorianCalendar` sem data (sem argumentos, só com zona, só com idioma, ou com zona e idioma). O `GregorianCalendar` com ano, mês e dia continua aceito. Também recusa criar relógio do sistema (`Clock.systemUTC`, `systemDefaultZone`, `system`, `tickMillis`, `tickSeconds`, `tickMinutes` e `InstantSource.system`) fora do módulo `shared`. O `System.nanoTime` fica liberado, porque mede duração e não dá data. |
+
+O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
@@ -213,12 +215,15 @@ As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration
 
 Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e a aplicação sobe sem banco. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
-Dois testes com banco guardam o isolamento:
+A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
+
+Três testes com banco guardam o isolamento:
 
 | Teste | O que confere |
 |---|---|
-| `RlsCatalogIT` | Toda tabela com `account_id` tem RLS ligado e forçado; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
+| `RlsCatalogIT` | Toda tabela de tenant (com `organization_id` ou `account_id`, mais `organization` e `account`) tem RLS ligado e forçado e uma única política, `tenant_isolation`, com a expressão da variante dela; as tabelas com `account_id` têm a chave composta para `account`; nenhum papel de runtime altera coluna de tenant, e em `organization` e `account` eles só leem; nenhum papel de runtime contorna a RLS, é dono de objeto ou pode assumir `app_bootstrap` ou `app_migrator`; só o `app_bootstrap` tem `BYPASSRLS`, e ele não faz login; a V1 roda num segundo banco do mesmo cluster. |
 | `TenantContextFunctionIT` | Sem contexto, ou com contexto incompleto, a consulta devolve zero linhas; contas irmãs, organizações e ambientes não se veem; a conexão reaproveitada do pool volta sem contexto; a função recusa combinações inválidas. |
+| `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
@@ -241,7 +246,7 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
-O `JobQueueIT` confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
 
 ## Storage de objetos
 

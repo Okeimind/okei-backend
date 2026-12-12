@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.tuple;
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
+import io.github.okeimind.db.TenantFixtures;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobPayload;
@@ -119,6 +120,20 @@ class JobQueueIT {
   @BeforeAll
   static void start() throws SQLException {
     database = MigratedPostgres.migrate(POSTGRES);
+    // A chave estrangeira de job exige a organização e a conta antes do primeiro job.
+    try (Connection admin = database.admin()) {
+      for (JobTenant tenant : List.of(TENANT_A, TENANT_B)) {
+        TenantFixtures.createOrganization(
+            admin, tenant.organizationId(), "organization", CLOCK.instant());
+        TenantFixtures.createAccount(
+            admin,
+            tenant.accountId(),
+            tenant.organizationId(),
+            tenant.environment(),
+            "account",
+            CLOCK.instant());
+      }
+    }
     worker =
         startApplication(
             WorkerApplication.class,

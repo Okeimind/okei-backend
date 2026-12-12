@@ -12,17 +12,22 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
+import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Confere no catálogo do PostgreSQL as regras de isolamento: RLS forçado em toda tabela com {@code
- * account_id}, papéis sem privilégio de contornar a RLS e dono das tabelas.
+ * Confere no catálogo do PostgreSQL as regras de isolamento: RLS forçado e política única com a
+ * expressão do padrão em toda tabela de tenant, grants dos papéis de runtime, chaves do trio
+ * coerente, papéis sem privilégio de contornar a RLS e dono das tabelas.
  *
  * <p>Toda migração que cria tabela de tenant precisa manter este teste verde.
  */
@@ -36,34 +41,195 @@ class RlsCatalogIT {
   private static final String TENANT_CONTEXT_FUNCTION =
       "public.open_tenant_context(text, text, uuid, uuid)";
 
+  /**
+   * Tabela de tenant: tabela com a coluna organization_id ou account_id, fora dos schemas do
+   * sistema, mais organization e account por nome. A consulta abre a CTE {@code tenant}.
+   */
+  static final String TENANT_TABLES_SQL =
+      """
+      WITH tenant AS (
+        SELECT c.oid, n.nspname || '.' || c.relname AS name,
+               c.relrowsecurity, c.relforcerowsecurity
+          FROM pg_catalog.pg_class c
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE c.relkind IN ('r', 'p')
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+           AND n.nspname NOT LIKE 'pg\\_toast%'
+           AND (EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+                         WHERE a.attrelid = c.oid
+                           AND a.attname IN ('organization_id', 'account_id')
+                           AND a.attnum > 0 AND NOT a.attisdropped)
+                OR (n.nspname = 'public' AND c.relname IN ('organization', 'account')))
+      )
+      """;
+
+  /**
+   * Tabelas de tenant esperadas e a variante da política de cada uma. Lista fixa: quem cria tabela
+   * de tenant acrescenta a linha aqui.
+   */
+  private static final Map<String, PolicyVariant> TENANT_TABLES =
+      Map.of(
+          "public.organization", PolicyVariant.ORGANIZATION,
+          "public.account", PolicyVariant.ACCOUNT,
+          "public.job", PolicyVariant.STANDARD);
+
+  /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
+  private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID = List.of("public.job");
+
+  /**
+   * Privilégios esperados dos papéis de runtime em organization e account: só leitura, e o
+   * app_validator fora. A escrita chega com as stories que criam conta e organização, cada uma
+   * atualizando esta matriz.
+   */
+  private static final List<String> ORGANIZATION_AND_ACCOUNT_GRANTS =
+      List.of(
+          "app_api public.account SELECT",
+          "app_api public.organization SELECT",
+          "app_seal public.account SELECT",
+          "app_seal public.organization SELECT",
+          "app_worker public.account SELECT",
+          "app_worker public.organization SELECT");
+
+  private static final List<String> TABLE_PRIVILEGES =
+      List.of("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER");
+
+  /** Expressão da política de cada variante, fixa no teste e nunca lida das migrações. */
+  enum PolicyVariant {
+    STANDARD(
+        "organization_id uuid, account_id uuid, environment text",
+        """
+        NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+        AND environment = NULLIF(current_setting('app.env', true), '')
+        AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
+        AND CASE NULLIF(current_setting('app.scope', true), '')
+              WHEN 'org'     THEN true
+              WHEN 'account' THEN account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
+              ELSE false
+            END
+        """),
+    ACCOUNT(
+        "id uuid, organization_id uuid, environment text",
+        """
+        NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+        AND environment = NULLIF(current_setting('app.env', true), '')
+        AND organization_id = NULLIF(current_setting('app.org_id', true), '')::uuid
+        AND CASE NULLIF(current_setting('app.scope', true), '')
+              WHEN 'org'     THEN true
+              WHEN 'account' THEN id = NULLIF(current_setting('app.account_id', true), '')::uuid
+              ELSE false
+            END
+        """),
+    ORGANIZATION(
+        "id uuid",
+        """
+        NULLIF(current_setting('app.xact_id', true), '') = pg_current_xact_id_if_assigned()::text
+        AND NULLIF(current_setting('app.env', true), '') IN ('production', 'sandbox')
+        AND id = NULLIF(current_setting('app.org_id', true), '')::uuid
+        AND NULLIF(current_setting('app.scope', true), '') = 'org'
+        """);
+
+    final String columns;
+    final String expression;
+
+    PolicyVariant(String columns, String expression) {
+      this.columns = columns;
+      this.expression = expression;
+    }
+
+    static PolicyVariant of(String table) {
+      return switch (table) {
+        case "public.organization" -> ORGANIZATION;
+        case "public.account" -> ACCOUNT;
+        default -> STANDARD;
+      };
+    }
+  }
+
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
   private static MigratedPostgres database;
 
+  /** Expressão de cada variante como o PostgreSQL a guarda, lida de uma política de referência. */
+  private static Map<PolicyVariant, String> referenceExpressions;
+
   @BeforeAll
-  static void migrate() {
+  static void migrate() throws SQLException {
     database = MigratedPostgres.migrate(POSTGRES);
+    referenceExpressions = referenceExpressions();
+  }
+
+  /**
+   * Cria, numa transação desfeita, uma tabela de referência por variante com a política escrita a
+   * partir do texto fixo, e lê a expressão normalizada pelo {@code pg_get_expr}.
+   */
+  private static Map<PolicyVariant, String> referenceExpressions() throws SQLException {
+    Map<PolicyVariant, String> expressions = new java.util.EnumMap<>(PolicyVariant.class);
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("CREATE SCHEMA policy_reference");
+        for (PolicyVariant variant : PolicyVariant.values()) {
+          String table = "policy_reference." + variant.name().toLowerCase(java.util.Locale.ROOT);
+          statement.execute("CREATE TABLE " + table + " (" + variant.columns + ")");
+          statement.execute(
+              "CREATE POLICY tenant_isolation ON "
+                  + table
+                  + " USING ("
+                  + variant.expression
+                  + ") WITH CHECK ("
+                  + variant.expression
+                  + ")");
+          List<String> using =
+              strings(
+                  admin,
+                  "SELECT pg_get_expr(polqual, polrelid) || '|' || pg_get_expr(polwithcheck,"
+                      + " polrelid) FROM pg_catalog.pg_policy WHERE polrelid = '"
+                      + table
+                      + "'::regclass");
+          String[] parts = using.getFirst().split("\\|");
+          assertThat(parts[0]).isEqualTo(parts[1]);
+          expressions.put(variant, parts[0]);
+        }
+      } finally {
+        admin.rollback();
+      }
+    }
+    return expressions;
   }
 
   // Catálogo de tabelas
 
-  /** Tabelas fora dos schemas do sistema com coluna account_id e sem RLS ligado e forçado. */
+  /** Tabelas de tenant (ver {@link #TENANT_TABLES_SQL}) sem RLS ligado e forçado. */
   static List<String> tenantTablesWithoutForcedRls(Connection connection) throws SQLException {
     return strings(
         connection,
-        """
-        SELECT n.nspname || '.' || c.relname
-          FROM pg_catalog.pg_class c
-          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-          JOIN pg_catalog.pg_attribute a
-            ON a.attrelid = c.oid AND a.attname = 'account_id'
-           AND a.attnum > 0 AND NOT a.attisdropped
-         WHERE c.relkind IN ('r', 'p')
-           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-           AND n.nspname NOT LIKE 'pg\\_toast%'
-           AND NOT (c.relrowsecurity AND c.relforcerowsecurity)
-         ORDER BY 1
-        """);
+        TENANT_TABLES_SQL
+            + """
+             SELECT t.name
+               FROM tenant t
+              WHERE NOT (t.relrowsecurity AND t.relforcerowsecurity)
+              ORDER BY 1
+            """);
+  }
+
+  /** Tabelas de tenant encontradas no catálogo. */
+  static List<String> tenantTables(Connection connection) throws SQLException {
+    return strings(connection, TENANT_TABLES_SQL + " SELECT t.name FROM tenant t ORDER BY 1");
+  }
+
+  /** Tabelas de tenant com a coluna account_id. */
+  static List<String> tenantTablesWithAccountId(Connection connection) throws SQLException {
+    return strings(
+        connection,
+        TENANT_TABLES_SQL
+            + """
+             SELECT t.name
+               FROM tenant t
+               JOIN pg_catalog.pg_attribute a
+                 ON a.attrelid = t.oid AND a.attname = 'account_id'
+                AND a.attnum > 0 AND NOT a.attisdropped
+              ORDER BY 1
+            """);
   }
 
   /** Relações (tabela, visão, sequência) cujo dono é um papel de runtime. */
@@ -177,31 +343,25 @@ class RlsCatalogIT {
         """);
   }
 
-  /** Papéis de runtime com TRUNCATE em tabela com account_id: a RLS não filtra TRUNCATE. */
+  /** Papéis de runtime com TRUNCATE em tabela de tenant: a RLS não filtra TRUNCATE. */
   static List<String> runtimeRolesThatTruncateTenantTables(Connection connection)
       throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
-            """
-            SELECT role_name || ' ' || n.nspname || '.' || c.relname
-              FROM pg_catalog.pg_class c
-              JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
-              JOIN pg_catalog.pg_attribute a
-                ON a.attrelid = c.oid AND a.attname = 'account_id'
-               AND a.attnum > 0 AND NOT a.attisdropped,
-                   unnest(?::text[]) AS role_name
-             WHERE c.relkind IN ('r', 'p')
-               AND n.nspname NOT IN ('pg_catalog', 'information_schema')
-               AND pg_catalog.has_table_privilege(role_name, c.oid, 'TRUNCATE')
-             ORDER BY 1
-            """)) {
+            TENANT_TABLES_SQL
+                + """
+                 SELECT role_name || ' ' || t.name
+                   FROM tenant t, unnest(?::text[]) AS role_name
+                  WHERE pg_catalog.has_table_privilege(role_name, t.oid, 'TRUNCATE')
+                  ORDER BY 1
+                """)) {
       statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
       return strings(statement);
     }
   }
 
   @Test
-  void everyTableWithAccountIdHasForcedRowLevelSecurity() throws SQLException {
+  void everyTenantTableHasForcedRowLevelSecurity() throws SQLException {
     try (Connection admin = database.admin()) {
       assertThat(tenantTablesWithoutForcedRls(admin)).isEmpty();
     }
@@ -219,9 +379,15 @@ class RlsCatalogIT {
         statement.execute("ALTER TABLE bait_forced ENABLE ROW LEVEL SECURITY");
         statement.execute("ALTER TABLE bait_forced FORCE ROW LEVEL SECURITY");
         statement.execute("CREATE TABLE bait_without_account (id uuid)");
+        statement.execute("CREATE TABLE bait_organization_only (id uuid, organization_id uuid)");
+        statement.execute("ALTER TABLE public.organization NO FORCE ROW LEVEL SECURITY");
 
         assertThat(tenantTablesWithoutForcedRls(admin))
-            .containsExactly("public.bait_enabled_only", "public.bait_without_rls");
+            .containsExactly(
+                "public.bait_enabled_only",
+                "public.bait_organization_only",
+                "public.bait_without_rls",
+                "public.organization");
       } finally {
         admin.rollback();
       }
@@ -280,9 +446,11 @@ class RlsCatalogIT {
       try (Statement statement = admin.createStatement()) {
         statement.execute("CREATE TABLE bait_truncatable (id uuid, account_id uuid)");
         statement.execute("GRANT SELECT, TRUNCATE ON bait_truncatable TO app_worker");
+        statement.execute("GRANT TRUNCATE ON public.organization TO app_api");
 
         assertThat(runtimeRolesThatTruncateTenantTables(admin))
-            .containsExactly("app_worker public.bait_truncatable");
+            .containsExactlyInAnyOrder(
+                "app_api public.organization", "app_worker public.bait_truncatable");
       } finally {
         admin.rollback();
       }
@@ -306,7 +474,7 @@ class RlsCatalogIT {
                   probe,
                   "SELECT version || ' ' || success FROM flyway_schema_history ORDER BY"
                       + " installed_rank"))
-          .containsExactly("1 true", "2 true", "3 true", "4 true", "1000 true");
+          .containsExactly("1 true", "2 true", "3 true", "4 true", "5 true", "1000 true");
       assertThat(
               strings(
                   probe,
@@ -323,6 +491,450 @@ class RlsCatalogIT {
                       + " 'public.owner_pattern_probe_count()', 'EXECUTE')::text"))
           .as("função nova nasce sem EXECUTE para PUBLIC")
           .containsExactly("false");
+    }
+  }
+
+  // Política, grants e chaves das tabelas de tenant
+
+  /**
+   * Desvios da política de cada tabela de tenant: mais de uma política ou nenhuma, nome diferente
+   * de tenant_isolation, política restritiva, comando ou papel restrito, e USING ou WITH CHECK
+   * diferente da expressão da variante.
+   */
+  static List<String> tenantPolicyViolations(Connection connection) throws SQLException {
+    List<String> violations = new ArrayList<>();
+    Map<String, Integer> policies = new TreeMap<>();
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                TENANT_TABLES_SQL
+                    + """
+                     SELECT t.name, p.polname, p.polpermissive, p.polcmd::text,
+                            p.polroles = ARRAY[0::oid],
+                            pg_catalog.pg_get_expr(p.polqual, p.polrelid),
+                            pg_catalog.pg_get_expr(p.polwithcheck, p.polrelid)
+                       FROM tenant t
+                       LEFT JOIN pg_catalog.pg_policy p ON p.polrelid = t.oid
+                      ORDER BY 1, 2
+                    """);
+        ResultSet result = statement.executeQuery()) {
+      while (result.next()) {
+        String table = result.getString(1);
+        String name = result.getString(2);
+        policies.merge(table, name == null ? 0 : 1, Integer::sum);
+        if (name == null) {
+          continue;
+        }
+        String expected = referenceExpressions.get(PolicyVariant.of(table));
+        if (!name.equals("tenant_isolation")) {
+          violations.add(table + " name " + name);
+        }
+        if (!result.getBoolean(3)) {
+          violations.add(table + " restrictive " + name);
+        }
+        if (!result.getString(4).equals("*")) {
+          violations.add(table + " command " + name);
+        }
+        if (!result.getBoolean(5)) {
+          violations.add(table + " roles " + name);
+        }
+        if (!expected.equals(result.getString(6))) {
+          violations.add(table + " using " + name);
+        }
+        if (!expected.equals(result.getString(7))) {
+          violations.add(table + " with check " + name);
+        }
+      }
+    }
+    policies.forEach((table, count) -> {
+      if (count != 1) {
+        violations.add(table + " policies " + count);
+      }
+    });
+    violations.sort(null);
+    return violations;
+  }
+
+  /**
+   * Papéis de runtime com UPDATE numa coluna de tenant: organization_id, account_id e environment
+   * em toda tabela de tenant, e o id de organization e de account. Conta o grant de tabela e o de
+   * coluna.
+   */
+  static List<String> runtimeRolesThatUpdateTenantColumns(Connection connection)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            TENANT_TABLES_SQL
+                + """
+                 SELECT role_name || ' ' || t.name || ' ' || a.attname
+                   FROM tenant t
+                   JOIN pg_catalog.pg_attribute a
+                     ON a.attrelid = t.oid AND a.attnum > 0 AND NOT a.attisdropped
+                    AND (a.attname IN ('organization_id', 'account_id', 'environment')
+                         OR (a.attname = 'id'
+                             AND t.name IN ('public.organization', 'public.account'))),
+                        unnest(?::text[]) AS role_name
+                  WHERE pg_catalog.has_column_privilege(role_name, t.oid, a.attnum, 'UPDATE')
+                  ORDER BY 1
+                """)) {
+      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      return strings(statement);
+    }
+  }
+
+  /** Privilégios dos papéis de runtime em organization e account, por tabela ou por coluna. */
+  static List<String> runtimeGrantsOnOrganizationAndAccount(Connection connection)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            """
+            SELECT role_name || ' ' || table_name || ' ' || privilege
+              FROM unnest(?::text[]) AS role_name,
+                   unnest(ARRAY['public.organization', 'public.account']) AS table_name,
+                   unnest(?::text[]) AS privilege
+             WHERE CASE WHEN privilege IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
+                        THEN pg_catalog.has_any_column_privilege(role_name, table_name, privilege)
+                        ELSE pg_catalog.has_table_privilege(role_name, table_name, privilege)
+                   END
+             ORDER BY 1
+            """)) {
+      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      statement.setArray(2, connection.createArrayOf("text", TABLE_PRIVILEGES.toArray()));
+      return strings(statement);
+    }
+  }
+
+  /**
+   * Tabelas de tenant sem as chaves do trio coerente: com account_id e sem a chave composta
+   * (account_id, organization_id, environment) para account (id, organization_id, environment); com
+   * account_id anulável, ou a própria account, sem organization_id para organization (id). Chave
+   * criada com NOT VALID não conta.
+   */
+  static List<String> tenantTablesWithoutTenantKeys(Connection connection) throws SQLException {
+    return strings(
+        connection,
+        TENANT_TABLES_SQL
+            + """
+            , foreign_key AS (
+              SELECT k.conrelid, k.confrelid,
+                     ARRAY(SELECT a.attname::text
+                             FROM unnest(k.conkey) WITH ORDINALITY AS u(attnum, position)
+                             JOIN pg_catalog.pg_attribute a
+                               ON a.attrelid = k.conrelid AND a.attnum = u.attnum
+                            ORDER BY u.position) AS columns,
+                     ARRAY(SELECT a.attname::text
+                             FROM unnest(k.confkey) WITH ORDINALITY AS u(attnum, position)
+                             JOIN pg_catalog.pg_attribute a
+                               ON a.attrelid = k.confrelid AND a.attnum = u.attnum
+                            ORDER BY u.position) AS referenced
+                FROM pg_catalog.pg_constraint k
+               WHERE k.contype = 'f' AND k.convalidated
+            ),
+            account_column AS (
+              SELECT t.name, t.oid, a.attnotnull
+                FROM tenant t
+                JOIN pg_catalog.pg_attribute a
+                  ON a.attrelid = t.oid AND a.attname = 'account_id'
+                 AND a.attnum > 0 AND NOT a.attisdropped
+            )
+            SELECT c.name || ' account key'
+              FROM account_column c
+             WHERE NOT EXISTS (
+                     SELECT 1 FROM foreign_key k
+                      WHERE k.conrelid = c.oid
+                        AND k.confrelid = to_regclass('public.account')
+                        AND k.columns = ARRAY['account_id', 'organization_id', 'environment']
+                        AND k.referenced = ARRAY['id', 'organization_id', 'environment'])
+            UNION ALL
+            SELECT t.name || ' organization key'
+              FROM tenant t
+              LEFT JOIN account_column c ON c.oid = t.oid
+             WHERE (t.name = 'public.account' OR NOT c.attnotnull)
+               AND NOT EXISTS (
+                     SELECT 1 FROM foreign_key k
+                      WHERE k.conrelid = t.oid
+                        AND k.confrelid = to_regclass('public.organization')
+                        AND k.columns = ARRAY['organization_id']
+                        AND k.referenced = ARRAY['id'])
+             ORDER BY 1
+            """);
+  }
+
+  @Test
+  void tenantTablesAreTheFixedList() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(tenantTables(admin)).containsExactlyInAnyOrderElementsOf(TENANT_TABLES.keySet());
+      assertThat(tenantTablesWithAccountId(admin))
+          .containsExactlyElementsOf(TENANT_TABLES_WITH_ACCOUNT_ID);
+    }
+  }
+
+  @Test
+  void everyTenantTableHasOnlyTheTenantIsolationPolicyOfItsVariant() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(tenantPolicyViolations(admin)).isEmpty();
+    }
+  }
+
+  /** Política no padrão, escrita a partir de uma expressão. */
+  private static String policy(String table, String using, @Nullable String withCheck) {
+    return "CREATE POLICY tenant_isolation ON "
+        + table
+        + " USING ("
+        + using
+        + ")"
+        + (withCheck == null ? "" : " WITH CHECK (" + withCheck + ")");
+  }
+
+  private static final String STANDARD = PolicyVariant.STANDARD.expression;
+  private static final String BAIT_TABLE =
+      "CREATE TABLE bait_tenant (id uuid, organization_id uuid, account_id uuid, environment"
+          + " text)";
+  private static final String BAIT_RLS =
+      "ALTER TABLE bait_tenant ENABLE ROW LEVEL SECURITY; ALTER TABLE bait_tenant FORCE ROW LEVEL"
+          + " SECURITY";
+
+  static Stream<Arguments> policyBaits() {
+    String withoutTransactionMark =
+        STANDARD.replace(
+            "NULLIF(current_setting('app.xact_id', true), '') ="
+                + " pg_current_xact_id_if_assigned()::text\nAND ",
+            "");
+    String elseTrue = STANDARD.replace("ELSE false", "ELSE true");
+    return Stream.of(
+        Arguments.of(
+            "sem a condição de app.xact_id",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                policy("bait_tenant", withoutTransactionMark, withoutTransactionMark)),
+            List.of(
+                "public.bait_tenant using tenant_isolation",
+                "public.bait_tenant with check tenant_isolation")),
+        Arguments.of(
+            "segunda política permissiva",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                policy("bait_tenant", STANDARD, STANDARD),
+                "CREATE POLICY bait_extra ON bait_tenant USING (true)"),
+            List.of(
+                "public.bait_tenant name bait_extra",
+                "public.bait_tenant policies 2",
+                "public.bait_tenant using bait_extra",
+                "public.bait_tenant with check bait_extra")),
+        Arguments.of(
+            "política RESTRICTIVE",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                "CREATE POLICY tenant_isolation ON bait_tenant AS RESTRICTIVE USING ("
+                    + STANDARD
+                    + ") WITH CHECK ("
+                    + STANDARD
+                    + ")"),
+            List.of("public.bait_tenant restrictive tenant_isolation")),
+        Arguments.of(
+            "sem WITH CHECK",
+            List.of(BAIT_TABLE, BAIT_RLS, policy("bait_tenant", STANDARD, null)),
+            List.of("public.bait_tenant with check tenant_isolation")),
+        Arguments.of(
+            "ELSE true no CASE do escopo",
+            List.of(BAIT_TABLE, BAIT_RLS, policy("bait_tenant", elseTrue, elseTrue)),
+            List.of(
+                "public.bait_tenant using tenant_isolation",
+                "public.bait_tenant with check tenant_isolation")),
+        Arguments.of(
+            "política só de SELECT",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                "CREATE POLICY tenant_isolation ON bait_tenant FOR SELECT USING ("
+                    + STANDARD
+                    + ")"),
+            List.of(
+                "public.bait_tenant command tenant_isolation",
+                "public.bait_tenant with check tenant_isolation")),
+        Arguments.of(
+            "política só para um papel",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                "CREATE POLICY tenant_isolation ON bait_tenant TO app_api USING ("
+                    + STANDARD
+                    + ") WITH CHECK ("
+                    + STANDARD
+                    + ")"),
+            List.of("public.bait_tenant roles tenant_isolation")),
+        Arguments.of(
+            "tabela com organization_id, sem account_id e sem RLS",
+            List.of("CREATE TABLE bait_tenant (id uuid, organization_id uuid)"),
+            List.of("public.bait_tenant policies 0")),
+        Arguments.of(
+            "variante de account copiada numa tabela comum",
+            List.of(
+                BAIT_TABLE,
+                BAIT_RLS,
+                policy(
+                    "bait_tenant",
+                    PolicyVariant.ACCOUNT.expression,
+                    PolicyVariant.ACCOUNT.expression)),
+            List.of(
+                "public.bait_tenant using tenant_isolation",
+                "public.bait_tenant with check tenant_isolation")));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("policyBaits")
+  void policyCheckPointsToEachBait(String description, List<String> ddl, List<String> expected)
+      throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        for (String command : ddl) {
+          statement.execute(command);
+        }
+        assertThat(tenantPolicyViolations(admin)).containsExactlyElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void policyCheckPointsToARealTablePolicyWithoutTheTransactionMark() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        String withoutMark =
+            PolicyVariant.ACCOUNT.expression.replace(
+                "NULLIF(current_setting('app.xact_id', true), '') ="
+                    + " pg_current_xact_id_if_assigned()::text\nAND ",
+                "");
+        statement.execute("DROP POLICY tenant_isolation ON public.account");
+        statement.execute(policy("public.account", withoutMark, withoutMark));
+
+        assertThat(tenantPolicyViolations(admin))
+            .containsExactly(
+                "public.account using tenant_isolation",
+                "public.account with check tenant_isolation");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesDoNotUpdateTenantColumns() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeRolesThatUpdateTenantColumns(admin)).isEmpty();
+    }
+  }
+
+  @Test
+  void tenantColumnCheckPointsToUpdateGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT UPDATE (environment) ON public.job TO app_worker");
+        statement.execute("GRANT UPDATE (id) ON public.account TO app_seal");
+        statement.execute("GRANT UPDATE ON public.organization TO app_api");
+        statement.execute("CREATE TABLE bait_org_only (id uuid, organization_id uuid)");
+        statement.execute("GRANT UPDATE (organization_id) ON bait_org_only TO app_validator");
+
+        assertThat(runtimeRolesThatUpdateTenantColumns(admin))
+            .containsExactly(
+                "app_api public.organization id",
+                "app_seal public.account id",
+                "app_validator public.bait_org_only organization_id",
+                "app_worker public.job environment");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesOnlyReadOrganizationAndAccount() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOnOrganizationAndAccount(admin))
+          .containsExactlyInAnyOrderElementsOf(ORGANIZATION_AND_ACCOUNT_GRANTS);
+    }
+  }
+
+  @Test
+  void grantMatrixCheckPointsToWritesAndToTheValidator() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT INSERT (name) ON public.account TO app_api");
+        statement.execute("GRANT UPDATE (status) ON public.organization TO app_worker");
+        statement.execute("GRANT DELETE ON public.account TO app_seal");
+        statement.execute("GRANT SELECT ON public.organization TO app_validator");
+
+        List<String> expected = new ArrayList<>(ORGANIZATION_AND_ACCOUNT_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_api public.account INSERT",
+                "app_seal public.account DELETE",
+                "app_validator public.organization SELECT",
+                "app_worker public.organization UPDATE"));
+        expected.sort(null);
+        assertThat(runtimeGrantsOnOrganizationAndAccount(admin))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void everyTenantTableHasTheTenantKeys() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(tenantTablesWithoutTenantKeys(admin)).isEmpty();
+    }
+  }
+
+  @Test
+  void tenantKeyCheckPointsToTablesWithoutTheKeys() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute(
+            "CREATE TABLE bait_without_key (organization_id uuid NOT NULL, account_id uuid NOT"
+                + " NULL, environment text NOT NULL)");
+        statement.execute(
+            "CREATE TABLE bait_nullable_account (organization_id uuid NOT NULL, account_id uuid,"
+                + " environment text NOT NULL, FOREIGN KEY (account_id, organization_id,"
+                + " environment) REFERENCES public.account (id, organization_id, environment))");
+        statement.execute(
+            "CREATE TABLE bait_not_valid (organization_id uuid NOT NULL, account_id uuid NOT"
+                + " NULL, environment text NOT NULL)");
+        statement.execute(
+            "ALTER TABLE bait_not_valid ADD FOREIGN KEY (account_id, organization_id,"
+                + " environment) REFERENCES public.account (id, organization_id, environment)"
+                + " NOT VALID");
+        statement.execute(
+            "CREATE TABLE bait_wrong_order (organization_id uuid NOT NULL, account_id uuid NOT"
+                + " NULL, environment text NOT NULL, FOREIGN KEY (organization_id, account_id,"
+                + " environment) REFERENCES public.account (organization_id, id, environment))");
+        statement.execute(
+            "CREATE TABLE bait_with_keys (organization_id uuid NOT NULL REFERENCES"
+                + " public.organization (id), account_id uuid, environment text NOT NULL,"
+                + " FOREIGN KEY (account_id, organization_id, environment) REFERENCES"
+                + " public.account (id, organization_id, environment))");
+        statement.execute(
+            "ALTER TABLE public.account DROP CONSTRAINT account_organization_id_fkey");
+
+        assertThat(tenantTablesWithoutTenantKeys(admin))
+            .containsExactlyInAnyOrder(
+                "public.account organization key",
+                "public.bait_nullable_account organization key",
+                "public.bait_not_valid account key",
+                "public.bait_without_key account key",
+                "public.bait_wrong_order account key");
+      } finally {
+        admin.rollback();
+      }
     }
   }
 
