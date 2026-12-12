@@ -71,7 +71,7 @@ class TestPkiGeneratorTest {
     return IETFUtils.valueToString(name.getRDNs(type)[0].getFirst().getValue());
   }
 
-  private static List<String> crlUrls(X509Certificate certificate) throws Exception {
+  static List<String> crlUrls(X509Certificate certificate) throws Exception {
     byte[] value = certificate.getExtensionValue(Extension.cRLDistributionPoints.getId());
     if (value == null) {
       return List.of();

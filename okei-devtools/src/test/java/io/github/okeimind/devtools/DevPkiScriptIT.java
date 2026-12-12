@@ -58,6 +58,7 @@ class DevPkiScriptIT {
     builder.redirectErrorStream(true);
     builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
     builder.environment().remove("OKEI_DEVTOOLS_CRL_PORT");
+    builder.environment().remove("OKEI_DEVTOOLS_CRL_HOST");
     builder.environment().putAll(environment);
     Process process = builder.start();
     String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -101,7 +102,7 @@ class DevPkiScriptIT {
     assertThat(first.exit()).as(first.output()).isZero();
     assertThat(PkiStore.exists(pki)).isTrue();
     assertThat(filesOutsideLocalDirectory()).isEqualTo(before);
-    assertThat(PkiStore.read(pki).crlBaseUri().getPort()).isEqualTo(DevPkiMain.DEFAULT_CRL_PORT);
+    assertThat(PkiStore.read(pki).crlBaseUri()).hasToString("http://localhost:18319");
     byte[] caKeyStore = Files.readAllBytes(pki.resolve(PkiStore.CA_PKCS12));
 
     Result second = runScript(Map.of());
@@ -118,6 +119,26 @@ class DevPkiScriptIT {
     assertThat(result.exit()).as(result.output()).isZero();
     assertThat(PkiStore.read(copy.resolve(".okei-local/pki")).crlBaseUri().getPort())
         .isEqualTo(20999);
+  }
+
+  @Test
+  void crlHostComesFromTheEnvironment() throws Exception {
+    Result result = runScript(Map.of("OKEI_DEVTOOLS_CRL_HOST", "okei-devtools"));
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    TestPki pki = PkiStore.read(copy.resolve(".okei-local/pki"));
+    assertThat(pki.crlBaseUri()).hasToString("http://okei-devtools:18319");
+    assertThat(TestPkiGeneratorTest.crlUrls(pki.seal().certificate()))
+        .containsExactly("http://okei-devtools:18319/crl/intermediate.crl");
+  }
+
+  @Test
+  void invalidCrlHostFromTheEnvironmentIsRefused() throws Exception {
+    Result result = runScript(Map.of("OKEI_DEVTOOLS_CRL_HOST", "http://okei-devtools"));
+
+    assertThat(result.exit()).isEqualTo(2);
+    assertThat(result.output()).contains("uso:");
+    assertThat(copy.resolve(".okei-local/pki")).doesNotExist();
   }
 
   @Test

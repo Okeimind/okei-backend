@@ -64,6 +64,7 @@ class LicensePolicyTest {
         .containsExactlyInAnyOrder(
             "Apache-2.0",
             "MIT",
+            "MIT-0",
             "BSD-2-Clause",
             "BSD-3-Clause",
             "EPL-2.0",

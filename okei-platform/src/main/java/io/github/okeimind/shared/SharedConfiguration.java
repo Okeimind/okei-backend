@@ -12,13 +12,20 @@ import org.springframework.core.Ordered;
 
 /**
  * Beans do kernel: o {@link Clock} único do servidor, o gerador de UUIDv7, a serialização de datas
- * em UTC e o filtro de request id.
+ * em UTC, o filtro de request id e o verificador que recusa adaptador local fora dos ambientes
+ * local e de teste.
  *
  * <p>Este é o único lugar do código de produção que cria um relógio do sistema. Todo o resto recebe
  * o {@link Clock} por injeção; o {@code ArchitectureTest} confere.
  */
 @Configuration(proxyBeanMethods = false)
 public class SharedConfiguration {
+
+  /** Estático porque é {@code BeanFactoryPostProcessor} e roda antes dos outros beans. */
+  @Bean
+  public static LocalEnvironmentGuard localEnvironmentGuard() {
+    return new LocalEnvironmentGuard();
+  }
 
   @Bean
   public Clock clock() {

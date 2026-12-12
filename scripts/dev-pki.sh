@@ -5,9 +5,12 @@
 #
 # Uso: scripts/dev-pki.sh [--force]
 #
-# A URL da LCR gravada nos certificados usa a porta de OKEI_DEVTOOLS_CRL_PORT
+# A URL da LCR gravada nos certificados é http://HOST:PORTA, com o host de
+# OKEI_DEVTOOLS_CRL_HOST (padrão localhost) e a porta de OKEI_DEVTOOLS_CRL_PORT
 # (padrão 18319). Se o jar do okei-devtools ainda não existir, o script o
-# empacota com o Maven Wrapper.
+# empacota com o Maven Wrapper. Depois de mudar o módulo, rode
+# ./mvnw -pl okei-devtools package antes deste script, porque ele usa o jar que
+# estiver em okei-devtools/target/.
 set -euo pipefail
 
 if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--force" ]; }; then
@@ -17,6 +20,7 @@ fi
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/.okei-local/pki"
+host="${OKEI_DEVTOOLS_CRL_HOST:-localhost}"
 port="${OKEI_DEVTOOLS_CRL_PORT:-18319}"
 
 shopt -s nullglob
@@ -44,4 +48,4 @@ if [ -n "${JAVA_HOME:-}" ]; then
 fi
 
 umask 077
-exec "$java" -jar "$jar" generate --dir "$out" --crl-port "$port" "$@"
+exec "$java" -jar "$jar" generate --dir "$out" --crl-host "$host" --crl-port "$port" "$@"

@@ -1,0 +1,76 @@
+package io.github.okeimind.shared;
+
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.List;
+import java.util.Set;
+import org.jspecify.annotations.Nullable;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
+import org.springframework.context.EnvironmentAware;
+import org.springframework.core.env.Environment;
+
+/**
+ * Recusa a inicialização quando algo local está carregado fora dos ambientes local e de teste.
+ *
+ * <p>Algo local é o perfil {@code local} ou {@code test} ativo, ou um bean anotado com {@link
+ * LocalAdapter}. Nesse caso {@code okei.environment} precisa ser {@code local} ou {@code test}.
+ * Nenhum perfil além do {@code local} define {@code okei.environment}; sem valor, a propriedade não
+ * libera nada local.
+ *
+ * <p>Roda como {@link BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
+ */
+public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, EnvironmentAware {
+
+  public static final String ENVIRONMENT_PROPERTY = "okei.environment";
+
+  private static final Set<String> LOCAL_ENVIRONMENTS = Set.of("local", "test");
+
+  private @Nullable Environment environment;
+
+  @Override
+  public void setEnvironment(Environment environment) {
+    this.environment = environment;
+  }
+
+  @Override
+  public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
+    if (environment == null) {
+      throw new IllegalStateException("Environment not set on " + getClass().getSimpleName());
+    }
+    List<String> localProfiles =
+        Arrays.stream(environment.getActiveProfiles())
+            .filter(LOCAL_ENVIRONMENTS::contains)
+            .toList();
+    List<String> localAdapters = List.of(beanFactory.getBeanNamesForAnnotation(LocalAdapter.class));
+    check(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles, localAdapters);
+  }
+
+  /**
+   * Falha se há perfil local ativo ou adaptador local carregado e o ambiente não é {@code local}
+   * nem {@code test}.
+   */
+  static void check(
+      @Nullable String okeiEnvironment,
+      Collection<String> localProfiles,
+      Collection<String> localAdapters) {
+    if (localProfiles.isEmpty() && localAdapters.isEmpty()) {
+      return;
+    }
+    if (okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment)) {
+      return;
+    }
+    throw new IllegalStateException(
+        "Refusing to start: "
+            + ENVIRONMENT_PROPERTY
+            + " is "
+            + (okeiEnvironment == null ? "not set" : "'" + okeiEnvironment + "'")
+            + ", but local profiles "
+            + localProfiles
+            + " or local adapters "
+            + localAdapters
+            + " are loaded. Local adapters run only with "
+            + ENVIRONMENT_PROPERTY
+            + " set to local or test.");
+  }
+}
