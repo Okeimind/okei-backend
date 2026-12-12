@@ -59,7 +59,9 @@ class KeystoreMigrationIT {
               "kek_version integer",
               "created_at timestamp with time zone"),
           "tombstone_log",
-          List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"));
+          List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"),
+          "maintenance_run",
+          List.of("task text", "succeeded_at timestamp with time zone"));
 
   /**
    * Grants de quem não é dono, por tabela. Matriz fixa: o ks_app não tem UPDATE em nada nem DELETE
@@ -74,6 +76,9 @@ class KeystoreMigrationIT {
           "ks_app signer_key SELECT",
           "ks_app tombstone_log INSERT",
           "ks_app tombstone_log SELECT",
+          "ks_maintainer maintenance_run INSERT",
+          "ks_maintainer maintenance_run SELECT",
+          "ks_maintainer maintenance_run UPDATE",
           "ks_maintainer signer_key MAINTAIN");
 
   /** Funções do keystore e quem as executa. Lista fixa. */
@@ -451,6 +456,21 @@ class KeystoreMigrationIT {
     return bytes;
   }
 
+  @Test
+  void runtimeRoleHasSessionTimeoutsSoNoSessionHoldsTheCleanupHorizon() throws Exception {
+    try (Connection app = keystore.app();
+        Statement statement = app.createStatement()) {
+      try (ResultSet result = statement.executeQuery("SHOW idle_in_transaction_session_timeout")) {
+        result.next();
+        assertThat(result.getString(1)).isEqualTo("1min");
+      }
+      try (ResultSet result = statement.executeQuery("SHOW statement_timeout")) {
+        result.next();
+        assertThat(result.getString(1)).isEqualTo("30s");
+      }
+    }
+  }
+
   // Lápide do banco principal
 
   @Test
@@ -604,7 +624,11 @@ class KeystoreMigrationIT {
   void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
     assertThat(history(keystore.admin()))
         .containsExactly(
-            "1 keystore", "2 destroy signer key", "3 rewrite role", "4 secret column statistics");
+            "1 keystore",
+            "2 destroy signer key",
+            "3 rewrite role",
+            "4 secret column statistics",
+            "5 rewrite rounds and runtime timeouts");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

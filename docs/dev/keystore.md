@@ -11,14 +11,15 @@ O keystore é uma segunda instância PostgreSQL, com credenciais próprias e mig
 | `kek` | `version` (chave primária, a partir de 1), `wrapped_data_key`, `created_at`, `retired_at` |
 | `signer_key` | `key_ref` (UUID aleatório, chave primária), `account_id`, `environment` (`production` ou `sandbox`), `wrapped_key` (60 bytes), `kek_version`, `created_at` |
 | `tombstone_log` | `key_ref`, `destroyed_at`, `reason` |
+| `maintenance_run` | `task` (só `signer_key_rewrite`), `succeeded_at`: última execução bem-sucedida de cada tarefa |
 
-A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`; a V4 tira as colunas secretas das estatísticas do planejador; a V5 cria a `maintenance_run` e os prazos de sessão do `ks_app`. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
 
 | Papel | Uso | Grants |
 |---|---|---|
 | `ks_migrator` | Dono das tabelas; nunca usado em runtime | Dono |
 | `ks_app` | Runtime dos perfis `api`, `worker` e `seal` | `SELECT` e `INSERT` em `kek`, `signer_key` e `tombstone_log`; `EXECUTE` em `destroy_signer_key`; nenhum `UPDATE` nem `DELETE` |
-| `ks_maintainer` | Reescrita diária da `signer_key`, no perfil `worker` | Só `MAINTAIN` na `signer_key` (PostgreSQL 17 ou posterior) |
+| `ks_maintainer` | Reescrita diária da `signer_key`, no perfil `worker` | Só `MAINTAIN` na `signer_key` (PostgreSQL 17 ou posterior); `SELECT`, `INSERT` e `UPDATE` na `maintenance_run`; `EXECUTE` em `secret_column_statistics` |
 
 Os três papéis são `LOGIN`, sem `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` nem `REPLICATION`, e a migração não define senha: o ambiente cria e injeta as três. Só os três papéis e o administrador abrem conexão com o banco do keystore (`CONNECT` revogado de `PUBLIC`). Os papéis `app_*` não existem no keystore, os `ks_*` não existem no principal, e nenhuma tabela de um banco aparece no outro. Um gatilho recusa `UPDATE`, `DELETE` e `TRUNCATE` em `tombstone_log` de qualquer papel, inclusive do dono e do administrador. O dono e o administrador ainda conseguem desligar o gatilho (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`); o gatilho protege do uso comum, e as outras duas fontes de lápide cobrem o resto.
 
@@ -154,14 +155,16 @@ O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerif
 
 ## Reescrita diária
 
-O `DELETE` deixa a tupla morta na página, e o `VACUUM` comum compacta a página sem zerar o espaço livre: no teste com a chave destruída como última tupla da página, os 60 bytes da `wrapped_key` continuaram no arquivo da tabela depois do `VACUUM` comum. A `KeystoreRewrite` reescreve a `signer_key` uma vez por dia (`okei.keystore.rewrite.cron`, padrão `0 0 3 * * *` em UTC, com ShedLock) com `VACUUM (FULL)` pelo papel `ks_maintainer` e `lock_timeout` curto (`okei.keystore.rewrite.lock-timeout`, padrão 2 s). A reescrita grava a tabela num arquivo novo só com as linhas vivas. Uma transação aberta antes da destruição, que ainda enxerga a tupla morta, faz a reescrita copiá-la; a cópia some na reescrita seguinte, depois que a transação termina. Sem a trava, a reescrita falha por `lock_timeout` sem deixar as escritas do `ks_app` esperando além dele, e a rodada seguinte tenta de novo.
+O `DELETE` deixa a tupla morta na página, e o `VACUUM` comum compacta a página sem zerar o espaço livre: no teste com a chave destruída como última tupla da página, os 60 bytes da `wrapped_key` continuaram no arquivo da tabela depois do `VACUUM` comum. A `KeystoreRewrite` reescreve a `signer_key` com `VACUUM (FULL, VERBOSE)` pelo papel `ks_maintainer` e `lock_timeout` curto (`okei.keystore.rewrite.lock-timeout`, padrão 500 ms). A reescrita grava a tabela num arquivo novo só com as linhas vivas. As rodadas são de hora em hora (`okei.keystore.rewrite.cron`, padrão `0 0 * * * *` em UTC, com ShedLock), e a reescrita só roda quando a última bem-sucedida, gravada na tabela `maintenance_run` do keystore (V5), tem 23 h ou mais: uma reescrita por dia, e uma rodada que falha é repetida na hora seguinte. Conta como sucesso só a reescrita que não copiou tupla morta e que deixou as colunas secretas sem estatística. Uma transação aberta antes da destruição, que ainda enxerga a tupla morta, faz a reescrita copiá-la; o `VERBOSE` informa "dead row versions cannot be removed yet", a rodada sai como `DEAD_ROWS_KEPT`, soma em `okei.keystore.rewrite.dead.rows.kept` e é repetida na hora seguinte. Para nenhuma sessão do runtime segurar esse horizonte, o `ks_app` tem `idle_in_transaction_session_timeout` de 60 s e `statement_timeout` de 30 s (V5); slots de replicação e sessões de administração ficam com o alerta de horizonte da operação. Sem a trava, a reescrita falha por `lock_timeout` sem deixar as escritas do `ks_app` esperando além dele. O `MAINTAIN` também deixa o `ks_maintainer` fazer `LOCK TABLE`, `CLUSTER` e `REINDEX` na `signer_key`: com essa credencial dá para prender a tabela, o que é indisponibilidade, não acesso a chave.
 
 | Métrica ou alerta | Significado |
 |---|---|
 | `okei.keystore.rewrite.duration` | Duração das reescritas bem-sucedidas; acima de 5 s, o método muda |
-| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida da instância, em segundos desde a época |
+| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida gravada em `maintenance_run`, em segundos desde a época. O alerta de verdade é sobre ela: agora menos o máximo entre as instâncias acima de 24 h, o que pega também o agendamento que não roda |
 | `okei.keystore.rewrite.failures` | Rodadas que falharam |
-| `okei.keystore.rewrite.overdue` e o log `keystore_rewrite_overdue` | Uma rodada falhou 24 h ou mais depois da última reescrita bem-sucedida (ou da subida da instância) |
+| `okei.keystore.rewrite.overdue` e o log `keystore_rewrite_overdue` | Sinal da própria rodada: ela falhou 24 h ou mais depois da última reescrita bem-sucedida gravada (ou da subida da instância, se nunca houve uma); o reinício não zera a contagem |
+| `okei.keystore.rewrite.dead.rows.kept` | Tuplas mortas que a reescrita teve de copiar; a rodada não conta como sucesso |
+| `okei.keystore.rewrite.secret.statistics` e o log `keystore_secret_statistics` | Coluna secreta com estatística do planejador ou alvo diferente de 0; a rodada falha |
 
 O papel vem de `okei.keystore.maintenance.username` e `.password` (no perfil `local`, `ks_maintainer` com `OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD`), no banco de `okei.keystore.datasource.url` ou de `okei.keystore.maintenance.url`. O tamanho medido é de cerca de 193 bytes por chave com o índice, com 10 mil chaves.
 

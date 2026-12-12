@@ -283,19 +283,21 @@ class DestructionVerifierIT {
   }
 
   @Test
-  void theWorkerRunsTheVerifierAndTheRewriteOnceADayUnderShedLock() throws Exception {
-    for (String method : List.of("verifyDestructions", "rewriteSignerKeys")) {
-      var declared = KeyMaintenanceSchedules.class.getMethod(method);
+  void theWorkerRunsTheVerifierDailyAndTheRewriteRoundsHourlyUnderShedLock() throws Exception {
+    for (var entry :
+        Map.of("verifyDestructions", Duration.ofDays(1), "rewriteSignerKeys", Duration.ofHours(1))
+            .entrySet()) {
+      var declared = KeyMaintenanceSchedules.class.getMethod(entry.getKey());
       Scheduled scheduled = declared.getAnnotation(Scheduled.class);
       SchedulerLock lock = declared.getAnnotation(SchedulerLock.class);
-      assertThat(scheduled).as(method).isNotNull();
-      assertThat(lock).as(method).isNotNull();
+      assertThat(scheduled).as(entry.getKey()).isNotNull();
+      assertThat(lock).as(entry.getKey()).isNotNull();
       assertThat(scheduled.zone()).isEqualTo("UTC");
       String cron = scheduled.cron().replaceAll("^\\$\\{[^:]+:(.*)}$", "$1");
       CronExpression expression = CronExpression.parse(cron);
       var first = expression.next(java.time.ZonedDateTime.parse("2026-12-12T00:00:00Z"));
       var second = expression.next(first);
-      assertThat(Duration.between(first, second)).as(method).isEqualTo(Duration.ofDays(1));
+      assertThat(Duration.between(first, second)).as(entry.getKey()).isEqualTo(entry.getValue());
     }
   }
 }

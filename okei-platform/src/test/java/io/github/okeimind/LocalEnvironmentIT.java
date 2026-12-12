@@ -282,7 +282,7 @@ class LocalEnvironmentIT {
       assertThat(report.keyDeleted()).isTrue();
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> keys.subkeys(keyRef))
           .isInstanceOf(io.github.okeimind.privacy.SignerKeyNotFoundException.class);
-      assertThat(rewrite.run())
+      assertThat(rewrite.rewriteNow())
           .isEqualTo(io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Outcome.REWRITTEN);
       assertThat(verifier.verify().findings().values())
           .noneMatch(keyRefs -> keyRefs.contains(keyRef));

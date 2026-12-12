@@ -8,10 +8,11 @@ import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
 
 /**
- * Tarefas diárias do keystore no {@code worker}, uma execução por rodada no cluster (ShedLock): a
- * reescrita da {@code signer_key} e o verificador de destruição. Os horários são UTC e mudam por
- * {@code okei.keystore.rewrite.cron} e {@code okei.privacy.destruction-verifier.cron}. A classe não
- * é final porque o ShedLock a envolve num proxy.
+ * Tarefas do keystore no {@code worker}, uma execução por rodada no cluster (ShedLock): as rodadas
+ * de hora em hora da reescrita da {@code signer_key}, que reescreve uma vez por dia, e o
+ * verificador de destruição, diário. Os horários são UTC e mudam por {@code
+ * okei.keystore.rewrite.cron} e {@code okei.privacy.destruction-verifier.cron}. A classe não é
+ * final porque o ShedLock a envolve num proxy.
  */
 public class KeyMaintenanceSchedules {
 
@@ -25,7 +26,7 @@ public class KeyMaintenanceSchedules {
     this.verifier = verifier;
   }
 
-  @Scheduled(cron = "${okei.keystore.rewrite.cron:0 0 3 * * *}", zone = "UTC")
+  @Scheduled(cron = "${okei.keystore.rewrite.cron:0 0 * * * *}", zone = "UTC")
   @SchedulerLock(name = "keystore-rewrite", lockAtMostFor = "PT30M")
   public void rewriteSignerKeys() {
     rewrite.run();

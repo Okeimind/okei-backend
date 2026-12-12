@@ -105,7 +105,7 @@ class KeystoreRewriteIT {
         "busca dos 60 bytes depois do VACUUM comum (última tupla da página): "
             + (afterPlainVacuum ? "achados" : "não achados"));
 
-    assertThat(rewrite(new SimpleMeterRegistry()).run()).isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite(new SimpleMeterRegistry()).rewriteNow()).isEqualTo(Outcome.REWRITTEN);
     admin("CHECKPOINT");
 
     assertThat(relfilenode()).as("arquivo novo, conferido no catálogo").isNotEqualTo(relfilenode);
@@ -135,7 +135,7 @@ class KeystoreRewriteIT {
     admin("ANALYZE public.kek");
 
     destroy(destroyed);
-    assertThat(rewrite(new SimpleMeterRegistry()).run()).isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite(new SimpleMeterRegistry()).rewriteNow()).isEqualTo(Outcome.REWRITTEN);
     admin("CHECKPOINT");
 
     try (Connection reader = app.getConnection();
@@ -176,14 +176,14 @@ class KeystoreRewriteIT {
       admin("ALTER TABLE public.signer_key ALTER COLUMN wrapped_key SET STATISTICS 100");
       admin("ANALYZE public.signer_key");
 
-      assertThat(rewrite.run()).isEqualTo(Outcome.SECRET_STATISTICS);
+      assertThat(rewrite.rewriteNow()).isEqualTo(Outcome.SECRET_STATISTICS);
       assertThat(registry.get(KeystoreRewrite.STATISTICS_METRIC).counter().count()).isEqualTo(1);
       assertThat(registry.get(KeystoreRewrite.FAILURES_METRIC).counter().count()).isEqualTo(1);
     } finally {
       admin("ALTER TABLE public.signer_key ALTER COLUMN wrapped_key SET STATISTICS 0");
       admin("SELECT pg_clear_attribute_stats('public', 'signer_key', 'wrapped_key', false)");
     }
-    assertThat(rewrite.run()).isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite.rewriteNow()).isEqualTo(Outcome.REWRITTEN);
   }
 
   @Test
@@ -202,7 +202,11 @@ class KeystoreRewriteIT {
       }
       destroy(keyRef);
 
-      assertThat(rewrite(new SimpleMeterRegistry()).run()).isEqualTo(Outcome.REWRITTEN);
+      SimpleMeterRegistry registry = new SimpleMeterRegistry();
+      assertThat(rewrite(registry).rewriteNow())
+          .as("a rodada que copiou tupla morta não conta como sucesso")
+          .isEqualTo(Outcome.DEAD_ROWS_KEPT);
+      assertThat(registry.get(KeystoreRewrite.DEAD_ROWS_METRIC).counter().count()).isPositive();
       admin("CHECKPOINT");
       assertThat(contains(tableFile(), wrapped))
           .as("a transação aberta ainda enxerga a tupla")
@@ -210,7 +214,7 @@ class KeystoreRewriteIT {
       reader.commit();
     }
 
-    assertThat(rewrite(new SimpleMeterRegistry()).run()).isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite(new SimpleMeterRegistry()).rewriteNow()).isEqualTo(Outcome.REWRITTEN);
     admin("CHECKPOINT");
     assertThat(contains(tableFile(), wrapped)).isFalse();
   }
@@ -228,7 +232,7 @@ class KeystoreRewriteIT {
       try (Statement statement = holder.createStatement()) {
         statement.executeQuery("SELECT 1 FROM signer_key LIMIT 1").close();
       }
-      CompletableFuture<Outcome> attempt = CompletableFuture.supplyAsync(rewrite::run);
+      CompletableFuture<Outcome> attempt = CompletableFuture.supplyAsync(rewrite::rewriteNow);
       waitForLockWait();
       long started = System.nanoTime();
       UUID written = keys.create(UUID.randomUUID(), KeyEnvironment.PRODUCTION);
@@ -245,34 +249,50 @@ class KeystoreRewriteIT {
       assertThat(Duration.ofNanos(waited)).isLessThan(LOCK_TIMEOUT.multipliedBy(10));
       holder.commit();
     }
-    assertThat(rewrite.run()).isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite.rewriteNow()).isEqualTo(Outcome.REWRITTEN);
     assertThat(registry.get(KeystoreRewrite.FAILURES_METRIC).counter().count()).isEqualTo(1);
     assertThat(registry.get(KeystoreRewrite.DURATION_METRIC).timer().count()).isEqualTo(1);
   }
 
   @Test
-  void roundsWithoutASuccessfulRewriteFor24HoursRaiseTheAlert() throws Exception {
+  void hourlyRoundsRewriteOnceADayRetryAfterAFailureAndAlertAfter24HoursAcrossRestarts()
+      throws Exception {
+    admin("DELETE FROM public.maintenance_run");
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry);
     assertThat(rewrite.run()).isEqualTo(Outcome.REWRITTEN);
-    double lastSuccess = registry.get(KeystoreRewrite.LAST_SUCCESS_METRIC).gauge().value();
-    assertThat(lastSuccess).isEqualTo(CLOCK.instant().getEpochSecond());
+    long success = CLOCK.instant().getEpochSecond();
+    assertThat(registry.get(KeystoreRewrite.LAST_SUCCESS_METRIC).gauge().value())
+        .isEqualTo(success);
+
+    CLOCK.advance(Duration.ofHours(1));
+    assertThat(rewrite.run()).as("uma por dia").isEqualTo(Outcome.SKIPPED);
+    CLOCK.advance(Duration.ofHours(21).plusMinutes(59));
+    assertThat(rewrite.run()).isEqualTo(Outcome.SKIPPED);
 
     try (Connection holder = app.getConnection()) {
       holder.setAutoCommit(false);
       try (Statement statement = holder.createStatement()) {
         statement.executeQuery("SELECT 1 FROM signer_key LIMIT 1").close();
       }
-      CLOCK.advance(Duration.ofHours(23).plusMinutes(59));
-      assertThat(rewrite.run()).isEqualTo(Outcome.LOCK_TIMEOUT);
-      assertThat(registry.get(KeystoreRewrite.OVERDUE_METRIC).counter().count()).isZero();
       CLOCK.advance(Duration.ofMinutes(1));
       assertThat(rewrite.run()).isEqualTo(Outcome.LOCK_TIMEOUT);
-      assertThat(registry.get(KeystoreRewrite.OVERDUE_METRIC).counter().count()).isEqualTo(1);
+      assertThat(registry.get(KeystoreRewrite.OVERDUE_METRIC).counter().count()).isZero();
+
+      CLOCK.advance(Duration.ofHours(1));
+      SimpleMeterRegistry restartedRegistry = new SimpleMeterRegistry();
+      KeystoreRewrite restarted = rewrite(restartedRegistry);
+      assertThat(restarted.run()).isEqualTo(Outcome.LOCK_TIMEOUT);
+      assertThat(restartedRegistry.get(KeystoreRewrite.OVERDUE_METRIC).counter().count())
+          .as("o alerta conta da última reescrita gravada, não da subida")
+          .isEqualTo(1);
+      assertThat(restartedRegistry.get(KeystoreRewrite.LAST_SUCCESS_METRIC).gauge().value())
+          .isEqualTo(success);
       holder.commit();
     }
-    assertThat(rewrite.run()).isEqualTo(Outcome.REWRITTEN);
     CLOCK.advance(Duration.ofHours(1));
+    assertThat(rewrite.run()).as("nova tentativa no mesmo dia").isEqualTo(Outcome.REWRITTEN);
+    assertThat(rewrite.run()).isEqualTo(Outcome.SKIPPED);
   }
 
   @Test
