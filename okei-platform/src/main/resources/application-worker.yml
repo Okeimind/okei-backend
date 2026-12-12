@@ -1,2 +1,5 @@
 okei:
   role: worker
+  # Laço da fila de jobs e tarefas recorrentes. Só começam quando o perfil tiver banco.
+  jobs:
+    enabled: true

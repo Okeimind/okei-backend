@@ -1,0 +1,35 @@
+package io.github.okeimind.ops.internal.jobs;
+
+import javax.sql.DataSource;
+import net.javacrumbs.shedlock.core.LockProvider;
+import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
+import org.springframework.boot.autoconfigure.AutoConfiguration;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.annotation.Bean;
+import org.springframework.scheduling.annotation.EnableScheduling;
+import org.springframework.scheduling.annotation.SchedulingConfigurer;
+
+/**
+ * Laço de execução da fila e tarefas recorrentes, só nas instâncias com {@code
+ * okei.jobs.enabled=true} (perfil {@code worker}) e com a fila ligada. As tarefas recorrentes usam
+ * {@code @Scheduled} com {@code @SchedulerLock}, e o ShedLock deixa uma execução por janela no
+ * cluster.
+ */
+@AutoConfiguration(after = JobsAutoConfiguration.class)
+@ConditionalOnBean(JobRunner.class)
+@ConditionalOnProperty(prefix = "okei.jobs", name = "enabled", havingValue = "true")
+@EnableScheduling
+@EnableSchedulerLock(defaultLockAtMostFor = "PT10M")
+public class JobsBackgroundAutoConfiguration {
+
+  @Bean
+  LockProvider schedulerLockProvider(DataSource dataSource) {
+    return SchedulerLocks.jdbc(dataSource);
+  }
+
+  @Bean
+  SchedulingConfigurer jobPolling(JobRunner runner, JobProperties properties) {
+    return registrar -> registrar.addFixedDelayTask(runner::drain, properties.pollInterval());
+  }
+}

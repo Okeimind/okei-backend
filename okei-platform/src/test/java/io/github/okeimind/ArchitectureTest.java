@@ -131,7 +131,10 @@ class ArchitectureTest {
    * completo da classe. Valor: o motivo da dispensa. Quem acrescenta um repositório sem tenant
    * acrescenta a linha aqui.
    */
-  private static final Map<String, String> NON_TENANT_REPOSITORIES = Map.of();
+  private static final Map<String, String> NON_TENANT_REPOSITORIES =
+      Map.of(
+          "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
+          "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant");
 
   private static JavaClasses production;
 

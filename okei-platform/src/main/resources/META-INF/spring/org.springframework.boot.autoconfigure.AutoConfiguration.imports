@@ -1,0 +1,2 @@
+io.github.okeimind.ops.internal.jobs.JobsAutoConfiguration
+io.github.okeimind.ops.internal.jobs.JobsBackgroundAutoConfiguration
