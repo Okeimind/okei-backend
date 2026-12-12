@@ -18,14 +18,20 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionPhase;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -239,6 +245,56 @@ final class TenantFixtureApplications {
       BaitRepository.BODY_CALLS.incrementAndGet();
       return jdbc.queryForList(
           "SELECT label FROM rls_test.tenant_bait ORDER BY label", String.class);
+    }
+  }
+
+  /**
+   * Resultado de uma tentativa de ler a isca: a lista lida ou a exceção do contexto. O teste exige
+   * a exceção nos ganchos depois do commit, e nunca a lista vazia.
+   */
+  static Object attempt(Supplier<List<String>> read) {
+    try {
+      return read.get();
+    } catch (TenantContextException error) {
+      return error;
+    }
+  }
+
+  /** Evento publicado na transação; o listener grava o resultado da leitura em {@code outcome}. */
+  public record AfterCommitEvent(AtomicReference<Object> outcome) {}
+
+  public record AfterRollbackEvent(AtomicReference<Object> outcome) {}
+
+  public record BeforeCommitEvent(AtomicReference<Object> outcome) {}
+
+  /**
+   * Listeners de evento transacional ordenados antes de tudo, inclusive da marca do contexto, que
+   * lêem a isca pelo repositório de tenant.
+   */
+  public static class TransactionalListeners {
+
+    private final BaitRepository bait;
+
+    public TransactionalListeners(BaitRepository bait) {
+      this.bait = bait;
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public void afterCommit(AfterCommitEvent event) {
+      event.outcome().set(attempt(bait::labels));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.AFTER_ROLLBACK)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public void afterRollback(AfterRollbackEvent event) {
+      event.outcome().set(attempt(bait::labels));
+    }
+
+    @TransactionalEventListener(phase = TransactionPhase.BEFORE_COMMIT)
+    @Order(Ordered.HIGHEST_PRECEDENCE)
+    public void beforeCommit(BeforeCommitEvent event) {
+      event.outcome().set(attempt(bait::labels));
     }
   }
 }

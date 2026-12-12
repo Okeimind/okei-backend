@@ -9,8 +9,14 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * Marca da transação física: o escopo que o {@code TenantContext} abriu nela.
  *
  * <p>A marca é um recurso da transação. Quando a transação é suspensa, como numa {@code
- * REQUIRES_NEW}, a marca sai junto e volta na retomada; no fim da transação, com commit ou
- * rollback, ela é desfeita. Assim a transação interna não vê a marca da externa.
+ * REQUIRES_NEW}, a marca sai junto e volta na retomada. Assim a transação interna não vê a marca da
+ * externa.
+ *
+ * <p>A marca sai no {@code beforeCompletion}, antes do commit ou do rollback no banco. Depois dele,
+ * o contexto do PostgreSQL já acabou, e um gancho que rode depois do commit ({@code afterCommit},
+ * {@code afterCompletion} ou um listener de evento transacional) não acha a marca: o repositório de
+ * tenant falha em vez de ler sem contexto. O {@code afterCompletion} tira de novo, para o caso de a
+ * transação terminar sem passar pelo {@code beforeCompletion}.
  */
 final class OpenedContexts {
 
@@ -44,6 +50,11 @@ final class OpenedContexts {
     @Override
     public void resume() {
       TransactionSynchronizationManager.bindResource(KEY, scope);
+    }
+
+    @Override
+    public void beforeCompletion() {
+      TransactionSynchronizationManager.unbindResourceIfPossible(KEY);
     }
 
     @Override

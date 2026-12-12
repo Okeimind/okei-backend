@@ -11,9 +11,13 @@ import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContextException.Reason;
+import io.github.okeimind.tenancy.TenantFixtureApplications.AfterCommitEvent;
+import io.github.okeimind.tenancy.TenantFixtureApplications.AfterRollbackEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.BaitRepository;
+import io.github.okeimind.tenancy.TenantFixtureApplications.BeforeCommitEvent;
 import io.github.okeimind.tenancy.TenantFixtureApplications.SelfTransactionalRepository;
 import io.github.okeimind.tenancy.TenantFixtureApplications.SessionWriterRepository;
+import io.github.okeimind.tenancy.TenantFixtureApplications.TransactionalListeners;
 import io.github.okeimind.tenancy.internal.DeclaredScope;
 import io.github.okeimind.tenancy.internal.JdbcTenantContext;
 import java.io.PrintWriter;
@@ -37,6 +41,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
@@ -50,11 +55,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.Ordered;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -210,6 +218,109 @@ class TenantContextIT {
 
     assertThat(labels).containsExactly("x1-a", "x1-b");
     assertRefused(Reason.NO_SCOPE, () -> pooled.selfTransactional().labelsInTheCallerTransaction());
+  }
+
+  // Ganchos depois do commit: a marca sai antes do commit no banco, e o repositório falha
+
+  @Test
+  void transactionalListenerAfterCommitIsRefusedAndNeverReadsAnEmptyList() {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> outcome = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(SCOPE_X1, status -> pooled.context().publishEvent(new AfterCommitEvent(outcome)));
+
+    assertRefusedOutcome(outcome, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  @Test
+  void transactionalListenerAfterRollbackIsRefusedAndNeverReadsAnEmptyList() {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> outcome = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status -> {
+              pooled.context().publishEvent(new AfterRollbackEvent(outcome));
+              status.setRollbackOnly();
+            });
+
+    assertRefusedOutcome(outcome, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+  }
+
+  @Test
+  void transactionalListenerBeforeCommitStillReadsInsideTheTransaction() {
+    AtomicReference<Object> outcome = new AtomicReference<>();
+
+    pooled
+        .tenants()
+        .run(SCOPE_X1, status -> pooled.context().publishEvent(new BeforeCommitEvent(outcome)));
+
+    assertThat(outcome.get()).isEqualTo(List.of("x1-a", "x1-b"));
+  }
+
+  @Test
+  void synchronizationAfterCommitIsRefusedAlsoThroughTheTenantContext() {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> repository = new AtomicReference<>();
+    AtomicReference<Object> joined = new AtomicReference<>();
+    AtomicReference<Object> newTransaction = new AtomicReference<>();
+    DefaultTransactionDefinition requiresNew =
+        new DefaultTransactionDefinition(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                registerFirst(
+                    new TransactionSynchronization() {
+                      @Override
+                      public void afterCommit() {
+                        repository.set(TenantFixtureApplications.attempt(pooled.bait()::labels));
+                        joined.set(
+                            TenantFixtureApplications.attempt(() ->
+                                pooled.tenants().call(SCOPE_X1, inside -> pooled.bait().labels())));
+                        newTransaction.set(
+                            TenantFixtureApplications.attempt(() ->
+                                pooled
+                                    .tenants()
+                                    .call(
+                                        SCOPE_X1, requiresNew, inside -> pooled.bait().labels())));
+                      }
+                    }));
+
+    assertRefusedOutcome(repository, Reason.NOT_OPENED);
+    assertRefusedOutcome(joined, Reason.NOT_OPENED);
+    // O caminho certo depois do commit: uma transação nova aberta pelo TenantContext.
+    assertThat(newTransaction.get()).isEqualTo(List.of("x1-a", "x1-b"));
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before + 1);
+  }
+
+  @Test
+  void synchronizationAfterCompletionIsRefusedAndNeverReadsAnEmptyList() {
+    int before = BaitRepository.bodyCalls();
+    AtomicReference<Object> afterCommit = new AtomicReference<>();
+    AtomicReference<Object> afterRollback = new AtomicReference<>();
+
+    pooled.tenants().run(SCOPE_X1, status -> registerFirst(completionProbe(afterCommit)));
+    pooled
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status -> {
+              registerFirst(completionProbe(afterRollback));
+              status.setRollbackOnly();
+            });
+
+    assertRefusedOutcome(afterCommit, Reason.NOT_OPENED);
+    assertRefusedOutcome(afterRollback, Reason.NOT_OPENED);
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
   }
 
   // Conexão reaproveitada do pool
@@ -852,6 +963,43 @@ class TenantContextIT {
     return single.tenants().call(scope, status -> single.bait().labels());
   }
 
+  /** Registra a sincronização à frente das outras, inclusive da marca do contexto. */
+  private static void registerFirst(TransactionSynchronization synchronization) {
+    TransactionSynchronizationManager.registerSynchronization(
+        new TransactionSynchronization() {
+          @Override
+          public int getOrder() {
+            return Ordered.HIGHEST_PRECEDENCE;
+          }
+
+          @Override
+          public void afterCommit() {
+            synchronization.afterCommit();
+          }
+
+          @Override
+          public void afterCompletion(int status) {
+            synchronization.afterCompletion(status);
+          }
+        });
+  }
+
+  private static TransactionSynchronization completionProbe(AtomicReference<Object> outcome) {
+    return new TransactionSynchronization() {
+      @Override
+      public void afterCompletion(int status) {
+        outcome.set(TenantFixtureApplications.attempt(pooled.bait()::labels));
+      }
+    };
+  }
+
+  /** O gancho recebeu a exceção do contexto, e não uma lista, vazia ou não. */
+  private static void assertRefusedOutcome(AtomicReference<Object> outcome, Reason reason) {
+    assertThat(outcome.get())
+        .isInstanceOfSatisfying(
+            TenantContextException.class, error -> assertThat(error.reason()).isEqualTo(reason));
+  }
+
   private static TenantContextException assertRefused(Reason reason, Callable<?> call) {
     try {
       call.call();
@@ -963,6 +1111,11 @@ class TenantContextIT {
     @Bean
     SelfTransactionalRepository selfTransactionalRepository(DataSource dataSource) {
       return new SelfTransactionalRepository(dataSource);
+    }
+
+    @Bean
+    TransactionalListeners transactionalListeners(BaitRepository bait) {
+      return new TransactionalListeners(bait);
     }
   }
 }
