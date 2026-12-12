@@ -291,6 +291,26 @@ class AllowlistJsonFormatterTest {
         .contains("\tat io.github.okeimind.ops.logging.AllowlistJsonFormatterTest.");
   }
 
+  /**
+   * Limite descrito no README: o {@code toString()} próprio de uma exceção não é a mensagem dela, e
+   * o que ele escreve no texto não é trocado.
+   */
+  @Test
+  void ownToStringConcatenatedToTheMessageIsNotReplaced() {
+    String secret = LogTestData.credentialSecret();
+    IllegalStateException failure =
+        new IllegalStateException("lookup failed") {
+          @Override
+          public String toString() {
+            return "LookupFailure[" + secret + "]";
+          }
+        };
+
+    String line = formatter.format(event("failed: " + failure, failure, Map.of()));
+
+    assertThat(parse(line).get("message").asString()).startsWith("failed: LookupFailure[");
+  }
+
   @Test
   void sameTextFromAnApplicationLoggerIsNotRewritten() {
     String text =
