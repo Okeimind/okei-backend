@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -96,6 +97,12 @@ final class HookTestRepository {
   }
 
   Result run(List<String> command, Map<String, String> extraEnv) throws Exception {
+    return run(command, extraEnv, Set.of());
+  }
+
+  /** Como {@link #run(List, Map)}, sem as variáveis de {@code removedEnv}, como o autor. */
+  Result run(List<String> command, Map<String, String> extraEnv, Set<String> removedEnv)
+      throws Exception {
     ProcessBuilder builder = new ProcessBuilder(new ArrayList<>(command));
     builder.directory(repo.toFile());
     builder.redirectErrorStream(true);
@@ -108,6 +115,7 @@ final class HookTestRepository {
     env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
     env.put("OKEI_FORBIDDEN_TERMS_FILE", termsFile.toString());
     env.putAll(extraEnv);
+    env.keySet().removeAll(removedEnv);
 
     Process process = builder.start();
     String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);

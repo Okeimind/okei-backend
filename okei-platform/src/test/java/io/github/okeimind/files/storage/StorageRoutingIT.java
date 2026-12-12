@@ -332,7 +332,7 @@ class StorageRoutingIT {
       while (result.next()) {
         versions.add(result.getString(1));
       }
-      assertThat(versions).containsExactly("1", "2", "3", "4", "5");
+      assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();

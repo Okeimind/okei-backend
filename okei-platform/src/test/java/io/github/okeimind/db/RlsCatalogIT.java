@@ -38,6 +38,7 @@ class RlsCatalogIT {
       List.of("app_api", "app_worker", "app_seal", "app_validator");
   private static final String MIGRATOR = "app_migrator";
   private static final String BOOTSTRAP = "app_bootstrap";
+  private static final String QUEUE = "app_queue";
   private static final String TENANT_CONTEXT_FUNCTION =
       "public.open_tenant_context(text, text, uuid, uuid)";
 
@@ -252,7 +253,7 @@ class RlsCatalogIT {
 
   /**
    * Objetos da aplicação com dono inesperado: relações que não são do app_migrator (salvo o
-   * histórico do Flyway) e funções que não são do app_migrator nem do app_bootstrap.
+   * histórico do Flyway) e funções que não são do app_migrator, do app_bootstrap nem do app_queue.
    */
   static List<String> objectsWithUnexpectedOwner(Connection connection) throws SQLException {
     return strings(
@@ -273,7 +274,7 @@ class RlsCatalogIT {
           JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
           JOIN pg_catalog.pg_roles r ON r.oid = p.proowner
          WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
-           AND r.rolname NOT IN ('app_migrator', 'app_bootstrap')
+           AND r.rolname NOT IN ('app_migrator', 'app_bootstrap', 'app_queue')
          ORDER BY 1
         """);
   }
@@ -281,8 +282,8 @@ class RlsCatalogIT {
   /**
    * Papéis de runtime e o app_migrator que são membros, direto ou por herança, de um papel
    * privilegiado: com SUPERUSER, BYPASSRLS, CREATEROLE, CREATEDB ou REPLICATION, o app_bootstrap, o
-   * app_migrator ou dono de schema, relação ou função fora dos schemas do sistema. O membro
-   * chegaria ao privilégio por SET ROLE.
+   * app_queue, o app_migrator, o dono do banco corrente ({@code datdba}) ou dono de schema, relação
+   * ou função fora dos schemas do sistema. O membro chegaria ao privilégio por SET ROLE.
    */
   static List<String> rolesThatReachPrivilegedRoles(Connection connection) throws SQLException {
     List<String> members = new ArrayList<>(RUNTIME_ROLES);
@@ -312,8 +313,10 @@ class RlsCatalogIT {
                 FROM pg_catalog.pg_roles r
                WHERE r.rolsuper OR r.rolbypassrls OR r.rolcreaterole OR r.rolcreatedb
                   OR r.rolreplication
-                  OR r.rolname IN ('app_bootstrap', 'app_migrator')
+                  OR r.rolname IN ('app_bootstrap', 'app_queue', 'app_migrator')
                   OR r.oid IN (SELECT owner FROM application_owners)
+                  OR r.oid = (SELECT d.datdba FROM pg_catalog.pg_database d
+                               WHERE d.datname = pg_catalog.current_database())
             )
             SELECT member.rolname || ' -> ' || target.rolname
               FROM pg_catalog.pg_roles member
@@ -474,7 +477,7 @@ class RlsCatalogIT {
                   probe,
                   "SELECT version || ' ' || success FROM flyway_schema_history ORDER BY"
                       + " installed_rank"))
-          .containsExactly("1 true", "2 true", "3 true", "4 true", "5 true", "1000 true");
+          .containsExactly("1 true", "2 true", "3 true", "4 true", "5 true", "6 true", "1000 true");
       assertThat(
               strings(
                   probe,
@@ -961,7 +964,7 @@ class RlsCatalogIT {
 
     assertThat(roles.keySet())
         .containsExactlyInAnyOrder(
-            "app_api", "app_worker", "app_seal", "app_validator", MIGRATOR, BOOTSTRAP);
+            "app_api", "app_worker", "app_seal", "app_validator", MIGRATOR, BOOTSTRAP, QUEUE);
     assertThat(roles.get(BOOTSTRAP).canLogin()).isFalse();
     assertThat(roles.get(BOOTSTRAP).bypassRls()).isTrue();
     assertThat(roles.get(BOOTSTRAP).superuser()).isFalse();
@@ -974,6 +977,19 @@ class RlsCatalogIT {
             roles.entrySet().stream()
                 .filter(entry -> entry.getValue().canLogin() && entry.getValue().bypassRls()))
         .isEmpty();
+  }
+
+  @Test
+  void queueRoleCannotLoginNorBypassRowLevelSecurityNorAdministerTheCluster() throws SQLException {
+    RoleAttributes attributes = roles().get(QUEUE);
+
+    assertThat(attributes).isNotNull();
+    assertThat(attributes.canLogin()).isFalse();
+    assertThat(attributes.bypassRls()).isFalse();
+    assertThat(attributes.superuser()).isFalse();
+    assertThat(attributes.createRole()).isFalse();
+    assertThat(attributes.createDb()).isFalse();
+    assertThat(attributes.replication()).isFalse();
   }
 
   @Test
@@ -991,6 +1007,7 @@ class RlsCatalogIT {
         statement.execute("GRANT app_bootstrap TO app_api");
         statement.execute("GRANT app_migrator TO app_seal");
         statement.execute("GRANT app_bootstrap TO app_migrator");
+        statement.execute("GRANT app_queue TO app_worker");
         // Superusuário: o administrador do contêiner.
         statement.execute("GRANT " + POSTGRES.getUsername() + " TO app_validator");
         // BYPASSRLS fora do prefixo app_, alcançado por um papel intermediário sem atributo.
@@ -1016,7 +1033,34 @@ class RlsCatalogIT {
                 "app_seal -> app_migrator",
                 "app_validator -> " + POSTGRES.getUsername(),
                 "app_validator -> pg_database_owner",
+                "app_worker -> app_queue",
                 "app_worker -> bait_bypass");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Dono do banco sem atributo nenhum e sem ser dono de objeto da aplicação: o schema public passa
+   * ao app_migrator, então só a regra do {@code datdba} aponta o papel. O dono do banco cria
+   * schemas e conecta quando o CONNECT de PUBLIC é revogado.
+   */
+  @Test
+  void membershipCheckPointsToTheOwnerOfTheCurrentDatabase() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(rolesThatReachPrivilegedRoles(admin)).isEmpty();
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("CREATE ROLE bait_database_owner NOLOGIN");
+        statement.execute(
+            "ALTER DATABASE " + POSTGRES.getDatabaseName() + " OWNER TO bait_database_owner");
+        statement.execute("GRANT bait_database_owner TO app_api");
+        statement.execute("ALTER SCHEMA public OWNER TO app_migrator");
+
+        assertThat(rolesThatReachPrivilegedRoles(admin))
+            .containsExactly("app_api -> bait_database_owner");
       } finally {
         admin.rollback();
       }
@@ -1052,6 +1096,7 @@ class RlsCatalogIT {
         Statement statement = admin.createStatement()) {
       statement.execute("CREATE DATABASE okei_second");
       statement.execute("ALTER ROLE app_api BYPASSRLS");
+      statement.execute("ALTER ROLE app_queue LOGIN BYPASSRLS CREATEDB");
     }
     String secondUrl = MigratedPostgres.jdbcUrlOf(POSTGRES, "okei_second");
 
@@ -1059,6 +1104,10 @@ class RlsCatalogIT {
       MigratedPostgres.migrate(secondUrl, POSTGRES);
 
       assertThat(roles().get("app_api").bypassRls()).isFalse();
+      RoleAttributes queue = roles().get(QUEUE);
+      assertThat(queue.canLogin()).isFalse();
+      assertThat(queue.bypassRls()).isFalse();
+      assertThat(queue.createDb()).isFalse();
       try (Connection second =
           DriverManager.getConnection(secondUrl, POSTGRES.getUsername(), POSTGRES.getPassword())) {
         assertThat(
@@ -1067,12 +1116,25 @@ class RlsCatalogIT {
                     "SELECT p.oid::regprocedure::text FROM pg_catalog.pg_proc p"
                         + " WHERE p.proname = 'open_tenant_context'"))
             .containsExactly("open_tenant_context(text,text,uuid,uuid)");
+        assertThat(
+                strings(
+                    second,
+                    "SELECT p.oid::regprocedure::text || ' ' || r.rolname"
+                        + " FROM pg_catalog.pg_proc p"
+                        + " JOIN pg_catalog.pg_roles r ON r.oid = p.proowner"
+                        + " WHERE p.prosecdef ORDER BY 1"))
+            .containsExactly(
+                "claim_jobs(text,integer,interval) app_bootstrap",
+                "complete_job(uuid,uuid,timestamp with time zone) app_queue",
+                "fail_job(uuid,uuid,timestamp with time zone,text) app_queue",
+                "reschedule_job(uuid,uuid,interval,text) app_queue");
         assertThat(tenantTablesWithoutForcedRls(second)).isEmpty();
       }
     } finally {
       try (Connection admin = database.admin();
           Statement statement = admin.createStatement()) {
         statement.execute("ALTER ROLE app_api NOBYPASSRLS");
+        statement.execute("ALTER ROLE app_queue NOLOGIN NOBYPASSRLS NOCREATEDB");
       }
     }
   }
