@@ -118,6 +118,10 @@ Quem declara o ator é o ponto que autentica ou dispara o trabalho: o filtro de 
 
 `on_behalf_of` é calculado pelo `append`, nunca informado: é a conta do evento quando o ator age numa conta que não é a dele (credencial de organização com conta-alvo, operador, sessão de suporte, usuário do painel) e nulo quando age na própria conta, quando o evento é da organização ou quando o ator é a plataforma. O banco confere que `on_behalf_of` é nulo ou igual ao `account_id` do evento. Como o evento fica na conta em nome da qual a ação foi feita, a leitura no escopo dessa conta o vê, e a conta irmã e a outra organização não.
 
+## Regra 4 do ArchitectureTest
+
+Quem chama `audit.append` (e o outbox de webhooks) roda em transação. O método ou a classe precisa de `@Transactional` que abra ou entre numa transação: `NEVER`, `NOT_SUPPORTED` e `SUPPORTS` contam como sem transação. A autochamada não passa pelo proxy do Spring, e a regra a segue em qualquer profundidade: um método sem transação que chama, pela própria instância, outro método da classe que chega, por um terceiro, ao método `@Transactional` que chama o `append` também é violação. O ArchUnit só vê a chamada direta e a anotação pode ser tirada; por isso o `MANDATORY` do escritor fica, e os dois controles valem juntos.
+
 ## Limites
 
 - Dono do banco: quem tem a credencial do `app_migrator` ou do administrador desliga os gatilhos (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`). Os papéis de runtime não conseguem (`42501`). Esse atacante é o da âncora externa, e a detecção é do verificador e da WORM.

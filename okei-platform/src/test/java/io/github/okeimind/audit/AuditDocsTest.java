@@ -100,7 +100,10 @@ class AuditDocsTest {
   }
 
   @Test
-  void limitsAreDeclared() {
+  void ruleFourAndTheLimitsAreDeclared() {
+    assertThat(section(audit, "Regra 4 do ArchitectureTest"))
+        .contains("SUPPORTS")
+        .contains("autochamada");
     assertThat(section(audit, "Limites"))
         .contains("app_migrator")
         .contains("desliga os gatilhos")
