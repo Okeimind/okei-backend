@@ -26,7 +26,9 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Import;
 
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({KernelTestController.class, TestRoutesSecurity.class})
 class RequestIdFilterTest {
 

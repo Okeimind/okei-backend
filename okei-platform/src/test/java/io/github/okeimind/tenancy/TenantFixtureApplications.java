@@ -1,6 +1,7 @@
 package io.github.okeimind.tenancy;
 
 import io.github.okeimind.db.MigratedPostgres;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import java.io.IOException;
 import java.io.InputStream;
@@ -98,6 +99,7 @@ final class TenantFixtureApplications {
     arguments.add("--spring.datasource.hikari.minimum-idle=" + poolSize);
     arguments.addAll(List.of(extraArguments));
     return new SpringApplicationBuilder(application)
+        .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .web(WebApplicationType.NONE)
         .bannerMode(Banner.Mode.OFF)
         .run(arguments.toArray(String[]::new));

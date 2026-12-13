@@ -1,0 +1,272 @@
+package io.github.okeimind.privacy;
+
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
+
+import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.privacy.internal.keys.Aead;
+import io.github.okeimind.privacy.internal.keys.KeyWrapping;
+import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
+import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
+import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
+import io.github.okeimind.shared.MutableClock;
+import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
+import javax.sql.DataSource;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Caminhos de falha da destruição de chave para a varredura de log, sem banco: destruição concluída
+ * e repetida, queda depois de cada passo, keystore fora, WORM fora, chamada dentro de transação,
+ * união com uma fonte fora, verificador com achados e com a WORM fora, e reescrita sem a trava. Os
+ * canários são a chave do signatário, a {@code wrapped_key} e a chave mestra de teste, gerados por
+ * código. Cada exceção é também registrada com a exceção anexada, como faria um chamador
+ * descuidado, e os rótulos de métrica entram no texto varrido.
+ */
+public final class DestructionLogScan {
+
+  private static final Logger CALLER = LoggerFactory.getLogger("io.github.okeimind.privacy.caller");
+
+  public final List<String> lines = new ArrayList<>();
+  public final List<String> exceptionTexts = new ArrayList<>();
+  public final List<String> meterTexts = new ArrayList<>();
+  public final Map<String, Set<String>> canaries = new LinkedHashMap<>();
+
+  public static DestructionLogScan run(Path directory) throws Exception {
+    DestructionLogScan scan = new DestructionLogScan();
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      scan.exercise(directory);
+      scan.lines.addAll(captured.lines());
+    }
+    return scan;
+  }
+
+  /** Lápides do principal em memória; {@code failing} faz toda operação lançar. */
+  private static final class MemoryTombstones implements SignerKeyTombstoneRepository {
+    private final Map<UUID, Tombstone> rows = new ConcurrentHashMap<>();
+    private volatile boolean failing;
+
+    @Override
+    public boolean insertIfAbsent(Tombstone tombstone) {
+      if (failing) {
+        throw new IllegalStateException("main database unavailable");
+      }
+      return rows.putIfAbsent(tombstone.keyRef(), tombstone) == null;
+    }
+
+    @Override
+    public Map<UUID, Tombstone> all() {
+      if (failing) {
+        throw new IllegalStateException("main database unavailable");
+      }
+      return Map.copyOf(rows);
+    }
+  }
+
+  private void exercise(Path directory) throws Exception {
+    TestMasterKeys.MasterKey master = TestMasterKeys.write(directory.resolve("master"));
+    canary("master key", master.bytes());
+    KmsPort kms = master.kms();
+    InMemorySignerKeyRepository repository = new InMemorySignerKeyRepository();
+    var generated = kms.generateDataKey(KeyWrapping.dataKeyContext(1));
+    repository.insertDataKeyIfAbsent(1, generated.wrapped(), Instant.EPOCH);
+    MutableClock clock =
+        new MutableClock(Instant.parse("2026-12-12T10:00:00.123456Z"), ZoneOffset.UTC);
+    KeyService keys = new KeyService(repository, kms, clock);
+    DataSource main = mock(DataSource.class);
+    when(main.getConnection()).thenReturn(mock(Connection.class));
+    MemoryTombstones tombstones = new MemoryTombstones();
+    WormPort worm = new LocalWormAdapter(directory.resolve("worm"));
+    KeyDestruction destruction =
+        new KeyDestruction(
+            keys,
+            repository,
+            tombstones,
+            worm,
+            main,
+            DestructionScopeResolver.NONE,
+            KeyDestructionHook.NONE);
+
+    // Destruição concluída e repetida
+    UUID destroyed = insertCanaryKey(repository, generated.plaintext());
+    CALLER.info("subkeys before destruction {}", keys.subkeys(destroyed));
+    CALLER.info(
+        "destroyed {}",
+        destruction.destroy(
+            destroyed,
+            KeyEnvironment.PRODUCTION,
+            DestructionReason.RETENTION,
+            clock.instant(),
+            DestructionActor.platform()));
+    CALLER.info(
+        "repeated {}",
+        destruction.destroy(
+            destroyed,
+            KeyEnvironment.PRODUCTION,
+            DestructionReason.CONTROLLER,
+            clock.instant(),
+            null));
+
+    // Queda depois de cada passo e keystore fora antes do COMMIT
+    for (KeyDestruction.Step step : KeyDestruction.Step.values()) {
+      UUID keyRef = insertCanaryKey(repository, generated.plaintext());
+      keys.subkeys(keyRef);
+      KeyDestruction crashing =
+          new KeyDestruction(
+              keys,
+              repository,
+              tombstones,
+              worm,
+              main,
+              DestructionScopeResolver.NONE,
+              KeyDestructionHook.NONE,
+              (current, ref) -> {
+                if (current == step) {
+                  throw current == KeyDestruction.Step.KEYSTORE_BEFORE_COMMIT
+                      ? new KeystoreAccessException("destroy", "08006")
+                      : new IllegalStateException("crash after " + current);
+                }
+              });
+      attempt(() ->
+          crashing.destroy(
+              keyRef,
+              KeyEnvironment.PRODUCTION,
+              DestructionReason.DATA_SUBJECT,
+              clock.instant(),
+              null));
+    }
+
+    // WORM fora do ar
+    UUID pending = insertCanaryKey(repository, generated.plaintext());
+    WormPort refusing = mock(WormPort.class);
+    when(refusing.putIfAbsent(
+            org.mockito.ArgumentMatchers.anyString(), org.mockito.ArgumentMatchers.any()))
+        .thenThrow(new java.io.UncheckedIOException(new java.io.IOException("read-only")));
+    KeyDestruction withoutWorm =
+        new KeyDestruction(
+            keys,
+            repository,
+            tombstones,
+            refusing,
+            main,
+            DestructionScopeResolver.NONE,
+            KeyDestructionHook.NONE);
+    attempt(() ->
+        withoutWorm.destroy(
+            pending, KeyEnvironment.SANDBOX, DestructionReason.RETENTION, clock.instant(), null));
+
+    // Chamada dentro de transação do principal
+    new TransactionTemplate(new DataSourceTransactionManager(main))
+        .executeWithoutResult(status ->
+            attempt(() ->
+                destruction.destroy(
+                    pending,
+                    KeyEnvironment.SANDBOX,
+                    DestructionReason.RETENTION,
+                    clock.instant(),
+                    null)));
+
+    // União com o principal fora, e verificador com achados e com a WORM fora
+    tombstones.failing = true;
+    CALLER.info("union {}", new TombstoneUnion(destruction).apply(DestructionActor.platform()));
+    tombstones.failing = false;
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    // A chave destruída volta ao keystore: o item 1 do verificador aponta
+    StoredSignerKey back = repository.signerKey(pending).orElseThrow();
+    repository.replace(
+        new StoredSignerKey(
+            destroyed, back.accountId(), back.environment(), back.wrapped(), back.kekVersion()));
+    CALLER.info(
+        "verifier {}",
+        new DestructionVerifier(repository, tombstones, worm, registry, List.of()).verify());
+    WormPort broken = mock(WormPort.class);
+    when(broken.list(org.mockito.ArgumentMatchers.anyString()))
+        .thenThrow(new IllegalStateException("worm unavailable"));
+    attempt(() ->
+        new DestructionVerifier(repository, tombstones, broken, registry, List.of()).verify());
+
+    // Reescrita sem a trava, 24 h depois da última
+    DataSource locked = mock(DataSource.class);
+    when(locked.getConnection())
+        .thenThrow(new SQLException("canceling statement due to lock timeout", "55P03"));
+    KeystoreRewrite rewrite =
+        new KeystoreRewrite(locked, clock, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+    clock.advance(Duration.ofHours(24));
+    CALLER.info("rewrite {}", rewrite.run());
+
+    for (Meter meter : registry.getMeters()) {
+      meterTexts.add(meter.getId().toString());
+    }
+  }
+
+  /** Grava uma chave com material conhecido, para servir de canário. */
+  private UUID insertCanaryKey(InMemorySignerKeyRepository repository, byte[] dataKey) {
+    UUID keyRef = UUID.randomUUID();
+    UUID account = UUID.randomUUID();
+    byte[] signerKey = TestMasterKeys.randomBytes(32);
+    canary("signer key", signerKey);
+    byte[] wrapped =
+        Aead.encrypt(
+            Aead.key(dataKey),
+            signerKey,
+            KeyWrapping.signerKeyAad(keyRef, account, KeyEnvironment.PRODUCTION));
+    canary("wrapped key", wrapped);
+    repository.insertSignerKey(
+        new StoredSignerKey(keyRef, account, KeyEnvironment.PRODUCTION, wrapped, 1), Instant.EPOCH);
+    return keyRef;
+  }
+
+  @FunctionalInterface
+  private interface Action {
+    Object run() throws Exception;
+  }
+
+  private void attempt(Action action) {
+    Exception failure = null;
+    try {
+      action.run();
+    } catch (Exception e) {
+      failure = e;
+    }
+    if (failure == null) {
+      throw new AssertionError("the failure path did not fail");
+    }
+    StringBuilder text = new StringBuilder();
+    for (Throwable current = failure; current != null; current = current.getCause()) {
+      text.append(current).append('\n');
+    }
+    exceptionTexts.add(text.toString());
+    CALLER.warn("destruction failure: " + failure, failure);
+  }
+
+  private void canary(String name, byte[] bytes) {
+    Set<String> forms = canaries.computeIfAbsent(name, n -> new LinkedHashSet<>());
+    forms.add(HexFormat.of().formatHex(bytes));
+    forms.add(HexFormat.of().withUpperCase().formatHex(bytes));
+    forms.add(Base64.getEncoder().encodeToString(bytes));
+    forms.add(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));
+    forms.add(Arrays.toString(bytes));
+  }
+}

@@ -95,6 +95,14 @@ public final class KeyService {
     signerKeys.remove(keyRef);
   }
 
+  /**
+   * Retira de vez a chave destruída do cache desta instância: zera a entrada e recusa a gravação de
+   * uma leitura do keystore que começou antes desta chamada.
+   */
+  public void retire(UUID keyRef) {
+    signerKeys.retire(keyRef);
+  }
+
   /** Remove e zera as entradas vencidas dos dois caches. */
   public void sweepCaches() {
     signerKeys.sweep();
@@ -117,6 +125,7 @@ public final class KeyService {
     if (cached.isPresent()) {
       return cached.get();
     }
+    long ticket = signerKeys.ticket();
     StoredSignerKey row = repository.signerKey(keyRef).orElseThrow(SignerKeyNotFoundException::new);
     StoredDataKey stored =
         repository
@@ -135,7 +144,7 @@ public final class KeyService {
     } finally {
       Arrays.fill(dataKey, (byte) 0);
     }
-    signerKeys.put(keyRef, signerKey.clone());
+    signerKeys.put(keyRef, signerKey.clone(), ticket);
     return signerKey;
   }
 

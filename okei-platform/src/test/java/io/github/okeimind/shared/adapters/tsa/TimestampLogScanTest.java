@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.MutableClock;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampException;
 import java.math.BigInteger;
@@ -39,6 +40,7 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
     properties = {
+      TestEnvironments.OUTSIDE_LOCAL_MODE,
       "okei.keystore.datasource.url=jdbc:postgresql://127.0.0.1:9/unused_keystore",
       "okei.keystore.datasource.username=unused",
       "okei.keystore.datasource.password=unused"

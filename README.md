@@ -35,6 +35,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, a `TimestampPort` e o pacote `shared.adapters.tsa`, a `WormPort` e o pacote `shared.adapters.worm`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Keystore só na `privacy` | Classe fora da `privacy` que depende de classe de um pacote `keystore`, do pacote `privacy.internal.keys` ou de tipo com `Keystore` no nome, ou que é ela mesma uma classe assim. |
+| `privacy` sem `audit` | Classe da `privacy` que depende de classe da `audit`. A dependência vai da `audit` para a `privacy`, pelo gancho da destruição de chave. |
 | WORM e JCS em `shared` | `WormPort` ou `Jcs` fora da raiz de `shared`, e implementação da `WormPort` fora de `shared.adapters.worm`. |
 | Repositório de tenant sem transação por código | Repositório que implementa `TenantScoped`, fora do `tenancy`, que alcança `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo, como uma classe aninhada ou um ajudante. A transação aberta assim dentro do método não passa pelo interceptor do contexto de tenant. |
 | Cursor que sobrevive ao commit | Chamada a `Connection.setHoldability`, às sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability, ou acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`. |
@@ -270,8 +271,11 @@ O gitleaks usado é o 8.30.1, o mesmo do CI.
 O `okei-platform` escolhe o papel pelo perfil do Spring:
 
 ```sh
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=api
+OKEI_ENVIRONMENT=production java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=api
 ```
+
+Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda; sem ela, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
 
 | Perfil | Papel |
 |---|---|
@@ -446,7 +450,8 @@ scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
 
@@ -464,7 +469,9 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
-O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator` e `ks_app`), criados na primeira subida do volume; o esquema, o KMS local e a WORM local estão em `docs/dev/keystore.md`.
+O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`.
+
+No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` e a reescrita da `signer_key` rodam uma vez por dia. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
 O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 
