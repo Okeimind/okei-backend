@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
@@ -87,6 +89,76 @@ class PiiMaskerTest {
     for (String text : texts) {
       assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
     }
+  }
+
+  @RepeatedTest(5)
+  void phoneWithNarrowNoBreakSpacesIsMasked() {
+    String phone = LogTestData.phoneSeparatedBy("\u202F");
+
+    assertThat(PiiMasker.mask("to " + phone))
+        .isEqualTo("to +**\u202F**\u202F*****\u202F**" + lastTwo(phone));
+  }
+
+  @Test
+  void phoneWithAnySpaceSeparatorIsMasked() {
+    List<String> separators =
+        IntStream.rangeClosed(0, Character.MAX_CODE_POINT)
+            .filter(c -> Character.getType(c) == Character.SPACE_SEPARATOR)
+            .mapToObj(Character::toString)
+            .toList();
+
+    assertThat(separators).hasSizeGreaterThan(10).contains("\u202F", "\u3000", "\u2009");
+    for (String separator : separators) {
+      String phone = LogTestData.phoneSeparatedBy(separator);
+      String expected = "+**" + separator + "**" + separator + "*****" + separator + "**";
+
+      assertThat(PiiMasker.mask("to " + phone))
+          .as("U+%04X", separator.codePointAt(0))
+          .isEqualTo("to " + expected + lastTwo(phone));
+    }
+  }
+
+  @RepeatedTest(5)
+  void phoneWithTabsBetweenTheGroupsIsMasked() {
+    String phone = LogTestData.phoneSeparatedBy("\t");
+
+    assertThat(PiiMasker.mask("to " + phone)).isEqualTo("to +**\t**\t*****\t**" + lastTwo(phone));
+  }
+
+  @RepeatedTest(5)
+  void slashBetweenTheAreaCodeAndTheNumberHidesTheAreaCode() {
+    String withHyphen = LogTestData.phoneWithSlashAfterTheAreaCode(true);
+    String withoutHyphen = LogTestData.phoneWithSlashAfterTheAreaCode(false);
+    String landline = LogTestData.landlineWithSlashAfterTheAreaCode();
+
+    assertThat(PiiMasker.mask("to " + withHyphen + "."))
+        .isEqualTo("to **/*****-**" + lastTwo(withHyphen) + ".");
+    assertThat(PiiMasker.mask("to " + withoutHyphen))
+        .isEqualTo("to **/*******" + lastTwo(withoutHyphen));
+    assertThat(PiiMasker.mask("fixo " + landline)).isEqualTo("fixo **/****-**" + lastTwo(landline));
+  }
+
+  @Test
+  void datesWithSlashesAndOtherControlsStayTheSame() {
+    String[] texts = {
+      "12/12/2026",
+      "01/02/2026",
+      "venceu em 12/12/2026 às 10h",
+      "entre 01/02/2026 e 31/12/2026",
+      "prazo 2026-12-11 e 2026-12-11T13:15:30Z",
+      "request 0193b6a0-7c4e-7d2a-9f10-2b3c4d5e6f70",
+      "pedido 1234567 e 12/3456",
+      "código\t1234567",
+      "texto sem dígitos"
+    };
+
+    for (String text : texts) {
+      assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
+    }
+  }
+
+  private static String lastTwo(String value) {
+    return value.substring(value.length() - 2);
   }
 
   @Test

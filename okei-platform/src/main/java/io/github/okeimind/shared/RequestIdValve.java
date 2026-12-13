@@ -1,6 +1,7 @@
 package io.github.okeimind.shared;
 
 import jakarta.servlet.ServletException;
+import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Objects;
 import org.apache.catalina.connector.Request;
@@ -17,6 +18,11 @@ import org.slf4j.MDC;
  * escolhe o id pela mesma regra do filtro e grava o atributo da requisição, que o filtro reusa; o
  * id do log e o do cabeçalho {@code X-Request-Id} são o mesmo. No fim, a válvula limpa o MDC da
  * thread inteiro, e nenhuma chave passa para a requisição seguinte.
+ *
+ * <p>A exceção que sai de uma válvula do motor posta depois desta não chega à cadeia de filtros nem
+ * ao tratamento de erro do contexto. A válvula a registra no log do motor com o MDC ainda de pé,
+ * com a exceção anexada, e responde 500 sem corpo, com o {@code X-Request-Id}. A {@link
+ * IOException} passa, como antes: o Tomcat trata a conexão.
  */
 public final class RequestIdValve extends ValveBase {
 
@@ -34,8 +40,19 @@ public final class RequestIdValve extends ValveBase {
     MDC.put(RequestId.MDC_KEY, id);
     try {
       getNext().invoke(request, response);
+    } catch (RuntimeException | ServletException e) {
+      failed(response, id, e);
     } finally {
       MDC.clear();
+    }
+  }
+
+  private void failed(Response response, String id, Exception e) {
+    containerLog.error("Exception processing the request in an engine valve", e);
+    if (!response.isCommitted()) {
+      response.reset();
+      response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+      response.setHeader(RequestId.HEADER, id);
     }
   }
 }

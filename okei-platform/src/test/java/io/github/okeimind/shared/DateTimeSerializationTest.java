@@ -176,6 +176,74 @@ class DateTimeSerializationTest {
         .hasMessageContaining("LocalDateTime has no offset");
   }
 
+  /** Relógios simulados em segundo inteiro, em {@code .500} e em microssegundos. */
+  private static List<Clock> simulatedClocks() {
+    return List.of(
+        Clock.fixed(INSTANT, SAO_PAULO),
+        Clock.fixed(INSTANT.plusMillis(500), SAO_PAULO),
+        Clock.fixed(INSTANT.plusNanos(123_456_000), SAO_PAULO));
+  }
+
+  @Test
+  void everyDateKeyIsWrittenLikeItsValue() {
+    withJvmInSaoPaulo(mapper -> {
+      for (JsonMapper each : List.of(mapper, jsonMapper)) {
+        for (Clock simulated : simulatedClocks()) {
+          List<Object> dates =
+              List.of(
+                  Instant.now(simulated),
+                  OffsetDateTime.now(simulated),
+                  ZonedDateTime.now(simulated),
+                  OffsetTime.now(simulated),
+                  new Date(simulated.millis()));
+          for (Object date : dates) {
+            String value = each.writeValueAsString(date);
+
+            assertThat(each.writeValueAsString(Map.of(date, "v")))
+                .as("%s key at %s", date.getClass().getSimpleName(), simulated.instant())
+                .isEqualTo("{" + value + ":\"v\"}");
+          }
+        }
+      }
+    });
+  }
+
+  @Test
+  void dateKeyHasTheFractionOnlyWhenItIsNotZero() {
+    withJvmInSaoPaulo(mapper -> {
+      for (JsonMapper each : List.of(mapper, jsonMapper)) {
+        assertThat(each.writeValueAsString(Map.of(Date.from(INSTANT), "v")))
+            .isEqualTo("{\"" + EXPECTED + "\":\"v\"}");
+        assertThat(each.writeValueAsString(Map.of(Date.from(INSTANT.plusMillis(500)), "v")))
+            .isEqualTo("{\"2026-12-11T13:15:30.500Z\":\"v\"}");
+      }
+    });
+  }
+
+  @Test
+  void localDateTimeKeyIsRejectedLikeTheValue() {
+    withJvmInSaoPaulo(mapper -> {
+      for (JsonMapper each : List.of(mapper, jsonMapper)) {
+        for (Clock simulated : simulatedClocks()) {
+          LocalDateTime local = LocalDateTime.now(simulated);
+
+          assertThatThrownBy(() -> each.writeValueAsString(Map.of(local, "v")))
+              .isInstanceOf(DatabindException.class)
+              .hasMessageContaining("LocalDateTime has no offset");
+        }
+      }
+    });
+  }
+
+  @Test
+  void localDateTimeKeyIsNeverWrittenByTheApi() {
+    HttpResponse<String> response = new HttpCalls(port).get("/test/kernel/local-time-key");
+
+    assertThat(response.statusCode()).isEqualTo(500);
+    assertThat(json(response).path("error").path("code").asString()).isEqualTo("internal_error");
+    assertThat(response.body()).doesNotContain("2026-12-11T10:15:30");
+  }
+
   /** Roda com a JVM na zona de São Paulo e um mapper novo, montado com essa zona padrão. */
   private static void withJvmInSaoPaulo(Consumer<JsonMapper> check) {
     TimeZone original = TimeZone.getDefault();

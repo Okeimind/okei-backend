@@ -80,6 +80,9 @@ class LogPiiScanTest {
       Map.of(
           "underscored-phone", LogTestData.underscoredPhone(),
           "no-break-space-phone", LogTestData.phoneWithNoBreakSpaces(),
+          "narrow-no-break-space-phone", LogTestData.phoneSeparatedBy("\u202F"),
+          "tab-phone", LogTestData.phoneSeparatedBy("\t"),
+          "slash-phone", LogTestData.phoneWithSlashAfterTheAreaCode(true),
           "accented-user-email", LogTestData.emailWithAccentInTheUser(),
           "accented-domain-email", LogTestData.emailWithAccentInTheDomain(),
           "encoded-dot-email", LogTestData.emailWithEncodedDot());
@@ -306,6 +309,40 @@ class LogPiiScanTest {
     }
   }
 
+  /**
+   * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
+   * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
+   * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
+   * cancelamento ou o código de recusa.
+   */
+  @Test
+  void envelopeWriteFailuresLeaveNoRowDataInLogsOrExceptions() {
+    EnvelopeWriteLogScan scan = EnvelopeWriteLogScan.run();
+
+    assertThat(scan.exceptionTexts).hasSize(13);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(13);
+    String driver = String.join("", scan.driverMessages);
+    List<String> reachedTheDriver = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream()
+            .filter(driver::contains)
+            .findAny()
+            .ifPresent(v -> reachedTheDriver.add(name)));
+    assertThat(reachedTheDriver)
+        .as("controle: os canários chegam à mensagem do driver")
+        .containsExactlyInAnyOrder("name_enc", "email_enc", "phone_enc", "text");
+
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("row data found in logs or exceptions").isEmpty();
+    assertThat(output).doesNotContain("Failing row contains");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
   @Test
   void everyLineIsJsonWithOnlyAllowedFields() {
     for (String line : lines) {
@@ -407,6 +444,15 @@ class LogPiiScanTest {
     assertThat(messageOf("rare-formats", "Contact no-break-space-phone: "))
         .isEqualTo(
             "Contact no-break-space-phone: +**\u00A0**\u00A0*****\u00A0**" + lastTwo(noBreak));
+    String narrow = rareFormats.get("narrow-no-break-space-phone");
+    assertThat(messageOf("rare-formats", "Contact narrow-no-break-space-phone: "))
+        .isEqualTo(
+            "Contact narrow-no-break-space-phone: +**\u202F**\u202F*****\u202F**"
+                + lastTwo(narrow));
+    assertThat(messageOf("rare-formats", "Contact tab-phone: "))
+        .isEqualTo("Contact tab-phone: +**\t**\t*****\t**" + lastTwo(rareFormats.get("tab-phone")));
+    assertThat(messageOf("rare-formats", "Contact slash-phone: "))
+        .isEqualTo("Contact slash-phone: **/*****-**" + lastTwo(rareFormats.get("slash-phone")));
     assertThat(messageOf("rare-formats", "Contact accented-user-email: "))
         .isEqualTo("Contact accented-user-email: u***@***.com");
     assertThat(messageOf("rare-formats", "Contact accented-domain-email: "))
@@ -504,6 +550,8 @@ class LogPiiScanTest {
     byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
     Set<String> forms = new LinkedHashSet<>();
     forms.add(value);
+    String json = JSON.writeValueAsString(value);
+    forms.add(json.substring(1, json.length() - 1));
     forms.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
     forms.add(Base64.getEncoder().encodeToString(bytes));
     forms.add(Base64.getEncoder().withoutPadding().encodeToString(bytes));

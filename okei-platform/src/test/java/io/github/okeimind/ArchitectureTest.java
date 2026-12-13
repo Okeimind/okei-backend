@@ -38,6 +38,7 @@ import java.sql.Connection;
 import java.sql.ResultSet;
 import java.time.Clock;
 import java.time.InstantSource;
+import java.time.chrono.Chronology;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -465,7 +466,8 @@ class ArchitectureTest {
 
   /**
    * Regra 7: a hora atual vem só do {@link Clock} injetado. Recusa {@code now} de {@code java.time}
-   * sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
+   * e {@code dateNow} de qualquer {@link Chronology} (ISO, Hijrah, japonesa, Minguo, budista
+   * tailandesa) sem um {@link Clock} entre os argumentos (chamada ou referência de método), {@code
    * System.currentTimeMillis}, {@code new Date()} sem argumentos, {@code Calendar.getInstance}
    * (todas as sobrecargas, também pelas subclasses), os construtores de {@link GregorianCalendar}
    * sem data (sem argumentos, só zona, só idioma, ou zona e idioma) e a criação de relógio do
@@ -820,6 +822,9 @@ class ArchitectureTest {
     if (name.equals("now") && owner.startsWith("java.time.")) {
       return !parameters.contains(Clock.class.getName());
     }
+    if (name.equals("dateNow") && access.getTargetOwner().isAssignableTo(Chronology.class)) {
+      return !parameters.contains(Clock.class.getName());
+    }
     if (owner.equals(System.class.getName())) {
       return name.equals("currentTimeMillis");
     }
@@ -1091,6 +1096,51 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 14: as máquinas de estado de {@code envelopes.state} são tipos puros. Nenhuma classe do
+   * pacote alcança, direto ou por outras classes da aplicação, o Spring, o JDBC, a JPA ou o módulo
+   * {@code tenancy}.
+   */
+  static ArchRule stateMachinesArePure(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + ".envelopes.state..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through other classes, Spring, JDBC, JPA or tenancy") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    String name = target.getName();
+                    if (name.startsWith("org.springframework.")
+                        || name.startsWith("java.sql.")
+                        || name.startsWith("javax.sql.")
+                        || name.startsWith("jakarta.persistence.")
+                        || isUnder(root + ".tenancy", target.getPackageName())) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1116,7 +1166,8 @@ class ArchitectureTest {
         Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
         Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
         Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
-        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)));
+        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)),
+        Named.of("pure state machines", stateMachinesArePure(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1373,6 +1424,38 @@ class ArchitectureTest {
   }
 
   @Test
+  void readingTheDateThroughAChronologyIsRejected() {
+    String base = FIXTURES + ".clock.envelopes.";
+    ArchRule rule = timeComesOnlyFromTheInjectedClock(FIXTURES + ".clock");
+    List<String> baits =
+        List.of(
+            base + "IsoDateNowCaller",
+            base + "IsoDateNowInZoneCaller",
+            base + "ChronologyDateNowCaller",
+            base + "ChronologyDateNowInZoneCaller",
+            base + "HijrahDateNowCaller",
+            base + "JapaneseDateNowCaller",
+            base + "MinguoDateNowCaller",
+            base + "ThaiBuddhistDateNowCaller",
+            base + "DateNowReference");
+
+    assertViolations(
+        rule,
+        fixtures("clock"),
+        baits,
+        List.of(base + "ChronologyClockInjectedService", base + "ClockInjectedService"));
+    assertThatThrownBy(() -> rule.check(fixtures("clock")))
+        .hasMessageContaining("read the current time only from the injected Clock")
+        .satisfies(error -> {
+          for (String bait : baits) {
+            assertThat(error.getMessage().lines())
+                .as(bait)
+                .anyMatch(line -> line.contains(bait + ".") && line.contains(".dateNow("));
+          }
+        });
+  }
+
+  @Test
   void cursorThatSurvivesTheCommitIsRejected() {
     String base = FIXTURES + ".holdability.envelopes.";
     assertViolations(
@@ -1524,6 +1607,31 @@ class ArchitectureTest {
               .doesNotContain(base + "StatusController.status(")
               .contains("was violated (4 times)");
         });
+  }
+
+  @Test
+  void stateMachineReachingSpringJdbcOrTenancyIsRejected() {
+    String base = FIXTURES + ".statepurity.envelopes.";
+    assertViolations(
+        stateMachinesArePure(FIXTURES + ".statepurity"),
+        fixtures("statepurity"),
+        List.of(
+            base + "state.SpringMachine",
+            base + "state.JdbcMachine",
+            base + "state.ContextMachine",
+            base + "state.TwoHopContextMachine> via <" + base + "internal.ContextBridge",
+            base + "state.TwoHopJdbcMachine> via <" + base + "internal.ConnectionBridge"),
+        List.of(base + "state.PureMachine"));
+  }
+
+  @Test
+  void productionStateMachinesAreCheckedByThePurityRule() {
+    assertThat(production.containPackage(ROOT + ".envelopes.state")).isTrue();
+    assertThat(
+            production.stream()
+                .filter(type -> type.getPackageName().equals(ROOT + ".envelopes.state"))
+                .map(JavaClass::getSimpleName))
+        .contains("StateMachine", "StateMachines", "EnvelopeStatus");
   }
 
   /**

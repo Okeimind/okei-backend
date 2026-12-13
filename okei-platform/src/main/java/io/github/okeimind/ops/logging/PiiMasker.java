@@ -12,9 +12,11 @@ import java.util.regex.Pattern;
  *   <li>E-mail: fica a primeira letra do usuário e o domínio de topo ({@code a***@***.com}).
  *       Usuário e domínio podem ter letras acentuadas e de qualquer alfabeto.
  *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com ou sem {@code +},
- *       espaço, espaço não separável (U+00A0), ponto, hífen, sublinhado e parênteses entre os
- *       dígitos: todo dígito vira {@code *}, menos os dois últimos. O número é mascarado também
- *       quando vem colado a letra, sublinhado ou outro número.
+ *       espaço, qualquer separador de espaço do Unicode ({@code \p{Zs}}, como U+00A0 e U+202F),
+ *       tabulação, ponto, hífen, sublinhado e parênteses entre os dígitos: todo dígito vira {@code
+ *       *}, menos os dois últimos. A barra conta como separador só entre DDD de 2 dígitos e número
+ *       de 8 ou 9 dígitos ({@code 71/99999-1234}). O número é mascarado também quando vem colado a
+ *       letra, sublinhado ou outro número.
  *   <li>Caminho de link de assinatura ({@code /s/<valor>} ou {@code s/<valor>} no começo de uma
  *       palavra): vira o template {@code /s/{token}}.
  * </ul>
@@ -22,9 +24,10 @@ import java.util.regex.Pattern;
  * <p>Antes da máscara, {@code %40}, {@code %2F}, {@code %2B}, {@code %2E} e {@code %25} são
  * decodificados, para que e-mail, caminho e telefone codificados em URL também sejam reconhecidos.
  *
- * <p>Ficam intactos UUIDs ({@code 8-4-4-4-12} em hexadecimal) e datas {@code yyyy-MM-dd}, que
- * seriam confundidos com número longo. A máscara erra para o lado de esconder: um id numérico, um
- * epoch, um IPv4 ou um valor com 8 dígitos ou mais também são mascarados.
+ * <p>Ficam intactos UUIDs ({@code 8-4-4-4-12} em hexadecimal), datas {@code yyyy-MM-dd} e datas
+ * {@code dd/MM/yyyy}, que seriam confundidos com número longo. Dígitos e arroba de largura total
+ * (U+FF10 a U+FF19 e U+FF20) não são reconhecidos. A máscara erra para o lado de esconder: um id
+ * numérico, um epoch, um IPv4 ou um valor com 8 dígitos ou mais também são mascarados.
  */
 public final class PiiMasker {
 
@@ -48,6 +51,13 @@ public final class PiiMasker {
   private static final String HEX = "[0-9A-Fa-f]";
 
   /**
+   * Barra entre o DDD e o número: DDD de 2 dígitos, barra e número de 8 ou 9 dígitos com hífen
+   * opcional. Fora desse formato a barra separa os números, e datas como {@code 12/12/2026} ficam
+   * intactas.
+   */
+  private static final String SLASH_PHONE = "(?<!\\d)\\d{2}/\\d{4,5}-?\\d{4}(?!\\d)";
+
+  /**
    * UUID e data ficam no grupo {@code keep} e saem como estão; o resto é sequência de dígitos com
    * separadores, no grupo {@code number}.
    */
@@ -65,7 +75,9 @@ public final class PiiMasker {
               + HEX
               + "{12}(?![0-9A-Fa-f])"
               + "|(?<!\\d)(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?!\\d))"
-              + "|(?<number>\\+?\\(?\\d[\\d ()._\\u00A0-]*\\d)");
+              + "|(?<number>"
+              + SLASH_PHONE
+              + "|\\+?\\(?\\d[\\d ()._\\u00A0\\p{Zs}\\t-]*\\d)");
 
   private static final int MIN_MASKED_DIGITS = 8;
   private static final int VISIBLE_DIGITS = 2;
