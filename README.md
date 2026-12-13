@@ -55,7 +55,7 @@ O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES n
 
 - O ArchUnit lê bytecode e não vê SQL. Uma consulta que lê ou grava a tabela de outro módulo passa pelo teste. Essa parte da fronteira fica com os papéis do banco e com a revisão de código.
 - A regra de transação pega a autochamada só quando o método transacional é chamado por outro método da mesma classe, e esse outro método não roda em transação. Não pega a cadeia que passa por várias classes, a chamada por uma referência a si mesmo obtida do contexto do Spring, o método privado anotado nem o código que roda em outra thread. A regra também só reconhece `append` e `outbox` chamados direto numa classe de `audit` ou `webhooks`; a chamada por uma interface declarada em outro módulo passa.
-- O compilador copia o valor de `ResultSet.HOLD_CURSORS_OVER_COMMIT` como número, e a regra de cursor não vê o uso solto da constante. O `TenantSqlScanTest` cobre esse caso nas fontes e procura `WITH HOLD` nas classes, nas fontes e nos recursos SQL; ele também recusa `open_tenant_context`, `set_config(`, `SET LOCAL`, `SET SESSION`, `SET` ou `RESET` de variável `app.*` e `pg_settings` fora do pacote `tenancy`.
+- O compilador copia o valor de `ResultSet.HOLD_CURSORS_OVER_COMMIT` como número, e a regra de cursor não vê o uso solto da constante. O `TenantSqlScanTest` cobre esse caso nas fontes e procura `WITH HOLD` nas classes, nas fontes e nos recursos SQL; ele também recusa `open_tenant_context`, `set_config(`, `SET LOCAL`, `SET SESSION`, `SET` ou `RESET` de variável `app.*` e `pg_settings` fora do pacote `tenancy`. Nas fontes, nas classes e nos recursos SQL, recusa trava consultiva que não seja `pg_try_advisory_xact_lock`: a de sessão, a que espera e a compartilhada.
 - A regra de repositório de tenant sem transação por código segue só as classes do mesmo módulo do repositório. Não pega a transação aberta por uma classe de outro módulo, o gerenciador buscado por nome de bean ou por reflexão, nem a conexão crua de `DataSource.getConnection()`, que roda em autocommit sem contexto; esses casos ficam com a revisão de código, e o banco devolve zero linhas para eles.
 - A regra transitiva do validator segue só as classes do `okei-platform`. O que acontece dentro de uma biblioteca permitida, como o DSS, fica com a lista de proibidos e com a configuração do perfil `validator`.
 
@@ -89,6 +89,15 @@ O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3
 | `StrictBodyTest` | Corpo estrito pela aplicação real. |
 
 Como atualizar o contrato, a lista de exceções do teste de conformidade, as iscas e o corpo estrito estão em `docs/dev/api.md`.
+
+## Idempotência
+
+O módulo `idempotency` faz o `POST` anotado com `@Idempotent` produzir no máximo um efeito por `Idempotency-Key`, com o registro e o efeito na mesma transação e o escopo de tenant do ator. A chave é opcional: sem ela, o pedido roda sem registro e sem trava. A trava é `pg_try_advisory_xact_lock`, sem espera; a chave em processamento recebe 409 `idempotency_key_in_use` com `Retry-After: 1`, a chave com outro pedido recebe 422 `idempotency_key_reused`, e a repetição devolve o recurso lido de novo, sem segredo de exibição única. O registro vale 24 horas pelo `Clock`. O guia está em `docs/dev/idempotencia.md`.
+
+| Teste | O que confere |
+|---|---|
+| `IdempotencyKeyParsingTest` | Formato do cabeçalho: de 1 a 255 caracteres imprimíveis do ASCII, sem espaço na borda, um valor só, e o valor fora da mensagem e do `toString()`. |
+| `RequestFingerprintTest` | Hash do pedido em forma canônica e chave da trava. |
 
 ## Kernel compartilhado
 
@@ -299,7 +308,7 @@ A `V7__api_credential.sql` cria a tabela `api_credential`, com RLS forçada, só
 
 A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`), com RLS forçada, chave composta para `account`, grants por coluna, gatilhos que impõem as máquinas de estado de envelope, documento, signatário e link e a imutabilidade do conteúdo depois da criação. As máquinas ficam em `envelopes.state`, em tipos puros, com o mesmo vocabulário no banco e na API. O guia está em `docs/dev/envelopes.md`.
 
-A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga.
+A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
 Os testes com banco abaixo guardam o isolamento:
 

@@ -227,7 +227,7 @@ A `V10__envelopes.sql` cria `file`, `envelope`, `document`, `signer`, `signature
 
 ## Registro de idempotência
 
-A `V13__idempotency.sql` cria `idempotency_record`, tabela de tenant com a política padrão.
+A `V13__idempotency.sql` cria `idempotency_record`, tabela de tenant com a política padrão. O filtro que a usa está em `docs/dev/idempotencia.md`.
 
 | Coluna | Conteúdo |
 |---|---|
