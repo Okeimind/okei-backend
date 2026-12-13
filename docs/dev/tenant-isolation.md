@@ -339,4 +339,6 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 
 `TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
 
+Os testes da trilha (`AuditImmutabilityIT`, `AuditChainHeadIT`, `AuditActorIT` e `AuditOrganizationScopeIT`) conferem, pelo papel de runtime real, a RLS de `audit_chain` e de `audit_event`: zero linhas sem contexto, a conta irmã, a outra organização e o outro ambiente sem acesso, o `WITH CHECK` na escrita fora do contexto e a linha da organização só no escopo `org`.
+
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.
