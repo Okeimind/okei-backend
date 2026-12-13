@@ -13,6 +13,7 @@ import contractbaits.UndocumentedRouteBait;
 import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -36,7 +37,7 @@ import tools.jackson.databind.node.ObjectNode;
  * asserção de falha, alteram uma cópia do contrato ou sobem um contexto à parte com os controllers
  * do pacote {@code contractbaits}.
  */
-@SpringBootTest
+@SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 class OpenApiConformanceTest {
 
   private final OpenApiContract contract = OpenApiContract.load();
@@ -245,7 +246,7 @@ class OpenApiConformanceTest {
    */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
-  @SpringBootTest
+  @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
   @Import({
     StubApiKeyAuthentication.class,
     UndocumentedRouteBait.class,
