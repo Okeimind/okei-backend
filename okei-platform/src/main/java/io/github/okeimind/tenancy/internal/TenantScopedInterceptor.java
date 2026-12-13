@@ -53,7 +53,8 @@ final class TenantScopedInterceptor implements MethodInterceptor {
     return invocation.proceed();
   }
 
-  static void check() {
+  /** Confere as três condições e devolve o escopo da chamada. */
+  static TenantScope check() {
     TenantScope declared =
         DeclaredScope.current().orElseThrow(() -> new TenantContextException(Reason.NO_SCOPE));
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -64,5 +65,6 @@ final class TenantScopedInterceptor implements MethodInterceptor {
     if (!opened.equals(declared)) {
       throw new TenantContextException(Reason.SCOPE_CHANGED);
     }
+    return declared;
   }
 }

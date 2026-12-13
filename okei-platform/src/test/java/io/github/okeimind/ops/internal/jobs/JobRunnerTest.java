@@ -156,6 +156,11 @@ class JobRunnerTest {
         TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work) {
       return work.doInTransaction(new SimpleTransactionStatus());
     }
+
+    @Override
+    public TenantScope currentScope() {
+      throw new UnsupportedOperationException("not used by the job runner");
+    }
   }
 
   @Test
