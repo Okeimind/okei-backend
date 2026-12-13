@@ -80,7 +80,8 @@ class RlsCatalogIT {
           Map.entry("public.signer", PolicyVariant.STANDARD),
           Map.entry("public.signature_field", PolicyVariant.STANDARD),
           Map.entry("public.signing_link", PolicyVariant.STANDARD),
-          Map.entry("public.signing_session", PolicyVariant.STANDARD));
+          Map.entry("public.signing_session", PolicyVariant.STANDARD),
+          Map.entry("public.idempotency_record", PolicyVariant.STANDARD));
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
   private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
@@ -89,6 +90,7 @@ class RlsCatalogIT {
           "public.document",
           "public.envelope",
           "public.file",
+          "public.idempotency_record",
           "public.job",
           "public.signature_field",
           "public.signer",
@@ -97,8 +99,7 @@ class RlsCatalogIT {
 
   /**
    * Privilégios esperados dos papéis de runtime em organization e account: só leitura, e o
-   * app_validator fora. A escrita chega com as stories que criam conta e organização, cada uma
-   * atualizando esta matriz.
+   * app_validator fora. Quem der escrita a um papel nessas tabelas atualiza esta matriz.
    */
   private static final List<String> ORGANIZATION_AND_ACCOUNT_GRANTS =
       List.of(
@@ -108,6 +109,18 @@ class RlsCatalogIT {
           "app_seal public.organization SELECT",
           "app_worker public.account SELECT",
           "app_worker public.organization SELECT");
+
+  /**
+   * Privilégios esperados dos papéis de runtime em idempotency_record: a API lê, grava e apaga o
+   * registro vencido, sem UPDATE; o worker lê e apaga; app_seal e app_validator ficam sem acesso.
+   */
+  private static final List<String> IDEMPOTENCY_RECORD_GRANTS =
+      List.of(
+          "app_api public.idempotency_record DELETE",
+          "app_api public.idempotency_record INSERT",
+          "app_api public.idempotency_record SELECT",
+          "app_worker public.idempotency_record DELETE",
+          "app_worker public.idempotency_record SELECT");
 
   private static final List<String> TABLE_PRIVILEGES =
       List.of("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER");
@@ -504,6 +517,7 @@ class RlsCatalogIT {
               "6 true",
               "7 true",
               "10 true",
+              "13 true",
               "1000 true");
       assertThat(
               strings(
@@ -614,12 +628,17 @@ class RlsCatalogIT {
   /** Privilégios dos papéis de runtime em organization e account, por tabela ou por coluna. */
   static List<String> runtimeGrantsOnOrganizationAndAccount(Connection connection)
       throws SQLException {
+    return runtimeGrantsOn(connection, "public.organization", "public.account");
+  }
+
+  /** Privilégios dos papéis de runtime nas tabelas, por tabela ou por coluna. */
+  static List<String> runtimeGrantsOn(Connection connection, String... tables) throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
             """
             SELECT role_name || ' ' || table_name || ' ' || privilege
               FROM unnest(?::text[]) AS role_name,
-                   unnest(ARRAY['public.organization', 'public.account']) AS table_name,
+                   unnest(?::text[]) AS table_name,
                    unnest(?::text[]) AS privilege
              WHERE CASE WHEN privilege IN ('SELECT', 'INSERT', 'UPDATE', 'REFERENCES')
                         THEN pg_catalog.has_any_column_privilege(role_name, table_name, privilege)
@@ -628,7 +647,8 @@ class RlsCatalogIT {
              ORDER BY 1
             """)) {
       statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
-      statement.setArray(2, connection.createArrayOf("text", TABLE_PRIVILEGES.toArray()));
+      statement.setArray(2, connection.createArrayOf("text", tables));
+      statement.setArray(3, connection.createArrayOf("text", TABLE_PRIVILEGES.toArray()));
       return strings(statement);
     }
   }
@@ -858,6 +878,35 @@ class RlsCatalogIT {
     }
   }
 
+  /** Isca no registro de idempotência: sem RLS forçada, sem WITH CHECK e sem as duas chaves. */
+  @Test
+  void catalogChecksPointToTheIdempotencyTableWithoutItsControls() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("ALTER TABLE public.idempotency_record NO FORCE ROW LEVEL SECURITY");
+        statement.execute("DROP POLICY tenant_isolation ON public.idempotency_record");
+        statement.execute(policy("public.idempotency_record", STANDARD, null));
+        statement.execute(
+            "ALTER TABLE public.idempotency_record DROP CONSTRAINT idempotency_record_account_fkey");
+        statement.execute(
+            "ALTER TABLE public.idempotency_record"
+                + " DROP CONSTRAINT idempotency_record_organization_id_fkey");
+
+        assertThat(tenantTablesWithoutForcedRls(admin))
+            .containsExactly("public.idempotency_record");
+        assertThat(tenantPolicyViolations(admin))
+            .containsExactly("public.idempotency_record with check tenant_isolation");
+        assertThat(tenantTablesWithoutTenantKeys(admin))
+            .containsExactly(
+                "public.idempotency_record account key",
+                "public.idempotency_record organization key");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
   /**
    * Isca nas tabelas do envelope: a política de {@code envelope} sem a comparação de {@code
    * environment} e {@code signer} sem a chave composta para {@code account}, numa transação
@@ -968,6 +1017,38 @@ class RlsCatalogIT {
                 "app_worker public.organization UPDATE"));
         expected.sort(null);
         assertThat(runtimeGrantsOnOrganizationAndAccount(admin))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesHaveExactlyTheIdempotencyRecordGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, "public.idempotency_record"))
+          .containsExactlyInAnyOrderElementsOf(IDEMPOTENCY_RECORD_GRANTS);
+    }
+  }
+
+  /** Um UPDATE por coluna, um TRUNCATE ou o acesso do selo aparecem na matriz. */
+  @Test
+  void idempotencyRecordGrantCheckPointsToAnUpdateOfTheResource() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT UPDATE (resource_id) ON public.idempotency_record TO app_api");
+        statement.execute("GRANT TRUNCATE ON public.idempotency_record TO app_worker");
+        statement.execute("GRANT SELECT ON public.idempotency_record TO app_seal");
+
+        List<String> expected = new ArrayList<>(IDEMPOTENCY_RECORD_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_api public.idempotency_record UPDATE",
+                "app_seal public.idempotency_record SELECT",
+                "app_worker public.idempotency_record TRUNCATE"));
+        assertThat(runtimeGrantsOn(admin, "public.idempotency_record"))
             .containsExactlyInAnyOrderElementsOf(expected);
       } finally {
         admin.rollback();

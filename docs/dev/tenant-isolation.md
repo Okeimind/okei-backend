@@ -225,6 +225,32 @@ A `V10__envelopes.sql` cria `file`, `envelope`, `document`, `signer`, `signature
 
 `token_sha256` e `session_sha256` são únicos na tabela inteira, entre tenants, porque a busca do link pelo hash é global. Um `23505` por hash repetido exige o mesmo hash de 256 bits; um hash que difere num bit grava normalmente.
 
+## Registro de idempotência
+
+A `V13__idempotency.sql` cria `idempotency_record`, tabela de tenant com a política padrão.
+
+| Coluna | Conteúdo |
+|---|---|
+| `id` | uuid do registro (UUIDv7) |
+| `organization_id` | organização; chave para `organization (id)` |
+| `account_id` | conta do escopo da requisição; nulo no escopo `org` |
+| `environment` | `production` ou `sandbox` |
+| `owner_type`, `owner_id` | dono da chave: `account` com a conta da credencial, ou `organization` com a organização |
+| `method`, `route` | `POST` e o modelo da rota, como `/v1/envelopes/{id}/cancel` |
+| `idempotency_key_sha256` | SHA-256 da chave recebida, `bytea` de 32 bytes; a chave em claro não é gravada |
+| `request_sha256` | SHA-256 do pedido em forma canônica, `bytea` de 32 bytes |
+| `resource_type`, `resource_id` | recurso que a repetição lê de novo |
+| `status_http` | status da resposta original, de 200 a 299 |
+| `created_at`, `expires_at` | instantes do `Clock` da aplicação, sem `DEFAULT`; `expires_at` é sempre `created_at` mais 24 horas (`CHECK`) |
+
+Nenhuma coluna guarda corpo de requisição nem de resposta, e não há coluna de estado: a linha só existe depois do commit do efeito. Os dois hashes têm `SET STATISTICS 0`, e o `ANALYZE` não guarda amostra deles.
+
+O índice único `(environment, owner_type, owner_id, method, route, idempotency_key_sha256)` leva o ambiente: a mesma chave da mesma organização em produção e no sandbox grava uma linha em cada um, sem `23505`.
+
+As colunas de tenant são as do escopo em que a requisição rodou, para a linha passar pela política na transação do negócio. A credencial de conta grava `owner_type = 'account'` com `owner_id = account_id` (`CHECK`). A credencial de organização grava `owner_type = 'organization'` com `owner_id = organization_id` (`CHECK`) e `account_id` nulo no escopo `org`; quando age numa conta-alvo, a requisição roda no escopo `account` dela, e a linha leva essa conta em `account_id`. Por isso o escopo `account` de uma conta vê os registros da própria credencial de conta e os que a organização gravou agindo nessa conta, e não vê os da conta irmã nem os do escopo `org`. O escopo `org` vê todos os registros da organização no ambiente.
+
+`app_api` tem `SELECT`, `INSERT` e `DELETE` (troca do registro vencido), sem `UPDATE` nem `TRUNCATE`. `app_worker` tem `SELECT` e `DELETE`, para a limpeza dos vencidos. `app_seal` e `app_validator` não têm acesso.
+
 ## Funções de bootstrap
 
 As únicas consultas sem contexto de tenant passam por funções `SECURITY DEFINER` com dono `app_bootstrap`. Cada uma devolve só a identificação necessária para abrir o contexto, tem `search_path` fixo na definição (`SET search_path = pg_catalog, pg_temp`) e usa nomes qualificados no corpo. O `EXECUTE` é revogado de `PUBLIC` e concedido só aos papéis que precisam.
@@ -290,7 +316,7 @@ O `BootstrapCatalogIT` falha se o catálogo tiver uma função `SECURITY DEFINER
 - toda tabela de tenant tem uma única política, `tenant_isolation`, permissiva, para todos os comandos e todos os papéis, com `USING` e `WITH CHECK` iguais à expressão da variante dela (padrão, `account` ou `organization`). A expressão de cada variante fica fixa no teste, nunca lida das migrações: o teste cria uma política de referência com esse texto numa transação desfeita e compara a saída do `pg_get_expr`. Iscas cobrem política sem a condição de `app.xact_id`, segunda política permissiva, política `RESTRICTIVE`, `WITH CHECK` ausente, `ELSE true` no `CASE` do escopo, política só de `SELECT` ou só para um papel e tabela só com `organization_id` e sem RLS;
 - toda tabela de tenant com `account_id` tem a chave composta para `account (id, organization_id, environment)`, validada; onde `account_id` aceita nulo, e na própria `account`, há também `organization_id` para `organization (id)`. Uma isca tira o `WITH CHECK` e as duas chaves de `api_credential`, numa transação desfeita;
 - nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
-- em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`;
+- em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`; em `idempotency_record`, a matriz descrita em "Registro de idempotência";
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator`, do `app_bootstrap` ou do `app_queue`;
 - atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator`, do dono do banco corrente (`datdba`) ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel. A isca do dono do banco passa o banco a um papel sem atributo e o schema `public` ao `app_migrator`, numa transação desfeita;
@@ -313,5 +339,7 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 `TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
 
 `EnvelopeTenantIsolationIT` cria uma linha em cada tabela do envelope na conta A pelos repositórios no `TenantContext`, como `app_api`, e confere, como `app_api` e `app_worker` com SQL direto, zero linhas lidas, mudadas e apagadas e o `INSERT` recusado pela política nos contextos da conta irmã, de outra organização e da conta A em `sandbox`, com o contexto de A em produção como controle.
+
+`SchemaConstraintsIT` confere as colunas fixas de `idempotency_record`, a lista fixa das colunas de texto e binárias (nenhuma de corpo nem de estado), os índices, o `23505` de duas linhas iguais com a mesma chave aceita em produção e no sandbox, as iscas de cada `CHECK` e a ausência dos dois hashes em `pg_statistic` depois do `ANALYZE`. `RlsCatalogIT` confere a matriz de grants da tabela, com uma isca de `UPDATE (resource_id)` para `app_api`, e uma isca sem RLS forçada, sem `WITH CHECK` e sem as duas chaves.
 
 Toda migração que cria tabela de tenant precisa manter esses testes verdes.
