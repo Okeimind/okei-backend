@@ -77,6 +77,19 @@ A ordem das checagens é: formato, comparação do hash (sempre uma, contra um r
 
 O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
+## Contrato da API
+
+O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3.1, escrito à mão, com o servidor `/v1`. Cada operação declara o escopo de API em `x-scopes`, e a operação documentada que ainda não tem rota leva `x-availability: planned`. Hoje todas as operações estão planejadas.
+
+| Teste | O que confere |
+|---|---|
+| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, e o escopo de cada método contra o `x-scopes`. |
+| `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado e conteúdo público (sem identificador interno, host real nem dado pessoal). |
+| `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato e o filtro de request id dão o mesmo resultado num corpus fixo. |
+| `StrictBodyTest` | Corpo estrito pela aplicação real. |
+
+Como atualizar o contrato, a lista de exceções do teste de conformidade, as iscas e o corpo estrito estão em `docs/dev/api.md`.
+
 ## Kernel compartilhado
 
 O módulo `shared` reúne o que os outros módulos usam para identificador, tempo e erro.
@@ -108,6 +121,7 @@ Toda resposta de erro tem este corpo:
 O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é texto para pessoas e pode mudar. O `request_id` é o mesmo do cabeçalho. O `ApiExceptionHandler`, em `api.error`, monta a resposta:
 
 - Corpo ou parâmetro inválido sai com 422 e `validation_failed`, com um item em `fields` por problema. O `reason` é o código da regra em snake_case (`NotBlank` vira `not_blank`). Parâmetro ausente tem `reason` igual a `required`, e parâmetro com tipo errado, `invalid_format`.
+- O corpo JSON é lido com regras estritas: campo desconhecido (inclusive o que o servidor define, como `id` e `status`, e o nome com outra caixa), nome repetido no mesmo objeto e valor de tipo errado (inclusive número com fração em campo inteiro, sem truncar, e número fora da faixa do tipo) saem com 422 e `validation_failed`, um item por campo, com `reason` `unknown_field`, `duplicate_field` ou `invalid_format`. O nome do campo sai só com até 64 caracteres de `A-Za-z0-9_.[]-`; outro nome sai como `invalid_field_name`. O valor nunca volta. Corpo vazio sai 400, e JSON malformado também sai 400, a não ser que a leitura encontre antes um campo recusado, que sai 422. Só o conversor das requisições HTTP é estrito; os outros leitores de JSON da aplicação não mudam.
 - `DomainException` sai com o status, o código e os campos da exceção. Quando ela traz um tempo de espera, a resposta tem `Retry-After` em segundos, arredondado para cima.
 - Parâmetro que o Tomcat não consegue ler, como percent-encoding inválido na query string, sai com o status 4xx que o Tomcat indica, em geral 400 e `bad_request`, sem registro no log.
 - As demais exceções do Spring MVC saem com o status delas e o código igual ao nome do status em snake_case, como `not_found` e `method_not_allowed`.
@@ -150,7 +164,7 @@ Na subida, o `LoggingConfiguration` instala o `UncaughtExceptionLogger` como han
 
 Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie em INFO. O `application.yml` põe o logger `org.apache.tomcat.util.http.parser.Cookie` em WARN, e essa linha não sai.
 
-O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
+O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em corpo recusado pela leitura estrita, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
 
 ## Requisitos
 
@@ -188,7 +202,7 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável
 ./mvnw -B -Plicense-check verify
 ```
 
-O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, e recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`.
+O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
 
 O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
 
