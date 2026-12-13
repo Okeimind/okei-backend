@@ -221,6 +221,37 @@ Na requisição da API, a autenticação abre o escopo pela credencial: `account
 
 `app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
 
+## Trilha encadeada
+
+A `V11__audit_trail.sql` cria as tabelas da trilha. O guia completo, com os gatilhos, o `append` e o ator, está em `docs/dev/audit.md`.
+
+| Tabela | Tenant | Colunas de tenant e chave |
+|---|---|---|
+| `audit_chain` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id)` |
+| `audit_event` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id, seq)` |
+| `audit_checkpoint` | não | `environment` sem dado de tenant; chave primária `(environment, id)` |
+| `audit_checkpoint_leaf` | não | `environment` sem dado de tenant; chave estrangeira `(environment, checkpoint_id)` |
+
+Como em `api_credential`, `account_id` nulo marca a linha da organização: a chave composta para `account` não a confere, e `organization_id` também referencia `organization (id)`. Com a política padrão, essa linha só aparece no escopo `org` da própria organização e do mesmo ambiente. As tabelas de checkpoint nascem sem grant para os papéis de runtime.
+
+`app_api`, `app_worker` e `app_seal` têm `SELECT` e `INSERT` em `audit_chain` e em `audit_event`, e `UPDATE` só em `last_seq` e `last_hash` de `audit_chain`. Nenhum `UPDATE`, `DELETE` nem `TRUNCATE` em `audit_event`; um gatilho recusa os três para todo papel, inclusive o dono e o administrador.
+
+## Estatísticas do planejador
+
+O `ANALYZE` copia amostras de cada coluna para `pg_statistic`, e a visão `pg_stats` as mostra a quem tem `SELECT` na coluna, salvo quando a tabela tem RLS ativa para quem consulta: no PostgreSQL 18 a visão filtra por `has_column_privilege` e por `relrowsecurity = false OR NOT row_security_active(...)`, e `pg_statistic` não tem `SELECT` para os papéis de runtime. Nas tabelas de tenant a RLS é forçada, e o runtime não vê nenhuma linha delas em `pg_stats`. O canal existe em tabela sem RLS com coluna sensível legível por um papel de runtime, e no que o dono e o administrador leem.
+
+Regra: toda coluna secreta (segredo, hash de token, de sessão ou de segredo, chave embrulhada, `*_enc`, referência a PFX), pseudonimizada (HMAC, `payload` da trilha) ou com dado pessoal em claro ou mascarado (`*_masked`, destino mascarado, `external_reference`, `document.name`, `cancel_reason`, códigos e hashes da projeção do validador) nasce com `ALTER COLUMN ... SET STATISTICS 0` na migração que a cria. Coluna que já existe e já tem dado recebe também `pg_clear_attribute_stats`, numa migração nova, sem editar migração aplicada. O planejador não precisa dessas amostras: as buscas nelas são por igualdade em índice único ou vêm depois do filtro de tenant. A leitura de `pg_stats` não é revogada dos papéis de runtime.
+
+Colunas da regra no banco principal:
+
+| Coluna | Migração | Limpeza |
+|---|---|---|
+| `audit_event.payload` | `V11__audit_trail.sql`, que cria a coluna | não precisa, a coluna nasce vazia |
+| `api_credential.secret_sha256` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
+| `job.lease_token` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
+
+Quem cria coluna da regra acrescenta, no mesmo commit, o `SET STATISTICS 0` na migração que a cria e a linha nova na lista fixa do `StatisticsCatalogIT` e nesta tabela. O `StatisticsCatalogIT` confere que cada coluna da lista tem estatística 0 e que a lista é exatamente o conjunto de colunas com estatística 0, procura pelo nome as colunas que parecem da regra e não estão na lista, confere a limpeza do que já existia (migra até a versão anterior, grava, roda `ANALYZE`, aplica a regra e vê a amostra sumir) e, como cada papel de runtime, com linhas gravadas e `ANALYZE`, encontra zero linhas das tabelas de tenant em `pg_stats`. O controle é uma tabela sem RLS com `SELECT` para o papel, que aparece em `pg_stats`: o teste vê a perda do filtro numa troca de versão do PostgreSQL. A lista cobre só o banco principal; o keystore tem a dele.
+
 ## Funções de bootstrap
 
 As únicas consultas sem contexto de tenant passam por funções `SECURITY DEFINER` com dono `app_bootstrap`. Cada uma devolve só a identificação necessária para abrir o contexto, tem `search_path` fixo na definição (`SET search_path = pg_catalog, pg_temp`) e usa nomes qualificados no corpo. O `EXECUTE` é revogado de `PUBLIC` e concedido só aos papéis que precisam.
