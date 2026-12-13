@@ -277,6 +277,40 @@ class LogPiiScanTest {
     }
   }
 
+  /**
+   * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
+   * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
+   * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
+   * cancelamento ou o código de recusa.
+   */
+  @Test
+  void envelopeWriteFailuresLeaveNoRowDataInLogsOrExceptions() {
+    EnvelopeWriteLogScan scan = EnvelopeWriteLogScan.run();
+
+    assertThat(scan.exceptionTexts).hasSize(13);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(13);
+    String driver = String.join("", scan.driverMessages);
+    List<String> reachedTheDriver = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream()
+            .filter(driver::contains)
+            .findAny()
+            .ifPresent(v -> reachedTheDriver.add(name)));
+    assertThat(reachedTheDriver)
+        .as("controle: os canários chegam à mensagem do driver")
+        .containsExactlyInAnyOrder("name_enc", "email_enc", "phone_enc", "text");
+
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("row data found in logs or exceptions").isEmpty();
+    assertThat(output).doesNotContain("Failing row contains");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
   @Test
   void everyLineIsJsonWithOnlyAllowedFields() {
     for (String line : lines) {
