@@ -85,6 +85,9 @@ As rotas que usarem a anotação tratam o segredo assim:
 |---|---|
 | `IdempotencyKeyParsingTest` | Formato do cabeçalho, valores repetidos e o valor fora da mensagem, do campo e do `toString()`. |
 | `RequestFingerprintTest` | Forma canônica do corpo, partes do hash do pedido e partes da chave da trava. |
+| `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos com a primeira requisição retida por uma trava de teste, 20 rodadas de 16 requisições, a mesma chave em outro tenant, rota e método, a colisão da trava e o caminho sem trava, em que o índice responde. |
+| `IdempotencyAttackIT` | Pool de uma conexão: corpo, caminho e consulta diferentes, segredo de exibição única e dado pessoal fora do registro, recurso apagado ou invisível, falha depois da gravação e no commit, validade, cabeçalho malformado antes do banco, métodos sem idempotência, dono vindo só do ator, pedido sem ator, escopo de API antes da repetição, `POST` sem chave sem registro e sem trava, travas que sobram na conexão, varredura do log e ataques por SQL direto como `app_api`. |
 | `SchemaConstraintsIT`, `RlsCatalogIT` | Colunas, índices, `CHECK`, estatística, política e grants da tabela. |
 | `TenantSqlScanTest` | Só a trava de transação sem espera no código e nos recursos SQL, com iscas. |
 
+O endpoint dos testes fica em fonte de teste, sob `/v1/test/idempotency`, e não entra no jar.
