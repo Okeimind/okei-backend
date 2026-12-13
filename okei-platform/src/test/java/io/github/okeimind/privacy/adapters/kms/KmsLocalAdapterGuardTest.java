@@ -10,6 +10,7 @@ import io.github.okeimind.privacy.TestMasterKeys;
 import io.github.okeimind.privacy.TestMasterKeys.MasterKey;
 import io.github.okeimind.shared.LocalAdapter;
 import io.github.okeimind.shared.SharedConfiguration;
+import io.github.okeimind.shared.TestEnvironments;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -206,6 +207,7 @@ class KmsLocalAdapterGuardTest {
         .run(context -> assertThat(context).doesNotHaveBean(KmsPort.class));
     runner
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("api"))
+        .withPropertyValues(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .run(context -> assertThat(context).doesNotHaveBean(KmsPort.class));
   }
 

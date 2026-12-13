@@ -1,0 +1,186 @@
+package io.github.okeimind.privacy;
+
+import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
+import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
+import io.github.okeimind.privacy.internal.keys.WormTombstones;
+import io.github.okeimind.shared.WormPort;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.MeterRegistry;
+import java.util.EnumMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+/**
+ * Verificador de destruição, sem tenant. Cobra:
+ *
+ * <ol>
+ *   <li>nenhum {@code key_ref} com lápide em qualquer fonte existe em {@code signer_key} ({@code
+ *       destroyed_key_present});
+ *   <li>as três fontes têm o mesmo conjunto de {@code key_ref}, com o mesmo motivo, e o instante do
+ *       principal e do {@code tombstone_log} é igual ao da WORM ({@code
+ *       key_destruction_incomplete});
+ *   <li>(ponto aberto a uma {@link Check} extra, que soma achados sem mudar os outros itens);
+ *   <li>cada chave de {@code tombstones/} tem uma única versão ({@code anchor_extra_version}).
+ * </ol>
+ *
+ * <p>Os itens 1 e 2 se corrigem repetindo a destruição a partir de qualquer fonte; o item 4 não se
+ * corrige e vai para investigação. A saída é o relatório, a métrica {@value #FINDINGS_METRIC} por
+ * alerta e uma linha de log por alerta, só com o nome e a contagem: nenhum {@code key_ref} em
+ * rótulo de métrica nem no log.
+ */
+public final class DestructionVerifier {
+
+  public static final String FINDINGS_METRIC = "okei.privacy.destruction.verifier.findings";
+  public static final String RUNS_METRIC = "okei.privacy.destruction.verifier.runs";
+
+  private static final Logger LOG = LoggerFactory.getLogger(DestructionVerifier.class);
+
+  /** Alertas do verificador. */
+  public enum Alert {
+    DESTROYED_KEY_PRESENT("destroyed_key_present", true),
+    KEY_DESTRUCTION_INCOMPLETE("key_destruction_incomplete", true),
+    ANCHOR_EXTRA_VERSION("anchor_extra_version", false);
+
+    private final String value;
+    private final boolean correctable;
+
+    Alert(String value, boolean correctable) {
+      this.value = value;
+      this.correctable = correctable;
+    }
+
+    public String value() {
+      return value;
+    }
+
+    /** Se repetir a destruição corrige; o contrário vai para investigação. */
+    public boolean correctable() {
+      return correctable;
+    }
+  }
+
+  /** Cobrança extra, com as lápides do principal; soma achados ao relatório. */
+  @FunctionalInterface
+  public interface Check {
+    Map<Alert, Set<UUID>> findings(Map<UUID, Tombstone> mainTombstones);
+  }
+
+  /** Achados por alerta; todos os alertas presentes, vazios quando passam. */
+  public record Report(Map<Alert, Set<UUID>> findings) {
+
+    public boolean passed() {
+      return findings.values().stream().allMatch(Set::isEmpty);
+    }
+
+    public Set<UUID> of(Alert alert) {
+      return findings.getOrDefault(alert, Set.of());
+    }
+  }
+
+  private final SignerKeyRepository keystore;
+  private final SignerKeyTombstoneRepository mainTombstones;
+  private final WormTombstones worm;
+  private final List<Check> extraChecks;
+  private final Map<Alert, AtomicInteger> gauges = new EnumMap<>(Alert.class);
+  private final Counter passedRuns;
+  private final Counter failedRuns;
+
+  public DestructionVerifier(
+      SignerKeyRepository keystore,
+      SignerKeyTombstoneRepository mainTombstones,
+      WormPort worm,
+      MeterRegistry registry,
+      List<Check> extraChecks) {
+    this.keystore = keystore;
+    this.mainTombstones = mainTombstones;
+    this.worm = new WormTombstones(worm);
+    this.extraChecks = List.copyOf(extraChecks);
+    for (Alert alert : Alert.values()) {
+      gauges.put(
+          alert,
+          Objects.requireNonNull(
+              registry.gauge(
+                  FINDINGS_METRIC,
+                  List.of(io.micrometer.core.instrument.Tag.of("alert", alert.value())),
+                  new AtomicInteger())));
+    }
+    this.passedRuns = registry.counter(RUNS_METRIC, "result", "passed");
+    this.failedRuns = registry.counter(RUNS_METRIC, "result", "failed");
+  }
+
+  /** Lê as três fontes e o keystore e cobra os itens. */
+  public Report verify() {
+    Map<UUID, WormTombstones.Stored> wormStored = worm.all();
+    Map<UUID, Tombstone> main = mainTombstones.all();
+    Map<UUID, Tombstone> log = keystore.tombstoneLog();
+
+    Set<UUID> all = new TreeSet<>();
+    all.addAll(wormStored.keySet());
+    all.addAll(main.keySet());
+    all.addAll(log.keySet());
+
+    Map<Alert, Set<UUID>> findings = new EnumMap<>(Alert.class);
+    for (Alert alert : Alert.values()) {
+      findings.put(alert, new TreeSet<>());
+    }
+    findings.get(Alert.DESTROYED_KEY_PRESENT).addAll(keystore.presentKeys(all).keySet());
+    for (UUID keyRef : all) {
+      Optional<Tombstone> inWorm =
+          Optional.ofNullable(wormStored.get(keyRef)).flatMap(WormTombstones.Stored::tombstone);
+      Tombstone inMain = main.get(keyRef);
+      Tombstone inLog = log.get(keyRef);
+      if (inWorm.isEmpty()
+          || inMain == null
+          || inLog == null
+          || !inWorm.get().equals(inMain)
+          || !inWorm.get().equals(inLog)) {
+        findings.get(Alert.KEY_DESTRUCTION_INCOMPLETE).add(keyRef);
+      }
+    }
+    wormStored.forEach((keyRef, stored) -> {
+      if (stored.versions() > 1) {
+        findings.get(Alert.ANCHOR_EXTRA_VERSION).add(keyRef);
+      }
+    });
+    for (Check check : extraChecks) {
+      check.findings(main).forEach((alert, keyRefs) -> findings.get(alert).addAll(keyRefs));
+    }
+
+    Report report = new Report(findings);
+    publish(report);
+    return report;
+  }
+
+  private void publish(Report report) {
+    for (Alert alert : Alert.values()) {
+      int count = report.of(alert).size();
+      gauges.get(alert).set(count);
+      if (count > 0) {
+        LOG.atError()
+            .addKeyValue("alert", alert.value())
+            .addKeyValue("count", count)
+            .addKeyValue("correctable", alert.correctable())
+            .log("key destruction verifier alert {} count={}", alert.value(), count);
+      } else {
+        LOG.atInfo()
+            .addKeyValue("alert", alert.value())
+            .addKeyValue("count", 0)
+            .log("key destruction verifier check {} passed", alert.value());
+      }
+    }
+    (report.passed() ? passedRuns : failedRuns).increment();
+  }
+
+  @Override
+  public String toString() {
+    return "DestructionVerifier";
+  }
+}

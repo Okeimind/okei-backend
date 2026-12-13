@@ -7,6 +7,7 @@ import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.api.json.StrictBodyTestController.Draft;
 import io.github.okeimind.ops.JobPayload;
 import io.github.okeimind.shared.RequestIdFilter;
+import io.github.okeimind.shared.TestEnvironments;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -31,7 +32,7 @@ import tools.jackson.databind.json.JsonMapper;
  * que o servidor define, nome repetido, caixa diferente e tipo errado são recusados com 422, sem
  * eco do valor e sem chegar ao método.
  */
-@SpringBootTest
+@SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({StrictBodyTestController.class, TestRoutesSecurity.class})
 class StrictBodyTest {
 

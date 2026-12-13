@@ -3,6 +3,7 @@ package io.github.okeimind.idempotency;
 import io.github.okeimind.idempotency.IdempotencyTestConfiguration.RecordingDataSource;
 import io.github.okeimind.idempotency.internal.LockKeyDerivation;
 import io.github.okeimind.shared.MutableClock;
+import io.github.okeimind.shared.TestEnvironments;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -29,7 +30,9 @@ import tools.jackson.databind.json.JsonMapper;
  * cadeia de segurança de produção, o banco de {@link IdempotencyTestDatabase} como {@code app_api},
  * o relógio simulado e o controller de teste.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(IdempotencyTestConfiguration.class)
 abstract class IdempotencyTestBase {
 

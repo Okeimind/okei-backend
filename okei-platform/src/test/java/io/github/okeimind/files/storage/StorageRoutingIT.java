@@ -11,6 +11,7 @@ import io.github.okeimind.files.StoragePort;
 import io.github.okeimind.files.StorageRouteNotFoundException;
 import io.github.okeimind.files.StoredObject;
 import io.github.okeimind.files.StoredObjectNotFoundException;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.testing.ContainerStartup;
 import java.net.URI;
@@ -132,6 +133,7 @@ class StorageRoutingIT {
 
     application =
         new SpringApplicationBuilder(StorageApplication.class)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
             .web(WebApplicationType.NONE)
             .bannerMode(Banner.Mode.OFF)
             .run(
@@ -330,7 +332,7 @@ class StorageRoutingIT {
       while (result.next()) {
         versions.add(result.getString(1));
       }
-      assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "10", "13");
+      assertThat(versions).containsExactly("1", "2", "3", "4", "5", "6", "7", "10", "12", "13");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();

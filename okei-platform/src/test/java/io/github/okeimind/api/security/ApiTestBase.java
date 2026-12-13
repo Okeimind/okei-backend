@@ -4,6 +4,7 @@ import io.github.okeimind.api.security.ApiTestConfiguration.CountingAuthenticato
 import io.github.okeimind.api.security.ApiTestConfiguration.RecordingDataSource;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.shared.MutableClock;
+import io.github.okeimind.shared.TestEnvironments;
 import java.time.Duration;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeEach;
@@ -20,7 +21,9 @@ import org.springframework.test.context.DynamicPropertySource;
  * segurança de produção, o banco de {@link ApiTestDatabase} acessado como {@code app_api}, o
  * relógio simulado e o controller de teste.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(ApiTestConfiguration.class)
 abstract class ApiTestBase {
 

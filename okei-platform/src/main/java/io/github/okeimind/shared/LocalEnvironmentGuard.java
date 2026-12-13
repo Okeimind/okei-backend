@@ -18,6 +18,9 @@ import org.springframework.core.env.Environment;
  * adaptador local ou desligar uma guarda. A subida é recusada quando:
  *
  * <ul>
+ *   <li>{@code okei.environment} não existe ou está em branco, em qualquer perfil. Nenhum {@code
+ *       application*.yml} do artefato define a propriedade: ela vem do comando de execução ou da
+ *       implantação, e a mensagem de recusa nunca traz o valor;
  *   <li>o perfil {@code local} ou {@code test} está ativo e {@code okei.environment} é outro valor
  *       ou não existe;
  *   <li>{@code okei.environment} é {@code local} ou {@code test} e nenhum dos dois perfis está
@@ -25,8 +28,7 @@ import org.springframework.core.env.Environment;
  *   <li>há um bean anotado com {@link LocalAdapter} fora do modo local.
  * </ul>
  *
- * <p>Nenhum perfil além do {@code local} define {@code okei.environment}. Roda como {@link
- * BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
+ * <p>Roda como {@link BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
  */
 public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, EnvironmentAware {
 
@@ -80,14 +82,21 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
   }
 
   /**
-   * Falha em cada combinação parcial: perfil local sem o ambiente local, ambiente local sem o
-   * perfil local, ou adaptador local fora do modo local.
+   * Falha sem {@code okei.environment} e em cada combinação parcial: perfil local sem o ambiente
+   * local, ambiente local sem o perfil local, ou adaptador local fora do modo local.
    */
   static void check(
       @Nullable String okeiEnvironment,
       Collection<String> localProfiles,
       Collection<String> localAdapters) {
-    String shown = okeiEnvironment == null ? "not set" : "'" + okeiEnvironment + "'";
+    if (okeiEnvironment == null || okeiEnvironment.isBlank()) {
+      throw new IllegalStateException(
+          "Refusing to start: "
+              + ENVIRONMENT_PROPERTY
+              + " is required in every profile. Pass it on the command line or in the deployment"
+              + " (OKEI_ENVIRONMENT); no application*.yml of the artifact sets it.");
+    }
+    String shown = "'" + okeiEnvironment + "'";
     if (!localProfiles.isEmpty() && !isLocalEnvironment(okeiEnvironment)) {
       throw refusal(
           ENVIRONMENT_PROPERTY

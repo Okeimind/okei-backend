@@ -7,13 +7,17 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.okeimind.OkeiApplication;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 /**
  * Modo local é o perfil {@code local} ou {@code test} e {@code okei.environment} {@code local} ou
@@ -29,6 +33,7 @@ class LocalEnvironmentGuardTest {
     "OKEI_DB_ADMIN_PASSWORD=unused",
     "OKEI_KEYSTORE_DB_ADMIN_PASSWORD=unused",
     "OKEI_KEYSTORE_DB_APP_PASSWORD=unused",
+    "OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD=unused",
     "OKEI_S3_ACCESS_KEY=unused",
     "OKEI_S3_SECRET_KEY=unused"
   };
@@ -67,22 +72,15 @@ class LocalEnvironmentGuardTest {
   @CsvSource({
     "local, production",
     "local, sandbox",
-    "local, ''",
     "test, production",
-    "test, ''",
+    "test, sandbox",
     "validator test, sandbox"
   })
   void localOrTestProfileWithAnotherEnvironmentRefusesToStart(
       String profiles, String okeiEnvironment) {
     SpringApplicationBuilder builder = application(profiles(profiles));
-    String[] arguments = arguments(okeiEnvironment);
-    if (profiles.contains("local") && okeiEnvironment.isEmpty()) {
-      // O application-local.yml define local; o teste apaga o valor
-      arguments = new String[] {"--okei.environment="};
-    }
-    String[] run = arguments;
 
-    assertThatThrownBy(() -> builder.run(run).close())
+    assertThatThrownBy(() -> builder.run(arguments(okeiEnvironment)).close())
         .hasStackTraceContaining("Refusing to start: okei.environment is")
         .hasStackTraceContaining("but local profiles");
   }
@@ -105,7 +103,7 @@ class LocalEnvironmentGuardTest {
   // Terceira combinação: bean @LocalAdapter fora do modo local
 
   @ParameterizedTest(name = "perfis [{0}], okei.environment=''{1}''")
-  @CsvSource({"validator, production", "validator, ''", "'', sandbox", "'', ''"})
+  @CsvSource({"validator, production", "validator, sandbox", "'', sandbox", "'', production"})
   void localAdapterOutsideTheLocalModeRefusesToStart(String profiles, String okeiEnvironment) {
     SpringApplicationBuilder builder = withLocalAdapter(application(profiles(profiles)));
 
@@ -129,26 +127,91 @@ class LocalEnvironmentGuardTest {
     }
   }
 
+  // Ambiente obrigatório em toda subida
+
+  /** Ambiente com as variáveis do sistema trocadas pelas do teste, como no comando de execução. */
+  private static StandardEnvironment withVariables(Map<String, Object> variables) {
+    StandardEnvironment environment = new StandardEnvironment();
+    environment
+        .getPropertySources()
+        .replace(
+            StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+            new SystemEnvironmentPropertySource(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables));
+    return environment;
+  }
+
+  @ParameterizedTest(name = "perfis [{0}]")
+  @ValueSource(
+      strings = {"", "local", "test", "api", "worker", "seal", "validator", "local worker"})
+  void startWithoutTheEnvironmentIsRefusedInEveryProfile(String profiles) {
+    SpringApplicationBuilder builder =
+        application(profiles(profiles)).environment(withVariables(Map.of()));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining(
+            "Refusing to start: okei.environment is required in every profile");
+  }
+
+  @ParameterizedTest(name = "okei.environment=''{0}''")
+  @ValueSource(strings = {"", " ", "\t"})
+  void blankEnvironmentIsRefusedAndTheMessageCarriesNoValue(String blank) {
+    SpringApplicationBuilder builder =
+        application("local").environment(withVariables(Map.of("OKEI_ENVIRONMENT", blank)));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining("okei.environment is required in every profile")
+        .satisfies(error ->
+            assertThat(error.getMessage() + String.valueOf(error.getCause()))
+                .doesNotContain("'" + blank + "'"));
+  }
+
   @Test
-  void localProfileStartsInTheLocalEnvironment() {
-    try (ConfigurableApplicationContext context = application("local").run()) {
+  void localProfileWithoutTheVariableIsRefused() {
+    SpringApplicationBuilder builder =
+        application("local").environment(withVariables(Map.of("PATH", "/usr/bin")));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining("okei.environment is required in every profile");
+  }
+
+  @Test
+  void localProfileWithTheVariableOnTheCommandStartsInTheLocalMode() {
+    SpringApplicationBuilder builder =
+        application("local").environment(withVariables(Map.of("OKEI_ENVIRONMENT", "local")));
+
+    try (ConfigurableApplicationContext context = builder.run()) {
       assertThat(context.getEnvironment().getProperty("okei.environment")).isEqualTo("local");
       assertThat(context.getEnvironment().getActiveProfiles()).containsExactly("local");
+      assertThat(LocalEnvironmentGuard.isLocalMode(context.getEnvironment())).isTrue();
     }
   }
 
   @Test
-  void roleProfileStartsWithoutAnyEnvironmentAndOutsideTheLocalMode() {
-    try (ConfigurableApplicationContext context = application("validator").run()) {
-      assertThat(context.getEnvironment().getProperty("okei.environment")).isNull();
+  void workerProfileWithoutTheEnvironmentIsRefused() {
+    SpringApplicationBuilder builder = application("worker").environment(withVariables(Map.of()));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining("okei.environment is required in every profile");
+  }
+
+  @Test
+  void roleProfileWithAnEnvironmentStartsOutsideTheLocalMode() {
+    try (ConfigurableApplicationContext context =
+        application("validator").run("--okei.environment=production")) {
+      assertThat(context.getEnvironment().getProperty("okei.environment")).isEqualTo("production");
       assertThat(LocalEnvironmentGuard.isLocalMode(context.getEnvironment())).isFalse();
     }
   }
 
   @Test
   void checkRefusesEveryPartialCombination() {
-    assertThatCode(() -> LocalEnvironmentGuard.check(null, List.of(), List.of()))
-        .doesNotThrowAnyException();
+    assertThatThrownBy(() -> LocalEnvironmentGuard.check(null, List.of(), List.of()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("okei.environment is required in every profile");
+    assertThatThrownBy(() -> LocalEnvironmentGuard.check(" ", List.of("local"), List.of()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("okei.environment is required in every profile");
     assertThatCode(() -> LocalEnvironmentGuard.check("production", List.of(), List.of()))
         .doesNotThrowAnyException();
     assertThatCode(() -> LocalEnvironmentGuard.check("local", List.of("local"), List.of("kms")))
@@ -158,7 +221,7 @@ class LocalEnvironmentGuardTest {
 
     assertThatThrownBy(() -> LocalEnvironmentGuard.check(null, List.of("local"), List.of()))
         .isInstanceOf(IllegalStateException.class)
-        .hasMessageContaining("okei.environment is not set");
+        .hasMessageContaining("okei.environment is required in every profile");
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("LOCAL", List.of("local"), List.of()))
         .isInstanceOf(IllegalStateException.class);
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("test", List.of(), List.of()))
@@ -170,7 +233,7 @@ class LocalEnvironmentGuardTest {
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("sandbox", List.of(), List.of("kms")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("local adapters [kms] are loaded outside the local mode");
-    assertThatThrownBy(() -> LocalEnvironmentGuard.check(null, List.of(), List.of("kms")))
+    assertThatThrownBy(() -> LocalEnvironmentGuard.check("production", List.of(), List.of("kms")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("local adapters [kms]");
   }

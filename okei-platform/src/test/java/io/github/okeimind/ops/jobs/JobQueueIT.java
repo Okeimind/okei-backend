@@ -22,6 +22,7 @@ import io.github.okeimind.ops.internal.jobs.JdbcJobQueue;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
@@ -680,6 +681,7 @@ class JobQueueIT {
     arguments.add("--spring.datasource.hikari.maximum-pool-size=8");
     arguments.addAll(List.of(extraArguments));
     return new SpringApplicationBuilder(application)
+        .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .web(WebApplicationType.NONE)
         .bannerMode(Banner.Mode.OFF)
         .run(arguments.toArray(String[]::new));

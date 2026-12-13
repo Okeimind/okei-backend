@@ -27,8 +27,9 @@ spring:
     host: localhost
     port: 11025
 
+# okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
+# subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:
-  environment: local
   # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
   # administrador do keystore, porque a V1 cria os papéis.
   keystore:
@@ -36,6 +37,10 @@ okei:
       url: jdbc:postgresql://localhost:15433/okei_keystore
       username: ks_app
       password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
+    # Reescrita diária da signer_key (perfil worker), com o papel ks_maintainer.
+    maintenance:
+      username: ks_maintainer
+      password: ${OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD}
     flyway:
       enabled: true
       user: okei_keystore_admin

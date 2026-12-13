@@ -4,6 +4,7 @@ import io.github.okeimind.envelopes.internal.EnvelopeRepository;
 import io.github.okeimind.envelopes.internal.EnvelopeRows;
 import io.github.okeimind.envelopes.internal.SigningLinkRepository;
 import io.github.okeimind.files.internal.FileRepository;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
@@ -380,6 +381,7 @@ public final class EnvelopeFixtures {
               "--spring.datasource.hikari.maximum-pool-size=2");
       ConfigurableApplicationContext context =
           new SpringApplicationBuilder(EnvelopeApplication.class)
+              .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
               .web(WebApplicationType.NONE)
               .bannerMode(Banner.Mode.OFF)
               .initializers(applicationContext ->
