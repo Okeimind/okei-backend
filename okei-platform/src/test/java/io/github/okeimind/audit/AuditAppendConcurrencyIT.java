@@ -74,9 +74,17 @@ class AuditAppendConcurrencyIT {
   }
 
   private static AuditScope newEnvelope() {
-    AuditScope scope = AuditScope.envelope(UUID.randomUUID());
+    AuditScope scope = AuditScope.envelope(envelopeOf(tenant));
     app.startChain(tenant.account(), scope);
     return scope;
+  }
+
+  private static UUID envelopeOf(Tenant owner) {
+    try {
+      return AuditFixtures.envelope(database, owner);
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
   }
 
   private static AppendedEvent append(AuditScope scope, Map<String, ?> data) {

@@ -98,7 +98,7 @@ class AuditTenantBindingIT {
   /** O evento gravado na primeira conta, recalculado com a segunda conta, dá outro hash. */
   @Test
   void sameContentInTwoAccountsHasDifferentHashes() throws SQLException {
-    AuditScope scope = AuditScope.envelope(UUID.randomUUID());
+    AuditScope scope = AuditScope.envelope(AuditFixtures.envelope(database, first));
     app.startChain(first.account(), scope);
     AppendedEvent event =
         app.append(first.account(), ownCredential, scope, "envelope.created", DATA);
@@ -131,7 +131,7 @@ class AuditTenantBindingIT {
    */
   @Test
   void scopeMovedToAnotherAccountNoLongerRecalculates() throws SQLException {
-    AuditScope scope = AuditScope.envelope(UUID.randomUUID());
+    AuditScope scope = AuditScope.envelope(AuditFixtures.envelope(database, first));
     app.startChain(first.account(), scope);
     for (int i = 0; i < 3; i++) {
       app.append(

@@ -242,6 +242,17 @@ public final class EnvelopeFixtures {
     return created;
   }
 
+  /**
+   * Grava só a linha de {@code envelope} na conexão recebida, com relógio fixo, e devolve o id.
+   * Serve aos testes que precisam do envelope sem o conteúdo, como a cabeça da trilha do envelope.
+   */
+  public static UUID envelopeRow(Connection connection, Tenant tenant, Instant now)
+      throws SQLException {
+    Ids created = newIds(new UuidV7Generator(Clock.fixed(now, ZoneOffset.UTC)), UUID.randomUUID());
+    insert(connection, "envelope", defaults("envelope", created, tenant, now));
+    return created.envelope();
+  }
+
   /** {@code INSERT} com as colunas do mapa. */
   static int insert(Connection connection, String table, Map<String, @Nullable Object> columns)
       throws SQLException {

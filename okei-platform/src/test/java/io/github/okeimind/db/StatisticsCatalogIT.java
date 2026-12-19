@@ -121,10 +121,10 @@ class StatisticsCatalogIT {
             admin, CredentialFixtures.Spec.of(organization, account, "production", NOW));
         runningJob(admin, organization, account);
       }
+      UUID envelope = envelope(admin, organization, account);
       if (hasTable(admin, "audit_event")) {
-        trail(admin, organization, account);
+        trail(admin, organization, account, envelope);
       }
-      envelope(admin, organization, account);
     }
   }
 
@@ -148,17 +148,19 @@ class StatisticsCatalogIT {
    * Uma linha em cada tabela do envelope, numa transação só, como o gatilho de conteúdo exige, com
    * relógio fixo.
    */
-  private static void envelope(Connection admin, UUID organization, UUID account)
+  private static UUID envelope(Connection admin, UUID organization, UUID account)
       throws SQLException {
     admin.setAutoCommit(false);
     try {
-      EnvelopeFixtures.insertAll(
-          admin,
-          new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC)),
-          EnvelopeFixtures.storageLocation(admin, "production"),
-          new EnvelopeFixtures.Tenant(organization, account, "production"),
-          NOW);
+      EnvelopeFixtures.Ids ids =
+          EnvelopeFixtures.insertAll(
+              admin,
+              new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC)),
+              EnvelopeFixtures.storageLocation(admin, "production"),
+              new EnvelopeFixtures.Tenant(organization, account, "production"),
+              NOW);
       admin.commit();
+      return ids.envelope();
     } catch (SQLException e) {
       admin.rollback();
       throw e;
@@ -168,8 +170,8 @@ class StatisticsCatalogIT {
   }
 
   /** Cabeça e um evento com payload, pelo administrador, que passa pelos gatilhos. */
-  private static void trail(Connection admin, UUID organization, UUID account) throws SQLException {
-    UUID envelope = UUID.randomUUID();
+  private static void trail(Connection admin, UUID organization, UUID account, UUID envelope)
+      throws SQLException {
     String hash = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
     try (PreparedStatement head =
             admin.prepareStatement(

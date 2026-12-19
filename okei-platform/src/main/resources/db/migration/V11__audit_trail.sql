@@ -1,7 +1,8 @@
 -- Trilha encadeada do módulo audit, checkpoints da âncora e regra de estatísticas do planejador.
 --
 -- audit_chain guarda a cabeça de cada cadeia: o último seq e o último hash do escopo. A chave é
--- (environment, scope_type, scope_id). Tipos de escopo:
+-- (environment, scope_type, scope_id). A cabeça de envelope referencia o envelope com o mesmo
+-- tenant. Tipos de escopo:
 --   envelope      a trilha de um envelope; account_id é a conta do envelope
 --   account       a trilha da conta; scope_id = account_id
 --   organization  a trilha da organização num ambiente; scope_id = organization_id e account_id
@@ -44,9 +45,18 @@ CREATE TABLE public.audit_chain (
   account_id      uuid,
   last_seq        bigint NOT NULL DEFAULT 0 CHECK (last_seq >= 0),
   last_hash       text   CHECK (last_hash ~ '^[0-9a-f]{64}$'),
+  -- O envelope do escopo envelope, nulo nos outros: a chave abaixo só confere a cabeça de envelope.
+  envelope_id     uuid   GENERATED ALWAYS AS
+                         (CASE WHEN scope_type = 'envelope' THEN scope_id END) STORED,
   CONSTRAINT audit_chain_pkey PRIMARY KEY (environment, scope_type, scope_id),
   CONSTRAINT audit_chain_account_fkey FOREIGN KEY (account_id, organization_id, environment)
     REFERENCES public.account (id, organization_id, environment),
+  -- A cabeça de envelope aponta o envelope com o mesmo tenant: ninguém cria antes a cabeça de um
+  -- envelope que não existe ou que é de outra conta. Os eventos herdam a ligação pelo gatilho de
+  -- encadeamento, que exige o escopo e o tenant da cabeça.
+  CONSTRAINT audit_chain_envelope_fkey
+    FOREIGN KEY (envelope_id, account_id, organization_id, environment)
+    REFERENCES public.envelope (id, account_id, organization_id, environment),
   CONSTRAINT audit_chain_account_scope_check
     CHECK ((account_id IS NULL) = (scope_type = 'organization')),
   CONSTRAINT audit_chain_scope_id_check

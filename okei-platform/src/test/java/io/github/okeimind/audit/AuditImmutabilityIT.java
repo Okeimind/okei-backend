@@ -53,7 +53,8 @@ class AuditImmutabilityIT {
               "organization_id uuid",
               "account_id uuid null",
               "last_seq bigint",
-              "last_hash text null"),
+              "last_hash text null",
+              "envelope_id uuid null"),
           "audit_event",
           List.of(
               "environment text",
@@ -125,7 +126,7 @@ class AuditImmutabilityIT {
   static void start() throws SQLException {
     database = MigratedPostgres.migrate(POSTGRES);
     tenant = AuditFixtures.account(database, AuditFixtures.organization(database), PRODUCTION);
-    scope = AuditScope.envelope(UUID.randomUUID());
+    scope = AuditScope.envelope(AuditFixtures.envelope(database, tenant));
     String first = someHash();
     String result =
         failureOf(
@@ -222,7 +223,7 @@ class AuditImmutabilityIT {
           switch (type) {
             case "account" -> tenant.accountId();
             case "organization" -> tenant.organizationId();
-            default -> UUID.randomUUID();
+            default -> AuditFixtures.envelope(database, tenant);
           };
       UUID account = type.equals("organization") ? null : tenant.accountId();
       assertThat(

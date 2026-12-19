@@ -59,7 +59,7 @@ class AuditActorIT {
     stranger = AuditFixtures.account(database, AuditFixtures.organization(database), PRODUCTION);
     app = AuditApp.start(POSTGRES, database, "app_api", 2, ActorApplication.class);
     single = AuditApp.start(POSTGRES, database, "app_api", 1, ActorApplication.class);
-    envelope = AuditScope.envelope(UUID.randomUUID());
+    envelope = AuditScope.envelope(AuditFixtures.envelope(database, tenant));
     app.startChain(tenant.account(), envelope);
     app.append(
         tenant.account(),

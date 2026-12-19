@@ -2,6 +2,7 @@ package io.github.okeimind.audit;
 
 import io.github.okeimind.audit.internal.EventHash;
 import io.github.okeimind.audit.internal.HashedEvent;
+import io.github.okeimind.db.EnvelopeFixtures;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.db.TenantFixtures;
 import io.github.okeimind.shared.Jcs;
@@ -62,6 +63,17 @@ final class AuditFixtures {
       TenantFixtures.createAccount(admin, id, organizationId, environment, "Account " + id, START);
     }
     return new Tenant(organizationId, id, environment);
+  }
+
+  /** Envelope da conta, só a linha de {@code envelope}, gravado pelo administrador. */
+  static UUID envelope(MigratedPostgres database, Tenant tenant) throws SQLException {
+    try (Connection admin = database.admin()) {
+      return EnvelopeFixtures.envelopeRow(
+          admin,
+          new EnvelopeFixtures.Tenant(
+              tenant.organizationId(), tenant.accountId(), tenant.environment()),
+          START);
+    }
   }
 
   // SQL direto

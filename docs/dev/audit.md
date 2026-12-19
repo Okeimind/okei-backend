@@ -8,10 +8,12 @@ A `V11__audit_trail.sql` cria quatro tabelas. Nomes em inglês e snake_case; o `
 
 | Tabela | Colunas |
 |---|---|
-| `audit_chain` | `environment`, `scope_type`, `scope_id`, `organization_id`, `account_id` (nulo só no escopo `organization`), `last_seq` (padrão 0), `last_hash` (nulo só com `last_seq` 0). Chave primária `(environment, scope_type, scope_id)` |
+| `audit_chain` | `environment`, `scope_type`, `scope_id`, `organization_id`, `account_id` (nulo só no escopo `organization`), `last_seq` (padrão 0), `last_hash` (nulo só com `last_seq` 0), `envelope_id` (gerada: o `scope_id` no escopo `envelope`, nula nos outros). Chave primária `(environment, scope_type, scope_id)`; chave estrangeira `(envelope_id, account_id, organization_id, environment)` para `envelope` |
 | `audit_event` | `environment`, `scope_type`, `scope_id`, `seq`, `organization_id`, `account_id` (nulo só no escopo `organization`), `prev_hash` (nulo só no `seq` 1), `hash`, `event_type`, `occurred_at`, `actor_type`, `actor_id`, `on_behalf_of`, `payload` (`jsonb`, sempre objeto). Chave primária, que é o índice único, `(environment, scope_type, scope_id, seq)` |
 | `audit_checkpoint` | `environment` e `id`, com chave primária `(environment, id)`; `created_at`, `leaf_count` (aceita zero), `merkle_root`, `prev_checkpoint_hash` (nulo só no `id` 1), `checkpoint_hash`, `tsa_token`, `tsa_gen_time`, `worm_key`, `worm_version_id` |
 | `audit_checkpoint_leaf` | `environment`, `checkpoint_id`, `leaf_index`, `scope_type`, `scope_id` (o escopo como id opaco), `seq`, `head_hash`, `proof`. Chave estrangeira `(environment, checkpoint_id)` para `audit_checkpoint (environment, id)` |
+
+A cabeça de escopo `envelope` referencia o envelope com o mesmo tenant. Uma conta não cria antes a cabeça de um envelope que ainda não existe, nem a de um envelope de outra conta ou organização (`23503`). Os eventos não têm a chave própria: o gatilho de encadeamento exige o escopo e o tenant da cabeça. Com a chave, o envelope que tem cadeia não pode ser apagado, e o expurgo precisa manter a linha do envelope.
 
 `audit_chain` e `audit_event` são tabelas de tenant, com RLS forçada e a política padrão `tenant_isolation` de `docs/dev/tenant-isolation.md`, inclusive a condição de `app.xact_id`. As duas referenciam `account (id, organization_id, environment)` pela chave composta e `organization (id)` por `organization_id`, como `api_credential`, porque `account_id` aceita nulo.
 
@@ -79,7 +81,7 @@ AppendedEvent event = trail.append(AuditScope.envelope(envelopeId), "envelope.cr
 
 Criação da cabeça: a cabeça de um escopo novo nasce em `startChain`, chamado por quem cria o escopo, na mesma transação e no contexto da conta, com `last_seq` 0. O `append` não cria cabeça: sem ela, recusa com `CHAIN_NOT_FOUND`. Assim um escopo de outra conta, de outra organização ou do outro ambiente nunca vira uma cadeia nova por engano. Regras do `startChain`:
 
-- `envelope`: contexto `account`, que é a conta do envelope;
+- `envelope`: contexto `account`, que é a conta do envelope, com o envelope já gravado na mesma transação ou antes;
 - `account`: contexto da própria conta ou o `org` da organização dela (a criação da conta é o evento 1 da cadeia da conta, na transação da criação, aberta no escopo `org`);
 - `organization`: contexto `org` da própria organização.
 

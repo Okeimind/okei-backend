@@ -233,7 +233,7 @@ A `V11__audit_trail.sql` cria as tabelas da trilha. O guia completo, com os gati
 
 | Tabela | Tenant | Colunas de tenant e chave |
 |---|---|---|
-| `audit_chain` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id)` |
+| `audit_chain` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id)`; a cabeça de escopo `envelope` referencia `envelope (id, account_id, organization_id, environment)` |
 | `audit_event` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id, seq)` |
 | `audit_checkpoint` | não | `environment` sem dado de tenant; chave primária `(environment, id)` |
 | `audit_checkpoint_leaf` | não | `environment` sem dado de tenant; chave estrangeira `(environment, checkpoint_id)` |

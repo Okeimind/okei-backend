@@ -6,6 +6,7 @@ import static io.github.okeimind.audit.AuditFixtures.failureOf;
 import static io.github.okeimind.audit.AuditFixtures.insertEvent;
 import static io.github.okeimind.audit.AuditFixtures.someHash;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.audit.AuditFixtures.StoredEvent;
 import io.github.okeimind.audit.AuditFixtures.Tenant;
@@ -47,6 +48,7 @@ class AuditChainHeadIT {
   private static final String HEAD_REFUSED = "AT002";
   private static final String NOT_COVERED = "AT004";
   private static final String INSUFFICIENT_PRIVILEGE = "42501";
+  private static final String FOREIGN_KEY = "23503";
 
   /** Privilégios esperados dos papéis de runtime em audit_chain. Lista fixa. */
   private static final List<String> HEAD_GRANTS =
@@ -90,8 +92,16 @@ class AuditChainHeadIT {
   }
 
   /** Escopo novo com dois eventos gravados pelo append. */
+  private static AuditScope newEnvelope() {
+    try {
+      return AuditScope.envelope(AuditFixtures.envelope(database, tenant));
+    } catch (SQLException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
   private static AuditScope chainWithTwoEvents() {
-    AuditScope scope = AuditScope.envelope(UUID.randomUUID());
+    AuditScope scope = newEnvelope();
     app.startChain(tenant.account(), scope);
     app.append(tenant.account(), actor, scope, "envelope.created", Map.of());
     app.append(tenant.account(), actor, scope, "envelope.sent", Map.of());
@@ -121,7 +131,7 @@ class AuditChainHeadIT {
 
   @Test
   void headStartsEmptyAndTheAppendIsTheControl() throws SQLException {
-    AuditScope scope = AuditScope.envelope(UUID.randomUUID());
+    AuditScope scope = newEnvelope();
     app.startChain(tenant.account(), scope);
     try (Connection admin = database.admin()) {
       assertThat(AuditFixtures.head(admin, PRODUCTION, scope)).containsExactly("0", "");
@@ -317,12 +327,45 @@ class AuditChainHeadIT {
                     exec(
                         c,
                         insert,
-                        UUID.randomUUID(),
+                        newEnvelope().id(),
                         tenant.organizationId(),
                         tenant.accountId(),
                         0L,
                         null)))
         .isNull();
+  }
+
+  /**
+   * A cabeça de escopo envelope referencia o envelope com o mesmo tenant: envelope que não existe,
+   * da conta irmã ou de outra organização é recusado pela chave estrangeira, e ninguém cria antes a
+   * cabeça de um envelope alheio.
+   */
+  @Test
+  void envelopeHeadNeedsTheEnvelopeOfTheSameAccount() throws SQLException {
+    String insert =
+        "INSERT INTO public.audit_chain (environment, scope_type, scope_id, organization_id,"
+            + " account_id) VALUES ('production', 'envelope', ?, ?, ?)";
+    UUID siblingEnvelope = AuditFixtures.envelope(database, sibling);
+    Tenant stranger =
+        AuditFixtures.account(database, AuditFixtures.organization(database), PRODUCTION);
+    UUID strangerEnvelope = AuditFixtures.envelope(database, stranger);
+
+    for (UUID envelope : List.of(UUID.randomUUID(), siblingEnvelope, strangerEnvelope)) {
+      assertThat(
+              failureOf(
+                  database,
+                  "app_api",
+                  tenant.account(),
+                  false,
+                  c -> exec(c, insert, envelope, tenant.organizationId(), tenant.accountId())))
+          .isEqualTo(FOREIGN_KEY);
+    }
+    assertThatThrownBy(
+            () -> app.startChain(tenant.account(), AuditScope.envelope(UUID.randomUUID())))
+        .isInstanceOfSatisfying(
+            AuditRejectedException.class, e -> assertThat(e.sqlState()).isEqualTo(FOREIGN_KEY));
+    // O dono do envelope cria a cabeça depois disso.
+    app.startChain(sibling.account(), AuditScope.envelope(siblingEnvelope));
   }
 
   @Test
