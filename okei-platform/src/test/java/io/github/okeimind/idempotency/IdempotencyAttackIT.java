@@ -188,6 +188,24 @@ class IdempotencyAttackIT extends IdempotencyTestBase {
         .containsExactly("organization " + db.orgX + " " + db.x1 + " production 201");
   }
 
+  /** A conta-alvo da consulta entra no hash: sem ela, o mesmo corpo é outro pedido. */
+  @Test
+  void organizationKeyWithoutTheTargetAccountDoesNotRepeatTheResourceOfTheTarget() {
+    String key = newKey();
+    HttpResponse<String> forX1 =
+        post(
+            WIDGETS + "?account_id=" + db.x1,
+            headers(bearer(db.xOrgKey), KEY, key),
+            widget("target"));
+    HttpResponse<String> withoutTarget =
+        post(WIDGETS, headers(bearer(db.xOrgKey), KEY, key), widget("target"));
+
+    assertThat(forX1.statusCode()).isEqualTo(201);
+    assertThat(withoutTarget.statusCode()).isEqualTo(422);
+    assertThat(code(withoutTarget)).isEqualTo("idempotency_key_reused");
+    assertThat(withoutTarget.body()).doesNotContain(id(forX1));
+  }
+
   @Test
   void purgedOrInvisibleResourceAnswersTheSame409WithoutRecreating() {
     String purgedKey = newKey();
