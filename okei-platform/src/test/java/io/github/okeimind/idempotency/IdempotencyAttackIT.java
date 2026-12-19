@@ -396,6 +396,34 @@ class IdempotencyAttackIT extends IdempotencyTestBase {
     assertThat(db.recordCount()).isZero();
   }
 
+  /**
+   * Outro cabeçalho que o firewall recusa ao ser lido depois da cadeia de filtros sai como a recusa
+   * do firewall na entrada: 400 {@code bad_request} no modelo de erro, sem log de erro.
+   */
+  @Test
+  void otherHeaderThatTheFirewallRefusesLateIsA400WithoutErrorLog() {
+    String secretLike = LogTestData.credentialSecret();
+    String response;
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      response =
+          raw(
+              "POST",
+              WIDGETS,
+              List.of(
+                  TestHolds.HEADER + ": trava-\u20AC-" + secretLike,
+                  "Authorization: " + bearer(db.x1Key),
+                  "Content-Type: application/json"),
+              widget("h"));
+      lines = captured.lines();
+    }
+    assertThat(response).startsWith("HTTP/1.1 400");
+    assertThat(response).contains("\"bad_request\"").contains("\"request_id\"");
+    assertThat(response).doesNotContain(secretLike);
+    assertThat(lines).noneMatch(line -> line.contains("\"level\":\"ERROR\""));
+    assertThat(db.widgetIds(db.x1)).isEmpty();
+  }
+
   @Test
   void getPutAndDeleteIgnoreTheHeaderAndTouchNoRecord() {
     String any = WIDGETS + "/any-method";
