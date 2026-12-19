@@ -893,6 +893,10 @@ class KeystoreMigrationIT {
                       statement.execute(
                           "UPDATE " + entry.getKey() + " SET account_id = account_id" + where)))
               .isEqualTo("42501");
+          // Sem filtro: o DELETE sem WHERE só exige o privilégio de DELETE na partição.
+          assertThat(sqlState(() -> statement.execute("DELETE FROM " + entry.getKey())))
+              .as(entry.getKey() + " sem filtro")
+              .isEqualTo("42501");
           assertThat(sqlState(() -> statement.execute("TRUNCATE " + entry.getKey())))
               .isEqualTo("42501");
           assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM " + entry.getKey())))
