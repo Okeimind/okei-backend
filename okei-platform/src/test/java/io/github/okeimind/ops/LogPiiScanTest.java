@@ -310,8 +310,23 @@ class LogPiiScanTest {
     assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
-        .contains("keystore_rewrite_overdue");
+        .contains("keystore_rewrite_overdue")
+        .contains("keystore_partition_unprotected")
+        .contains("keystore_secret_statistics")
+        .contains("dead row versions");
     assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
+    // O único rótulo das métricas do keystore é partition, com o resto (0 a 15) ou other.
+    java.util.regex.Pattern tag = java.util.regex.Pattern.compile("tag\\(([^=]+)=([^)]*)\\)");
+    List<String> keystoreMeters =
+        scan.meterTexts.stream().filter(text -> text.contains("okei.keystore.")).toList();
+    assertThat(keystoreMeters).isNotEmpty();
+    for (String text : keystoreMeters) {
+      java.util.regex.Matcher matcher = tag.matcher(text);
+      while (matcher.find()) {
+        assertThat(matcher.group(1)).as(text).isEqualTo("partition");
+        assertThat(matcher.group(2)).as(text).matches("[0-9]|1[0-5]|other");
+      }
+    }
   }
 
   @Test
