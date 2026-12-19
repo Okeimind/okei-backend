@@ -1,0 +1,378 @@
+package io.github.okeimind.api.contract;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+
+import contractbaits.AnyMethodBait;
+import contractbaits.EnvelopeSearchBait;
+import contractbaits.EventBait;
+import contractbaits.RenamedVariableBait;
+import contractbaits.UndocumentedRouteBait;
+import contractbaits.UsageScopeBait;
+import contractbaits.WildcardBait;
+import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.shared.TestEnvironments;
+import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Nested;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.annotation.Import;
+import org.springframework.mock.web.MockHttpServletResponse;
+import org.springframework.test.context.NestedTestConfiguration;
+import org.springframework.test.context.NestedTestConfiguration.EnclosingConfiguration;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.node.ObjectNode;
+
+/**
+ * Contrato {@code docs/api/openapi.yaml} contra ele mesmo e contra as rotas que o Spring MVC
+ * registra. O contexto principal é o de produção, sem controller de teste. As iscas, cada uma com a
+ * asserção de falha, alteram uma cópia do contrato ou sobem um contexto à parte com os controllers
+ * do pacote {@code contractbaits}.
+ */
+@SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+class OpenApiConformanceTest {
+
+  private final OpenApiContract contract = OpenApiContract.load();
+
+  @Autowired
+  @Qualifier("requestMappingHandlerMapping")
+  private RequestMappingHandlerMapping mapping;
+
+  @Test
+  void contractPassesTheStructuralChecks() {
+    assertThat(ContractStructure.problems(contract)).isEmpty();
+  }
+
+  @Test
+  void contractCoversTheResourcesOfTheIntegrationApi() {
+    assertThat(contract.operations())
+        .extracting(OpenApiContract.Operation::toString)
+        .contains(
+            "POST /v1/envelopes (createEnvelope)",
+            "GET /v1/envelopes/{id} (getEnvelope)",
+            "GET /v1/envelopes (listEnvelopes)",
+            "GET /v1/documents/{id}/signed (downloadSignedDocument)",
+            "GET /v1/events/{id} (getEvent)",
+            "POST /v1/accounts (createAccount)",
+            "GET /v1/usage (getUsage)");
+    assertThat(contract.operation("listEnvelopes").parameters().toString())
+        .contains("ExternalReference");
+    assertThat(contract.operation("getUsage").parameters().toString())
+        .contains("UsageAccountId", "Period");
+  }
+
+  @Test
+  void productionRoutesMatchTheContractInBothDirections() {
+    List<Route> routes = MvcRoutes.of(mapping);
+
+    assertThat(RouteConformance.divergences(contract, routes)).isEmpty();
+    System.out.println(
+        "OpenAPI: "
+            + RouteConformance.planned(contract)
+            + " planned operations out of "
+            + contract.operations().size());
+  }
+
+  @Test
+  void productionMappingHasTheContainerErrorRouteOnlyOutsideTheApi() {
+    assertThat(MvcRoutes.of(mapping))
+        .extracting(Route::path)
+        .allMatch(path -> path.equals("/error") || path.startsWith("/v1/"));
+  }
+
+  // Iscas do contrato quebrado
+
+  @Test
+  void operationWithoutResponsesFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1envelopes~1{id}/get").remove("responses");
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.contains("getEnvelope) has no responses"));
+  }
+
+  @Test
+  void repeatedKeyInTheYamlFails() {
+    String repeated =
+        contract
+            .text()
+            .replace(
+                "      operationId: getEvent\n",
+                "      operationId: getEvent\n      x-scopes: [envelopes:write]\n");
+
+    assertThat(repeated).isNotEqualTo(contract.text());
+    assertThatThrownBy(() -> OpenApiContract.parse(repeated)).hasMessageContaining("Duplicate");
+  }
+
+  @Test
+  void referenceThatDoesNotResolveFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/components/schemas/Envelope/properties/documents/items")
+        .put("$ref", "#/components/schemas/Missing");
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.startsWith("unresolved reference"));
+  }
+
+  @Test
+  void invalidTypeFailsTheMetaSchema() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/components/schemas/Envelope/properties/status").put("type", "strin");
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.startsWith("meta-schema:") && problem.contains("status"));
+  }
+
+  @Test
+  void referenceToAFileOrARemoteUrlFails() {
+    OpenApiContract file = contract.copy();
+    node(file, "/components/schemas/Envelope/properties/documents/items")
+        .put("$ref", "schemas.yaml#/Document");
+    OpenApiContract remote = contract.copy();
+    node(remote, "/components/schemas/Envelope/properties/documents/items")
+        .put("$ref", "https://example.com/schemas/document.json");
+
+    assertThat(ContractStructure.problems(file))
+        .anyMatch(problem -> problem.startsWith("non-local reference"));
+    assertThat(ContractStructure.problems(remote))
+        .anyMatch(problem -> problem.startsWith("non-local reference"));
+  }
+
+  @Test
+  void serverWithAHostFails() {
+    OpenApiContract bait = contract.copy();
+    ((ObjectNode) bait.root().path("servers").get(0)).put("url", "https://api.example.com/v1");
+    OpenApiContract second = contract.copy();
+    second.root().withArray("servers").addObject().put("url", "/v2");
+
+    assertThat(ContractStructure.problems(bait)).anyMatch(problem -> problem.startsWith("servers"));
+    assertThat(ContractStructure.problems(second))
+        .anyMatch(problem -> problem.startsWith("servers"));
+  }
+
+  @Test
+  void operationWithoutScopesOrWithAScopeOutsideTheListFails() {
+    OpenApiContract missing = contract.copy();
+    node(missing, "/paths/~1events~1{id}/get").remove("x-scopes");
+    OpenApiContract outside = contract.copy();
+    node(outside, "/paths/~1events~1{id}/get").putArray("x-scopes").add("events:read");
+
+    assertThat(ContractStructure.problems(missing))
+        .anyMatch(problem -> problem.contains("getEvent) has no x-scopes"));
+    assertThat(ContractStructure.problems(outside))
+        .anyMatch(problem -> problem.contains("scope outside the list"));
+  }
+
+  @Test
+  void accountsManageWithoutTheOrganizationOnlyNoteFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1accounts/get").put("description", "Lista as subcontas.");
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.contains("listAccounts) uses accounts:manage"));
+  }
+
+  @Test
+  void requiredOrMissingIdempotencyKeyFails() {
+    OpenApiContract required = contract.copy();
+    node(required, "/components/parameters/IdempotencyKey").put("required", true);
+    OpenApiContract missing = contract.copy();
+    node(missing, "/paths/~1accounts/post").remove("parameters");
+
+    assertThat(ContractStructure.problems(required))
+        .anyMatch(problem -> problem.contains("declares Idempotency-Key as required"));
+    assertThat(ContractStructure.problems(missing))
+        .anyMatch(
+            problem -> problem.contains("createAccount) does not accept the Idempotency-Key"));
+  }
+
+  @Test
+  void unknownAvailabilityMarkerFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1events~1{id}/get").put("x-availability", "soon");
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.contains("getEvent) has x-availability soon"));
+  }
+
+  @Test
+  void operationOrResponseWithoutTheRequestIdFails() {
+    OpenApiContract parameter = contract.copy();
+    node(parameter, "/paths/~1usage").remove("parameters");
+    OpenApiContract header = contract.copy();
+    node(header, "/components/responses/NotFound/headers").remove("X-Request-Id");
+
+    assertThat(ContractStructure.problems(parameter))
+        .anyMatch(problem -> problem.contains("getUsage) does not accept X-Request-Id"));
+    assertThat(ContractStructure.problems(header))
+        .anyMatch(problem -> problem.contains("response 404 lacks X-Request-Id"));
+  }
+
+  @Test
+  void pathVariableWithoutItsParameterFails() {
+    OpenApiContract bait = contract.copy();
+    ObjectNode paths = (ObjectNode) bait.root().path("paths");
+    paths.set("/events/{event}", paths.remove("/events/{id}"));
+
+    assertThat(ContractStructure.problems(bait))
+        .anyMatch(problem -> problem.contains("path variables [event] but parameters [id]"));
+  }
+
+  @Test
+  void implementedOperationWithoutARouteFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1accounts~1{id}/get").remove("x-availability");
+
+    assertThat(RouteConformance.divergences(bait, MvcRoutes.of(mapping)))
+        .containsExactly(
+            "implemented operation without a route: GET /v1/accounts/{id} (getAccount)");
+  }
+
+  static ObjectNode node(OpenApiContract contract, String pointer) {
+    return (ObjectNode) contract.root().at(pointer);
+  }
+
+  /**
+   * Contexto à parte com os controllers-isca e um autenticador de teste. Cada isca tem a sua
+   * asserção.
+   */
+  @Nested
+  @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+  @Import({
+    StubApiKeyAuthentication.class,
+    UndocumentedRouteBait.class,
+    EventBait.class,
+    RenamedVariableBait.class,
+    WildcardBait.class,
+    EnvelopeSearchBait.class,
+    UsageScopeBait.class,
+    AnyMethodBait.class
+  })
+  class Baits {
+
+    private final OpenApiContract contract = OpenApiContract.load();
+
+    @Autowired
+    @Qualifier("requestMappingHandlerMapping")
+    private RequestMappingHandlerMapping mapping;
+
+    @Autowired private WebApplicationContext context;
+
+    private MockMvc mvc;
+    private List<String> divergences;
+
+    @BeforeEach
+    void setUp() {
+      mvc = MockMvcBuilders.webAppContextSetup(context).apply(springSecurity()).build();
+      divergences = RouteConformance.divergences(contract, MvcRoutes.of(mapping));
+    }
+
+    @Test
+    void newRouteWithoutAContractEntryFails() {
+      assertThat(divergences)
+          .anyMatch(d -> d.startsWith("route not in the contract: GET /v1/reports"));
+    }
+
+    @Test
+    void extraMethodOnADocumentedPathFails() {
+      assertThat(divergences)
+          .anyMatch(d -> d.startsWith("route not in the contract: DELETE /v1/events/{id}"));
+    }
+
+    @Test
+    void pathVariableWithAnotherNameFails() {
+      assertThat(divergences)
+          .anyMatch(d -> d.startsWith("route not in the contract: GET /v1/envelopes/{envelopeId}"));
+    }
+
+    @Test
+    void wildcardMappingsUnderTheApiFail() {
+      assertThat(divergences)
+          .anyMatch(d -> d.startsWith("wildcard route under /v1: GET /v1/attachments/**"))
+          .anyMatch(d -> d.startsWith("wildcard route under /v1: GET /v1/attachments/raw/{*path}"));
+    }
+
+    @Test
+    void routeWithoutADeclaredMethodFails() {
+      assertThat(divergences)
+          .anyMatch(
+              d -> d.startsWith("route without a declared method: * /v1/accounts/{id}/deactivate"));
+    }
+
+    @Test
+    void plannedOperationWithARouteFails() {
+      assertThat(divergences)
+          .contains(
+              "planned operation has a route: GET /v1/events/{id} (getEvent)",
+              "planned operation has a route: GET /v1/envelopes (listEnvelopes)");
+    }
+
+    @Test
+    void scopeOfTheControllerDifferentFromTheContractFails() {
+      OpenApiContract implemented = contract.copy();
+      node(implemented, "/paths/~1usage/get").remove("x-availability");
+
+      assertThat(RouteConformance.divergences(implemented, MvcRoutes.of(mapping)))
+          .anyMatch(d ->
+              d.startsWith("scope of GET /v1/usage")
+                  && d.contains("is envelopes:read but the contract declares [usage:read]"));
+    }
+
+    @Test
+    void scopeInTheContractThatTheMethodDoesNotDeclareFails() {
+      OpenApiContract bait = contract.copy();
+      node(bait, "/paths/~1usage/get").remove("x-availability");
+      node(bait, "/paths/~1usage/get").putArray("x-scopes").add("envelopes:read").add("usage:read");
+      OpenApiContract matching = contract.copy();
+      node(matching, "/paths/~1usage/get").remove("x-availability");
+      node(matching, "/paths/~1usage/get").putArray("x-scopes").add("envelopes:read");
+
+      assertThat(RouteConformance.divergences(bait, MvcRoutes.of(mapping)))
+          .anyMatch(d -> d.startsWith("scope of GET /v1/usage"));
+      assertThat(RouteConformance.divergences(matching, MvcRoutes.of(mapping)))
+          .noneMatch(d -> d.contains("/v1/usage"));
+    }
+
+    @Test
+    void trailingSlashAndExtensionAliasesAreNotFound() throws Exception {
+      assertThat(call("/v1/envelopes?external_reference=r").getStatus()).isEqualTo(200);
+
+      for (String alias :
+          List.of(
+              "/v1/envelopes/?external_reference=r", "/v1/envelopes.json?external_reference=r")) {
+        MockHttpServletResponse response = call(alias);
+        assertThat(response.getStatus()).as(alias).isEqualTo(404);
+        assertThat(response.getContentAsString()).as(alias).contains("\"code\":\"not_found\"");
+      }
+    }
+
+    @Test
+    void responseWithAFieldOutsideTheContractFails() throws Exception {
+      MockHttpServletResponse conforming = call("/v1/events/e1");
+      MockHttpServletResponse extra = call("/v1/events/" + EventBait.EXTRA_FIELD_ID);
+
+      assertThat(conforming.getStatus()).isEqualTo(200);
+      assertThat(
+              ContractResponses.problems(
+                  contract, "getEvent", 200, conforming.getContentAsString()))
+          .isEmpty();
+      assertThat(ContractResponses.problems(contract, "getEvent", 200, extra.getContentAsString()))
+          .anyMatch(problem -> problem.contains("internal_note"));
+    }
+
+    private MockHttpServletResponse call(String uri) throws Exception {
+      return mvc.perform(get(uri).header("Authorization", StubApiKeyAuthentication.AUTHORIZATION))
+          .andReturn()
+          .getResponse();
+    }
+  }
+}

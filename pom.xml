@@ -46,6 +46,8 @@
     <awssdk.version>2.60.4</awssdk.version>
     <!-- Implementação de JCS do Apêndice G da RFC 8785, só em escopo test, como oráculo dos números -->
     <java-json-canonicalization.version>1.1</java-json-canonicalization.version>
+    <!-- Validador de JSON Schema 2020-12, só em escopo test, para o contrato OpenAPI 3.1 -->
+    <json-schema-validator.version>3.0.9</json-schema-validator.version>
     <spotless.version>3.12.0</spotless.version>
     <google-java-format.version>2.0.0</google-java-format.version>
     <license-maven-plugin.version>2.10.1</license-maven-plugin.version>
@@ -72,6 +74,11 @@
     <!-- O okei-platform e o okei-seal-signer ligam a regra que recusa o okei-devtools
          em compile e runtime, trocando esta propriedade para false -->
     <okei.devtools-ban.skip>true</okei.devtools-ban.skip>
+
+    <!-- O okei-platform recusa leitor de corpo jackson-dataformat-* (YAML, XML, CBOR, Smile)
+         em compile e runtime, trocando esta propriedade para false: o Spring registraria um
+         conversor sem as regras do corpo estrito -->
+    <okei.body-readers-ban.skip>true</okei.body-readers-ban.skip>
 
     <!-- Seleção de testes: -Dtest=X ou -Dit.test=X sem falhar nos módulos sem o teste -->
     <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
@@ -151,6 +158,11 @@
         <groupId>io.github.erdtman</groupId>
         <artifactId>java-json-canonicalization</artifactId>
         <version>${java-json-canonicalization.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>com.networknt</groupId>
+        <artifactId>json-schema-validator</artifactId>
+        <version>${json-schema-validator.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>
@@ -339,6 +351,26 @@
                     <exclude>io.github.okeimind:okei-devtools:*:*:runtime</exclude>
                   </excludes>
                   <message>O okei-devtools só pode entrar em escopo test.</message>
+                </bannedDependencies>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
+            <id>ban-lenient-body-readers</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <skip>${okei.body-readers-ban.skip}</skip>
+              <rules>
+                <bannedDependencies>
+                  <excludes>
+                    <exclude>tools.jackson.dataformat:*:*:*:compile</exclude>
+                    <exclude>tools.jackson.dataformat:*:*:*:runtime</exclude>
+                    <exclude>com.fasterxml.jackson.dataformat:*:*:*:compile</exclude>
+                    <exclude>com.fasterxml.jackson.dataformat:*:*:*:runtime</exclude>
+                  </excludes>
+                  <message>jackson-dataformat-* só pode entrar em escopo test: em runtime o Spring registraria um conversor de corpo sem as regras estritas do JSON.</message>
                 </bannedDependencies>
               </rules>
             </configuration>

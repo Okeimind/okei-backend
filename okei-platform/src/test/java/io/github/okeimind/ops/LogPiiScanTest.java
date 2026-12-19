@@ -7,6 +7,7 @@ import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
 import java.io.ByteArrayOutputStream;
@@ -50,11 +51,14 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
  * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
- * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em exceções lançadas por filtro e
- * em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
+ * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em corpo recusado pela leitura
+ * estrita (campo desconhecido, nome repetido e tipo errado), em exceções lançadas por filtro e em
+ * exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
  * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({
   LogScanTestController.class,
   LogPiiScanTest.FailingFilters.class,
@@ -187,6 +191,24 @@ class LogPiiScanTest {
           "/test/log-scan/formats",
           Map.of(),
           JSON.writeValueAsString(rareFormats));
+      call(
+          "strict-unknown-field",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": \"ok\", \"note\": \"%s\", \"otp\": \"%s\"}".formatted(secret, otp));
+      call(
+          "strict-duplicate-field",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": \"%s\", \"text\": \"%s\"}".formatted(token, secret));
+      call(
+          "strict-wrong-type",
+          "POST",
+          "/test/log-scan/strict",
+          Map.of(),
+          "{\"text\": %s}".formatted(phone.substring(1)));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
@@ -207,7 +229,9 @@ class LogPiiScanTest {
         .containsEntry("link-wrong-method", 405)
         .containsEntry("credentials-ok", 202)
         .containsEntry("credentials-server-error", 500)
-        .containsEntry("credentials-malformed", 400)
+        // O código sem aspas é número onde o corpo espera texto: a leitura estrita recusa com 422
+        // antes de chegar ao fim truncado do JSON.
+        .containsEntry("credentials-malformed", 422)
         .containsEntry("credentials-no-header", 400)
         .containsEntry("otp-ok", 200)
         .containsEntry("otp-type-mismatch", 422)
@@ -220,6 +244,9 @@ class LogPiiScanTest {
         .containsEntry("percent-encoded", 200)
         .containsEntry("concatenated-exception", 200)
         .containsEntry("rare-formats", 202)
+        .containsEntry("strict-unknown-field", 422)
+        .containsEntry("strict-duplicate-field", 422)
+        .containsEntry("strict-wrong-type", 422)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
@@ -258,6 +285,35 @@ class LogPiiScanTest {
    * mestra de teste, a KEK de dados, a chave do signatário, a {@code wrapped_key} nem a AAD, em
    * hexadecimal, Base64 ou como lista de bytes.
    */
+  /**
+   * Caminhos de falha da destruição de chave, da união, do verificador e da reescrita: nenhuma
+   * linha de log, texto de exceção nem rótulo de métrica traz a chave do signatário, a {@code
+   * wrapped_key} nem a chave mestra de teste.
+   */
+  @Test
+  void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
+      throws Exception {
+    io.github.okeimind.privacy.DestructionLogScan scan =
+        io.github.okeimind.privacy.DestructionLogScan.run(directory);
+
+    assertThat(scan.lines).isNotEmpty();
+    assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
+    assertThat(scan.meterTexts).isNotEmpty();
+    assertThat(scan.canaries).containsOnlyKeys("master key", "signer key", "wrapped key");
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.exceptionTexts)
+            + String.join("", scan.meterTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
+    assertThat(String.join("", scan.lines))
+        .contains("destroyed_key_present")
+        .contains("keystore_rewrite_overdue");
+    assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
+  }
+
   @Test
   void keyMaterialFailurePathsLeaveNoKeyBytesInLogsOrExceptions(@TempDir Path directory)
       throws Exception {
@@ -309,6 +365,40 @@ class LogPiiScanTest {
             "audit append refused: reason=PLATFORM_NOT_AUTOMATIC type=signer.signed scope="
                 + scopeOf(scan),
             "audit append refused: reason=INVALID_EVENT type=invalid scope=" + scopeOf(scan));
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
+   * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
+   * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
+   * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
+   * cancelamento ou o código de recusa.
+   */
+  @Test
+  void envelopeWriteFailuresLeaveNoRowDataInLogsOrExceptions() {
+    EnvelopeWriteLogScan scan = EnvelopeWriteLogScan.run();
+
+    assertThat(scan.exceptionTexts).hasSize(13);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(13);
+    String driver = String.join("", scan.driverMessages);
+    List<String> reachedTheDriver = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream()
+            .filter(driver::contains)
+            .findAny()
+            .ifPresent(v -> reachedTheDriver.add(name)));
+    assertThat(reachedTheDriver)
+        .as("controle: os canários chegam à mensagem do driver")
+        .containsExactlyInAnyOrder("name_enc", "email_enc", "phone_enc", "text");
+
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("row data found in logs or exceptions").isEmpty();
+    assertThat(output).doesNotContain("Failing row contains");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }

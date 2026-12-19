@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.OkeiApplication;
 import io.github.okeimind.privacy.KeystoreTestSupport;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -362,6 +363,7 @@ class TimestampConfigTest {
   void theApplicationInTheWorkerProfileDoesNotStartWithoutTsaConfiguration() {
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
             .profiles("worker")
             .initializers(KeystoreTestSupport.inMemoryKms())
             .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
@@ -476,6 +478,7 @@ class TimestampConfigTest {
   void theApplicationInTheWorkerProfileWithEnvironmentLocalButWithoutTheLocalProfileRefusesHttp() {
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
             .profiles("worker")
             .web(WebApplicationType.NONE);
     assertThatThrownBy(() ->

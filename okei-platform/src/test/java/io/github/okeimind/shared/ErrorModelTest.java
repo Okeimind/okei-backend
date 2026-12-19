@@ -14,7 +14,9 @@ import org.springframework.context.annotation.Import;
 import tools.jackson.databind.JsonNode;
 
 /** Respostas de erro da API, pelo servidor real, no modelo estruturado. */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({KernelTestController.class, TestRoutesSecurity.class})
 class ErrorModelTest {
 

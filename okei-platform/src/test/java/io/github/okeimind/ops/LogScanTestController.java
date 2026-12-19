@@ -108,6 +108,19 @@ class LogScanTestController {
     return Map.of("status", "ok");
   }
 
+  /** Corpo lido pelo conversor estrito: só o campo {@code text}. */
+  record Note(String text) {}
+
+  /**
+   * Corpo estrito: campo desconhecido, nome repetido e tipo errado são recusados antes do método,
+   * com o valor carregado de segredo.
+   */
+  @PostMapping("/test/log-scan/strict")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  void strict(@RequestBody Note note) {
+    LOG.info("Note received with {} characters", note.text().length());
+  }
+
   /** Telefones e e-mails em formatos raros, cada um numa linha. */
   @PostMapping("/test/log-scan/formats")
   @ResponseStatus(HttpStatus.ACCEPTED)

@@ -35,6 +35,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, lista branca | Classe do `validator` que depende de algo fora desta lista: o próprio `validator`, `shared`, o JDK, as anotações JSpecify, o DSS, o Spring web (`web`, `http`, `ui`, `stereotype`, `validation` e as anotações de configuração), o Thymeleaf e o Spring JDBC, este para ler a projeção mascarada, que é tabela do próprio `validator`. Itens da lista que estão entre os proibidos abaixo continuam recusados. |
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, a `TimestampPort` e o pacote `shared.adapters.tsa`, a `WormPort` e o pacote `shared.adapters.worm`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Keystore só na `privacy` | Classe fora da `privacy` que depende de classe de um pacote `keystore`, do pacote `privacy.internal.keys` ou de tipo com `Keystore` no nome, ou que é ela mesma uma classe assim. |
+| `privacy` sem `audit` | Classe da `privacy` que depende de classe da `audit`. A dependência vai da `audit` para a `privacy`, pelo gancho da destruição de chave. |
 | WORM e JCS em `shared` | `WormPort` ou `Jcs` fora da raiz de `shared`, e implementação da `WormPort` fora de `shared.adapters.worm`. |
 | Repositório de tenant sem transação por código | Repositório que implementa `TenantScoped`, fora do `tenancy`, que alcança `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo, como uma classe aninhada ou um ajudante. A transação aberta assim dentro do método não passa pelo interceptor do contexto de tenant. |
 | Cursor que sobrevive ao commit | Chamada a `Connection.setHoldability`, às sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability, ou acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`. |
@@ -43,6 +44,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | `iam` sem web | Classe do `iam` que depende de `org.springframework.web`, `org.springframework.http`, `org.springframework.boot.web`, do Spring Security, de `jakarta.servlet`, do Tomcat, do módulo `api` ou do `okei-devtools`. |
 | Comparação do segredo no `iam` | Classe do `iam` que compara bytes por `Arrays` (`equals`, `compare`, `compareUnsigned`, `mismatch`) ou `ByteBuffer`, inclusive o comparador; chamada a `MessageDigest.isEqual` fora do `SecretComparator`; comparação de texto (`String.equals` e afins, `Objects.equals`) na classe que recorta a chave com `Matcher.group`. |
 | Escopo de API por método | Método de controller em `/v1/**` (caminho da classe somado ao do método) sem `@PreAuthorize("hasAuthority('SCOPE_<escopo>')")`. |
+| Máquinas de estado puras | Classe de `envelopes.state` que alcança, direto ou por outras classes do `okei-platform`, o Spring, `java.sql`, `javax.sql`, a JPA ou o módulo `tenancy`. |
 
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
@@ -76,6 +78,19 @@ A ordem das checagens é: formato, comparação do hash (sempre uma, contra um r
 
 O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
+## Contrato da API
+
+O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3.1, escrito à mão, com o servidor `/v1`. Cada operação declara o escopo de API em `x-scopes`, e a operação documentada que ainda não tem rota leva `x-availability: planned`. Hoje todas as operações estão planejadas.
+
+| Teste | O que confere |
+|---|---|
+| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, e o escopo de cada método contra o `x-scopes`. |
+| `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado e conteúdo público (sem identificador interno, host real nem dado pessoal). |
+| `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato e o filtro de request id dão o mesmo resultado num corpus fixo. |
+| `StrictBodyTest` | Corpo estrito pela aplicação real. |
+
+Como atualizar o contrato, a lista de exceções do teste de conformidade, as iscas e o corpo estrito estão em `docs/dev/api.md`.
+
 ## Kernel compartilhado
 
 O módulo `shared` reúne o que os outros módulos usam para identificador, tempo e erro.
@@ -107,6 +122,7 @@ Toda resposta de erro tem este corpo:
 O `code` e o `reason` são estáveis e escritos em snake_case; o `message` é texto para pessoas e pode mudar. O `request_id` é o mesmo do cabeçalho. O `ApiExceptionHandler`, em `api.error`, monta a resposta:
 
 - Corpo ou parâmetro inválido sai com 422 e `validation_failed`, com um item em `fields` por problema. O `reason` é o código da regra em snake_case (`NotBlank` vira `not_blank`). Parâmetro ausente tem `reason` igual a `required`, e parâmetro com tipo errado, `invalid_format`.
+- O corpo JSON é lido com regras estritas: campo desconhecido (inclusive o que o servidor define, como `id` e `status`, e o nome com outra caixa), nome repetido no mesmo objeto e valor de tipo errado (inclusive número com fração em campo inteiro, sem truncar, e número fora da faixa do tipo) saem com 422 e `validation_failed`, um item por campo, com `reason` `unknown_field`, `duplicate_field` ou `invalid_format`. O nome do campo sai só com até 64 caracteres de `A-Za-z0-9_.[]-`; outro nome sai como `invalid_field_name`. O valor nunca volta. Corpo vazio sai 400, e JSON malformado também sai 400, a não ser que a leitura encontre antes um campo recusado, que sai 422. Só o conversor das requisições HTTP é estrito; os outros leitores de JSON da aplicação não mudam.
 - `DomainException` sai com o status, o código e os campos da exceção. Quando ela traz um tempo de espera, a resposta tem `Retry-After` em segundos, arredondado para cima.
 - Parâmetro que o Tomcat não consegue ler, como percent-encoding inválido na query string, sai com o status 4xx que o Tomcat indica, em geral 400 e `bad_request`, sem registro no log.
 - As demais exceções do Spring MVC saem com o status delas e o código igual ao nome do status em snake_case, como `not_found` e `method_not_allowed`.
@@ -149,7 +165,7 @@ Na subida, o `LoggingConfiguration` instala o `UncaughtExceptionLogger` como han
 
 Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie em INFO. O `application.yml` põe o logger `org.apache.tomcat.util.http.parser.Cookie` em WARN, e essa linha não sai.
 
-O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
+O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso único, telefone, CPF e e-mail em requisições reais, por caminho, cabeçalho, cookie inválido, corpo, parâmetro, query string codificada e `X-Request-Id`, inclusive em requisições que terminam em 4xx e 5xx, em corpo recusado pela leitura estrita, em `ServletException` lançada por filtro e em exceção concatenada ao texto da mensagem, e numa thread solta que termina com exceção, e confere que nenhum deles aparece nas linhas de log, nem literal, nem codificado em URL, nem em base64. Não escreva token, código de uso único, segredo nem corpo de requisição em mensagem de log: a máscara cobre e-mail, números longos e o caminho `/s/`, e a varredura só cobre os caminhos que o teste exercita.
 
 ## Requisitos
 
@@ -187,7 +203,7 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável
 ./mvnw -B -Plicense-check verify
 ```
 
-O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, e recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`.
+O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
 
 O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
 
@@ -255,8 +271,11 @@ O gitleaks usado é o 8.30.1, o mesmo do CI.
 O `okei-platform` escolhe o papel pelo perfil do Spring:
 
 ```sh
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=api
+OKEI_ENVIRONMENT=production java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=api
 ```
+
+Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda; sem ela, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
 
 | Perfil | Papel |
 |---|---|
@@ -282,6 +301,8 @@ A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de l
 
 A `V7__api_credential.sql` cria a tabela `api_credential`, com RLS forçada, só o hash do segredo e leitura por coluna para o `app_api`, sem o hash, e a função de bootstrap `resolve_credential`, que localiza a credencial pelo `key_id` sem contexto de tenant e só o `app_api` executa.
 
+A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`), com RLS forçada, chave composta para `account`, grants por coluna, gatilhos que impõem as máquinas de estado de envelope, documento, signatário e link e a imutabilidade do conteúdo depois da criação. As máquinas ficam em `envelopes.state`, em tipos puros, com o mesmo vocabulário no banco e na API. O guia está em `docs/dev/envelopes.md`.
+
 A `V11__audit_trail.sql` cria a trilha encadeada do módulo `audit`: `audit_chain` e `audit_event`, tabelas de tenant com RLS forçada e cadeias chaveadas por ambiente, tipo de escopo (`envelope`, `account` ou `organization`) e id, e `audit_checkpoint` e `audit_checkpoint_leaf`, sem dado de tenant e sem grant para os papéis de runtime. Gatilhos recusam alterar, apagar ou esvaziar evento, avançar a cabeça sem evento e gravar evento que não encadeia. A mesma migração aplica a regra de estatísticas do planejador (`SET STATISTICS 0`) ao `payload` da trilha, ao hash do segredo da credencial e ao token de lease da fila. O `append`, o hash, o ator e os limites estão em `docs/dev/audit.md`; a regra de estatísticas, em `docs/dev/tenant-isolation.md`.
 
 Os testes com banco abaixo guardam o isolamento:
@@ -300,6 +321,11 @@ Os testes com banco abaixo guardam o isolamento:
 | `TenantContextIT` | O banco devolve zero linhas sem contexto, e o repositório de tenant sem escopo falha antes do SQL; a conexão reaproveitada do pool não vê nada depois de commit, rollback, exceção ou `app.*` gravado na sessão; escopo incompleto e recusa do banco viram a exceção do contexto; contas irmãs, organizações e ambientes não se veem; o contexto não abre sem transação e abre em transação somente leitura; escopo diferente na mesma transação é recusado; `REQUIRES_NEW` só tem contexto aberta pelo `TenantContext`; o repositório com `@Transactional` próprio em `REQUIRES_NEW` ou `NOT_SUPPORTED` falha antes do SQL; o repositório chamado num gancho depois do commit ou do rollback falha, em vez de ler sem contexto; o escopo não passa para outra thread, tarefa assíncrona ou execução seguinte; mensagens e log sem identificador de tenant. |
 | `StatisticsCatalogIT` | Cada coluna da lista fixa da regra de estatísticas tem estatística 0, a lista é exatamente o conjunto de colunas com estatística 0 e nenhuma coluna com nome da regra fica fora dela; depois de `ANALYZE`, `pg_stats` não tem amostra de nenhuma delas, a amostra que existia antes da regra some, e cada papel de runtime vê zero linhas das tabelas de tenant, com uma tabela sem RLS como controle. |
 | `TenantJobIT` | O job roda no escopo `account` dele e não vê conta irmã nem outra organização; jobs em sequência na mesma conexão e thread não herdam contexto, nem depois de exceção do tratador; job com ambiente inválido não chega ao tratador; a reivindicação roda sem contexto. |
+| `SchemaConstraintsIT` | Colunas, tipos, índices únicos e de consulta e `CHECK` das tabelas do envelope contra listas fixas, com isca e controle; colunas de texto permitidas; trio de tenant incoerente recusado pela chave; falha de gravação sem a linha na exceção nem no log. |
+| `EnvelopeTenantIsolationIT` | Linhas criadas pelos repositórios no `TenantContext`; `app_api` e `app_worker` na conta irmã, em outra organização e em `sandbox` não leem, não mudam, não apagam e não gravam as linhas da conta. |
+| `EnvelopeTransitionIT` | Todos os pares das quatro máquinas por `UPDATE` direto; instantes incoerentes recusados; 16 transações concorrentes de cancelamento e conclusão por rodada, 200 rodadas, três execuções, com um vencedor por rodada. |
+| `TransitionParityIT` | A tabela de transições do Java, a função do banco e o `UPDATE` direto dão o mesmo veredito em cada par. |
+| `EnvelopeImmutabilityIT` | Matriz de grants por coluna; troca de documento, hash, signatário e campo recusada para `app_api`, `app_worker` e `app_seal`; contato do signatário congelado depois de `signed`; inserção tardia recusada. |
 | `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
@@ -427,7 +453,8 @@ scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
-java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local
 docker compose down -v         # derruba e apaga os volumes
 ```
 
@@ -445,7 +472,9 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
-O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator` e `ks_app`), criados na primeira subida do volume; o esquema, o KMS local e a WORM local estão em `docs/dev/keystore.md`.
+O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`.
+
+No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` e a reescrita da `signer_key` rodam uma vez por dia. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
 O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
 

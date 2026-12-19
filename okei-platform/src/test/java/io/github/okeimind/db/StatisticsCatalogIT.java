@@ -2,13 +2,16 @@ package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.shared.UuidV7Generator;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Clock;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -41,7 +44,24 @@ class StatisticsCatalogIT {
    * fixa, nunca derivada da migração: quem cria coluna da regra acrescenta a linha aqui.
    */
   static final List<String> RULE_COLUMNS =
-      List.of("api_credential.secret_sha256", "audit_event.payload", "job.lease_token");
+      List.of(
+          "api_credential.secret_sha256",
+          "audit_event.payload",
+          "document.name",
+          "envelope.cancel_reason",
+          "envelope.external_reference",
+          "job.lease_token",
+          "signer.email_enc",
+          "signer.email_masked",
+          "signer.external_reference",
+          "signer.name_enc",
+          "signer.phone_enc",
+          "signer.phone_masked",
+          "signing_link.token_sha256",
+          "signing_session.session_sha256");
+
+  /** Coluna da lista que a isca devolve à estatística padrão. */
+  private static final String BAIT_COLUMN = "api_credential.secret_sha256";
 
   /**
    * Nomes de coluna que indicam a regra: segredo, hash de token, de sessão ou de segredo, HMAC,
@@ -59,7 +79,14 @@ class StatisticsCatalogIT {
   private static final Map<String, String> NAMES_OUTSIDE_THE_RULE =
       Map.of(
           "audit_checkpoint.tsa_token",
-          "carimbo do tempo devolvido pela TSA sobre um hash; público, sem segredo nem dado pessoal");
+          "carimbo do tempo devolvido pela TSA sobre um hash; público, sem segredo nem dado pessoal",
+          // Hash dos atributos assinados: quem tem os bytes já conhece o conteúdo, e ele não
+          // aparece na validação pública. Não é segredo, pseudônimo nem dado pessoal.
+          "document.dtbs_sha256",
+          "hash dos atributos assinados; sem segredo, pseudônimo nem dado pessoal",
+          // Referência opaca à chave do signatário no keystore, um UUID sem significado.
+          "signer.key_ref",
+          "UUID opaco da chave no keystore; sem segredo, pseudônimo nem dado pessoal");
 
   private static final List<String> RUNTIME_ROLES =
       List.of("app_api", "app_worker", "app_seal", "app_validator");
@@ -97,6 +124,7 @@ class StatisticsCatalogIT {
       if (hasTable(admin, "audit_event")) {
         trail(admin, organization, account);
       }
+      envelope(admin, organization, account);
     }
   }
 
@@ -113,6 +141,29 @@ class StatisticsCatalogIT {
       statement.setObject(3, account);
       statement.setObject(4, UUID.randomUUID());
       statement.executeUpdate();
+    }
+  }
+
+  /**
+   * Uma linha em cada tabela do envelope, numa transação só, como o gatilho de conteúdo exige, com
+   * relógio fixo.
+   */
+  private static void envelope(Connection admin, UUID organization, UUID account)
+      throws SQLException {
+    admin.setAutoCommit(false);
+    try {
+      EnvelopeFixtures.insertAll(
+          admin,
+          new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC)),
+          EnvelopeFixtures.storageLocation(admin, "production"),
+          new EnvelopeFixtures.Tenant(organization, account, "production"),
+          NOW);
+      admin.commit();
+    } catch (SQLException e) {
+      admin.rollback();
+      throw e;
+    } finally {
+      admin.setAutoCommit(true);
     }
   }
 
@@ -229,7 +280,8 @@ class StatisticsCatalogIT {
   @Test
   void theListIsExactlyTheColumnsWithStatisticsZero() throws SQLException {
     try (Connection admin = database.admin()) {
-      assertThat(columnsWithStatisticsZero(admin)).containsExactlyElementsOf(RULE_COLUMNS);
+      assertThat(columnsWithStatisticsZero(admin))
+          .containsExactlyInAnyOrderElementsOf(RULE_COLUMNS);
     }
   }
 
@@ -250,21 +302,25 @@ class StatisticsCatalogIT {
       admin.setAutoCommit(false);
       try (Statement statement = admin.createStatement()) {
         assertThat(listedColumnsWithStatistics(admin, RULE_COLUMNS)).isEmpty();
+        String[] bait = BAIT_COLUMN.split("\\.");
         statement.execute(
-            "ALTER TABLE public.api_credential ALTER COLUMN secret_sha256 SET STATISTICS DEFAULT");
+            "ALTER TABLE public."
+                + bait[0]
+                + " ALTER COLUMN "
+                + bait[1]
+                + " SET STATISTICS DEFAULT");
         statement.execute("CREATE TABLE public.bait_signer (id uuid, phone_masked text)");
 
-        assertThat(listedColumnsWithStatistics(admin, RULE_COLUMNS))
-            .containsExactly("api_credential.secret_sha256");
+        List<String> withoutTheBait =
+            RULE_COLUMNS.stream().filter(column -> !column.equals(BAIT_COLUMN)).toList();
+        assertThat(listedColumnsWithStatistics(admin, RULE_COLUMNS)).containsExactly(BAIT_COLUMN);
         assertThat(columnsWithStatisticsZero(admin))
-            .containsExactly("audit_event.payload", "job.lease_token");
+            .containsExactlyInAnyOrderElementsOf(withoutTheBait);
         assertThat(ruleNamedColumnsOutsideTheList(admin, RULE_COLUMNS))
             .containsExactly("bait_signer.phone_masked");
         // A coluna tirada da lista, com a estatística no padrão, é vista pelo nome.
-        assertThat(
-                ruleNamedColumnsOutsideTheList(
-                    admin, List.of("audit_event.payload", "job.lease_token")))
-            .containsExactly("api_credential.secret_sha256", "bait_signer.phone_masked");
+        assertThat(ruleNamedColumnsOutsideTheList(admin, withoutTheBait))
+            .containsExactlyInAnyOrder(BAIT_COLUMN, "bait_signer.phone_masked");
       } finally {
         admin.rollback();
       }

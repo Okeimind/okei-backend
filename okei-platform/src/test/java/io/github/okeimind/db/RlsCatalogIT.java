@@ -69,17 +69,35 @@ class RlsCatalogIT {
    * de tenant acrescenta a linha aqui.
    */
   static final Map<String, PolicyVariant> TENANT_TABLES =
-      Map.of(
-          "public.organization", PolicyVariant.ORGANIZATION,
-          "public.account", PolicyVariant.ACCOUNT,
-          "public.job", PolicyVariant.STANDARD,
-          "public.api_credential", PolicyVariant.STANDARD,
-          "public.audit_chain", PolicyVariant.STANDARD,
-          "public.audit_event", PolicyVariant.STANDARD);
+      Map.ofEntries(
+          Map.entry("public.organization", PolicyVariant.ORGANIZATION),
+          Map.entry("public.account", PolicyVariant.ACCOUNT),
+          Map.entry("public.job", PolicyVariant.STANDARD),
+          Map.entry("public.api_credential", PolicyVariant.STANDARD),
+          Map.entry("public.file", PolicyVariant.STANDARD),
+          Map.entry("public.envelope", PolicyVariant.STANDARD),
+          Map.entry("public.document", PolicyVariant.STANDARD),
+          Map.entry("public.signer", PolicyVariant.STANDARD),
+          Map.entry("public.signature_field", PolicyVariant.STANDARD),
+          Map.entry("public.signing_link", PolicyVariant.STANDARD),
+          Map.entry("public.signing_session", PolicyVariant.STANDARD),
+          Map.entry("public.audit_chain", PolicyVariant.STANDARD),
+          Map.entry("public.audit_event", PolicyVariant.STANDARD));
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
   private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
-      List.of("public.api_credential", "public.audit_chain", "public.audit_event", "public.job");
+      List.of(
+          "public.api_credential",
+          "public.audit_chain",
+          "public.audit_event",
+          "public.document",
+          "public.envelope",
+          "public.file",
+          "public.job",
+          "public.signature_field",
+          "public.signer",
+          "public.signing_link",
+          "public.signing_session");
 
   /**
    * Tabelas de tenant com linha de organização: account_id aceita nulo, e a linha com conta nula só
@@ -496,7 +514,9 @@ class RlsCatalogIT {
               "5 true",
               "6 true",
               "7 true",
+              "10 true",
               "11 true",
+              "12 true",
               "1000 true");
       assertThat(
               strings(
@@ -869,6 +889,36 @@ class RlsCatalogIT {
         assertThat(tenantTablesWithoutTenantKeys(admin))
             .containsExactly(
                 "public.api_credential account key", "public.api_credential organization key");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Isca nas tabelas do envelope: a política de {@code envelope} sem a comparação de {@code
+   * environment} e {@code signer} sem a chave composta para {@code account}, numa transação
+   * desfeita.
+   */
+  @Test
+  void catalogChecksPointToEnvelopeTablesWithoutTheirControls() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        String withoutEnvironment =
+            STANDARD.replace(
+                "AND environment = NULLIF(current_setting('app.env', true), '')\n", "");
+        assertThat(withoutEnvironment).isNotEqualTo(STANDARD);
+        statement.execute("DROP POLICY tenant_isolation ON public.envelope");
+        statement.execute(policy("public.envelope", withoutEnvironment, withoutEnvironment));
+        statement.execute("ALTER TABLE public.signer DROP CONSTRAINT signer_account_fkey");
+
+        assertThat(tenantPolicyViolations(admin))
+            .containsExactly(
+                "public.envelope using tenant_isolation",
+                "public.envelope with check tenant_isolation");
+        assertThat(tenantTablesWithoutTenantKeys(admin))
+            .containsExactly("public.signer account key");
       } finally {
         admin.rollback();
       }

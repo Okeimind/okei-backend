@@ -221,6 +221,12 @@ Na requisição da API, a autenticação abre o escopo pela credencial: `account
 
 `app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
 
+## Tabelas do envelope
+
+A `V10__envelopes.sql` cria `file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`, as sete com a política padrão, RLS forçada, `account_id` obrigatório e a chave composta para `account`. As tabelas filhas referenciam a mãe pelo id e pelo trio de tenant (`document` para `envelope (id, account_id, organization_id, environment)`, e assim por diante), então uma linha não aponta para a mãe de outra conta. Nenhum papel de runtime tem `UPDATE` nas colunas de tenant nem `DELETE` nas sete tabelas; a matriz de grants por coluna, as máquinas de estado impostas por gatilho e a imutabilidade do conteúdo estão em `docs/dev/envelopes.md`.
+
+`token_sha256` e `session_sha256` são únicos na tabela inteira, entre tenants, porque a busca do link pelo hash é global. Um `23505` por hash repetido exige o mesmo hash de 256 bits; um hash que difere num bit grava normalmente.
+
 ## Trilha encadeada
 
 A `V11__audit_trail.sql` cria as tabelas da trilha. O guia completo, com os gatilhos, o `append` e o ator, está em `docs/dev/audit.md`.
@@ -249,8 +255,14 @@ Colunas da regra no banco principal:
 | `audit_event.payload` | `V11__audit_trail.sql`, que cria a coluna | não precisa, a coluna nasce vazia |
 | `api_credential.secret_sha256` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
 | `job.lease_token` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
+| `signer.name_enc`, `signer.email_enc`, `signer.phone_enc`, `signer.email_masked`, `signer.phone_masked`, `signer.external_reference` | `V10__envelopes.sql`, que cria as colunas | não precisa |
+| `envelope.external_reference`, `envelope.cancel_reason` | `V10__envelopes.sql` | não precisa |
+| `document.name` | `V10__envelopes.sql` | não precisa |
+| `signing_link.token_sha256`, `signing_session.session_sha256` | `V10__envelopes.sql` | não precisa |
 
-Quem cria coluna da regra acrescenta, no mesmo commit, o `SET STATISTICS 0` na migração que a cria e a linha nova na lista fixa do `StatisticsCatalogIT` e nesta tabela. O `StatisticsCatalogIT` confere que cada coluna da lista tem estatística 0 e que a lista é exatamente o conjunto de colunas com estatística 0, procura pelo nome as colunas que parecem da regra e não estão na lista, confere a limpeza do que já existia (migra até a versão anterior, grava, roda `ANALYZE`, aplica a regra e vê a amostra sumir) e, como cada papel de runtime, com linhas gravadas e `ANALYZE`, encontra zero linhas das tabelas de tenant em `pg_stats`. O controle é uma tabela sem RLS com `SELECT` para o papel, que aparece em `pg_stats`: o teste vê a perda do filtro numa troca de versão do PostgreSQL. A lista cobre só o banco principal; o keystore tem a dele.
+Ficam fora da regra, com o motivo na lista de exceções do teste: `audit_checkpoint.tsa_token` (carimbo público da TSA), `document.dtbs_sha256` (hash dos atributos assinados, que quem tem os bytes já conhece e que não aparece na validação pública) e `signer.key_ref` (UUID opaco da chave no keystore). Nenhuma delas é segredo, pseudônimo ou dado pessoal.
+
+Quem cria coluna da regra acrescenta, no mesmo commit, o `SET STATISTICS 0` na migração que a cria e a linha nova na lista fixa do `StatisticsCatalogIT` e nesta tabela. O `StatisticsCatalogIT` confere que cada coluna da lista tem estatística 0 e que a lista é exatamente o conjunto de colunas com estatística 0, procura pelo nome as colunas que parecem da regra e não estão na lista (rede de segurança: uma coluna com dado pessoal e nome neutro escapa da busca, e a lista fixa continua a cargo de quem cria a coluna), confere a limpeza do que já existia (migra até a versão anterior, grava, roda `ANALYZE`, aplica a regra e vê a amostra sumir) e, como cada papel de runtime, com linhas gravadas e `ANALYZE`, encontra zero linhas das tabelas de tenant em `pg_stats`. O controle é uma tabela sem RLS com `SELECT` para o papel, que aparece em `pg_stats`: o teste vê a perda do filtro numa troca de versão do PostgreSQL. A lista cobre só o banco principal; o keystore tem a dele.
 
 ## Funções de bootstrap
 
@@ -338,6 +350,8 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 `TenantContextIT` sobe a aplicação com a configuração automática real, como `app_api`, e confere as duas barreiras em testes separados: zero linhas sem contexto no banco e recusa do repositório de tenant sem escopo, antes do SQL. Confere também a conexão reaproveitada de um pool de uma conexão depois de commit, rollback e exceção, e depois de um repositório-isca que grava `app.*` na sessão; as validações do escopo e a recusa do banco; contas irmãs, organizações e ambientes; a recusa sem transação ativa e a leitura em transação somente leitura; a reabertura com o mesmo escopo e com escopo diferente; a `REQUIRES_NEW` com e sem o `TenantContext`; o método de repositório com `@Transactional` próprio em `REQUIRES_NEW` e `NOT_SUPPORTED`; os ganchos depois do commit e do rollback, por listener transacional e por sincronização, ordenados antes da marca; a transação nova aberta dentro desses ganchos, que não devolve a marca, e a aberta antes do commit, que devolve; o `TenantContext` chamado no `afterCompletion` depois de uma transação nova, que não abre contexto, não grava e não deixa outro tenant visível ao SQL direto; a thread reaproveitada, as tarefas assíncronas e as threads virtuais sem escopo; oito threads com quatro contas de duas organizações em 800 transações, conferidas por dado; e as mensagens e o log JSON dos caminhos de erro sem identificador de tenant nem SQL.
 
 `TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
+
+`EnvelopeTenantIsolationIT` cria uma linha em cada tabela do envelope na conta A pelos repositórios no `TenantContext`, como `app_api`, e confere, como `app_api` e `app_worker` com SQL direto, zero linhas lidas, mudadas e apagadas e o `INSERT` recusado pela política nos contextos da conta irmã, de outra organização e da conta A em `sandbox`, com o contexto de A em produção como controle.
 
 Os testes da trilha (`AuditImmutabilityIT`, `AuditChainHeadIT`, `AuditActorIT` e `AuditOrganizationScopeIT`) conferem, pelo papel de runtime real, a RLS de `audit_chain` e de `audit_event`: zero linhas sem contexto, a conta irmã, a outra organização e o outro ambiente sem acesso, o `WITH CHECK` na escrita fora do contexto e a linha da organização só no escopo `org`.
 

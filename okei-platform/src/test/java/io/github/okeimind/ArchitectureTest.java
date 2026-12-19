@@ -178,7 +178,12 @@ class ArchitectureTest {
           "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
           "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
           "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
-          "porta do repositório do keystore separado, sem tenant");
+          "porta do repositório do keystore separado, sem tenant",
+          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository",
+          "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
+              + " instante e motivo da destruição de chave",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
+          "porta do repositório de signer_key_tombstone, sem tenant");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -311,6 +316,19 @@ class ArchitectureTest {
         .areMetaAnnotatedWith(Controller.class)
         .should()
         .resideInAnyPackage(root + ".api..", root + ".signing..web..", root + ".validator..web..");
+  }
+
+  /**
+   * A {@code privacy} não depende da {@code audit}: a dependência vai da {@code audit} para a
+   * {@code privacy}, pelo gancho da destruição de chave.
+   */
+  static ArchRule privacyDoesNotDependOnAudit(String root) {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + ".privacy..")
+        .should()
+        .dependOnClassesThat()
+        .resideInAPackage(root + ".audit..");
   }
 
   /** Regra 3: todo repositório implementa {@link TenantScoped}, salvo os listados sem tenant. */
@@ -1105,6 +1123,51 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 14: as máquinas de estado de {@code envelopes.state} são tipos puros. Nenhuma classe do
+   * pacote alcança, direto ou por outras classes da aplicação, o Spring, o JDBC, a JPA ou o módulo
+   * {@code tenancy}.
+   */
+  static ArchRule stateMachinesArePure(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + ".envelopes.state..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach, directly or through other classes, Spring, JDBC, JPA or tenancy") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    String name = target.getName();
+                    if (name.startsWith("org.springframework.")
+                        || name.startsWith("java.sql.")
+                        || name.startsWith("javax.sql.")
+                        || name.startsWith("jakarta.persistence.")
+                        || isUnder(root + ".tenancy", target.getPackageName())) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1121,6 +1184,7 @@ class ArchitectureTest {
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
+        Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
         Named.of("WORM and JCS in shared", wormPortAndJcsLiveInShared(ROOT)),
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
         Named.of(
@@ -1129,7 +1193,8 @@ class ArchitectureTest {
         Named.of("iam random values", iamDrawsRandomValuesOnlyFromSecureRandom(ROOT)),
         Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
         Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
-        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)));
+        Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)),
+        Named.of("pure state machines", stateMachinesArePure(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1575,6 +1640,31 @@ class ArchitectureTest {
         });
   }
 
+  @Test
+  void stateMachineReachingSpringJdbcOrTenancyIsRejected() {
+    String base = FIXTURES + ".statepurity.envelopes.";
+    assertViolations(
+        stateMachinesArePure(FIXTURES + ".statepurity"),
+        fixtures("statepurity"),
+        List.of(
+            base + "state.SpringMachine",
+            base + "state.JdbcMachine",
+            base + "state.ContextMachine",
+            base + "state.TwoHopContextMachine> via <" + base + "internal.ContextBridge",
+            base + "state.TwoHopJdbcMachine> via <" + base + "internal.ConnectionBridge"),
+        List.of(base + "state.PureMachine"));
+  }
+
+  @Test
+  void productionStateMachinesAreCheckedByThePurityRule() {
+    assertThat(production.containPackage(ROOT + ".envelopes.state")).isTrue();
+    assertThat(
+            production.stream()
+                .filter(type -> type.getPackageName().equals(ROOT + ".envelopes.state"))
+                .map(JavaClass::getSimpleName))
+        .contains("StateMachine", "StateMachines", "EnvelopeStatus");
+  }
+
   /**
    * Aplica a regra às classes-isca e espera a falha. A mensagem precisa citar cada isca e nenhuma
    * das classes que cumprem a regra.
@@ -1590,5 +1680,30 @@ class ArchitectureTest {
             assertThat(message).doesNotContain(name + ".").doesNotContain(name + ">");
           }
         });
+  }
+
+  @Test
+  void signerKeyTombstoneRepositoryIsAnExceptionOfRuleThreeWithItsReason() {
+    assertThat(NON_TENANT_REPOSITORIES)
+        .containsKey("io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository");
+    assertThat(
+            NON_TENANT_REPOSITORIES.get(
+                "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
+        .contains("signer_key_tombstone")
+        .contains("sem tenant");
+    assertThat(
+            production.contain(
+                "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
+        .isTrue();
+  }
+
+  @Test
+  void privacyDependingOnAuditIsRejected() {
+    String base = FIXTURES + ".privacyaudit.";
+    assertViolations(
+        privacyDoesNotDependOnAudit(FIXTURES + ".privacyaudit"),
+        fixtures("privacyaudit"),
+        List.of(base + "privacy.DestructionEvents"),
+        List.of(base + "audit.DestructionEventHook"));
   }
 }

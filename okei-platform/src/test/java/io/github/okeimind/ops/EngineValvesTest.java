@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.RequestIdValve;
+import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.ServletException;
 import java.io.IOException;
 import java.net.URI;
@@ -40,7 +41,9 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>O teste também prende a lista das válvulas de motor do código de produção: quem acrescentar
  * uma válvula ao motor confere a ordem e o {@code request_id} dela e atualiza a lista.
  */
-@SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = WebEnvironment.RANDOM_PORT,
+    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({TestRoutesSecurity.class, EngineValvesTest.ThrowingValveOnTheEngine.class})
 class EngineValvesTest {
 

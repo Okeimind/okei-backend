@@ -1,5 +1,8 @@
 package io.github.okeimind.api.error;
 
+import io.github.okeimind.api.json.DuplicateFieldException;
+import io.github.okeimind.api.json.FieldNames;
+import io.github.okeimind.api.json.UnknownFieldsException;
 import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorCodes;
 import io.github.okeimind.shared.ErrorResponse;
@@ -19,6 +22,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.validation.Errors;
@@ -35,6 +39,9 @@ import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
+import tools.jackson.core.JacksonException;
+import tools.jackson.core.exc.InputCoercionException;
+import tools.jackson.databind.exc.MismatchedInputException;
 
 /**
  * Converte toda exceção que chega ao Spring MVC no {@link ErrorResponse}.
@@ -42,6 +49,11 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
  * <ul>
  *   <li>Corpo ou parâmetro inválido: 422 com {@code validation_failed} e os campos em {@code
  *       fields}.
+ *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado (inclusive número com
+ *       fração em campo inteiro e número fora da faixa do tipo): 422 com {@code validation_failed},
+ *       um item por campo, com o motivo {@code unknown_field}, {@code duplicate_field} ou {@code
+ *       invalid_format}. O nome passa pelo {@link FieldNames}, e o valor nunca volta. JSON
+ *       malformado e corpo vazio continuam 400.
  *   <li>{@link DomainException}: o status, o código e os campos da exceção, com {@code Retry-After}
  *       quando ela traz um.
  *   <li>Parâmetro que o Tomcat não consegue ler (percent-encoding inválido, parâmetros demais): o
@@ -155,6 +167,55 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       WebRequest request) {
     return validationFailed(
         List.of(new FieldViolation(exception.getParameterName(), "required")), headers, request);
+  }
+
+  @Override
+  protected @Nullable ResponseEntity<Object> handleHttpMessageNotReadable(
+      HttpMessageNotReadableException exception,
+      HttpHeaders headers,
+      HttpStatusCode status,
+      WebRequest request) {
+    List<FieldViolation> fields = bodyFields(exception.getCause());
+    if (fields.isEmpty()) {
+      return super.handleHttpMessageNotReadable(exception, headers, status, request);
+    }
+    return validationFailed(fields, headers, request);
+  }
+
+  /** Campos do corpo recusados pela leitura estrita; vazio quando o erro não é de um campo. */
+  private static List<FieldViolation> bodyFields(@Nullable Throwable cause) {
+    if (cause instanceof UnknownFieldsException unknown) {
+      return unknown.fields().stream()
+          .map(field -> new FieldViolation(FieldNames.forResponse(field), "unknown_field"))
+          .toList();
+    }
+    if (cause instanceof DuplicateFieldException duplicate) {
+      return List.of(
+          new FieldViolation(FieldNames.forResponse(duplicate.field()), "duplicate_field"));
+    }
+    if (cause instanceof JacksonException value
+        && (value instanceof MismatchedInputException || value instanceof InputCoercionException)
+        && !value.getPath().isEmpty()) {
+      return List.of(new FieldViolation(FieldNames.forResponse(pathOf(value)), "invalid_format"));
+    }
+    return List.of();
+  }
+
+  /** Caminho do campo no formato {@code lista[1].nome}. */
+  private static String pathOf(JacksonException exception) {
+    StringBuilder path = new StringBuilder();
+    for (var reference : exception.getPath()) {
+      String name = reference.getPropertyName();
+      if (name != null) {
+        if (!path.isEmpty()) {
+          path.append('.');
+        }
+        path.append(name);
+      } else if (reference.getIndex() >= 0) {
+        path.append('[').append(reference.getIndex()).append(']');
+      }
+    }
+    return path.toString();
   }
 
   @Override

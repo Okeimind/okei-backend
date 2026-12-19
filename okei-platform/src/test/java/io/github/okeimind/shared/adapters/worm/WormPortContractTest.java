@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.okeimind.shared.InvalidWormKeyException;
 import io.github.okeimind.shared.LocalAdapter;
 import io.github.okeimind.shared.SharedConfiguration;
+import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.WormObjectExistsException;
 import io.github.okeimind.shared.WormPort;
 import java.lang.reflect.Method;
@@ -314,6 +315,7 @@ class WormPortContractTest {
         });
     runner
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+        .withPropertyValues(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .run(context -> assertThat(context).doesNotHaveBean(WormPort.class));
     for (String profile : List.of("validator", "")) {
       runner
