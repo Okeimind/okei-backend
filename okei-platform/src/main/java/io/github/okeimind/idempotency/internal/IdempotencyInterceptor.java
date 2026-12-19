@@ -17,6 +17,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.web.context.request.RequestAttributes;
 import org.springframework.web.context.request.RequestContextHolder;
 import org.springframework.web.context.request.ServletRequestAttributes;
@@ -29,7 +30,8 @@ import org.springframework.web.servlet.HandlerMapping;
  * <ul>
  *   <li>método HTTP diferente de {@code POST}: segue sem idempotência, e o cabeçalho é ignorado;
  *   <li>sem o cabeçalho: segue sem idempotência, sem registro e sem trava;
- *   <li>cabeçalho malformado ou repetido: 422 antes de qualquer acesso ao banco;
+ *   <li>cabeçalho malformado ou repetido, inclusive o que o firewall do Spring Security recusa na
+ *       leitura: 422 antes de qualquer acesso ao banco;
  *   <li>sem ator autenticado: falha fechado, antes do banco;
  *   <li>com a chave: o dono vem do ator, e o método roda pela {@link IdempotentExecution}.
  * </ul>
@@ -57,7 +59,13 @@ final class IdempotencyInterceptor implements MethodInterceptor {
     if (!"POST".equals(method)) {
       return invocation.proceed();
     }
-    List<String> values = Collections.list(request.getHeaders(IdempotencyKey.HEADER));
+    List<String> values;
+    try {
+      values = Collections.list(request.getHeaders(IdempotencyKey.HEADER));
+    } catch (RequestRejectedException e) {
+      // O firewall recusa o valor com controle C1, como o emoji e o euro lidos em ISO-8859-1.
+      throw IdempotencyKey.malformed();
+    }
     if (values.isEmpty()) {
       return invocation.proceed();
     }

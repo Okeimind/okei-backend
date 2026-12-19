@@ -333,6 +333,51 @@ class IdempotencyAttackIT extends IdempotencyTestBase {
     assertThat(db.recordCount()).isZero();
   }
 
+  /**
+   * Caractere cujo UTF-8 traz byte de 0x80 a 0x9F, como o emoji e o euro: o Tomcat lê o cabeçalho
+   * como ISO-8859-1, o byte vira controle C1, e o firewall do Spring Security recusa o valor quando
+   * o interceptor o lê. A resposta é 422, sem eco do valor e sem log de erro.
+   */
+  @Test
+  void keyThatTheFirewallRefusesIsA422WithoutErrorLog() {
+    String secretLike = LogTestData.credentialSecret();
+    int calls = IdempotencyTestController.BUSINESS_CALLS.get();
+    List<String> lines;
+    List<String> responses = new ArrayList<>();
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      for (String value :
+          List.of("chave\uD83D\uDD11" + secretLike, "pedido-\u20AC-" + secretLike)) {
+        recording().clear();
+        String response =
+            raw(
+                "POST",
+                WIDGETS,
+                List.of(
+                    KEY + ": " + value,
+                    "Authorization: " + bearer(db.x1Key),
+                    "Content-Type: application/json"),
+                widget("h"));
+        responses.add(response);
+        assertThat(recording().statements())
+            .noneMatch(sql -> sql.contains("idempotency_record"))
+            .noneMatch(sql -> sql.contains("idem_test"));
+      }
+      lines = captured.lines();
+    }
+    for (String response : responses) {
+      assertThat(response).startsWith("HTTP/1.1 422");
+      assertThat(response)
+          .contains("\"validation_failed\"")
+          .contains("\"Idempotency-Key\"")
+          .contains("\"invalid_format\"")
+          .doesNotContain(secretLike);
+    }
+    assertThat(lines).noneMatch(line -> line.contains("\"level\":\"ERROR\""));
+    assertThat(lines).noneMatch(line -> line.contains(secretLike));
+    assertThat(IdempotencyTestController.BUSINESS_CALLS.get()).isEqualTo(calls);
+    assertThat(db.recordCount()).isZero();
+  }
+
   @Test
   void getPutAndDeleteIgnoreTheHeaderAndTouchNoRecord() {
     String any = WIDGETS + "/any-method";

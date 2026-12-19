@@ -41,7 +41,7 @@ Os erros seguem o modelo de erro da API, com `request_id`, e não trazem dado do
 
 ## Chave
 
-O cabeçalho aceita de 1 a 255 caracteres imprimíveis do ASCII (de `0x20` a `0x7E`), sem espaço no começo nem no fim. Vazio, longo demais, com caractere de controle ou fora do ASCII sai com `reason` `invalid_format`; o cabeçalho repetido sai com `duplicate_field`, sem valer o primeiro nem o último. O Tomcat recusa antes da aplicação, com 400, a linha de cabeçalho com caractere de controle que não seja a tabulação.
+O cabeçalho aceita de 1 a 255 caracteres imprimíveis do ASCII (de `0x20` a `0x7E`), sem espaço no começo nem no fim. Vazio, longo demais, com caractere de controle ou fora do ASCII sai com `reason` `invalid_format`; o cabeçalho repetido sai com `duplicate_field`, sem valer o primeiro nem o último. O Tomcat recusa antes da aplicação, com 400, a linha de cabeçalho com caractere de controle que não seja a tabulação. O Tomcat lê o cabeçalho como ISO-8859-1; o caractere cujo UTF-8 traz byte de `0x80` a `0x9F`, como o emoji e o euro, vira controle C1 e é recusado pelo firewall do Spring Security quando o interceptor lê o valor, e a resposta é a mesma 422 `invalid_format`, sem eco do valor e sem log de erro.
 
 A chave nunca vai a log, métrica nem resposta, e o `toString()` dela não mostra o valor. O banco guarda só o SHA-256 da chave.
 

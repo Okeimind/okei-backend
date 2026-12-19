@@ -54,6 +54,14 @@ public final class IdempotencyKey {
     return new IdempotencyKey(value);
   }
 
+  /**
+   * 422 {@code validation_failed} com {@code invalid_format} no campo {@code Idempotency-Key}, para
+   * o valor que nem chegou a ser lido, como o recusado pelo firewall do Spring Security.
+   */
+  public static DomainException malformed() {
+    return invalid(INVALID_FORMAT);
+  }
+
   private static boolean wellFormed(String value) {
     int length = value.length();
     if (length == 0 || length > MAX_LENGTH) {
