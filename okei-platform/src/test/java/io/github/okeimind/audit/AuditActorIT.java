@@ -152,6 +152,41 @@ class AuditActorIT {
     assertThat(events(envelope)).hasSize(before);
   }
 
+  /** O caractere nulo, que o {@code jsonb} recusa, é evento inválido antes de qualquer SQL. */
+  @Test
+  void dataWithANulCharacterIsAnInvalidEventBeforeAnySql() throws SQLException {
+    AuditActor actor = AuditActor.operator(UUID.randomUUID());
+    int before = events(envelope).size();
+    List<Map<String, ?>> invalid =
+        List.of(
+            Map.of("note", "a\u0000b"),
+            Map.of("key\u0000", "value"),
+            Map.of("nested", List.of(Map.of("deep", "\u0000"))));
+
+    for (Map<String, ?> data : invalid) {
+      String marker = "marker-" + UUID.randomUUID();
+      assertThatThrownBy(() ->
+              single
+                  .tenants()
+                  .run(
+                      tenant.account(),
+                      status -> {
+                        single.jdbc().queryForObject("SELECT '" + marker + "'", String.class);
+                        try {
+                          ActorContext.call(
+                              actor,
+                              () -> single.trail().append(envelope, "envelope.viewed", data));
+                        } finally {
+                          assertThat(uncheckedLastQuery()).contains(marker);
+                        }
+                      }))
+          .isInstanceOfSatisfying(
+              AuditRejectedException.class,
+              e -> assertThat(e.reason()).isEqualTo(Reason.INVALID_EVENT));
+    }
+    assertThat(events(envelope)).hasSize(before);
+  }
+
   @Test
   void actorComesFromTheContextAndIsRecorded() throws SQLException {
     UUID credential = UUID.randomUUID();

@@ -10,6 +10,7 @@ import io.github.okeimind.audit.AuditRejectedException.Reason;
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.AuditTrail;
 import io.github.okeimind.shared.Jcs;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.regex.Pattern;
@@ -107,13 +108,25 @@ public final class JdbcAuditTrail implements AuditTrail {
         operation, "outside_transaction", type, scope, new AuditOutsideTransactionException());
   }
 
+  /** Os dados que a JCS aceita e o {@code jsonb} grava: sem o caractere nulo em texto ou nome. */
   private static boolean canonical(Map<String, ? extends @Nullable Object> data) {
     try {
       Jcs.canonicalString(data);
-      return true;
     } catch (IllegalArgumentException | ClassCastException e) {
       return false;
     }
+    return withoutNul(data);
+  }
+
+  private static boolean withoutNul(@Nullable Object value) {
+    return switch (value) {
+      case String text -> text.indexOf('\0') < 0;
+      case Map<?, ?> map ->
+          map.entrySet().stream()
+              .allMatch(entry -> withoutNul(entry.getKey()) && withoutNul(entry.getValue()));
+      case List<?> list -> list.stream().allMatch(JdbcAuditTrail::withoutNul);
+      case null, default -> true;
+    };
   }
 
   /** Registra a recusa sem dado do evento e devolve a exceção para o chamador lançar. */
