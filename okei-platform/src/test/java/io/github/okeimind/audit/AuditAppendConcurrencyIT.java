@@ -150,6 +150,30 @@ class AuditAppendConcurrencyIT {
     }
   }
 
+  /**
+   * Com {@code SET CONSTRAINTS ALL IMMEDIATE} na transação de quem chama, o append continua
+   * passando: ele adia a conferência do {@code COMMIT} antes de gravar o evento.
+   */
+  @Test
+  void appendWorksWhenTheCallerMadeTheConstraintsImmediate() throws SQLException {
+    AuditScope scope = newEnvelope();
+
+    AppendedEvent event =
+        app.tenants()
+            .call(
+                tenant.account(),
+                status -> {
+                  app.jdbc().execute("SET CONSTRAINTS ALL IMMEDIATE");
+                  return ActorContext.call(
+                      actor, () -> app.trail().append(scope, TYPE, Map.of("step", 1L)));
+                });
+
+    assertThat(event.seq()).isEqualTo(1);
+    try (Connection admin = database.admin()) {
+      assertChain(AuditFixtures.events(admin, PRODUCTION, scope), 1);
+    }
+  }
+
   @Test
   void returnedEventIsTheRowReadBack() throws SQLException {
     AuditScope scope = newEnvelope();

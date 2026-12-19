@@ -107,6 +107,7 @@ public class ChainWriter {
               actor.onBehalfOf(head.accountId()),
               data);
       String hash = EventHash.of(event);
+      chains.deferHeadCheck();
       chains.insertEvent(event, hash);
       if (chains.advanceHead(environment, scope, event.seq(), hash) != 1) {
         throw new AuditRejectedException(Reason.WRITE_FAILED);

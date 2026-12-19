@@ -90,7 +90,7 @@ O `append`:
 1. confere o tipo do evento (dois a quatro nomes em minúsculas separados por ponto) e os dados (os tipos aceitos pela JCS), o ator declarado e a regra do ator plataforma, antes de qualquer SQL;
 2. lê o ambiente do contexto de tenant (`TenantContext.currentScope()`) e faz `SELECT organization_id, account_id, last_seq, last_hash FROM audit_chain WHERE (environment, scope_type, scope_id) = (?, ?, ?) FOR UPDATE`;
 3. lê o instante do `Clock` depois da trava, truncado em milissegundos;
-4. grava o evento com `seq = last_seq + 1`, `prev_hash = last_hash` e o tenant da cabeça, e atualiza a cabeça, nessa ordem, que é a que os gatilhos exigem;
+4. adia para o `COMMIT` a conferência `audit_event_head_covers` (`SET CONSTRAINTS ... DEFERRED`), para o append passar mesmo se quem chama fez `SET CONSTRAINTS ALL IMMEDIATE`, e grava o evento com `seq = last_seq + 1`, `prev_hash = last_hash` e o tenant da cabeça, e atualiza a cabeça, nessa ordem, que é a que os gatilhos exigem;
 5. devolve um `AppendedEvent` imutável com o ambiente, o escopo, o `seq`, o hash e o tipo gravados. O outbox usa o `seq` como `sequence`.
 
 Escritores concorrentes no mesmo escopo esperam a trava da cabeça e saem com `seq` contíguo; escopos diferentes não se bloqueiam. Um `append` desfeito por `ROLLBACK` não deixa lacuna. O `AuditAppendConcurrencyIT` roda 50 escritores, cada um com a própria conexão do `app_api`, e mede a latência sem critério de aprovação.

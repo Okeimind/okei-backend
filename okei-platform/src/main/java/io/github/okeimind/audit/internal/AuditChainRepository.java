@@ -58,6 +58,15 @@ public class AuditChainRepository implements TenantScoped {
         accountId);
   }
 
+  /**
+   * Adia para o {@code COMMIT} a conferência de que a cabeça alcançou o evento. Sem isso, um {@code
+   * SET CONSTRAINTS ALL IMMEDIATE} de quem chama faria a conferência rodar no fim do {@code
+   * INSERT}, antes de a cabeça avançar, e o append legítimo seria recusado.
+   */
+  public void deferHeadCheck() {
+    jdbc.execute("SET CONSTRAINTS public.audit_event_head_covers DEFERRED");
+  }
+
   /** Grava o evento com o hash calculado. */
   public void insertEvent(HashedEvent event, String hash) {
     jdbc.update(
