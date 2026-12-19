@@ -45,4 +45,26 @@ class KeystoreDocsTest {
             "controller")
         .doesNotContain("`SELECT`, `INSERT` e `DELETE` em `signer_key`");
   }
+
+  @Test
+  void guideDescribesThePartitionsTheRewriteByPartitionAndItsCeiling() throws Exception {
+    assertThat(guide())
+        .contains(
+            "16 partições",
+            "uma partição por vez",
+            "lock_timeout",
+            "STATISTICS 0",
+            "teto",
+            "5 s",
+            "24 h",
+            "8 dias",
+            "signer_key_p00",
+            "signer_key_p15",
+            "signer_key_rewrite",
+            "keystore_partition_unprotected",
+            "okei.keystore.partition.unprotected",
+            "keystore_rewrite_slow",
+            "force_custom_plan",
+            "okei.keystore.rewrite.retry-interval");
+  }
 }

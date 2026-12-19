@@ -283,9 +283,14 @@ class DestructionVerifierIT {
   }
 
   @Test
-  void theWorkerRunsTheVerifierDailyAndTheRewriteRoundsHourlyUnderShedLock() throws Exception {
+  void theWorkerRunsTheVerifierDailyAndTheRewriteRoundsEveryFifteenMinutesUnderShedLock()
+      throws Exception {
     for (var entry :
-        Map.of("verifyDestructions", Duration.ofDays(1), "rewriteSignerKeys", Duration.ofHours(1))
+        Map.of(
+                "verifyDestructions",
+                Duration.ofDays(1),
+                "rewriteSignerKeys",
+                Duration.ofMinutes(15))
             .entrySet()) {
       var declared = KeyMaintenanceSchedules.class.getMethod(entry.getKey());
       Scheduled scheduled = declared.getAnnotation(Scheduled.class);

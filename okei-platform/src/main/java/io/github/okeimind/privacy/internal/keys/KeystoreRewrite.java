@@ -1,7 +1,10 @@
 package io.github.okeimind.privacy.internal.keys;
 
-import io.micrometer.core.instrument.Counter;
+import io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier.Finding;
+import io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository.State;
+import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -9,12 +12,18 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.SQLWarning;
 import java.sql.Statement;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
@@ -25,22 +34,30 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Reescrita diária da {@code signer_key} com {@code VACUUM (FULL, VERBOSE)}, pelo papel {@code
- * ks_maintainer} (só {@code MAINTAIN} na tabela). A reescrita grava a tabela num arquivo novo só
- * com as linhas vivas, e a chave destruída deixa os arquivos da tabela; ela continua no WAL e nos
- * backups até a retenção vencer.
+ * Reescrita diária da {@code signer_key}, uma partição por vez, com {@code VACUUM (FULL, VERBOSE)}
+ * em cada partição pelo nome, pelo papel {@code ks_maintainer} (só {@code MAINTAIN} nas partições).
+ * A reescrita grava a partição num arquivo novo só com as linhas vivas, e a chave destruída deixa
+ * os arquivos dela; ela continua no WAL e nos backups até a retenção vencer. Durante a cópia, só a
+ * partição reescrita fica presa; as leituras das outras 15 seguem.
  *
- * <p>As rodadas são de hora em hora, e a reescrita só roda quando a última bem-sucedida, gravada em
- * {@code maintenance_run} no keystore, tem 23 h ou mais: uma por dia, e uma rodada que falha é
- * repetida na hora seguinte. Conta como sucesso só a reescrita que não copiou tupla morta (o aviso
- * "dead row versions cannot be removed yet" do {@code VERBOSE} com valor 0) e que deixou as colunas
- * secretas sem estatística do planejador ({@code secret_column_statistics}).
+ * <p>A lista de partições vem do catálogo ({@code pg_inherits}), em ordem de resto, e não de
+ * constante: a partição criada à mão também é reescrita. A rodada começa pela verificação das
+ * partições ({@link KeystorePartitionVerifier}). O estado de cada partição fica na tabela {@code
+ * signer_key_rewrite} do keystore, gravado numa transação própria logo depois da reescrita dela, e
+ * sobrevive à queda do {@code worker}: a rodada seguinte reescreve só as que faltam.
  *
- * <p>O {@code lock_timeout} é curto: sem a trava exclusiva, a reescrita falha sem deixar as
- * escritas do {@code ks_app} esperando além dele. Toda rodada que não reescreve confere a idade da
- * última reescrita bem-sucedida gravada (ou da subida da instância, se nunca houve uma) e, com 24 h
- * ou mais, emite o alerta {@value #OVERDUE_ALERT}. O alerta de verdade é sobre a métrica {@value
- * #LAST_SUCCESS_METRIC}: agora menos o máximo dela entre as instâncias acima de 24 h.
+ * <p>Uma partição é reescrita quando a última reescrita bem-sucedida dela tem 23 h ou mais (ou
+ * nunca houve). A que falha é tentada de novo depois do intervalo de nova tentativa, no mesmo dia.
+ * Conta como sucesso só a reescrita que trocou o arquivo da partição, não copiou tupla morta (o
+ * aviso "dead row versions cannot be removed yet" do {@code VERBOSE} com valor 0) e deixou as
+ * colunas secretas sem estatística do planejador ({@code secret_column_statistics}). Uma que não
+ * conta não reinicia o relógio das 24 h da partição.
+ *
+ * <p>O {@code lock_timeout} é curto: sem a trava exclusiva da partição, a reescrita dela falha sem
+ * deixar as leituras e escritas do {@code ks_app} esperando além dele. Toda rodada confere, por
+ * partição, a idade da última reescrita bem-sucedida (ou da subida da instância, se nunca houve) e,
+ * com 24 h ou mais, emite o alerta {@value #OVERDUE_ALERT} com o rótulo da partição. Os rótulos das
+ * métricas são só {@code partition}, com o resto (0 a 15) ou {@code other}.
  */
 public final class KeystoreRewrite {
 
@@ -48,120 +65,360 @@ public final class KeystoreRewrite {
   public static final String LAST_SUCCESS_METRIC = "okei.keystore.rewrite.last.success";
   public static final String FAILURES_METRIC = "okei.keystore.rewrite.failures";
   public static final String OVERDUE_METRIC = "okei.keystore.rewrite.overdue";
+  public static final String OVERDUE_FLAG_METRIC = "okei.keystore.rewrite.overdue.flag";
   public static final String OVERDUE_ALERT = "keystore_rewrite_overdue";
+  public static final String SLOW_METRIC = "okei.keystore.rewrite.slow";
+  public static final String SLOW_ALERT = "keystore_rewrite_slow";
   public static final String STATISTICS_METRIC = "okei.keystore.rewrite.secret.statistics";
   public static final String STATISTICS_ALERT = "keystore_secret_statistics";
   public static final String DEAD_ROWS_METRIC = "okei.keystore.rewrite.dead.rows.kept";
+  public static final String INCOMPLETE_METRIC = "okei.keystore.rewrite.incomplete";
+  public static final String PARTITION_TAG = "partition";
   public static final Duration OVERDUE_AFTER = Duration.ofHours(24);
   public static final Duration MIN_INTERVAL = Duration.ofHours(23);
   public static final Duration DEFAULT_LOCK_TIMEOUT = Duration.ofMillis(500);
+  public static final Duration DEFAULT_RETRY_INTERVAL = Duration.ofMinutes(15);
 
-  static final String TASK = "signer_key_rewrite";
+  /** Teto da trava exclusiva de uma partição: acima dele, alerta {@value #SLOW_ALERT}. */
+  public static final Duration DURATION_CEILING = Duration.ofSeconds(5);
 
   private static final Logger LOG = LoggerFactory.getLogger(KeystoreRewrite.class);
 
   private static final Pattern DEAD_ROWS =
       Pattern.compile("(\\d+) dead row versions cannot be removed yet");
 
-  /** Resultado de uma rodada. */
+  /** Resultado da reescrita de uma partição numa rodada. */
   public enum Outcome {
-    REWRITTEN,
-    /** A última reescrita bem-sucedida tem menos de 23 h; nada a fazer. */
-    SKIPPED,
-    LOCK_TIMEOUT,
+    REWRITTEN(null),
+    /** A última reescrita bem-sucedida tem menos de 23 h, ou a nova tentativa ainda não venceu. */
+    SKIPPED(null),
+    LOCK_TIMEOUT("lock_timeout"),
     /** A reescrita copiou tupla morta que uma transação aberta ainda enxerga. */
-    DEAD_ROWS_KEPT,
+    DEAD_ROWS_KEPT("dead_rows_kept"),
     /** Há estatística de coluna secreta: alerta {@value #STATISTICS_ALERT}. */
-    SECRET_STATISTICS,
-    FAILED
+    SECRET_STATISTICS("secret_statistics"),
+    /** O arquivo da partição não mudou, por exemplo sem {@code MAINTAIN} nela. */
+    NOT_REWRITTEN("not_rewritten"),
+    FAILED("failed");
+
+    private final @Nullable String errorCode;
+
+    Outcome(@Nullable String errorCode) {
+      this.errorCode = errorCode;
+    }
+
+    /** Código fixo gravado em {@code last_error_code}; nulo para os que não são falha. */
+    public @Nullable String errorCode() {
+      return errorCode;
+    }
+
+    public boolean failure() {
+      return errorCode != null;
+    }
+  }
+
+  /** Resultado de uma partição. */
+  public record PartitionResult(SignerKeyPartition partition, Outcome outcome) {}
+
+  /**
+   * Resultado de uma rodada: o de cada partição listada no catálogo, os desvios da verificação e os
+   * rótulos das partições em atraso.
+   */
+  public record Round(
+      List<PartitionResult> partitions, List<Finding> findings, Set<String> overdue) {
+
+    /** Resultado da partição da migração com esse resto, se o catálogo a listou. */
+    public Optional<Outcome> outcome(int remainder) {
+      return partitions.stream()
+          .filter(result ->
+              result.partition().expected() && result.partition().remainder() == remainder)
+          .map(PartitionResult::outcome)
+          .findFirst();
+    }
+
+    /** Partições reescritas nesta rodada, pelo nome. */
+    public List<String> rewritten() {
+      return partitions.stream()
+          .filter(result -> result.outcome() == Outcome.REWRITTEN)
+          .map(result -> result.partition().table())
+          .toList();
+    }
+
+    /** Toda partição listada foi reescrita. */
+    public boolean allRewritten() {
+      return !partitions.isEmpty()
+          && partitions.stream().allMatch(result -> result.outcome() == Outcome.REWRITTEN);
+    }
   }
 
   private final DataSource maintainer;
   private final Clock clock;
+  private final MeterRegistry registry;
   private final Duration lockTimeout;
-  private final Timer duration;
-  private final Counter failures;
-  private final Counter overdue;
-  private final Counter secretStatistics;
-  private final Counter deadRowsKept;
-  private final AtomicLong lastSuccessEpochSeconds;
+  private final Duration retryInterval;
+  private final Duration durationCeiling;
+  private final SignerKeyRewriteRepository states;
+  private final KeystorePartitionVerifier verifier;
   private final Instant started;
+  private final Map<String, AtomicLong> lastSuccessGauges = new ConcurrentHashMap<>();
+  private final Map<String, AtomicLong> overdueGauges = new ConcurrentHashMap<>();
+  private volatile Map<Integer, State> lastKnown = Map.of();
 
   public KeystoreRewrite(
       DataSource maintainer, Clock clock, MeterRegistry registry, Duration lockTimeout) {
-    this.maintainer = maintainer;
-    this.clock = clock;
-    this.lockTimeout = lockTimeout;
-    this.duration = registry.timer(DURATION_METRIC);
-    this.failures = registry.counter(FAILURES_METRIC);
-    this.overdue = registry.counter(OVERDUE_METRIC);
-    this.secretStatistics = registry.counter(STATISTICS_METRIC);
-    this.deadRowsKept = registry.counter(DEAD_ROWS_METRIC);
-    this.lastSuccessEpochSeconds =
-        Objects.requireNonNull(registry.gauge(LAST_SUCCESS_METRIC, new AtomicLong()));
-    this.started = clock.instant();
+    this(maintainer, clock, registry, lockTimeout, DEFAULT_RETRY_INTERVAL, DURATION_CEILING);
   }
 
-  /** Rodada agendada: reescreve se a última reescrita bem-sucedida tem 23 h ou mais. */
-  public Outcome run() {
+  public KeystoreRewrite(
+      DataSource maintainer,
+      Clock clock,
+      MeterRegistry registry,
+      Duration lockTimeout,
+      Duration retryInterval,
+      Duration durationCeiling) {
+    this.maintainer = maintainer;
+    this.clock = clock;
+    this.registry = registry;
+    this.lockTimeout = lockTimeout;
+    this.retryInterval = retryInterval;
+    this.durationCeiling = durationCeiling;
+    this.states = new SignerKeyRewriteRepository(maintainer);
+    this.verifier = new KeystorePartitionVerifier(maintainer, registry);
+    this.started = clock.instant();
+    for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
+      String label = Integer.toString(remainder);
+      lastSuccessGauge(label);
+      overdueGauge(label);
+    }
+  }
+
+  /** Rodada agendada: reescreve as partições com a última reescrita de 23 h ou mais. */
+  public Round run() {
     return round(false);
   }
 
-  /** Reescreve agora, sem olhar a última reescrita bem-sucedida. */
-  public Outcome rewriteNow() {
+  /** Reescreve agora todas as partições, sem olhar o estado gravado. */
+  public Round rewriteNow() {
     return round(true);
   }
 
-  private Outcome round(boolean force) {
-    Optional<Instant> last;
+  private Round round(boolean force) {
+    List<Finding> findings = verify();
+    List<SignerKeyPartition> partitions;
+    Map<Integer, State> known;
     try {
-      last = lastSuccess();
+      partitions = partitions();
+      known = new TreeMap<>(states.states());
     } catch (SQLException e) {
-      return failed(Outcome.FAILED, e, Optional.empty());
+      LOG.atWarn()
+          .addKeyValue("sql_state", state(e))
+          .log("keystore signer_key rewrite could not read its partitions: SQLSTATE {}", state(e));
+      return new Round(List.of(), findings, overdue(List.of(), unreachable()));
     }
-    last.ifPresent(instant -> lastSuccessEpochSeconds.set(instant.getEpochSecond()));
-    if (!force
-        && last.isPresent()
-        && Duration.between(last.get(), clock.instant()).compareTo(MIN_INTERVAL) < 0) {
-      return Outcome.SKIPPED;
+    List<PartitionResult> results = new ArrayList<>();
+    for (SignerKeyPartition partition : partitions) {
+      State state = partition.expected() ? known.get(partition.remainder()) : null;
+      if (!force && !due(state, clock.instant())) {
+        results.add(new PartitionResult(partition, Outcome.SKIPPED));
+        continue;
+      }
+      Outcome outcome = rewrite(partition);
+      results.add(new PartitionResult(partition, outcome));
+      State recorded = record(partition, state, outcome);
+      if (recorded != null) {
+        known.put(partition.remainder(), recorded);
+      }
     }
-    long begin = System.nanoTime();
-    long deadRows;
+    lastKnown = Map.copyOf(known);
+    return new Round(List.copyOf(results), findings, overdue(partitions, known));
+  }
+
+  /**
+   * Estado usado quando o keystore não responde: o último lido por esta instância, ou os 16 restos
+   * sem reescrita conhecida, que contam da subida da instância.
+   */
+  private Map<Integer, State> unreachable() {
+    if (!lastKnown.isEmpty()) {
+      return lastKnown;
+    }
+    Map<Integer, State> unknown = new TreeMap<>();
+    for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
+      unknown.put(
+          remainder, new State(remainder, Optional.empty(), Optional.empty(), 0, Optional.empty()));
+    }
+    return unknown;
+  }
+
+  private List<Finding> verify() {
+    try {
+      return verifier.verify();
+    } catch (SQLException e) {
+      LOG.atWarn()
+          .addKeyValue("sql_state", state(e))
+          .log("keystore signer_key partition check failed with SQLSTATE {}", state(e));
+      return List.of();
+    }
+  }
+
+  private List<SignerKeyPartition> partitions() throws SQLException {
+    try (Connection connection = maintainer.getConnection()) {
+      return SignerKeyPartition.list(connection);
+    }
+  }
+
+  private boolean due(@Nullable State state, Instant now) {
+    if (state == null) {
+      return true;
+    }
+    if (state.lastSuccess().isPresent()
+        && Duration.between(state.lastSuccess().get(), now).compareTo(MIN_INTERVAL) < 0) {
+      return false;
+    }
+    return state.consecutiveFailures() == 0
+        || state.lastAttempt().isEmpty()
+        || Duration.between(state.lastAttempt().get(), now).compareTo(retryInterval) >= 0;
+  }
+
+  /** Reescreve uma partição numa conexão própria, sem transação. */
+  private Outcome rewrite(SignerKeyPartition partition) {
+    String label = partition.label();
+    long elapsed;
     try (Connection connection = maintainer.getConnection();
         Statement statement = connection.createStatement()) {
       connection.setAutoCommit(true);
       statement.execute("SET lock_timeout = '" + lockTimeout.toMillis() + "ms'");
-      statement.execute("VACUUM (FULL, VERBOSE) public.signer_key");
-      deadRows = deadRowsKept(statement.getWarnings());
-      int statistics = secretStatistics(statement);
+      long before = filenode(connection, partition);
+      long begin = System.nanoTime();
+      statement.execute("VACUUM (FULL, VERBOSE) " + partition.table());
+      elapsed = System.nanoTime() - begin;
+      long deadRows = deadRowsKept(statement.getWarnings());
+      if (filenode(connection, partition) == before) {
+        return failed(partition, Outcome.NOT_REWRITTEN, null);
+      }
+      int statistics = secretStatistics(connection, partition);
       if (statistics != 0) {
-        secretStatistics.increment();
+        registry.counter(STATISTICS_METRIC, tags(label)).increment();
         LOG.atError()
             .addKeyValue("alert", STATISTICS_ALERT)
+            .addKeyValue(PARTITION_TAG, label)
             .addKeyValue("count", statistics)
             .log("{}: planner statistics hold secret keystore columns", STATISTICS_ALERT);
-        return failed(Outcome.SECRET_STATISTICS, null, last);
+        return failed(partition, Outcome.SECRET_STATISTICS, null);
       }
       if (deadRows > 0) {
-        deadRowsKept.increment(deadRows);
+        registry.counter(DEAD_ROWS_METRIC, tags(label)).increment(deadRows);
+        registry.counter(INCOMPLETE_METRIC, tags(label)).increment();
         LOG.atWarn()
+            .addKeyValue(PARTITION_TAG, label)
             .addKeyValue("dead_rows_kept", deadRows)
-            .log("keystore signer_key rewrite kept {} dead row versions", deadRows);
-        return failed(Outcome.DEAD_ROWS_KEPT, null, last);
+            .log(
+                "keystore signer_key partition {} rewrite kept {} dead row versions",
+                label,
+                deadRows);
+        return failed(partition, Outcome.DEAD_ROWS_KEPT, null);
       }
-      Instant now = clock.instant();
-      recordSuccess(connection, now);
-      lastSuccessEpochSeconds.set(now.getEpochSecond());
     } catch (SQLException e) {
       return failed(
-          "55P03".equals(e.getSQLState()) ? Outcome.LOCK_TIMEOUT : Outcome.FAILED, e, last);
+          partition, "55P03".equals(e.getSQLState()) ? Outcome.LOCK_TIMEOUT : Outcome.FAILED, e);
     }
-    long elapsed = System.nanoTime() - begin;
-    duration.record(elapsed, TimeUnit.NANOSECONDS);
+    Timer.builder(DURATION_METRIC)
+        .tags(tags(label))
+        .serviceLevelObjectives(DURATION_CEILING)
+        .register(registry)
+        .record(elapsed, TimeUnit.NANOSECONDS);
+    if (Duration.ofNanos(elapsed).compareTo(durationCeiling) > 0) {
+      registry.counter(SLOW_METRIC, tags(label)).increment();
+      LOG.atError()
+          .addKeyValue("alert", SLOW_ALERT)
+          .addKeyValue(PARTITION_TAG, label)
+          .addKeyValue("duration_ms", TimeUnit.NANOSECONDS.toMillis(elapsed))
+          .log("{}: signer_key partition {} held its lock above the ceiling", SLOW_ALERT, label);
+    }
     LOG.atInfo()
+        .addKeyValue(PARTITION_TAG, label)
         .addKeyValue("duration_ms", TimeUnit.NANOSECONDS.toMillis(elapsed))
-        .log("keystore signer_key rewritten");
+        .log("keystore signer_key partition {} rewritten", label);
     return Outcome.REWRITTEN;
+  }
+
+  /** Grava o resultado da partição numa transação própria e devolve o estado novo. */
+  private @Nullable State record(
+      SignerKeyPartition partition, @Nullable State previous, Outcome outcome) {
+    if (!partition.expected()) {
+      return null;
+    }
+    Instant at = clock.instant();
+    try {
+      if (outcome == Outcome.REWRITTEN) {
+        if (states.recordSuccess(partition.remainder(), at)) {
+          return new State(
+              partition.remainder(), Optional.of(at), Optional.of(at), 0, Optional.empty());
+        }
+      } else if (states.recordFailure(
+          partition.remainder(), at, Objects.requireNonNull(outcome.errorCode()))) {
+        return new State(
+            partition.remainder(),
+            previous == null ? Optional.empty() : previous.lastSuccess(),
+            Optional.of(at),
+            previous == null ? 1 : previous.consecutiveFailures() + 1,
+            Optional.ofNullable(outcome.errorCode()));
+      }
+    } catch (SQLException e) {
+      LOG.atWarn()
+          .addKeyValue(PARTITION_TAG, partition.label())
+          .addKeyValue("sql_state", state(e))
+          .log("keystore signer_key rewrite state not recorded: SQLSTATE {}", state(e));
+    }
+    return previous;
+  }
+
+  /**
+   * Confere a idade da última reescrita bem-sucedida de cada partição listada e de cada resto com
+   * estado, e alerta as que têm 24 h ou mais. Sem reescrita gravada, a referência é a subida da
+   * instância.
+   */
+  private Set<String> overdue(List<SignerKeyPartition> partitions, Map<Integer, State> known) {
+    Map<String, Instant> reference = new TreeMap<>();
+    for (SignerKeyPartition partition : partitions) {
+      reference.put(partition.label(), started);
+    }
+    known.forEach((remainder, state) ->
+        reference.put(Integer.toString(remainder), state.lastSuccess().orElse(started)));
+    Instant now = clock.instant();
+    Set<String> overdue = new TreeSet<>();
+    reference.forEach((label, last) -> {
+      lastSuccessGauge(label).set(last.equals(started) ? 0 : last.getEpochSecond());
+      boolean late = Duration.between(last, now).compareTo(OVERDUE_AFTER) >= 0;
+      overdueGauge(label).set(late ? 1 : 0);
+      if (late) {
+        overdue.add(label);
+        registry.counter(OVERDUE_METRIC, tags(label)).increment();
+        LOG.atError()
+            .addKeyValue("alert", OVERDUE_ALERT)
+            .addKeyValue(PARTITION_TAG, label)
+            .log(
+                "{}: no successful rewrite of signer_key partition {} in 24 h",
+                OVERDUE_ALERT,
+                label);
+      }
+    });
+    return overdue;
+  }
+
+  private Outcome failed(SignerKeyPartition partition, Outcome outcome, @Nullable SQLException e) {
+    String label = partition.label();
+    registry.counter(FAILURES_METRIC, tags(label)).increment();
+    String sqlState = e == null ? "none" : state(e);
+    LOG.atWarn()
+        .addKeyValue(PARTITION_TAG, label)
+        .addKeyValue("outcome", outcome.name())
+        .addKeyValue("sql_state", sqlState)
+        .log(
+            "keystore signer_key partition {} rewrite failed: {} with SQLSTATE {}",
+            label,
+            outcome.name(),
+            sqlState);
+    return outcome;
   }
 
   /**
@@ -196,52 +453,58 @@ public final class KeystoreRewrite {
     }
   }
 
-  private Optional<Instant> lastSuccess() throws SQLException {
-    try (Connection connection = maintainer.getConnection();
-        PreparedStatement statement =
-            connection.prepareStatement(
-                "SELECT succeeded_at FROM public.maintenance_run WHERE task = ?")) {
-      statement.setString(1, TASK);
+  private static long filenode(Connection connection, SignerKeyPartition partition)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement("SELECT pg_catalog.pg_relation_filenode(?::regclass)")) {
+      statement.setString(1, partition.table());
       try (ResultSet result = statement.executeQuery()) {
-        return result.next() ? Optional.of(result.getTimestamp(1).toInstant()) : Optional.empty();
+        result.next();
+        return result.getLong(1);
       }
     }
   }
 
-  private static void recordSuccess(Connection connection, Instant now) throws SQLException {
+  /**
+   * Linhas de estatística e alvos diferentes de 0 nas colunas secretas da pai, da partição e da
+   * {@code kek}, só a contagem.
+   */
+  private static int secretStatistics(Connection connection, SignerKeyPartition partition)
+      throws SQLException {
     try (PreparedStatement statement =
-        connection.prepareStatement(
-            "INSERT INTO public.maintenance_run (task, succeeded_at) VALUES (?, ?)"
-                + " ON CONFLICT (task) DO UPDATE SET succeeded_at = EXCLUDED.succeeded_at")) {
-      statement.setString(1, TASK);
-      statement.setTimestamp(2, Timestamp.from(now));
-      statement.executeUpdate();
+        connection.prepareStatement("SELECT public.secret_column_statistics(?::regclass)")) {
+      statement.setString(1, partition.table());
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getInt(1);
+      }
     }
   }
 
-  /** Linhas de estatística e alvos diferentes de 0 nas colunas secretas, só a contagem. */
-  private static int secretStatistics(Statement statement) throws SQLException {
-    try (ResultSet result = statement.executeQuery("SELECT public.secret_column_statistics()")) {
-      result.next();
-      return result.getInt(1);
-    }
+  private static String state(SQLException e) {
+    return e.getSQLState() == null ? "none" : e.getSQLState();
   }
 
-  private Outcome failed(Outcome outcome, @Nullable SQLException e, Optional<Instant> last) {
-    failures.increment();
-    String state = e == null || e.getSQLState() == null ? "none" : e.getSQLState();
-    LOG.atWarn()
-        .addKeyValue("outcome", outcome.name())
-        .addKeyValue("sql_state", state)
-        .log("keystore signer_key rewrite failed with SQLSTATE {}", state);
-    Instant reference = last.orElse(started);
-    if (Duration.between(reference, clock.instant()).compareTo(OVERDUE_AFTER) >= 0) {
-      overdue.increment();
-      LOG.atError()
-          .addKeyValue("alert", OVERDUE_ALERT)
-          .log("{}: no successful rewrite of signer_key in 24 h", OVERDUE_ALERT);
-    }
-    return outcome;
+  private static Tags tags(String label) {
+    return Tags.of(PARTITION_TAG, label);
+  }
+
+  private AtomicLong lastSuccessGauge(String label) {
+    return lastSuccessGauges.computeIfAbsent(label, key -> gauge(LAST_SUCCESS_METRIC, key));
+  }
+
+  private AtomicLong overdueGauge(String label) {
+    return overdueGauges.computeIfAbsent(label, key -> gauge(OVERDUE_FLAG_METRIC, key));
+  }
+
+  /** Medidor com referência forte: o valor não some quando a rodada termina. */
+  private AtomicLong gauge(String name, String label) {
+    AtomicLong value = new AtomicLong();
+    Gauge.builder(name, value, AtomicLong::get)
+        .tags(tags(label))
+        .strongReference(true)
+        .register(registry);
+    return value;
   }
 
   @Override
