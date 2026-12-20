@@ -77,6 +77,42 @@ public final class LogTestData {
     return (11 + RANDOM.nextInt(89)) + "/" + (2 + RANDOM.nextInt(4)) + digits(3) + "-" + digits(4);
   }
 
+  /**
+   * O mesmo texto com cada dígito ASCII trocado pelo dígito de mesmo valor do sistema numérico cujo
+   * zero é {@code zero}, por exemplo U+0660 para os árabes-índicos. O resto fica como está.
+   */
+  public static String inDigits(String text, int zero) {
+    StringBuilder converted = new StringBuilder(text.length() * 2);
+    text.codePoints()
+        .forEach(c -> converted.appendCodePoint(c >= '0' && c <= '9' ? zero + (c - '0') : c));
+    return converted.toString();
+  }
+
+  /**
+   * O mesmo texto com dígitos, ponto, parênteses, sublinhado, mais e hífen ASCII trocados pelos de
+   * largura total (U+FF10 a U+FF19, U+FF0E, U+FF08, U+FF09, U+FF3F, U+FF0B e U+FF0D).
+   */
+  public static String fullWidth(String text) {
+    StringBuilder wide = new StringBuilder(text.length());
+    for (char c : text.toCharArray()) {
+      wide.append(".()_+-0123456789".indexOf(c) >= 0 ? (char) (c - 0x20 + 0xFF00) : c);
+    }
+    return wide.toString();
+  }
+
+  /** O mesmo texto com {@code between} entre cada par de caracteres vizinhos. */
+  public static String interleaved(String text, String between) {
+    StringBuilder result = new StringBuilder(text.length() * (1 + between.length()));
+    text.codePoints()
+        .forEach(c -> {
+          if (!result.isEmpty()) {
+            result.append(between);
+          }
+          result.appendCodePoint(c);
+        });
+    return result.toString();
+  }
+
   /** E-mail fictício com acento no usuário, no domínio reservado {@code example.com}. */
   public static String emailWithAccentInTheUser() {
     return "usuário." + digits(6) + "@example.com";

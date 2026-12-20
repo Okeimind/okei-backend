@@ -26,6 +26,12 @@ import tools.jackson.databind.json.JsonMapper;
  * com a exceção anexada, e responde 500 no modelo de erro ({@code internal_error}), com o {@code
  * request_id} no corpo e no {@code X-Request-Id}. A mensagem da exceção não vai à resposta. A
  * {@link IOException} passa, como antes: o Tomcat trata a conexão.
+ *
+ * <p>Um {@link Error} que sai de uma válvula posta depois desta é registrado do mesmo jeito, sem a
+ * mensagem, e a resposta ainda não confirmada vira 500 com o {@code X-Request-Id}, sem corpo.
+ * Depois a válvula relança o erro, e o Tomcat segue com o tratamento dele para a conexão e a
+ * thread, enviando o 500. Quando a resposta já foi confirmada, só a linha de log leva o {@code
+ * request_id}.
  */
 public final class RequestIdValve extends ValveBase {
 
@@ -47,18 +53,29 @@ public final class RequestIdValve extends ValveBase {
     try {
       getNext().invoke(request, response);
     } catch (RuntimeException | ServletException e) {
-      failed(response, id, e);
+      failed(response, id, e, true);
+    } catch (Error e) {
+      failed(response, id, e, false);
+      throw e;
     } finally {
       MDC.clear();
     }
   }
 
-  private void failed(Response response, String id, Exception e) {
+  /**
+   * Registra a falha e, com a resposta aberta, põe o 500 com o {@code X-Request-Id}. O corpo no
+   * modelo de erro só vai quando a válvula encerra a falha; com o {@link Error} relançado, o Tomcat
+   * termina a resposta.
+   */
+  private void failed(Response response, String id, Throwable e, boolean withBody) {
     containerLog.error("Exception processing the request in an engine valve", e);
     if (!response.isCommitted()) {
       response.reset();
       response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
       response.setHeader(RequestId.HEADER, id);
+      if (!withBody) {
+        return;
+      }
       byte[] body =
           JSON.writeValueAsBytes(
               new ErrorResponse(

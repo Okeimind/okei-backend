@@ -12,8 +12,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
+import java.util.UUID;
 import org.apache.catalina.Valve;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
@@ -34,9 +36,11 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Exceção que sai de uma válvula do motor do Tomcat posta depois da {@link RequestIdValve}. Uma
- * válvula de teste, acrescentada ao motor depois da subida, lança uma exceção com um canário na
- * mensagem só no caminho {@value #FAILING_PATH}.
+ * Exceção e {@link Error} que saem de uma válvula do motor do Tomcat posta depois da {@link
+ * RequestIdValve}. Uma válvula de teste, acrescentada ao motor depois da subida, lança uma exceção
+ * com um canário na mensagem no caminho {@value #FAILING_PATH}, um {@link AssertionError} com o
+ * canário em {@value #ASSERTION_ERROR_PATH} e um {@link StackOverflowError} de recursão em {@value
+ * #STACK_OVERFLOW_PATH}.
  *
  * <p>O teste também prende a lista das válvulas de motor do código de produção: quem acrescentar
  * uma válvula ao motor confere a ordem e o {@code request_id} dela e atualiza a lista.
@@ -50,6 +54,10 @@ class EngineValvesTest {
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private static final String FAILING_PATH = "/test/engine-valve/fail";
+
+  private static final String ASSERTION_ERROR_PATH = "/test/engine-valve/assertion-error";
+
+  private static final String STACK_OVERFLOW_PATH = "/test/engine-valve/stack-overflow";
 
   /** Mensagem da exceção da válvula de teste, gerada a cada execução. */
   private static final String CANARY = "valve-canary-" + LogTestData.credentialSecret();
@@ -86,10 +94,22 @@ class EngineValvesTest {
 
     @Override
     public void invoke(Request request, Response response) throws IOException, ServletException {
-      if (FAILING_PATH.equals(request.getRequestURI())) {
+      String path = request.getRequestURI();
+      if (FAILING_PATH.equals(path)) {
         throw new IllegalStateException(CANARY);
       }
+      if (ASSERTION_ERROR_PATH.equals(path)) {
+        throw new AssertionError(CANARY);
+      }
+      if (STACK_OVERFLOW_PATH.equals(path)) {
+        recurse(0);
+      }
       getNext().invoke(request, response);
+    }
+
+    /** Recursão sem fim, que termina num {@link StackOverflowError} de verdade. */
+    private static int recurse(int depth) {
+      return recurse(depth + 1) + 1;
     }
   }
 
@@ -129,6 +149,110 @@ class EngineValvesTest {
     assertThat(String.join("", lines)).doesNotContain(CANARY);
     assertThat(response.body()).doesNotContain(CANARY);
     assertThat(response.headers().map().toString()).doesNotContain(CANARY);
+  }
+
+  /**
+   * O {@link AssertionError} sai da válvula de teste antes de qualquer escrita, com a resposta
+   * ainda aberta: a {@link RequestIdValve} registra a linha com o {@code request_id}, responde 500
+   * com o {@code X-Request-Id} e relança o erro para o Tomcat.
+   */
+  @Test
+  void assertionErrorFromAnEngineValveCarriesTheRequestIdAndNotItsMessage() {
+    ValveCall call = callAndCapture(ASSERTION_ERROR_PATH);
+
+    assertThat(call.response()).as("response to the request").isNotNull();
+    assertThat(call.response().statusCode()).isEqualTo(500);
+    assertThat(call.response().headers().firstValue("X-Request-Id"))
+        .as("X-Request-Id of the 500")
+        .contains(call.requestId());
+    assertThat(call.response().body()).doesNotContain(CANARY);
+    assertThat(call.response().headers().map().toString()).doesNotContain(CANARY);
+    assertErrorLoggedWithTheRequestId(call, "java.lang.AssertionError");
+    assertRethrownToTheContainer(call, "java.lang.AssertionError");
+  }
+
+  /**
+   * O {@link StackOverflowError} nasce no fundo da recursão e chega à {@link RequestIdValve} com a
+   * pilha já desfeita, e o registro tem pilha para rodar. A resposta ainda está aberta e sai com o
+   * {@code X-Request-Id}; se o contêiner fechasse a conexão sem resposta, o teste conferiria só o
+   * log, e diz isso na falha.
+   */
+  @Test
+  void stackOverflowErrorFromAnEngineValveCarriesTheRequestId() {
+    ValveCall call = callAndCapture(STACK_OVERFLOW_PATH);
+
+    assertErrorLoggedWithTheRequestId(call, "java.lang.StackOverflowError");
+    assertRethrownToTheContainer(call, "java.lang.StackOverflowError");
+    if (call.response() == null) {
+      throw new AssertionError(
+          "the container closed the connection without a response; only the log was checked",
+          call.failure());
+    }
+    assertThat(call.response().statusCode()).isEqualTo(500);
+    assertThat(call.response().headers().firstValue("X-Request-Id"))
+        .as("X-Request-Id of the 500")
+        .contains(call.requestId());
+  }
+
+  private record ValveCall(
+      String requestId, HttpResponse<String> response, Exception failure, List<String> lines) {}
+
+  /** Chama o caminho com um {@code X-Request-Id} próprio e devolve a resposta e o log capturado. */
+  private ValveCall callAndCapture(String path) {
+    String requestId = UUID.randomUUID().toString();
+    HttpRequest request =
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+            .header("X-Request-Id", requestId)
+            .timeout(Duration.ofSeconds(20))
+            .GET()
+            .build();
+    HttpResponse<String> response = null;
+    Exception failure = null;
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      try (HttpClient client =
+          HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build()) {
+        response = client.send(request, HttpResponse.BodyHandlers.ofString());
+      } catch (IOException e) {
+        failure = e;
+      } catch (InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new IllegalStateException("HTTP call interrupted", e);
+      }
+      lines = captured.lines();
+    }
+    return new ValveCall(requestId, response, failure, lines);
+  }
+
+  private static void assertErrorLoggedWithTheRequestId(ValveCall call, String errorType) {
+    List<JsonNode> errors =
+        call.lines().stream()
+            .map(JSON::readTree)
+            .filter(json -> errorType.equals(json.path("error_type").asString()))
+            .toList();
+    assertThat(errors).as("lines for the " + errorType + ": " + call.lines()).isNotEmpty();
+    assertThat(errors)
+        .as("line for the " + errorType + " with the request id")
+        .anySatisfy(json -> {
+          assertThat(json.path("request_id").asString()).isEqualTo(call.requestId());
+          assertThat(json.path("logger").asString()).startsWith("org.apache.catalina.");
+        });
+    assertThat(String.join("", call.lines())).doesNotContain(CANARY);
+  }
+
+  /**
+   * O Tomcat só escreve a própria linha do erro, pelo {@code Http11Processor}, quando a válvula
+   * relança o {@link Error}. Essa linha sai sem {@code request_id}, porque a válvula já limpou o
+   * MDC, e sem a mensagem do erro.
+   */
+  private static void assertRethrownToTheContainer(ValveCall call, String errorType) {
+    assertThat(call.lines().stream().map(JSON::readTree))
+        .as("line of the Http11Processor for the rethrown " + errorType + ": " + call.lines())
+        .anySatisfy(json -> {
+          assertThat(json.path("logger").asString())
+              .isEqualTo("org.apache.coyote.http11.Http11Processor");
+          assertThat(json.path("error_type").asString()).isEqualTo(errorType);
+        });
   }
 
   @Test
