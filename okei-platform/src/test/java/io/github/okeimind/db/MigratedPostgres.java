@@ -63,12 +63,22 @@ public final class MigratedPostgres {
    * locais extras somam migrações de teste às de {@code db/migration}.
    */
   static void migrate(String jdbcUrl, PostgreSQLContainer container, String... extraLocations) {
+    migrate(jdbcUrl, container, Map.of(), extraLocations);
+  }
+
+  /** Como {@link #migrate(String, PostgreSQLContainer, String...)}, com placeholders do Flyway. */
+  static void migrate(
+      String jdbcUrl,
+      PostgreSQLContainer container,
+      Map<String, String> placeholders,
+      String... extraLocations) {
     String[] locations = new String[extraLocations.length + 1];
     locations[0] = "classpath:db/migration";
     System.arraycopy(extraLocations, 0, locations, 1, extraLocations.length);
     Flyway.configure()
         .dataSource(jdbcUrl, container.getUsername(), container.getPassword())
         .locations(locations)
+        .placeholders(placeholders)
         .load()
         .migrate();
   }
