@@ -2,8 +2,6 @@ package io.github.okeimind.tenancy.environment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.abort;
 
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.PresignedPut;
@@ -15,14 +13,11 @@ import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.tenancy.TenantScope;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import io.github.okeimind.testing.LocalProjectOwnership;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.Connection;
@@ -30,7 +25,6 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -81,7 +75,6 @@ class EnvironmentStorageIT {
 
   private static final LocalPorts PORTS = LocalPorts.of(repositoryRoot());
 
-  private static final Path LOCAL_DIR = repositoryRoot().resolve(".okei-local");
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private static final UUID ORGANIZATION = UUID.randomUUID();
@@ -107,31 +100,11 @@ class EnvironmentStorageIT {
     PORTS.asVariables().forEach((name, value) -> registry.add(name, () -> value));
   }
 
+  /** Antes de qualquer conexão: o banco e o S3 nas portas são do projeto deste clone. */
   @BeforeAll
   static void requireTheComposeEnvironment() {
-    List<String> missing = new ArrayList<>();
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
-      missing.add(".okei-local/compose.env");
-    }
-    for (Port port : USED_PORTS) {
-      try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("127.0.0.1", PORTS.port(port)), 500);
-      } catch (IOException e) {
-        missing.add("127.0.0.1:" + PORTS.port(port));
-      }
-    }
-    if (!missing.isEmpty()) {
-      String message =
-          "Ambiente local fora do ar (faltam "
-              + missing
-              + "). Rode scripts/dev-credentials.sh, scripts/dev-ports.sh, scripts/dev-pki.sh e"
-              + " docker compose --env-file .okei-local/ports.env up -d --wait.";
-      if (Boolean.getBoolean("okei.local.required")) {
-        fail(message);
-      }
-      System.err.println("EnvironmentStorageIT pulado: " + message);
-      abort(message);
-    }
+    LocalProjectOwnership.requireComposeEnvironment(
+        "EnvironmentStorageIT", repositoryRoot(), PORTS, USED_PORTS, List.of("compose.env"), false);
     http = HttpClient.newHttpClient();
   }
 

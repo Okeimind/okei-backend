@@ -1,8 +1,6 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.abort;
 
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.StorageEnvironment;
@@ -17,14 +15,12 @@ import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
+import io.github.okeimind.testing.LocalProjectOwnership;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigInteger;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -44,7 +40,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
@@ -132,37 +127,19 @@ class LocalEnvironmentIT {
     PORTS.asVariables().forEach((name, value) -> registry.add(name, () -> value));
   }
 
+  /**
+   * Antes de qualquer conexão: cada porta pertence ao projeto deste clone, a porta da LCR do
+   * material é a do {@code ports.env} e os arquivos de {@code .okei-local/} existem.
+   */
   @BeforeAll
   static void requireTheComposeEnvironment() {
-    List<String> missing = new ArrayList<>();
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
-      missing.add(".okei-local/compose.env");
-    }
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("pki/pki.properties"))) {
-      missing.add(".okei-local/pki");
-    }
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("kms/master.key"))) {
-      missing.add(".okei-local/kms/master.key");
-    }
-    for (Port port : Port.values()) {
-      try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("127.0.0.1", PORTS.port(port)), 500);
-      } catch (IOException e) {
-        missing.add("127.0.0.1:" + PORTS.port(port));
-      }
-    }
-    if (!missing.isEmpty()) {
-      String message =
-          "Ambiente local fora do ar (faltam "
-              + missing
-              + "). Rode scripts/dev-credentials.sh, scripts/dev-ports.sh, scripts/dev-pki.sh e"
-              + " docker compose --env-file .okei-local/ports.env up -d --wait.";
-      if (Boolean.getBoolean("okei.local.required")) {
-        fail(message);
-      }
-      System.err.println("LocalEnvironmentIT pulado: " + message);
-      abort(message);
-    }
+    LocalProjectOwnership.requireComposeEnvironment(
+        "LocalEnvironmentIT",
+        repositoryRoot(),
+        PORTS,
+        List.of(Port.values()),
+        List.of("compose.env", "pki/pki.properties", "kms/master.key"),
+        true);
     http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
   }
 

@@ -191,7 +191,15 @@ docker compose --env-file .okei-local/ports.env up -d --wait
 ./mvnw -B -pl okei-platform -am verify -Dit.test='LocalEnvironmentIT,EnvironmentStorageIT' -Dokei.local.required=true
 ```
 
-Os testes que falam com o Compose leem as portas e o nome do projeto da mesma fonte, pelo tipo `LocalPorts` (pacote `testing` dos testes do `okei-platform`): a propriedade de sistema `okei.local.port.<nome>` (`okei.local.port.postgres`, por exemplo), depois a variável `OKEI_PORT_<NOME>`, depois o `.okei-local/ports.env` e, sem nenhum, o padrão. Porta fora de 1 a 65535, texto ou duas variáveis com a mesma porta impedem o teste de começar, com uma mensagem que cita a variável. Os testes entregam as portas resolvidas ao contexto do Spring nas variáveis `OKEI_PORT_*`, e o perfil `local` conecta nelas. O `LocalEnvironmentFilesTest` falha se algum dos sete números padrão aparecer nos fontes do `okei-platform` fora do `LocalPorts` e do padrão das variáveis no `application-local.yml`.
+Os testes que falam com o Compose leem as portas e o nome do projeto da mesma fonte, pelo tipo `LocalPorts` (pacote `testing` dos testes do `okei-platform`): a propriedade de sistema `okei.local.port.<nome>` (`okei.local.port.postgres`, por exemplo), depois a variável `OKEI_PORT_<NOME>`, depois o `.okei-local/ports.env` e, sem nenhum, o padrão. Porta fora de 1 a 65535, texto ou duas variáveis com a mesma porta impedem o teste de começar, com uma mensagem que cita a variável. Os testes entregam as portas resolvidas ao contexto do Spring nas variáveis `OKEI_PORT_*`, e o perfil `local` conecta nelas.
+
+Antes de qualquer conexão com senha, o `LocalEnvironmentIT` e o `EnvironmentStorageIT` conferem pelo Docker que o contêiner que publica cada porta pertence ao projeto de `COMPOSE_PROJECT_NAME` (do ambiente, do `ports.env` ou, sem os dois, o nome do diretório normalizado). A consulta é `docker ps --filter publish=<porta> --format '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}'`, sem `sudo` e sem ler o ambiente do contêiner. O `LocalEnvironmentIT` também compara a porta de `crl.base-url` do material da PKI com `OKEI_PORT_CRL`. Os dois casos falham sempre, mesmo sem `-Dokei.local.required=true`, com estas mensagens:
+
+- `a porta <número> do <serviço> pertence ao projeto <outro> e não ao projeto <esperado>; defina OKEI_PORT_... ou use outro projeto`;
+- `a porta <número> do <serviço> responde, mas nenhum contêiner do Docker a publica; defina OKEI_PORT_... ou libere a porta`;
+- `o material da PKI grava a LCR na porta <material> e o ports.env pede <ports.env>; rode scripts/dev-pki.sh --force`.
+
+Sem o Docker na máquina, os testes só abrem a conexão TCP em cada porta, como antes, e avisam na saída que o dono não foi conferido. O `LocalEnvironmentFilesTest` falha se algum dos sete números padrão aparecer nos fontes do `okei-platform` fora do `LocalPorts` e do padrão das variáveis no `application-local.yml`.
 
 O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA na porta de `OKEI_PORT_TSA` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
 
@@ -228,6 +236,8 @@ Os testes de cada clone leem o `ports.env` do próprio clone. Em cada um, sem na
 ```sh
 ./mvnw -B -pl okei-platform -am verify -Dit.test=LocalEnvironmentIT -Dokei.local.required=true
 ```
+
+Quando a porta do arquivo é atendida pelo Compose do outro clone, o teste falha antes de conectar, com a mensagem `a porta ... pertence ao projeto okei-b e não ao projeto okei-a` (ver "Testes"). Quem passa `-p` com outro nome ao Compose cai na mesma mensagem: o nome do projeto é um só, o do `ports.env`. Quando o material da PKI foi gerado com outra porta de LCR, o teste falha com `o material da PKI grava a LCR na porta ...`, antes de baixar a LCR, e pede `scripts/dev-pki.sh --force`.
 
 Para derrubar só o seu, use o mesmo `--env-file`: `docker compose --env-file .okei-local/ports.env down -v` apaga os contêineres, a rede e os volumes do projeto do arquivo e não toca o outro. Para limpar de vez um clone, derrube o projeto e apague o `.okei-local/ports.env`; o próximo `scripts/dev-ports.sh` escolhe um bloco novo.
 

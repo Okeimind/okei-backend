@@ -496,6 +496,6 @@ O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.oke
 
 No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` e a reescrita da `signer_key` rodam uma vez por dia. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
-O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
+O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha. Antes de conectar, ele confere pelo Docker que cada porta pertence ao projeto do `ports.env` e que a porta da LCR do material da PKI é a do arquivo; com a porta de outro projeto ou o material de outra porta, falha com uma mensagem que diz qual.
 
 Todos os direitos reservados.
