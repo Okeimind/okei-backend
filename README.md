@@ -203,6 +203,8 @@ Para rodar um teste só:
 
 Os módulos que não têm o teste pedido não falham.
 
+O `-DskipTests` pula os `*Test` e também os `*IT`: o pom pai deriva o `skipITs` do Failsafe do `skipTests`. Para rodar só os `*IT`, use `-DskipTests -DskipITs=false`. Detalhes em `docs/dev/ambiente-local.md`, seção "Pular os testes".
+
 Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável, o `java_home` do macOS; com `JAVA21_HOME` apontando para um caminho sem JDK, o script falha):
 
 ```sh
@@ -408,9 +410,9 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 | `root.crl`, `intermediate.crl` | LCRs do momento da geração, em DER |
 | `pki.properties` | Endereço da LCR gravado nos certificados |
 
-Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT` (padrão 18319); trocar qualquer dos dois exige gerar o material de novo com `--force`.
+Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, de `OKEI_PORT_CRL` do ambiente ou do `.okei-local/ports.env` (gerado por `scripts/dev-ports.sh`); sem nenhuma, 18319. Trocar o host ou a porta exige gerar o material de novo com `--force`.
 
-O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose up`.
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
 
 Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 
@@ -469,25 +471,28 @@ O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com c
 
 ```sh
 scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
+scripts/dev-ports.sh           # nome do projeto e portas em .okei-local/ports.env
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
-docker compose up -d --wait
+docker compose --env-file .okei-local/ports.env up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
-docker compose down -v         # derruba e apaga os volumes
+docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Todas as portas são publicadas só em `127.0.0.1`:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
 
-| Serviço | Porta no host |
-|---|---|
-| PostgreSQL principal (`okei`) | 15432 |
-| PostgreSQL do keystore (`okei_keystore`) | 15433 |
-| S3 local (SeaweedFS 4.57) | 18333 |
-| Mailpit, SMTP | 11025 |
-| Mailpit, interface e API | 18025 |
-| TSA do `okei-devtools` | 18318 |
-| LCR do `okei-devtools` | 18319 |
+| Serviço | Variável | Padrão |
+|---|---|---|
+| PostgreSQL principal (`okei`) | `OKEI_PORT_POSTGRES` | 15432 |
+| PostgreSQL do keystore (`okei_keystore`) | `OKEI_PORT_KEYSTORE` | 15433 |
+| S3 local (SeaweedFS 4.57) | `OKEI_PORT_S3` | 18333 |
+| Mailpit, SMTP | `OKEI_PORT_SMTP` | 11025 |
+| Mailpit, interface e API | `OKEI_PORT_MAILPIT` | 18025 |
+| TSA do `okei-devtools` | `OKEI_PORT_TSA` | 18318 |
+| LCR do `okei-devtools` | `OKEI_PORT_CRL` | 18319 |
+
+O perfil `local` e os testes leem o mesmo `ports.env`. O guia traz os dois ambientes ao mesmo tempo, passo a passo.
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
@@ -495,6 +500,6 @@ O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.oke
 
 No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` roda uma vez por dia, e a reescrita da `signer_key`, particionada por hash de `key_ref` em 16 partições, reescreve uma partição por vez, cada uma uma vez por dia, com nova tentativa no mesmo dia e alerta por partição. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
-O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
+O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha. Antes de conectar, ele confere pelo Docker que cada porta pertence ao projeto do `ports.env` e que a porta da LCR do material da PKI é a do arquivo; com a porta de outro projeto ou o material de outra porta, falha com uma mensagem que diz qual.
 
 Todos os direitos reservados.
