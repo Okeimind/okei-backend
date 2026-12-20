@@ -13,6 +13,8 @@ import io.github.okeimind.files.StoredObject;
 import io.github.okeimind.files.StoredObjectNotFoundException;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
+import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.tenancy.environment.EnvironmentStorageAccess;
 import io.github.okeimind.testing.ContainerStartup;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -20,6 +22,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -36,6 +39,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
+import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -43,6 +47,8 @@ import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.testcontainers.containers.GenericContainer;
@@ -301,8 +307,8 @@ class StorageRoutingIT {
             "https://storage.test",
             "http://storage.test:8333",
             "https://storage.test:8443/s3",
-            "http://127.0.0.1:18333",
-            "http://localhost:18333")) {
+            "http://127.0.0.1:28333",
+            "http://localhost:28333")) {
       assertThat(endpointAccepted(endpoint)).as(endpoint).isTrue();
     }
     for (String endpoint :
@@ -333,13 +339,150 @@ class StorageRoutingIT {
         versions.add(result.getString(1));
       }
       assertThat(versions)
-          .containsExactly("1", "2", "3", "4", "5", "6", "7", "10", "11", "12", "13");
+          .containsExactly("1", "2", "3", "4", "5", "6", "7", "10", "11", "12", "13", "14");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();
     }
     assertThat(canSelectRoutes("app_validator")).isFalse();
   }
+
+  /** A configuração automática liga o componente de acesso sobre a porta, nos buckets do par. */
+  @Test
+  void environmentComponentFromTheContextWritesInTheBucketOfTheScope() {
+    EnvironmentStorageAccess access = application.getBean(EnvironmentStorageAccess.class);
+    TenantScope sandbox = TenantScope.account("sandbox", UUID.randomUUID(), UUID.randomUUID());
+    String key = access.key(sandbox, UUID.randomUUID().toString(), "original");
+
+    StoredObject stored =
+        access.put(sandbox, DataClass.DOCUMENTS, key, randomBytes(16), "application/pdf");
+
+    assertThat(stored).isEqualTo(new StoredObject(sandboxDocumentsRoute, key));
+    assertThat(keysIn(SANDBOX_DOCUMENTS)).contains(key);
+    assertThat(keysIn(PRODUCTION_DOCUMENTS)).doesNotContain(key);
+  }
+
+  /**
+   * Nenhuma classe do sandbox aponta para um bucket de produção, nem pelas rotas que a configuração
+   * do perfil {@code local} grava nem pela configuração dos outros perfis. Para cada perfil, o
+   * teste sobe um contexto só com a configuração dele, lê os locais e os placeholders do Flyway que
+   * ela define e aplica as migrações com eles num banco novo do mesmo cluster. As rotas esperadas
+   * do perfil local ficam fixas no teste; nos outros perfis, a migração não grava rota nenhuma, e
+   * cada ambiente grava as suas.
+   */
+  @Test
+  void noSandboxClassRoutesToAProductionBucketInAnyProfileConfiguration() throws SQLException {
+    for (String profile : List.of("local", "api", "worker", "seal", "validator", "keystore", "")) {
+      FlywayConfiguration flyway = flywayConfigurationOf(profile);
+      String locations = flyway.locations();
+      List<String> routes = routesAfterMigrating(profile, flyway);
+
+      if (profile.equals("local")) {
+        assertThat(flyway.placeholders()).as(profile).containsOnlyKeys("okei_s3_endpoint");
+        assertThat(routes).as(profile).containsExactlyInAnyOrderElementsOf(LOCAL_ROUTES);
+      } else {
+        assertThat(locations).as(profile).doesNotContain("db/local");
+        assertThat(routes).as(profile).isEmpty();
+      }
+      List<String> productionBuckets =
+          routes.stream()
+              .filter(route -> route.startsWith("production "))
+              .map(route -> route.substring(route.lastIndexOf(' ') + 1))
+              .toList();
+      for (String route : routes) {
+        if (route.startsWith("sandbox ")) {
+          String bucket = route.substring(route.lastIndexOf(' ') + 1);
+          assertThat(bucket).as(profile + ": " + route).startsWith("okei-sandbox-");
+          assertThat(productionBuckets).as(profile + ": " + route).doesNotContain(bucket);
+        }
+      }
+    }
+  }
+
+  /** Rotas do perfil local, como {@code ambiente classe bucket}. Lista fixa no teste. */
+  private static final List<String> LOCAL_ROUTES =
+      List.of(
+          "production documents okei-production-documents",
+          "production manifests okei-production-manifests",
+          "production evidence-images okei-production-evidence-images",
+          "production anchors okei-production-anchors",
+          "sandbox documents okei-sandbox-documents",
+          "sandbox manifests okei-sandbox-manifests",
+          "sandbox evidence-images okei-sandbox-evidence-images",
+          "sandbox anchors okei-sandbox-anchors");
+
+  /** Locais e placeholders do Flyway definidos pela configuração de um perfil. */
+  private record FlywayConfiguration(String locations, Map<String, String> placeholders) {}
+
+  /**
+   * Locais e placeholders do Flyway que a configuração do perfil define, lidos de um contexto que
+   * carrega só os arquivos de configuração, sem configuração automática. Sem a propriedade de
+   * locais, vale o padrão do Flyway.
+   */
+  private static FlywayConfiguration flywayConfigurationOf(String profile) {
+    SpringApplicationBuilder builder =
+        new SpringApplicationBuilder(ConfigurationOnly.class)
+            .web(WebApplicationType.NONE)
+            .bannerMode(Banner.Mode.OFF)
+            .properties(
+                profile.equals("local")
+                    ? TestEnvironments.LOCAL
+                    : TestEnvironments.OUTSIDE_LOCAL_MODE);
+    if (!profile.isEmpty()) {
+      builder.profiles(profile);
+    }
+    try (ConfigurableApplicationContext context = builder.run()) {
+      String locations =
+          context.getEnvironment().getProperty("spring.flyway.locations", "classpath:db/migration");
+      Map<String, String> placeholders =
+          Binder.get(context.getEnvironment())
+              .bind("spring.flyway.placeholders", Bindable.mapOf(String.class, String.class))
+              .orElse(Map.of());
+      return new FlywayConfiguration(locations, placeholders);
+    }
+  }
+
+  /**
+   * Aplica as migrações com os locais e placeholders dados num banco novo e devolve as rotas
+   * gravadas.
+   */
+  private static List<String> routesAfterMigrating(String profile, FlywayConfiguration flyway)
+      throws SQLException {
+    String name = "routes_" + (profile.isEmpty() ? "default" : profile);
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE DATABASE " + name);
+    }
+    String url =
+        "jdbc:postgresql://"
+            + POSTGRES.getHost()
+            + ":"
+            + POSTGRES.getMappedPort(PostgreSQLContainer.POSTGRESQL_PORT)
+            + "/"
+            + name;
+    Flyway.configure()
+        .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword())
+        .locations(flyway.locations().split("\\s*,\\s*"))
+        .placeholders(flyway.placeholders())
+        .load()
+        .migrate();
+    List<String> routes = new ArrayList<>();
+    try (Connection connection =
+            DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        Statement statement = connection.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT environment || ' ' || data_class || ' ' || bucket"
+                    + " FROM public.storage_location ORDER BY 1")) {
+      while (result.next()) {
+        routes.add(result.getString(1));
+      }
+    }
+    return routes;
+  }
+
+  /** Fonte vazia: o contexto só carrega a configuração do perfil. */
+  static class ConfigurationOnly {}
 
   // Apoio
 

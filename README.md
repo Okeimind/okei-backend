@@ -210,6 +210,8 @@ Para rodar um teste só:
 
 Os módulos que não têm o teste pedido não falham.
 
+O `-DskipTests` pula os `*Test` e também os `*IT`: o pom pai deriva o `skipITs` do Failsafe do `skipTests`. Para rodar só os `*IT`, use `-DskipTests -DskipITs=false`. Detalhes em `docs/dev/ambiente-local.md`, seção "Pular os testes".
+
 Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável, o `java_home` do macOS; com `JAVA21_HOME` apontando para um caminho sem JDK, o script falha):
 
 ```sh
@@ -324,6 +326,8 @@ A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `documen
 
 A `V11__audit_trail.sql` cria a trilha encadeada do módulo `audit`: `audit_chain` e `audit_event`, tabelas de tenant com RLS forçada e cadeias chaveadas por ambiente, tipo de escopo (`envelope`, `account` ou `organization`) e id, e `audit_checkpoint` e `audit_checkpoint_leaf`, sem dado de tenant e sem grant para os papéis de runtime. Gatilhos recusam alterar, apagar ou esvaziar evento, avançar a cabeça sem evento e gravar evento que não encadeia. A mesma migração aplica a regra de estatísticas do planejador (`SET STATISTICS 0`) ao `payload` da trilha, ao hash do segredo da credencial e ao token de lease da fila. O `append`, o hash, o ator e os limites estão em `docs/dev/audit.md`; a regra de estatísticas, em `docs/dev/tenant-isolation.md`.
 
+O verificador da trilha (`audit.verify`) recalcula a cadeia de cada escopo e confere a cadeia de checkpoints de cada ambiente, a árvore de Merkle da RFC 9162, as folhas contra as cabeças recalculadas e o `genTime` de cada carimbo, no modo só com o banco. Lê pela conexão de quem chama, numa transação somente leitura e em páginas, e o relatório traz só ids opacos, `seq`, motivos e contagens, com o que o modo não cobre. Os modos, os motivos, os parâmetros `okei.audit.verify.*` e como o perito roda estão em `docs/dev/audit-verify.md`.
+
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
 Os testes com banco abaixo guardam o isolamento:
@@ -348,6 +352,8 @@ Os testes com banco abaixo guardam o isolamento:
 | `EnvelopeTransitionIT` | Todos os pares das quatro máquinas por `UPDATE` direto; instantes incoerentes recusados; 16 transações concorrentes de cancelamento e conclusão por rodada, 200 rodadas, três execuções, com um vencedor por rodada. |
 | `TransitionParityIT` | A tabela de transições do Java, a função do banco e o `UPDATE` direto dão o mesmo veredito em cada par. |
 | `EnvelopeImmutabilityIT` | Matriz de grants por coluna; troca de documento, hash, signatário e campo recusada para `app_api`, `app_worker` e `app_seal`; contato do signatário congelado depois de `signed`; inserção tardia recusada. |
+| `EnvironmentCatalogIT` | As tabelas com `environment` são as de uma lista fixa, cada uma com a condição de ambiente na política e a chave composta para `account`, com iscas; como `app_api` e `app_worker` com SQL direto, a mesma organização não vê o outro ambiente no escopo `org`, a conta do outro ambiente não vê nada no escopo `account`, o `WITH CHECK` recusa o ambiente diferente do contexto, o trio recusa a conta trocada, `file` não aceita a rota de storage do outro ambiente e o contexto montado com `set_config` não mostra outra organização. |
+| `SandboxIsolationIT` | Pela cadeia real, o 404 igual ao do recurso inexistente entre produção e sandbox em leitura, escrita, listagem e remoção; a credencial de organização com a conta do outro ambiente; ambiente forjado em cabeçalho, consulta, corpo e `X-Request-Id`; prefixo trocado com o 401 da chave desconhecida; cache com as duas credenciais; troca de ambiente na transação recusada; job de cada ambiente no próprio escopo; log e métricas sem valor de tenant. |
 | `TenancySchemaIT` | `organization` e `account` devolvem zero linhas sem contexto ou com contexto incompleto, e o `WITH CHECK` recusa o `INSERT`; contas irmãs, organizações e ambientes não se veem; o escopo `account` não vê `organization`; a organização de uma com a conta de outra não vê nada; padrões e valores aceitos das colunas; `job` com conta de outra organização é recusado pela chave com o mesmo erro da conta inexistente. |
 
 Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
@@ -375,9 +381,9 @@ O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, por
 
 ## Storage de objetos
 
-A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A `V4__storage_location_normalized_endpoint.sql` aceita o endpoint só na forma normalizada (host em minúsculas, sem usuário e senha, sem a porta padrão do esquema, sem barra no fim), para que duas grafias do mesmo endereço não dividam um bucket. A migração não grava rotas; cada ambiente grava as suas. No perfil `local`, o Flyway lê também `db/local`, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas para os buckets do SeaweedFS do Compose. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento.
+A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A `V14__file_storage_location_environment.sql` amarra a rota gravada em `file` ao ambiente da linha, com a chave composta `(storage_location_id, environment)` para `storage_location (id, environment)`. A `V4__storage_location_normalized_endpoint.sql` aceita o endpoint só na forma normalizada (host em minúsculas, sem usuário e senha, sem a porta padrão do esquema, sem barra no fim), para que duas grafias do mesmo endereço não dividam um bucket. A migração não grava rotas; cada ambiente grava as suas. No perfil `local`, o Flyway lê também `db/local`, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas para os buckets do SeaweedFS do Compose. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento; os do sandbox são `okei-sandbox-documents`, `okei-sandbox-manifests`, `okei-sandbox-evidence-images` e `okei-sandbox-anchors`, e nenhuma configuração de perfil grava rota de uma classe do sandbox para um bucket de produção.
 
-Os módulos usam a interface `StoragePort` do módulo `files`, sempre com o ambiente, a classe e a chave do objeto. Quem chama monta a chave só com identificadores opacos, sem dado pessoal; a porta recusa chave com espaço, `@`, acento ou segmento vazio. A gravação e a URL pré-assinada de PUT devolvem o id da rota usada, que o registro do arquivo guarda. Combinação sem rota lança `StorageRouteNotFoundException` e nada é gravado: não existe bucket padrão. Falha do provedor vira `StorageException`.
+Os módulos gravam e leem objetos pelo `EnvironmentStorageAccess`, de `tenancy.environment`, que recebe o `TenantScope` da execução, a classe e a chave do objeto e é o único chamador da `StoragePort` do módulo `files` (regra do `ArchitectureTest`, que segue as dependências entre classes da aplicação). O ambiente vem só do escopo, e a chave começa por ele, com o próprio valor `production` ou `sandbox`: chave de outro ambiente, sem o segmento de ambiente ou com o segmento abreviado, em maiúsculas ou com sufixo é recusada com `ObjectKeyRefusedException`, sem chamada à porta e sem a chave na mensagem. Quem chama monta a chave só com identificadores opacos, sem dado pessoal; o formato da `ObjectKeys` recusa chave com espaço, `@`, acento ou segmento vazio. A gravação e a URL pré-assinada de PUT devolvem o id da rota usada, que o registro do arquivo guarda. Combinação sem rota lança `StorageRouteNotFoundException` e nada é gravado: não existe bucket padrão. Falha do provedor vira `StorageException`.
 
 O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota; quando a linha de uma rota muda, o cliente antigo é fechado e outro é criado. A URL pré-assinada de PUT é assinada com o `Clock` injetado. O `S3PutPresignerTest` compara essa URL com a do `S3Presigner` do SDK, assinada no mesmo instante, e falha se as duas divergirem depois de uma atualização do SDK. A porta só liga quando a aplicação tem `DataSource` e `okei.storage.s3.access-key`.
 
@@ -388,7 +394,7 @@ O adaptador S3 (`files.adapters.s3`) usa o AWS SDK v2 com um cliente por rota; q
 | `okei.storage.s3.path-style-access` | `false` | Bucket no caminho da URL; o SeaweedFS local usa `true` |
 | `okei.storage.s3.presigned-put-ttl` | `15m` | Prazo da URL pré-assinada de PUT, de 1 segundo a 7 dias |
 
-O `StorageRoutingIT` sobe o SeaweedFS 4.57 e confere que objetos de produção e de sandbox caem em buckets diferentes, que combinação sem rota não grava nada e que a URL de PUT vencida é recusada.
+O `StorageRoutingIT` sobe o SeaweedFS 4.57 e confere que objetos de produção e de sandbox caem em buckets diferentes, que combinação sem rota não grava nada, que a URL de PUT vencida é recusada e, para cada perfil, aplicando as migrações com os locais do Flyway da configuração dele, que nenhuma classe do sandbox aponta para bucket de produção. O `EnvironmentStorageAccessTest` confere o componente com uma porta espiã e um corpus fixo de chaves, e o `EnvironmentStorageIT`, no SeaweedFS do Compose, o bucket de cada ambiente nas quatro classes, a ausência com o escopo do outro ambiente, a URL pré-assinada do sandbox e a falta de rota. O guia de produção e sandbox está em `docs/dev/tenant-isolation.md`.
 
 ## AC, TSA e LCR de teste
 
@@ -411,9 +417,9 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 | `root.crl`, `intermediate.crl` | LCRs do momento da geração, em DER |
 | `pki.properties` | Endereço da LCR gravado nos certificados |
 
-Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT` (padrão 18319); trocar qualquer dos dois exige gerar o material de novo com `--force`.
+Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, de `OKEI_PORT_CRL` do ambiente ou do `.okei-local/ports.env` (gerado por `scripts/dev-ports.sh`); sem nenhuma, 18319. Trocar o host ou a porta exige gerar o material de novo com `--force`.
 
-O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose up`.
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
 
 Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 
@@ -472,32 +478,35 @@ O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com c
 
 ```sh
 scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
+scripts/dev-ports.sh           # nome do projeto e portas em .okei-local/ports.env
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
-docker compose up -d --wait
+docker compose --env-file .okei-local/ports.env up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
-docker compose down -v         # derruba e apaga os volumes
+docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Todas as portas são publicadas só em `127.0.0.1`:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
 
-| Serviço | Porta no host |
-|---|---|
-| PostgreSQL principal (`okei`) | 15432 |
-| PostgreSQL do keystore (`okei_keystore`) | 15433 |
-| S3 local (SeaweedFS 4.57) | 18333 |
-| Mailpit, SMTP | 11025 |
-| Mailpit, interface e API | 18025 |
-| TSA do `okei-devtools` | 18318 |
-| LCR do `okei-devtools` | 18319 |
+| Serviço | Variável | Padrão |
+|---|---|---|
+| PostgreSQL principal (`okei`) | `OKEI_PORT_POSTGRES` | 15432 |
+| PostgreSQL do keystore (`okei_keystore`) | `OKEI_PORT_KEYSTORE` | 15433 |
+| S3 local (SeaweedFS 4.57) | `OKEI_PORT_S3` | 18333 |
+| Mailpit, SMTP | `OKEI_PORT_SMTP` | 11025 |
+| Mailpit, interface e API | `OKEI_PORT_MAILPIT` | 18025 |
+| TSA do `okei-devtools` | `OKEI_PORT_TSA` | 18318 |
+| LCR do `okei-devtools` | `OKEI_PORT_CRL` | 18319 |
+
+O perfil `local` e os testes leem o mesmo `ports.env`. O guia traz os dois ambientes ao mesmo tempo, passo a passo.
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
 O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`.
 
-No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` e a reescrita da `signer_key` rodam uma vez por dia. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
+No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` roda uma vez por dia, e a reescrita da `signer_key`, particionada por hash de `key_ref` em 16 partições, reescreve uma partição por vez, cada uma uma vez por dia, com nova tentativa no mesmo dia e alerta por partição. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 
-O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha.
+O `LocalEnvironmentIT` confere o ambiente de ponta a ponta com o Compose de pé e é pulado sem ele; com `-Dokei.local.required=true`, falha. Antes de conectar, ele confere pelo Docker que cada porta pertence ao projeto do `ports.env` e que a porta da LCR do material da PKI é a do arquivo; com a porta de outro projeto ou o material de outra porta, falha com uma mensagem que diz qual.
 
 Todos os direitos reservados.

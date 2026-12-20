@@ -40,10 +40,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Caminhos de falha da destruição de chave para a varredura de log, sem banco: destruição concluída
  * e repetida, queda depois de cada passo, keystore fora, WORM fora, chamada dentro de transação,
- * união com uma fonte fora, verificador com achados e com a WORM fora, e reescrita sem a trava. Os
- * canários são a chave do signatário, a {@code wrapped_key} e a chave mestra de teste, gerados por
- * código. Cada exceção é também registrada com a exceção anexada, como faria um chamador
- * descuidado, e os rótulos de métrica entram no texto varrido.
+ * união com uma fonte fora, verificador com achados e com a WORM fora, reescrita sem a trava,
+ * reescrita por partição (trava perdida, tupla morta, sessão derrubada, estatística secreta,
+ * atraso), verificação de partições com desvios e a recusa da conversão da tabela. Os canários são
+ * a chave do signatário, a {@code wrapped_key} e a chave mestra de teste, gerados por código. Cada
+ * exceção é também registrada com a exceção anexada, como faria um chamador descuidado, e os
+ * rótulos de métrica entram no texto varrido.
  */
 public final class DestructionLogScan {
 
@@ -215,6 +217,27 @@ public final class DestructionLogScan {
         new KeystoreRewrite(locked, clock, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
     clock.advance(Duration.ofHours(24));
     CALLER.info("rewrite {}", rewrite.run());
+
+    // Reescrita por partição e verificação de partições, com o canário nas mensagens do servidor
+    String wrappedCanary = canaries.get("wrapped key").iterator().next();
+    clock.advance(Duration.ofHours(24));
+    KeystoreRewrite partitioned =
+        new KeystoreRewrite(
+            new FakeKeystoreCatalog(wrappedCanary).dataSource(),
+            clock,
+            registry,
+            KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+    CALLER.info("partitioned rewrite {}", partitioned.run());
+
+    // Recusa da conversão para a tabela particionada: a mensagem fica na migração
+    String migration =
+        new String(
+            java.util.Objects.requireNonNull(
+                    getClass()
+                        .getResourceAsStream("/db/keystore/V6__signer_key_hash_partitions.sql"))
+                .readAllBytes(),
+            java.nio.charset.StandardCharsets.UTF_8);
+    exceptionTexts.add(migration.substring(migration.indexOf("RAISE EXCEPTION")));
 
     for (Meter meter : registry.getMeters()) {
       meterTexts.add(meter.getId().toString());

@@ -77,7 +77,12 @@ final class ApiTestDatabase {
     return database.admin();
   }
 
-  private String passwordOf(String role) {
+  /** URL JDBC do banco, para uma segunda aplicação de teste no mesmo contêiner. */
+  String jdbcUrl() {
+    return container.getJdbcUrl();
+  }
+
+  String passwordOf(String role) {
     try {
       return database.passwordOf(role);
     } catch (SQLException error) {

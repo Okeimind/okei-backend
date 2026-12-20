@@ -101,7 +101,7 @@ okei:
 
 As âncoras são os certificados públicos da cadeia da TSA (a raiz ou a AC emissora). O usuário e a senha vêm de variável de ambiente ou de cofre, nunca do repositório. A TSA de produção, a escolha da prestadora e o TrustStore de produção ficam para uma etapa posterior; até lá, a configuração do repositório aponta só para a TSA de teste.
 
-No perfil `local`, o `application-local.yml` aponta os dois ambientes para a TSA do Compose (`http://localhost:18318/tsa`), com a raiz da AC de teste em `.okei-local/pki/root.crt` como âncora.
+No perfil `local`, o `application-local.yml` aponta os dois ambientes para a TSA do Compose (`http://localhost:${OKEI_PORT_TSA:18318}/tsa`, a porta do `.okei-local/ports.env`), com a raiz da AC de teste em `.okei-local/pki/root.crt` como âncora.
 
 ## Métricas e log
 

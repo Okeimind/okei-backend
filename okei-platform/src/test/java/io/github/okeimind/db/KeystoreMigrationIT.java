@@ -41,8 +41,42 @@ class KeystoreMigrationIT {
   private static KeystorePostgres keystore;
   private static MigratedPostgres main;
 
-  /** Tabela, coluna e tipo, na ordem das colunas. Lista fixa. */
-  private static final Map<String, List<String>> COLUMNS =
+  /** Partições da signer_key, do resto 0 ao 15. Lista fixa, nunca lida da migração. */
+  private static final List<String> PARTITIONS =
+      List.of(
+          "signer_key_p00",
+          "signer_key_p01",
+          "signer_key_p02",
+          "signer_key_p03",
+          "signer_key_p04",
+          "signer_key_p05",
+          "signer_key_p06",
+          "signer_key_p07",
+          "signer_key_p08",
+          "signer_key_p09",
+          "signer_key_p10",
+          "signer_key_p11",
+          "signer_key_p12",
+          "signer_key_p13",
+          "signer_key_p14",
+          "signer_key_p15");
+
+  private static final List<String> SIGNER_KEY_COLUMNS =
+      List.of(
+          "key_ref uuid",
+          "account_id uuid",
+          "environment text",
+          "wrapped_key bytea",
+          "kek_version integer",
+          "created_at timestamp with time zone");
+
+  private static Map<String, List<String>> columns() {
+    Map<String, List<String>> columns = new java.util.TreeMap<>(BASE_COLUMNS);
+    PARTITIONS.forEach(partition -> columns.put(partition, SIGNER_KEY_COLUMNS));
+    return Map.copyOf(columns);
+  }
+
+  private static final Map<String, List<String>> BASE_COLUMNS =
       Map.of(
           "kek",
           List.of(
@@ -61,14 +95,33 @@ class KeystoreMigrationIT {
           "tombstone_log",
           List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"),
           "maintenance_run",
-          List.of("task text", "succeeded_at timestamp with time zone"));
+          List.of("task text", "succeeded_at timestamp with time zone"),
+          "signer_key_rewrite",
+          List.of(
+              "partition_remainder smallint",
+              "last_success_at timestamp with time zone",
+              "last_attempt_at timestamp with time zone",
+              "consecutive_failures integer",
+              "last_error_code text"));
 
-  /**
-   * Grants de quem não é dono, por tabela. Matriz fixa: o ks_app não tem UPDATE em nada nem DELETE
-   * na signer_key (a chave sai só pela função de destruição), e o ks_maintainer tem só MAINTAIN na
-   * signer_key.
-   */
-  private static final Set<String> GRANTS =
+  /** Tabela, coluna e tipo, na ordem das colunas. Lista fixa. */
+  private static final Map<String, List<String>> COLUMNS = columns();
+
+  private static Set<String> grants() {
+    Set<String> grants = new TreeSet<>(BASE_GRANTS);
+    PARTITIONS.forEach(partition -> grants.add("ks_maintainer " + partition + " MAINTAIN"));
+    return Set.copyOf(grants);
+  }
+
+  /** Grants por coluna de quem não é dono. Matriz fixa. */
+  private static final Set<String> COLUMN_GRANTS =
+      Set.of(
+          "ks_maintainer signer_key_rewrite.consecutive_failures UPDATE",
+          "ks_maintainer signer_key_rewrite.last_attempt_at UPDATE",
+          "ks_maintainer signer_key_rewrite.last_error_code UPDATE",
+          "ks_maintainer signer_key_rewrite.last_success_at UPDATE");
+
+  private static final Set<String> BASE_GRANTS =
       Set.of(
           "ks_app kek INSERT",
           "ks_app kek SELECT",
@@ -79,15 +132,31 @@ class KeystoreMigrationIT {
           "ks_maintainer maintenance_run INSERT",
           "ks_maintainer maintenance_run SELECT",
           "ks_maintainer maintenance_run UPDATE",
-          "ks_maintainer signer_key MAINTAIN");
+          "ks_maintainer signer_key_rewrite SELECT");
+
+  /**
+   * Grants de quem não é dono, por tabela, na pai e em cada partição. Matriz fixa: o ks_app não tem
+   * UPDATE em nada nem DELETE na signer_key, e nenhum grant em partição (a chave sai só pela função
+   * de destruição; ele lê e grava pela pai); o ks_maintainer tem só MAINTAIN em cada partição, nada
+   * na pai, e lê a signer_key_rewrite.
+   */
+  private static final Set<String> GRANTS = grants();
 
   /** Funções do keystore e quem as executa. Lista fixa. */
   private static final Set<String> FUNCTION_GRANTS =
       Set.of("destroy_signer_key ks_app EXECUTE", "secret_column_statistics ks_maintainer EXECUTE");
 
-  /** Colunas de material secreto do keystore, fora das estatísticas do planejador. Lista fixa. */
-  private static final Set<String> SECRET_COLUMNS =
-      Set.of("kek.wrapped_data_key", "signer_key.wrapped_key");
+  /**
+   * Colunas de material secreto do keystore, fora das estatísticas do planejador, na pai e em cada
+   * partição. Lista fixa.
+   */
+  private static final Set<String> SECRET_COLUMNS = secretColumns();
+
+  private static Set<String> secretColumns() {
+    Set<String> columns = new TreeSet<>(Set.of("kek.wrapped_data_key", "signer_key.wrapped_key"));
+    PARTITIONS.forEach(partition -> columns.add(partition + ".wrapped_key"));
+    return Set.copyOf(columns);
+  }
 
   private static final List<String> KEYSTORE_ROLES =
       List.of("ks_migrator", "ks_app", "ks_maintainer");
@@ -168,6 +237,28 @@ class KeystoreMigrationIT {
     }
 
     assertThat(grants).isEqualTo(GRANTS);
+  }
+
+  @Test
+  void columnGrantsAreExactlyTheFixedMatrix() throws Exception {
+    Set<String> grants = new TreeSet<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT grantee.rolname, c.relname || '.' || a.attname, acl.privilege_type"
+                    + " FROM pg_attribute a"
+                    + " JOIN pg_class c ON c.oid = a.attrelid"
+                    + " JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'"
+                    + " CROSS JOIN LATERAL aclexplode(a.attacl) acl"
+                    + " JOIN pg_roles grantee ON grantee.oid = acl.grantee"
+                    + " WHERE a.attacl IS NOT NULL AND acl.grantee <> c.relowner")) {
+      while (result.next()) {
+        grants.add(result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
+      }
+    }
+
+    assertThat(grants).isEqualTo(COLUMN_GRANTS);
   }
 
   @Test
@@ -276,14 +367,35 @@ class KeystoreMigrationIT {
     assertThat(grants).isEqualTo(FUNCTION_GRANTS);
   }
 
+  /**
+   * O ks_maintainer tem MAINTAIN em cada partição e nada na pai. O VACUUM FULL na pai, sem o
+   * privilégio nela, só avisa que pula a pai e reescreve as partições uma a uma, cada uma na sua
+   * transação; a reescrita usa o nome de cada partição para ter o resultado de cada uma.
+   */
   @Test
-  void maintainerHasOnlyMaintainOnSignerKeyOnAServerThatSupportsIt() throws Exception {
+  void maintainerHasOnlyMaintainOnEachPartitionOnAServerThatSupportsIt() throws Exception {
+    try (Connection admin = keystore.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT has_table_privilege('ks_maintainer', ?, 'MAINTAIN'),"
+                    + " has_table_privilege('ks_maintainer', ?,"
+                    + " 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER')")) {
+      for (String partition : PARTITIONS) {
+        statement.setString(1, partition);
+        statement.setString(2, partition);
+        try (ResultSet result = statement.executeQuery()) {
+          result.next();
+          assertThat(result.getBoolean(1)).as(partition + " MAINTAIN").isTrue();
+          assertThat(result.getBoolean(2)).as(partition + " outros").isFalse();
+        }
+      }
+    }
     try (Connection admin = keystore.admin();
         Statement statement = admin.createStatement();
         ResultSet result =
             statement.executeQuery(
                 "SELECT current_setting('server_version_num')::int,"
-                    + " has_table_privilege('ks_maintainer', 'signer_key', 'MAINTAIN'),"
+                    + " NOT has_table_privilege('ks_maintainer', 'signer_key', 'MAINTAIN'),"
                     + " has_table_privilege('ks_maintainer', 'signer_key', 'SELECT'),"
                     + " has_table_privilege('ks_maintainer', 'tombstone_log', 'MAINTAIN'),"
                     + " has_table_privilege('ks_maintainer', 'kek', 'SELECT'),"
@@ -302,8 +414,10 @@ class KeystoreMigrationIT {
       assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM signer_key")))
           .isEqualTo("42501");
       assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key"))).isEqualTo("42501");
-      assertThat(sqlState(() -> statement.execute("VACUUM (FULL) public.signer_key")))
+      assertThat(sqlState(() -> statement.execute("VACUUM (FULL) public.signer_key_p03")))
           .isEqualTo("no error");
+      assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key_p03")))
+          .isEqualTo("42501");
     }
   }
 
@@ -350,7 +464,7 @@ class KeystoreMigrationIT {
                 "SELECT c.relname || '.' || a.attname, a.attstattarget = 0"
                     + " FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid"
                     + " JOIN pg_namespace n ON n.oid = c.relnamespace AND n.nspname = 'public'"
-                    + " WHERE c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped"
+                    + " WHERE c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped"
                     + " AND a.atttypid = 'bytea'::regtype"
                     + " AND c.relname <> 'flyway_schema_history'")) {
       while (result.next()) {
@@ -365,21 +479,49 @@ class KeystoreMigrationIT {
     assertThat(targetZero).isEqualTo(SECRET_COLUMNS);
   }
 
+  /**
+   * Estatísticas do planejador com a tabela particionada: com 240 chaves nas 16 partições, o
+   * autovacuum analisando cada partição, {@code ANALYZE} na pai e em cada partição, nenhuma linha
+   * da {@code wrapped_key} em {@code pg_stats}, lida pelo ks_app e pelo administrador, na pai (com
+   * {@code inherited} verdadeiro e falso) nem em partição nenhuma. A coluna de controle tem
+   * estatística.
+   */
   @Test
-  void analyzeLeavesNoStatisticsRowForASecretColumn() throws Exception {
+  void analyzeLeavesNoStatisticsRowForTheWrappedKeyOnTheParentNorOnAnyPartition() throws Exception {
+    keystore.executeAsAdmin("ALTER SYSTEM SET autovacuum_naptime = '1s'");
+    keystore.executeAsAdmin("ALTER SYSTEM SET autovacuum_analyze_threshold = 1");
+    keystore.executeAsAdmin("ALTER SYSTEM SET autovacuum_analyze_scale_factor = 0");
+    keystore.executeAsAdmin("SELECT pg_reload_conf()");
     try (Connection app = keystore.app()) {
       insertKek(app, 77);
-      for (int i = 0; i < 120; i++) {
+      for (int i = 0; i < 240; i++) {
         insertSignerKey(
             app, UUID.randomUUID(), UUID.randomUUID(), "production", randomBytes(60), 77);
       }
     }
+    awaitAutoanalyzeOfEveryPartition();
     keystore.executeAsAdmin("ANALYZE public.signer_key");
+    for (String partition : PARTITIONS) {
+      keystore.executeAsAdmin("ANALYZE public." + partition);
+    }
     keystore.executeAsAdmin("ANALYZE public.kek");
 
-    try (Connection admin = keystore.admin()) {
+    try (Connection admin = keystore.admin();
+        Connection app = keystore.app()) {
+      for (Connection reader : List.of(admin, app)) {
+        assertThat(pgStats(reader, "signer_key", "wrapped_key", true)).isZero();
+        assertThat(pgStats(reader, "signer_key", "wrapped_key", false)).isZero();
+        for (String partition : PARTITIONS) {
+          assertThat(pgStats(reader, partition, "wrapped_key", false)).as(partition).isZero();
+        }
+      }
       assertThat(secretStatisticsRows(admin)).isZero();
-      assertThat(statisticsRows(admin, "signer_key", "key_ref")).as("controle").isPositive();
+      assertThat(pgStats(admin, "signer_key", "key_ref", true)).as("controle na pai").isPositive();
+      for (String partition : PARTITIONS) {
+        assertThat(pgStats(admin, partition, "key_ref", false))
+            .as("controle em " + partition)
+            .isPositive();
+      }
     }
     try (Connection maintainer = keystore.connectAs("ks_maintainer");
         Statement statement = maintainer.createStatement();
@@ -387,6 +529,86 @@ class KeystoreMigrationIT {
       result.next();
       assertThat(result.getInt(1)).isZero();
     }
+  }
+
+  /**
+   * Catálogo: alvo de estatística 0 na wrapped_key da pai e de cada partição. Isca: uma partição
+   * com alvo diferente de 0 aparece; controle: as 16 certas passam. A pai com alvo diferente de 0
+   * grava a linha de herança mesmo com as partições em 0, e a partição criada depois não herda o
+   * alvo.
+   */
+  @Test
+  void statisticsTargetZeroHoldsOnTheParentAndOnEveryPartition() throws Exception {
+    assertThat(relationsWithoutTargetZero()).isEmpty();
+
+    keystore.executeAsAdmin(
+        "ALTER TABLE signer_key_p05 ALTER COLUMN wrapped_key SET STATISTICS 100");
+    try {
+      assertThat(relationsWithoutTargetZero()).containsExactly("signer_key_p05");
+    } finally {
+      keystore.executeAsAdmin(
+          "ALTER TABLE signer_key_p05 ALTER COLUMN wrapped_key SET STATISTICS 0");
+    }
+    assertThat(relationsWithoutTargetZero()).isEmpty();
+  }
+
+  private static List<String> relationsWithoutTargetZero() throws SQLException {
+    List<String> relations = new ArrayList<>();
+    List<String> expected = new ArrayList<>(PARTITIONS);
+    expected.add(0, "signer_key");
+    try (Connection admin = keystore.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT a.attstattarget IS NOT DISTINCT FROM 0 FROM pg_attribute a"
+                    + " WHERE a.attrelid = ('public.' || ?)::regclass"
+                    + " AND a.attname = 'wrapped_key'")) {
+      for (String relation : expected) {
+        statement.setString(1, relation);
+        try (ResultSet result = statement.executeQuery()) {
+          assertThat(result.next()).as(relation).isTrue();
+          if (!result.getBoolean(1)) {
+            relations.add(relation);
+          }
+        }
+      }
+    }
+    return relations;
+  }
+
+  private static long pgStats(Connection reader, String table, String column, boolean inherited)
+      throws SQLException {
+    try (PreparedStatement statement =
+        reader.prepareStatement(
+            "SELECT count(*) FROM pg_stats WHERE schemaname = 'public' AND tablename = ?"
+                + " AND attname = ? AND inherited = ?")) {
+      statement.setString(1, table);
+      statement.setString(2, column);
+      statement.setBoolean(3, inherited);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getLong(1);
+      }
+    }
+  }
+
+  /** Espera o autovacuum analisar cada partição, com prazo. */
+  private static void awaitAutoanalyzeOfEveryPartition() throws Exception {
+    long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(90);
+    while (System.nanoTime() < deadline) {
+      try (Connection admin = keystore.admin();
+          Statement statement = admin.createStatement();
+          ResultSet result =
+              statement.executeQuery(
+                  "SELECT count(*) FROM pg_stat_user_tables WHERE relname LIKE 'signer\\_key\\_p%'"
+                      + " AND autoanalyze_count > 0")) {
+        result.next();
+        if (result.getInt(1) == PARTITIONS.size()) {
+          return;
+        }
+      }
+      Thread.sleep(200);
+    }
+    throw new IllegalStateException("autovacuum did not analyze every partition");
   }
 
   @Test
@@ -413,9 +635,11 @@ class KeystoreMigrationIT {
       assertThat(secretStatisticsRows(admin)).as("antes da migração").isEqualTo(2);
     }
 
+    // Até a V5: a conversão da V6 recusa a tabela com linha.
     org.flywaydb.core.Flyway.configure()
         .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
         .locations("classpath:db/keystore")
+        .target("5")
         .load()
         .migrate();
 
@@ -468,6 +692,358 @@ class KeystoreMigrationIT {
         result.next();
         assertThat(result.getString(1)).isEqualTo("30s");
       }
+    }
+  }
+
+  // Tabela particionada
+
+  /** Restrições da signer_key, iguais na pai e em cada partição. Lista fixa. */
+  private static final Set<String> SIGNER_KEY_CONSTRAINTS =
+      Set.of(
+          "c CHECK ((environment = ANY (ARRAY['production'::text, 'sandbox'::text])))",
+          "c CHECK ((octet_length(wrapped_key) = 60))",
+          "f FOREIGN KEY (kek_version) REFERENCES kek(version)",
+          "p PRIMARY KEY (key_ref)");
+
+  @Test
+  void signerKeyIsHashPartitionedInSixteenWithTheProtectionsOnEveryPartition() throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT p.partstrat, p.partnatts, a.attname FROM pg_partitioned_table p"
+                  + " JOIN pg_attribute a ON a.attrelid = p.partrelid AND a.attnum = p.partattrs[0]"
+                  + " WHERE p.partrelid = 'public.signer_key'::regclass")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("h");
+        assertThat(result.getInt(2)).isEqualTo(1);
+        assertThat(result.getString(3)).isEqualTo("key_ref");
+      }
+      Map<String, String> bounds = new java.util.TreeMap<>();
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT c.relname, pg_get_expr(c.relpartbound, c.oid) FROM pg_inherits i"
+                  + " JOIN pg_class c ON c.oid = i.inhrelid"
+                  + " WHERE i.inhparent = 'public.signer_key'::regclass")) {
+        while (result.next()) {
+          bounds.put(result.getString(1), result.getString(2));
+        }
+      }
+      Map<String, String> expected = new java.util.TreeMap<>();
+      for (int remainder = 0; remainder < PARTITIONS.size(); remainder++) {
+        expected.put(
+            PARTITIONS.get(remainder), "FOR VALUES WITH (modulus 16, remainder " + remainder + ")");
+      }
+      assertThat(bounds)
+          .as("16 partições, restos 0 a 15 sem lacuna nem repetição")
+          .isEqualTo(expected);
+    }
+    List<String> relations = new ArrayList<>(PARTITIONS);
+    relations.add(0, "signer_key");
+    try (Connection admin = keystore.admin();
+        PreparedStatement constraints =
+            admin.prepareStatement(
+                "SELECT contype::text || ' ' || pg_get_constraintdef(oid) FROM pg_constraint"
+                    + " WHERE conrelid = ('public.' || ?)::regclass AND contype <> 'n'");
+        PreparedStatement facts =
+            admin.prepareStatement(
+                "SELECT pg_get_userbyid(c.relowner),"
+                    + " EXISTS (SELECT 1 FROM pg_index x"
+                    + "   JOIN pg_attribute k ON k.attrelid = x.indrelid AND k.attnum = x.indkey[0]"
+                    + "   WHERE x.indrelid = c.oid AND x.indisprimary AND x.indisvalid"
+                    + "   AND x.indnkeyatts = 1 AND k.attname = 'key_ref')"
+                    + " FROM pg_class c WHERE c.oid = ('public.' || ?)::regclass")) {
+      for (String relation : relations) {
+        constraints.setString(1, relation);
+        Set<String> found = new TreeSet<>();
+        try (ResultSet result = constraints.executeQuery()) {
+          while (result.next()) {
+            found.add(result.getString(1));
+          }
+        }
+        assertThat(found).as(relation).isEqualTo(SIGNER_KEY_CONSTRAINTS);
+        facts.setString(1, relation);
+        try (ResultSet result = facts.executeQuery()) {
+          assertThat(result.next()).isTrue();
+          assertThat(result.getString(1)).as(relation + " dono").isEqualTo("ks_migrator");
+          assertThat(result.getBoolean(2)).as(relation + " chave primária").isTrue();
+        }
+      }
+    }
+  }
+
+  /**
+   * A conversão recusa a tabela com linha: a migração falha, a tabela fica como estava (mesma
+   * linha, mesmo arquivo), e a mensagem manda recriar o ambiente sem trazer o key_ref nem a
+   * wrapped_key. Controle: com a tabela vazia, converte.
+   */
+  @Test
+  void conversionRefusesATableWithARowAndLeavesItAsItWas() throws Exception {
+    String database = "okei_keystore_refusal";
+    keystore.executeAsAdmin("CREATE DATABASE " + database);
+    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .target("5")
+        .load()
+        .migrate();
+    UUID keyRef = UUID.randomUUID();
+    byte[] wrapped = randomBytes(60);
+    long relfilenode;
+    try (Connection admin =
+        DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())) {
+      insertKek(admin, 1);
+      insertSignerKey(admin, keyRef, UUID.randomUUID(), "production", wrapped);
+      relfilenode = signerKeyFile(admin);
+    }
+
+    assertThatThrownBy(() ->
+            org.flywaydb.core.Flyway.configure()
+                .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+                .locations("classpath:db/keystore")
+                .load()
+                .migrate())
+        .isInstanceOf(org.flywaydb.core.api.FlywayException.class)
+        .satisfies(failure -> {
+          StringBuilder text = new StringBuilder();
+          for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+            text.append(cause).append('\n');
+          }
+          assertThat(text.toString())
+              .contains("docker compose down -v")
+              .doesNotContain(keyRef.toString())
+              .doesNotContainIgnoringCase(java.util.HexFormat.of().formatHex(wrapped));
+        });
+
+    try (Connection admin =
+            DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
+        Statement statement = admin.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT relkind FROM pg_class WHERE oid = 'public.signer_key'::regclass")) {
+        result.next();
+        assertThat(result.getString(1)).isEqualTo("r");
+      }
+      assertThat(signerKeyFile(admin)).isEqualTo(relfilenode);
+      try (ResultSet result =
+          statement.executeQuery("SELECT key_ref, wrapped_key FROM signer_key")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getObject(1, UUID.class)).isEqualTo(keyRef);
+        assertThat(result.getBytes(2)).isEqualTo(wrapped);
+        assertThat(result.next()).isFalse();
+      }
+      statement.execute("DELETE FROM signer_key");
+    }
+
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .load()
+        .migrate();
+    try (Connection admin =
+            DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT relkind, (SELECT count(*) FROM pg_inherits"
+                    + " WHERE inhparent = 'public.signer_key'::regclass)"
+                    + " FROM pg_class WHERE oid = 'public.signer_key'::regclass")) {
+      result.next();
+      assertThat(result.getString(1)).isEqualTo("p");
+      assertThat(result.getInt(2)).isEqualTo(16);
+    }
+  }
+
+  private static long signerKeyFile(Connection admin) throws SQLException {
+    try (Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT relfilenode FROM pg_class WHERE oid = 'public.signer_key'::regclass")) {
+      result.next();
+      return result.getLong(1);
+    }
+  }
+
+  /**
+   * Isca pelo papel real ks_app, com SQL direto: DELETE na pai e em cada uma das 16 partições pelo
+   * nome sai com 42501, e as chaves continuam lá. Controle: a destruição pela função apaga a mesma
+   * chave e grava a lápide.
+   */
+  @Test
+  void runtimeRoleCannotDeleteFromTheParentNorFromAnyPartitionByName() throws Exception {
+    Map<String, UUID> byPartition = new java.util.TreeMap<>();
+    try (Connection app = keystore.app()) {
+      insertKek(app, 79);
+      for (int remainder = 0; remainder < PARTITIONS.size(); remainder++) {
+        UUID keyRef = keyRefIn(remainder);
+        insertSignerKey(app, keyRef, UUID.randomUUID(), "sandbox", randomBytes(60), 79);
+        byPartition.put(PARTITIONS.get(remainder), keyRef);
+      }
+      try (Statement statement = app.createStatement()) {
+        for (Map.Entry<String, UUID> entry : byPartition.entrySet()) {
+          String where = " WHERE key_ref = '" + entry.getValue() + "'";
+          assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key" + where)))
+              .isEqualTo("42501");
+          assertThat(sqlState(() -> statement.execute("DELETE FROM " + entry.getKey() + where)))
+              .as(entry.getKey())
+              .isEqualTo("42501");
+          assertThat(
+                  sqlState(() ->
+                      statement.execute(
+                          "UPDATE " + entry.getKey() + " SET account_id = account_id" + where)))
+              .isEqualTo("42501");
+          // Sem filtro: o DELETE sem WHERE só exige o privilégio de DELETE na partição.
+          assertThat(sqlState(() -> statement.execute("DELETE FROM " + entry.getKey())))
+              .as(entry.getKey() + " sem filtro")
+              .isEqualTo("42501");
+          assertThat(sqlState(() -> statement.execute("TRUNCATE " + entry.getKey())))
+              .isEqualTo("42501");
+          assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM " + entry.getKey())))
+              .isEqualTo("42501");
+        }
+      }
+    }
+    try (Connection admin = keystore.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT tableoid::regclass::text FROM signer_key WHERE key_ref = ?")) {
+      for (Map.Entry<String, UUID> entry : byPartition.entrySet()) {
+        statement.setObject(1, entry.getValue());
+        try (ResultSet result = statement.executeQuery()) {
+          assertThat(result.next()).as(entry.getKey()).isTrue();
+          assertThat(result.getString(1)).isEqualTo(entry.getKey());
+        }
+      }
+    }
+
+    UUID destroyed = byPartition.get("signer_key_p07");
+    try (Connection app = keystore.app();
+        PreparedStatement destroy = app.prepareStatement("SELECT destroy_signer_key(?, ?, ?)")) {
+      destroy.setObject(1, destroyed);
+      destroy.setTimestamp(2, Timestamp.from(Instant.parse("2026-12-13T10:00:00Z")));
+      destroy.setString(3, "retention");
+      try (ResultSet result = destroy.executeQuery()) {
+        result.next();
+        assertThat(result.getBoolean(1)).isTrue();
+      }
+    }
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT (SELECT count(*) FROM signer_key_p07 WHERE key_ref = '"
+                    + destroyed
+                    + "'), (SELECT count(*) FROM tombstone_log WHERE key_ref = '"
+                    + destroyed
+                    + "')")) {
+      result.next();
+      assertThat(result.getInt(1)).isZero();
+      assertThat(result.getInt(2)).isEqualTo(1);
+    }
+  }
+
+  private static UUID keyRefIn(int remainder) throws SQLException {
+    try (Connection admin = keystore.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT satisfies_hash_partition('public.signer_key'::regclass, 16, ?, ?::uuid)")) {
+      while (true) {
+        UUID candidate = UUID.randomUUID();
+        statement.setInt(1, remainder);
+        statement.setObject(2, candidate);
+        try (ResultSet result = statement.executeQuery()) {
+          result.next();
+          if (result.getBoolean(1)) {
+            return candidate;
+          }
+        }
+      }
+    }
+  }
+
+  /**
+   * O plano genérico de um comando preparado trava todas as partições ao executar; o ks_app planeja
+   * cada execução com os valores, e a poda deixa só a partição da chave.
+   */
+  @Test
+  void runtimeRolePlansEveryExecutionWithItsValues() throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT setconfig::text FROM pg_db_role_setting"
+                    + " WHERE setrole = 'ks_app'::regrole")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).contains("plan_cache_mode=force_custom_plan");
+    }
+    try (Connection app = keystore.app();
+        Statement statement = app.createStatement();
+        ResultSet result = statement.executeQuery("SHOW plan_cache_mode")) {
+      result.next();
+      assertThat(result.getString(1)).isEqualTo("force_custom_plan");
+    }
+  }
+
+  /**
+   * Estado da reescrita: as 16 linhas, uma por resto. O ks_app não lê nem altera; o ks_maintainer
+   * lê e atualiza só as quatro colunas de estado, sem inserir, apagar, esvaziar nem mudar o resto,
+   * e o código de erro só aceita a lista fixa.
+   */
+  @Test
+  void rewriteStateHasOneRowPerRemainderAndOnlyTheMaintainerUpdatesItsStateColumns()
+      throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT string_agg(partition_remainder::text, ',' ORDER BY partition_remainder)"
+                    + " FROM signer_key_rewrite")) {
+      result.next();
+      assertThat(result.getString(1)).isEqualTo("0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15");
+    }
+    try (Connection app = keystore.app();
+        Statement statement = app.createStatement()) {
+      assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM signer_key_rewrite")))
+          .isEqualTo("42501");
+      assertThat(
+              sqlState(
+                  () -> statement.execute("UPDATE signer_key_rewrite SET last_success_at = now()")))
+          .isEqualTo("42501");
+    }
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      maintainer.setAutoCommit(false);
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "UPDATE signer_key_rewrite SET consecutive_failures = 1,"
+                          + " last_error_code = 'lock_timeout' WHERE partition_remainder = 3")))
+          .isEqualTo("no error");
+      maintainer.rollback();
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "UPDATE signer_key_rewrite SET partition_remainder = 20"
+                          + " WHERE partition_remainder = 3")))
+          .isEqualTo("42501");
+      maintainer.rollback();
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "UPDATE signer_key_rewrite SET last_error_code = 'free text'"
+                          + " WHERE partition_remainder = 3")))
+          .isEqualTo("23514");
+      maintainer.rollback();
+      assertThat(sqlState(() -> statement.execute("INSERT INTO signer_key_rewrite VALUES (16)")))
+          .isEqualTo("42501");
+      maintainer.rollback();
+      assertThat(sqlState(() -> statement.execute("DELETE FROM signer_key_rewrite")))
+          .isEqualTo("42501");
+      maintainer.rollback();
+      assertThat(sqlState(() -> statement.execute("TRUNCATE signer_key_rewrite")))
+          .isEqualTo("42501");
+      maintainer.rollback();
     }
   }
 
@@ -628,7 +1204,9 @@ class KeystoreMigrationIT {
             "2 destroy signer key",
             "3 rewrite role",
             "4 secret column statistics",
-            "5 rewrite rounds and runtime timeouts");
+            "5 rewrite rounds and runtime timeouts",
+            "6 signer key hash partitions",
+            "7 secret statistics without partition locks");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 
