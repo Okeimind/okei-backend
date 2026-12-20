@@ -27,7 +27,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 
 | Regra | O que o teste recusa |
 |---|---|
-| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. |
+| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. Dois subpacotes contam como interface pública, só o pacote exato: `tenancy.environment` e `privacy.crypto`. |
 | Repositórios e entidades em `internal` | Repositório ou entidade fora de `<módulo>.internal`. |
 | Controllers | `@Controller` ou `@RestController` fora de `api`, `signing..web` e `validator..web`. |
 | Repositórios de tenant | Repositório que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
@@ -36,6 +36,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, a `TimestampPort` e o pacote `shared.adapters.tsa`, a `WormPort` e o pacote `shared.adapters.worm`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Keystore só na `privacy` | Classe fora da `privacy` que depende de classe de um pacote `keystore`, do pacote `privacy.internal.keys` ou de tipo com `Keystore` no nome, ou que é ela mesma uma classe assim. |
 | `privacy` sem `audit` | Classe da `privacy` que depende de classe da `audit`. A dependência vai da `audit` para a `privacy`, pelo gancho da destruição de chave. |
+| Chave só na `privacy` | Classe fora da `privacy` que depende de `SignerSubkeys`, `GeneratedDataKey`, `KmsPort` ou do pacote `privacy.internal`, que chama `KeyService.subkeys` ou que constrói `TrailHmac`, `FieldCrypto` ou `ImageCrypto` (chamada ou referência ao construtor). Os três serviços chegam como beans montados pela `privacy`; `KeyService.create` continua livre. |
 | WORM e JCS em `shared` | `WormPort` ou `Jcs` fora da raiz de `shared`, e implementação da `WormPort` fora de `shared.adapters.worm`. |
 | Repositório de tenant sem transação por código | Repositório que implementa `TenantScoped`, fora do `tenancy`, que alcança `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo, como uma classe aninhada ou um ajudante. A transação aberta assim dentro do método não passa pelo interceptor do contexto de tenant. |
 | Cursor que sobrevive ao commit | Chamada a `Connection.setHoldability`, às sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability, ou acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`. |
@@ -49,6 +50,8 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que abre o contexto de tenant na conexão usa o `DataSource` e não é repositório; com ele na lista, ela passaria a precisar de `internal` e de `TenantScoped`. Um DAO que use só o `DataSource` escapa das regras de repositório e fica com a revisão de código.
 
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
+
+O `CryptoBoundaryTest` confere o pacote `privacy.crypto`, também com iscas: ele chega às chaves só pela interface pública do `KeyService`, nunca pelo pacote `privacy.internal`, pela `KmsPort`, por um pacote `keystore` ou por JDBC; não compara bytes nem texto com `Arrays.equals`, `String.equals` ou semelhantes; e nenhum método público dele recebe ou devolve chave, subchave ou `byte[]` além do texto cifrado e da imagem.
 
 O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
 
@@ -315,7 +318,7 @@ A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de l
 
 A `V7__api_credential.sql` cria a tabela `api_credential`, com RLS forçada, só o hash do segredo e leitura por coluna para o `app_api`, sem o hash, e a função de bootstrap `resolve_credential`, que localiza a credencial pelo `key_id` sem contexto de tenant e só o `app_api` executa.
 
-A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`), com RLS forçada, chave composta para `account`, grants por coluna, gatilhos que impõem as máquinas de estado de envelope, documento, signatário e link e a imutabilidade do conteúdo depois da criação. As máquinas ficam em `envelopes.state`, em tipos puros, com o mesmo vocabulário no banco e na API. O guia está em `docs/dev/envelopes.md`.
+A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `document`, `signer`, `signature_field`, `signing_link` e `signing_session`), com RLS forçada, chave composta para `account`, grants por coluna, gatilhos que impõem as máquinas de estado de envelope, documento, signatário e link e a imutabilidade do conteúdo depois da criação. As máquinas ficam em `envelopes.state`, em tipos puros, com o mesmo vocabulário no banco e na API. O guia está em `docs/dev/envelopes.md`. As colunas `*_enc` do signatário guardam o texto cifrado no formato v1 de `docs/dev/crypto.md`.
 
 A `V11__audit_trail.sql` cria a trilha encadeada do módulo `audit`: `audit_chain` e `audit_event`, tabelas de tenant com RLS forçada e cadeias chaveadas por ambiente, tipo de escopo (`envelope`, `account` ou `organization`) e id, e `audit_checkpoint` e `audit_checkpoint_leaf`, sem dado de tenant e sem grant para os papéis de runtime. Gatilhos recusam alterar, apagar ou esvaziar evento, avançar a cabeça sem evento e gravar evento que não encadeia. A mesma migração aplica a regra de estatísticas do planejador (`SET STATISTICS 0`) ao `payload` da trilha, ao hash do segredo da credencial e ao token de lease da fila. O `append`, o hash, o ator e os limites estão em `docs/dev/audit.md`; a regra de estatísticas, em `docs/dev/tenant-isolation.md`.
 
@@ -496,7 +499,7 @@ O perfil `local` e os testes leem o mesmo `ports.env`. O guia traz os dois ambie
 
 Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
 
-O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`.
+O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`. O HMAC da trilha e a cifra de campo e de imagem com as subchaves do signatário (`TrailHmac`, `FieldCrypto` e `ImageCrypto`, nos perfis `api`, `worker` e `seal`), com o formato v1, a AAD v1 e os limites, estão em `docs/dev/crypto.md`.
 
 No perfil `worker`, a `KeyDestruction` destrói a chave do signatário em quatro passos (lápide na WORM, lápide no banco principal, lápide e `DELETE` no keystore, retirada do cache) e recusa ser chamada dentro de uma transação do banco principal; a `TombstoneUnion` une as lápides das três fontes depois de uma restauração; o `DestructionVerifier` roda uma vez por dia, e a reescrita da `signer_key`, particionada por hash de `key_ref` em 16 partições, reescreve uma partição por vez, cada uma uma vez por dia, com nova tentativa no mesmo dia e alerta por partição. Depois da destruição, a chave ainda existe nas cópias de recuperação do keystore por até 8 dias; o guia descreve a janela e quem a controla.
 

@@ -356,6 +356,45 @@ class LogPiiScanTest {
     }
   }
 
+  /**
+   * Caminhos de falha do HMAC da trilha e da cifra de campo e de imagem: adulteração, vínculo
+   * trocado, linha do keystore copiada e chave destruída. Nenhuma linha de log nem texto de exceção
+   * traz o texto claro, a chave, as subchaves, o texto cifrado inteiro, o HMAC nem o {@code
+   * key_ref}.
+   */
+  @Test
+  void cryptoFailurePathsLeaveNoPlaintextKeyCiphertextOrHmacInLogsOrExceptions() throws Exception {
+    io.github.okeimind.privacy.crypto.CryptoLogScan scan =
+        io.github.okeimind.privacy.crypto.CryptoLogScan.run();
+
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(25);
+    assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(25);
+    assertThat(scan.canaries)
+        .containsOnlyKeys(
+            "signer key",
+            "trail subkey",
+            "field subkey",
+            "image subkey",
+            "plaintext",
+            "key_ref",
+            "ciphertext",
+            "hmac",
+            "wrapped key");
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, values) ->
+        values.stream().filter(output::contains).forEach(value -> found.add(name)));
+    assertThat(found).as("crypto material found in logs or exceptions").isEmpty();
+    assertThat(String.join("", scan.exceptionTexts))
+        .contains("ciphertext does not authenticate with its binding")
+        .contains("unknown ciphertext format version")
+        .contains("signer key is unavailable: destroyed or absent")
+        .contains("signer key is unavailable: the keystore row does not unwrap");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
   @Test
   void keyMaterialFailurePathsLeaveNoKeyBytesInLogsOrExceptions(@TempDir Path directory)
       throws Exception {
