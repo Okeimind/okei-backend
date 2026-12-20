@@ -1373,7 +1373,8 @@ class ArchitectureTest {
             base + "StoredDocumentsValidator",
             base + "RemoteDocumentsValidator",
             base + "StampedDocumentsValidator",
-            base + "KeyHoldingValidator"));
+            base + "KeyHoldingValidator",
+            base + "FieldReadingValidator"));
   }
 
   @Test
@@ -1410,7 +1411,8 @@ class ArchitectureTest {
             base
                 + "StampedDocumentsValidator> via <"
                 + FIXTURES
-                + ".validatordeps.shared.StampedDocuments"),
+                + ".validatordeps.shared.StampedDocuments",
+            base + "FieldReadingValidator> via <" + FIXTURES + ".validatordeps.shared.FieldReader"),
         List.of(
             base + "DocumentValidator",
             base + "web.ValidationPageController",

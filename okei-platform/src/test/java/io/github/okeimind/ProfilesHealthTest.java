@@ -6,6 +6,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KeystoreTestSupport;
+import io.github.okeimind.privacy.crypto.FieldCrypto;
+import io.github.okeimind.privacy.crypto.ImageCrypto;
+import io.github.okeimind.privacy.crypto.TrailHmac;
 import io.github.okeimind.privacy.internal.keys.KeystoreDatabase;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TestEnvironments;
@@ -156,6 +159,33 @@ class ProfilesHealthTest {
   }
 
   @Test
+  void cryptoLimitsComeFromTheProperties() {
+    SpringApplicationBuilder application =
+        roleApplication("api")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .properties("okei.crypto.field.max-size=1KB", "okei.crypto.image.max-size=2MB");
+
+    try (var context = application.run()) {
+      assertThat(context.getBean(FieldCrypto.class).maxBytes()).isEqualTo(1024);
+      assertThat(context.getBean(ImageCrypto.class).maxBytes()).isEqualTo(2 * 1024 * 1024);
+    }
+  }
+
+  @Test
+  void cryptoLimitOutOfRangeDoesNotStart() {
+    SpringApplicationBuilder application =
+        roleApplication("api")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .properties("okei.crypto.image.max-size=0B");
+
+    assertThatThrownBy(() -> application.run().close())
+        .rootCause()
+        .hasMessage("okei.crypto.image.max-size must be between 1 byte and 1 GiB");
+  }
+
+  @Test
   void keystorePointingToTheMainDatabaseDoesNotStart() {
     SpringApplicationBuilder application =
         roleApplication("api")
@@ -257,6 +287,20 @@ class ProfilesHealthTest {
       if (!WITH_KEYSTORE.contains(profile)) {
         assertThat(environment.getProperty("okei.keystore.datasource.url")).isNull();
         assertThat(environment.getProperty("okei.keystore.datasource.maximum-pool-size")).isNull();
+      }
+    }
+
+    @Test
+    void trailHmacAndFieldAndImageCryptoExistOnlyInApiWorkerAndSeal() {
+      int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;
+      assertThat(context.getBeanNamesForType(TrailHmac.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(FieldCrypto.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(ImageCrypto.class)).hasSize(expected);
+      if (expected == 1) {
+        assertThat(context.getBean(FieldCrypto.class).maxBytes()).isEqualTo(64 * 1024);
+        assertThat(context.getBean(ImageCrypto.class).maxBytes()).isEqualTo(20 * 1024 * 1024);
+      } else {
+        assertThat(environment.getProperty("okei.crypto.field.max-size")).isNull();
       }
     }
 
