@@ -63,8 +63,11 @@ class DestructionRestoreIT {
     UUID account = UUID.randomUUID();
     UUID destroyed = keys.create(account, KeyEnvironment.PRODUCTION);
     UUID beforeBase = keys.create(account, KeyEnvironment.PRODUCTION);
-    // Uma chave ou mais em cada uma das 16 partições, para conferir que as outras ficam iguais.
-    while (partitionsWithKeys(keystore, keystore.getJdbcUrl()) < 16) {
+    // Uma chave ou mais em cada uma das 16 partições, para conferir que as outras ficam iguais, e
+    // uma segunda chave na partição da chave destruída, para a partição continuar com linha depois
+    // da união; sem isso, o resultado dependeria do sorteio do key_ref.
+    while (partitionsWithKeys(keystore, keystore.getJdbcUrl()) < 16
+        || keysInThePartitionOf(keystore, keystore.getJdbcUrl(), destroyed) < 2) {
       keys.create(account, KeyEnvironment.SANDBOX);
     }
     try (Connection admin = fixture.main().admin()) {
@@ -210,8 +213,9 @@ class DestructionRestoreIT {
         assertThat(tombstoneCount(admin, "tombstone_log")).isEqualTo(1);
       }
       Map<String, Map<UUID, String>> keysAfter = keysByPartition(keystore, restoredKeystoreUrl);
-      assertThat(keysAfter.get(home)).doesNotContainKey(scenario.destroyed());
+      assertThat(keysAfter.getOrDefault(home, Map.of())).doesNotContainKey(scenario.destroyed());
       keysBefore.get(home).remove(scenario.destroyed());
+      keysBefore.values().removeIf(Map::isEmpty);
       assertThat(keysAfter)
           .as("só a chave destruída sai; as outras 15 partições ficam iguais")
           .isEqualTo(keysBefore);
@@ -284,6 +288,22 @@ class DestructionRestoreIT {
     try (ResultSet result = admin.createStatement().executeQuery("SELECT count(*) FROM " + table)) {
       result.next();
       return result.getLong(1);
+    }
+  }
+
+  /** Chaves na partição em que a chave dada está. */
+  private static int keysInThePartitionOf(PostgreSQLContainer keystore, String url, UUID keyRef)
+      throws SQLException {
+    try (Connection admin = admin(keystore, url);
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT count(*) FROM signer_key k WHERE k.tableoid ="
+                    + " (SELECT tableoid FROM signer_key WHERE key_ref = ?)")) {
+      statement.setObject(1, keyRef);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getInt(1);
+      }
     }
   }
 
