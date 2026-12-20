@@ -241,6 +241,17 @@ Quando a porta do arquivo é atendida pelo Compose do outro clone, o teste falha
 
 Para derrubar só o seu, use o mesmo `--env-file`: `docker compose --env-file .okei-local/ports.env down -v` apaga os contêineres, a rede e os volumes do projeto do arquivo e não toca o outro. Para limpar de vez um clone, derrube o projeto e apague o `.okei-local/ports.env`; o próximo `scripts/dev-ports.sh` escolhe um bloco novo.
 
+## Pular os testes
+
+O pom pai liga o `skipITs` do Failsafe ao `skipTests` (`<skipITs>${skipTests}</skipITs>`, com `skipTests` em `false` por padrão). Assim, `-DskipTests` pula o Surefire e o Failsafe juntos, e nenhum `*IT` roda, com ou sem Compose de pé:
+
+```sh
+./mvnw -B -pl okei-platform -am install -DskipTests                                   # sem *Test e sem *IT
+./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false -Dit.test=LocalEnvironmentIT   # só os *IT pedidos
+```
+
+O `-DskipITs=false` passa à frente do valor derivado e roda só os `*IT`, sem os `*Test`. O CI roda `./mvnw -B -Plicense-check verify`, sem `-DskipTests`, e continua rodando os `*IT` de Testcontainers. O `SkipTestsBuildTest` confere a ligação no pom pai e que nenhum módulo fixa outro valor.
+
 ## Docker disputado
 
 Vários agentes podem usar o mesmo daemon do Docker ao mesmo tempo. Cada um segue este procedimento:

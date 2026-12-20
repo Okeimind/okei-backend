@@ -83,6 +83,10 @@
     <!-- Seleção de testes: -Dtest=X ou -Dit.test=X sem falhar nos módulos sem o teste -->
     <surefire.failIfNoSpecifiedTests>false</surefire.failIfNoSpecifiedTests>
     <failsafe.failIfNoSpecifiedTests>false</failsafe.failIfNoSpecifiedTests>
+
+    <!-- -DskipTests pula também os *IT do Failsafe; -DskipTests -DskipITs=false roda só os *IT -->
+    <skipTests>false</skipTests>
+    <skipITs>${skipTests}</skipITs>
   </properties>
 
   <dependencyManagement>

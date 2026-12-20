@@ -203,6 +203,8 @@ Para rodar um teste só:
 
 Os módulos que não têm o teste pedido não falham.
 
+O `-DskipTests` pula os `*Test` e também os `*IT`: o pom pai deriva o `skipITs` do Failsafe do `skipTests`. Para rodar só os `*IT`, use `-DskipTests -DskipITs=false`. Detalhes em `docs/dev/ambiente-local.md`, seção "Pular os testes".
+
 Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável, o `java_home` do macOS; com `JAVA21_HOME` apontando para um caminho sem JDK, o script falha):
 
 ```sh
