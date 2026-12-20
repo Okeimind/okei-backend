@@ -298,9 +298,11 @@ class ArchitectureTest {
   /**
    * Subpacotes que fazem parte da interface pública do módulo, além da raiz dele. O componente de
    * acesso ao storage por ambiente fica em {@code tenancy.environment} e é chamado pelos módulos
-   * que gravam objetos.
+   * que gravam objetos. O HMAC da trilha e a cifra de campo e de imagem ficam em {@code
+   * privacy.crypto}, usados como beans montados pela {@code privacy} (regra 16). Só o pacote exato:
+   * os pacotes abaixo dele continuam fora da interface.
    */
-  static final Set<String> PUBLIC_SUBPACKAGES = Set.of("tenancy.environment");
+  static final Set<String> PUBLIC_SUBPACKAGES = Set.of("tenancy.environment", "privacy.crypto");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
@@ -1259,6 +1261,70 @@ class ArchitectureTest {
         || type.getName().equals(root + ".files.StoragePort");
   }
 
+  /**
+   * Regra 16: a chave do signatário não sai da {@code privacy}. Fora dela, nenhuma classe depende
+   * de {@code SignerSubkeys}, {@code GeneratedDataKey}, {@code KmsPort} nem do pacote {@code
+   * privacy.internal}, chama {@code KeyService.subkeys} ou constrói {@code TrailHmac}, {@code
+   * FieldCrypto} ou {@code ImageCrypto} (chamada ou referência ao construtor): os três serviços
+   * chegam como beans montados pela {@code privacy}. O {@code KeyService.create} continua livre,
+   * porque a criação do signatário cria a chave.
+   */
+  static ArchRule keyMaterialStaysInPrivacy(String root) {
+    String privacy = root + ".privacy";
+    Set<String> keyTypes =
+        Set.of(privacy + ".SignerSubkeys", privacy + ".GeneratedDataKey", privacy + ".KmsPort");
+    Set<String> cryptoServices =
+        Set.of(
+            privacy + ".crypto.TrailHmac",
+            privacy + ".crypto.FieldCrypto",
+            privacy + ".crypto.ImageCrypto");
+    return classes()
+        .should(
+            new ArchCondition<JavaClass>(
+                "keep signer subkeys, data keys, the KMS, privacy.internal, KeyService.subkeys "
+                    + "and the construction of the crypto services inside module privacy") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (!isUnder(root, origin.getPackageName())
+                    || isUnder(privacy, origin.getPackageName())) {
+                  return;
+                }
+                for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                  JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                  if (keyTypes.contains(target.getName())
+                      || isUnder(privacy + ".internal", target.getPackageName())) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            dependency,
+                            dependency.getDescription()
+                                + " (key material outside module privacy)"));
+                  }
+                }
+                List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+                accesses.addAll(origin.getMethodCallsFromSelf());
+                accesses.addAll(origin.getMethodReferencesFromSelf());
+                accesses.addAll(origin.getConstructorCallsFromSelf());
+                accesses.addAll(origin.getConstructorReferencesFromSelf());
+                for (JavaCodeUnitAccess<?> access : accesses) {
+                  String owner = access.getTargetOwner().getName();
+                  boolean subkeys =
+                      owner.equals(privacy + ".KeyService") && access.getName().equals("subkeys");
+                  boolean construction =
+                      cryptoServices.contains(owner) && access.getName().equals("<init>");
+                  if (subkeys || construction) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            access,
+                            access.getDescription()
+                                + (subkeys
+                                    ? " (signer subkeys outside module privacy)"
+                                    : " (crypto service built outside module privacy)")));
+                  }
+                }
+              }
+            });
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1277,6 +1343,7 @@ class ArchitectureTest {
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
         Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
+        Named.of("key material only in privacy", keyMaterialStaysInPrivacy(ROOT)),
         Named.of("WORM and JCS in shared", wormPortAndJcsLiveInShared(ROOT)),
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
         Named.of(
@@ -1329,8 +1396,10 @@ class ArchitectureTest {
             base + "envelopes.EntityShortcut",
             base + "envelopes.AdapterShortcut",
             base + "envelopes.AdaptersPackageShortcut",
-            base + "envelopes.TenancyInternalShortcut"),
+            base + "envelopes.TenancyInternalShortcut",
+            base + "envelopes.CryptoInternalShortcut"),
         List.of(
+            base + "envelopes.SignerFieldCipher",
             base + "envelopes.EnvelopeService",
             base + "envelopes.EnvironmentStorageUser",
             base + "envelopes.AnchorClient",
@@ -1867,6 +1936,37 @@ class ArchitectureTest {
           .noneMatch(dependency ->
               dependency.getTargetClass().getPackageName().startsWith(ROOT + ".audit")
                   || dependency.getTargetClass().getPackageName().startsWith(ROOT + ".ops"));
+    }
+  }
+
+  @Test
+  void keyMaterialOrCryptoServiceBuiltOutsidePrivacyIsRejected() {
+    String base = FIXTURES + ".keymaterial.";
+    assertViolations(
+        keyMaterialStaysInPrivacy(FIXTURES + ".keymaterial"),
+        fixtures("keymaterial"),
+        List.of(
+            base + "envelopes.SubkeysReader",
+            base + "envelopes.SubkeysHolder",
+            base + "envelopes.DataKeyUser",
+            base + "envelopes.KeyCacheReader",
+            base + "envelopes.OwnFieldCrypto",
+            base + "envelopes.OwnTrailHmac",
+            base + "envelopes.OwnImageCrypto"),
+        List.of(base + "envelopes.SignerFieldWriter", base + "privacy.CryptoWiring"));
+  }
+
+  @Test
+  void cryptoIsAPublicSubpackageOfPrivacyAndNothingBelowIt() {
+    assertThat(PUBLIC_SUBPACKAGES).contains("privacy.crypto");
+    assertThat(production.contain(ROOT + ".privacy.crypto.FieldCrypto")).isTrue();
+    assertThat(production.contain(ROOT + ".privacy.crypto.SubkeyLease")).isTrue();
+    assertThat(production.get(ROOT + ".privacy.crypto.SubkeyLease").getModifiers())
+        .doesNotContain(com.tngtech.archunit.core.domain.JavaModifier.PUBLIC);
+    for (String internal : List.of("Aad", "CiphertextV1", "Purpose", "StrictUtf8")) {
+      assertThat(production.get(ROOT + ".privacy.crypto." + internal).getModifiers())
+          .as(internal)
+          .doesNotContain(com.tngtech.archunit.core.domain.JavaModifier.PUBLIC);
     }
   }
 

@@ -27,7 +27,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 
 | Regra | O que o teste recusa |
 |---|---|
-| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. |
+| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. Dois subpacotes contam como interface pública, só o pacote exato: `tenancy.environment` e `privacy.crypto`. |
 | Repositórios e entidades em `internal` | Repositório ou entidade fora de `<módulo>.internal`. |
 | Controllers | `@Controller` ou `@RestController` fora de `api`, `signing..web` e `validator..web`. |
 | Repositórios de tenant | Repositório que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
@@ -36,6 +36,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 | Validator, transitiva | Classe do `validator` que alcança, direto ou por outras classes do `okei-platform`, os módulos `privacy`, `files`, `sealing` ou `webhooks`, pacote `keystore`, `KmsPort`, `StoragePort`, a `TimestampPort` e o pacote `shared.adapters.tsa`, a `WormPort` e o pacote `shared.adapters.worm`, o SDK da AWS, `Socket`, `DatagramSocket`, `URLConnection`, canais de socket do NIO, `javax.net`, `java.net.http`, clientes HTTP (HttpClient 4 e 5, OkHttp, os clientes do Spring), as fontes online do DSS, ou que chama `URL.openStream` ou `URL.openConnection`. |
 | Keystore só na `privacy` | Classe fora da `privacy` que depende de classe de um pacote `keystore`, do pacote `privacy.internal.keys` ou de tipo com `Keystore` no nome, ou que é ela mesma uma classe assim. |
 | `privacy` sem `audit` | Classe da `privacy` que depende de classe da `audit`. A dependência vai da `audit` para a `privacy`, pelo gancho da destruição de chave. |
+| Chave só na `privacy` | Classe fora da `privacy` que depende de `SignerSubkeys`, `GeneratedDataKey`, `KmsPort` ou do pacote `privacy.internal`, que chama `KeyService.subkeys` ou que constrói `TrailHmac`, `FieldCrypto` ou `ImageCrypto` (chamada ou referência ao construtor). Os três serviços chegam como beans montados pela `privacy`; `KeyService.create` continua livre. |
 | WORM e JCS em `shared` | `WormPort` ou `Jcs` fora da raiz de `shared`, e implementação da `WormPort` fora de `shared.adapters.worm`. |
 | Repositório de tenant sem transação por código | Repositório que implementa `TenantScoped`, fora do `tenancy`, que alcança `TransactionTemplate` (ou outro `TransactionOperations`) ou `PlatformTransactionManager` (ou outro `TransactionManager`), direto ou por outra classe do mesmo módulo, como uma classe aninhada ou um ajudante. A transação aberta assim dentro do método não passa pelo interceptor do contexto de tenant. |
 | Cursor que sobrevive ao commit | Chamada a `Connection.setHoldability`, às sobrecargas de `createStatement`, `prepareStatement` e `prepareCall` que recebem a holdability, ou acesso ao campo `ResultSet.HOLD_CURSORS_OVER_COMMIT`. |
