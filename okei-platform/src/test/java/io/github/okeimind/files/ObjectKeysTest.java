@@ -1,4 +1,4 @@
-package io.github.okeimind.files.internal;
+package io.github.okeimind.files;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
