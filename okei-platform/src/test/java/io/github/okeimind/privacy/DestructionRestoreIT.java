@@ -19,6 +19,8 @@ import java.sql.SQLException;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
@@ -61,6 +63,13 @@ class DestructionRestoreIT {
     UUID account = UUID.randomUUID();
     UUID destroyed = keys.create(account, KeyEnvironment.PRODUCTION);
     UUID beforeBase = keys.create(account, KeyEnvironment.PRODUCTION);
+    // Uma chave ou mais em cada uma das 16 partições, para conferir que as outras ficam iguais, e
+    // uma segunda chave na partição da chave destruída, para a partição continuar com linha depois
+    // da união; sem isso, o resultado dependeria do sorteio do key_ref.
+    while (partitionsWithKeys(keystore, keystore.getJdbcUrl()) < 16
+        || keysInThePartitionOf(keystore, keystore.getJdbcUrl(), destroyed) < 2) {
+      keys.create(account, KeyEnvironment.SANDBOX);
+    }
     try (Connection admin = fixture.main().admin()) {
       SignerDataProbe.createTable(admin);
       SignerDataProbe.insert(
@@ -127,10 +136,14 @@ class DestructionRestoreIT {
       assertThat(missing.of(DestructionVerifier.Alert.KEY_DESTRUCTION_INCOMPLETE))
           .containsExactly(scenario.destroyed());
 
+      Map<String, Map<UUID, String>> keysBefore = keysByPartition(keystore, keystore.getJdbcUrl());
       TombstoneUnion.UnionReport report =
           new TombstoneUnion(destruction(reader, restored, fixture.keystoreApp(), fixture))
               .apply(new DestructionActor("operator", UUID.randomUUID(), null));
 
+      assertThat(keysByPartition(keystore, keystore.getJdbcUrl()))
+          .as("as chaves das 16 partições ficam iguais")
+          .isEqualTo(keysBefore);
       assertThat(report.mainCompleted()).containsExactly(scenario.destroyed());
       assertThat(report.deletedFromKeystore()).isEmpty();
       assertThat(report.withoutSigner()).containsExactly(scenario.destroyed());
@@ -176,6 +189,14 @@ class DestructionRestoreIT {
       assertThat(verifier.verify().of(DestructionVerifier.Alert.DESTROYED_KEY_PRESENT))
           .as("sem a união, o verificador aponta a chave")
           .containsExactly(scenario.destroyed());
+      String home = partitionOf(keystore, restoredKeystoreUrl, scenario.destroyed());
+      assertThat(home)
+          .as("a chave volta à partição do hash dela")
+          .isEqualTo(
+              String.format(
+                  "signer_key_p%02d",
+                  remainderOf(keystore, restoredKeystoreUrl, scenario.destroyed())));
+      Map<String, Map<UUID, String>> keysBefore = keysByPartition(keystore, restoredKeystoreUrl);
       byte[] beforeBaseWrapped = wrapped(keystore, restoredKeystoreUrl, scenario.beforeBase());
       byte[] afterBaseWrapped = wrapped(keystore, restoredKeystoreUrl, scenario.afterBase());
 
@@ -191,6 +212,13 @@ class DestructionRestoreIT {
       try (Connection admin = admin(keystore, restoredKeystoreUrl)) {
         assertThat(tombstoneCount(admin, "tombstone_log")).isEqualTo(1);
       }
+      Map<String, Map<UUID, String>> keysAfter = keysByPartition(keystore, restoredKeystoreUrl);
+      assertThat(keysAfter.getOrDefault(home, Map.of())).doesNotContainKey(scenario.destroyed());
+      keysBefore.get(home).remove(scenario.destroyed());
+      keysBefore.values().removeIf(Map::isEmpty);
+      assertThat(keysAfter)
+          .as("só a chave destruída sai; as outras 15 partições ficam iguais")
+          .isEqualTo(keysBefore);
       assertThat(wrapped(keystore, restoredKeystoreUrl, scenario.beforeBase()))
           .isEqualTo(beforeBaseWrapped);
       assertThat(wrapped(keystore, restoredKeystoreUrl, scenario.afterBase()))
@@ -260,6 +288,83 @@ class DestructionRestoreIT {
     try (ResultSet result = admin.createStatement().executeQuery("SELECT count(*) FROM " + table)) {
       result.next();
       return result.getLong(1);
+    }
+  }
+
+  /** Chaves na partição em que a chave dada está. */
+  private static int keysInThePartitionOf(PostgreSQLContainer keystore, String url, UUID keyRef)
+      throws SQLException {
+    try (Connection admin = admin(keystore, url);
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT count(*) FROM signer_key k WHERE k.tableoid ="
+                    + " (SELECT tableoid FROM signer_key WHERE key_ref = ?)")) {
+      statement.setObject(1, keyRef);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getInt(1);
+      }
+    }
+  }
+
+  /** Partições com pelo menos uma chave. */
+  private static int partitionsWithKeys(PostgreSQLContainer keystore, String url)
+      throws SQLException {
+    try (Connection admin = admin(keystore, url);
+        ResultSet result =
+            admin
+                .createStatement()
+                .executeQuery("SELECT count(DISTINCT tableoid) FROM signer_key")) {
+      result.next();
+      return result.getInt(1);
+    }
+  }
+
+  /** {@code key_ref} e {@code wrapped_key} em hexadecimal, por partição. */
+  private static Map<String, Map<UUID, String>> keysByPartition(
+      PostgreSQLContainer keystore, String url) throws SQLException {
+    Map<String, Map<UUID, String>> keys = new TreeMap<>();
+    try (Connection admin = admin(keystore, url);
+        ResultSet result =
+            admin
+                .createStatement()
+                .executeQuery(
+                    "SELECT tableoid::regclass::text, key_ref, encode(wrapped_key, 'hex')"
+                        + " FROM signer_key")) {
+      while (result.next()) {
+        keys.computeIfAbsent(result.getString(1), name -> new TreeMap<>())
+            .put(result.getObject(2, UUID.class), result.getString(3));
+      }
+    }
+    return keys;
+  }
+
+  private static String partitionOf(PostgreSQLContainer keystore, String url, UUID keyRef)
+      throws SQLException {
+    try (Connection admin = admin(keystore, url);
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT tableoid::regclass::text FROM signer_key WHERE key_ref = ?")) {
+      statement.setObject(1, keyRef);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getString(1);
+      }
+    }
+  }
+
+  private static int remainderOf(PostgreSQLContainer keystore, String url, UUID keyRef)
+      throws SQLException {
+    try (Connection admin = admin(keystore, url);
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT r FROM generate_series(0, 15) r"
+                    + " WHERE satisfies_hash_partition('public.signer_key'::regclass, 16, r, ?)")) {
+      statement.setObject(1, keyRef);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getInt(1);
+      }
     }
   }
 

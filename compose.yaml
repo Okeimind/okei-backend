@@ -2,12 +2,16 @@
 #
 # Antes da primeira subida:
 #   scripts/dev-credentials.sh   senhas e chaves em .okei-local/compose.env
+#   scripts/dev-ports.sh         nome do projeto e portas em .okei-local/ports.env
 #   scripts/dev-pki.sh           AC de teste em .okei-local/pki
-#   docker compose up -d --wait
+#   docker compose --env-file .okei-local/ports.env up -d --wait
 #
 # Nenhuma credencial fica neste arquivo. Cada serviço lê por env_file só as variáveis
 # que usa, em .okei-local/compose/<serviço>.env, que o scripts/dev-credentials.sh
-# gera a partir de .okei-local/compose.env. Toda porta é publicada só em 127.0.0.1.
+# gera a partir de .okei-local/compose.env. Toda porta é publicada só em 127.0.0.1,
+# na porta da variável OKEI_PORT_* do serviço; sem a variável, vale o padrão escrito
+# depois de ":-". Nenhum serviço fixa container_name: o projeto separa contêineres e
+# volumes de cada clone ou worktree.
 
 services:
   postgres:
@@ -24,7 +28,7 @@ services:
       - postgres
     command: [postgres]
     ports:
-      - "127.0.0.1:15432:5432"
+      - "127.0.0.1:${OKEI_PORT_POSTGRES:-15432}:5432"
     volumes:
       - postgres-data:/var/lib/postgresql
       - type: bind
@@ -55,7 +59,7 @@ services:
       - postgres
     command: [postgres]
     ports:
-      - "127.0.0.1:15433:5432"
+      - "127.0.0.1:${OKEI_PORT_KEYSTORE:-15433}:5432"
     volumes:
       - postgres-keystore-data:/var/lib/postgresql
       - type: bind
@@ -97,7 +101,7 @@ services:
       - -webdav=false
       - -mq.broker=false
     ports:
-      - "127.0.0.1:18333:8333"
+      - "127.0.0.1:${OKEI_PORT_S3:-18333}:8333"
     volumes:
       - seaweedfs-data:/data
     healthcheck:
@@ -118,8 +122,8 @@ services:
   mailpit:
     image: axllent/mailpit:v1.35.0
     ports:
-      - "127.0.0.1:11025:1025"
-      - "127.0.0.1:18025:8025"
+      - "127.0.0.1:${OKEI_PORT_SMTP:-11025}:1025"
+      - "127.0.0.1:${OKEI_PORT_MAILPIT:-18025}:8025"
     healthcheck:
       test: ["CMD", "/mailpit", "readyz"]
       interval: 2s
@@ -129,7 +133,9 @@ services:
 
   # TSA e LCR de teste. Roda o jar de okei-devtools/target com o material de .okei-local/pki,
   # os dois só para leitura. O --bind 0.0.0.0 vale dentro do contêiner; no host, as portas
-  # saem só em 127.0.0.1. A porta da LCR precisa ser a gravada no material (padrão 18319).
+  # saem só em 127.0.0.1. A LCR escuta dentro do contêiner na porta gravada no material, por
+  # isso a mesma variável vale nos dois lados do mapeamento e no healthcheck; a TSA escuta
+  # sempre em 18318 dentro do contêiner, e só a porta do host muda.
   okei-devtools:
     image: eclipse-temurin:25.0.5.1_2-jre
     working_dir: /opt/okei-devtools
@@ -145,8 +151,8 @@ services:
         fi
         exec java -jar "$${jars[0]}" serve --dir /opt/okei-local/pki --bind 0.0.0.0 --tsa-port 18318
     ports:
-      - "127.0.0.1:18318:18318"
-      - "127.0.0.1:18319:18319"
+      - "127.0.0.1:${OKEI_PORT_TSA:-18318}:18318"
+      - "127.0.0.1:${OKEI_PORT_CRL:-18319}:${OKEI_PORT_CRL:-18319}"
     volumes:
       - type: bind
         source: ./okei-devtools/target
@@ -167,7 +173,7 @@ services:
         - bash
         - -c
         - >-
-          exec 3<>/dev/tcp/127.0.0.1/18319
+          exec 3<>/dev/tcp/127.0.0.1/${OKEI_PORT_CRL:-18319}
           && printf 'HEAD /crl/intermediate.crl HTTP/1.0\r\n\r\n' >&3
           && head -n 1 <&3 | grep -q ' 200 '
       interval: 2s

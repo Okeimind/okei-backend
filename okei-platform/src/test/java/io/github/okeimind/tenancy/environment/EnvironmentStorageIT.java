@@ -2,8 +2,6 @@ package io.github.okeimind.tenancy.environment;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
-import static org.assertj.core.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.abort;
 
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.PresignedPut;
@@ -13,14 +11,13 @@ import io.github.okeimind.files.StorageRouteNotFoundException;
 import io.github.okeimind.files.StoredObjectNotFoundException;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.tenancy.TenantScope;
-import java.io.IOException;
-import java.net.InetSocketAddress;
-import java.net.Socket;
+import io.github.okeimind.testing.LocalPorts;
+import io.github.okeimind.testing.LocalPorts.Port;
+import io.github.okeimind.testing.LocalProjectOwnership;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.sql.Connection;
@@ -28,7 +25,6 @@ import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -42,6 +38,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -57,8 +55,9 @@ import software.amazon.awssdk.services.s3.model.S3Object;
  * ambiente, mesmo com a chave exata, devolve ausência; a camada de API de teste do fim da classe a
  * traduz em 404, como faria uma rota.
  *
- * <p>Precisa do Compose de pé ({@code docker compose up -d --wait}). Sem ele, o teste é pulado com
- * aviso; com {@code -Dokei.local.required=true}, falha.
+ * <p>Precisa do Compose de pé ({@code docker compose --env-file .okei-local/ports.env up -d
+ * --wait}), nas portas do {@link LocalPorts}. Sem ele, o teste é pulado com aviso; com {@code
+ * -Dokei.local.required=true}, falha.
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
@@ -72,9 +71,10 @@ class EnvironmentStorageIT {
           DataClass.DOCUMENTS, DataClass.MANIFESTS, DataClass.EVIDENCE_IMAGES, DataClass.ANCHORS);
 
   /** Portas publicadas pelo Compose que o teste usa: banco principal e S3. */
-  private static final int[] PUBLISHED_PORTS = {15432, 18333};
+  private static final List<Port> USED_PORTS = List.of(Port.POSTGRES, Port.S3);
 
-  private static final Path LOCAL_DIR = repositoryRoot().resolve(".okei-local");
+  private static final LocalPorts PORTS = LocalPorts.of(repositoryRoot());
+
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private static final UUID ORGANIZATION = UUID.randomUUID();
@@ -95,31 +95,16 @@ class EnvironmentStorageIT {
     return module.toAbsolutePath().getParent();
   }
 
+  @DynamicPropertySource
+  static void localPorts(DynamicPropertyRegistry registry) {
+    PORTS.asVariables().forEach((name, value) -> registry.add(name, () -> value));
+  }
+
+  /** Antes de qualquer conexão: o banco e o S3 nas portas são do projeto deste clone. */
   @BeforeAll
   static void requireTheComposeEnvironment() {
-    List<String> missing = new ArrayList<>();
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
-      missing.add(".okei-local/compose.env");
-    }
-    for (int port : PUBLISHED_PORTS) {
-      try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-      } catch (IOException e) {
-        missing.add("127.0.0.1:" + port);
-      }
-    }
-    if (!missing.isEmpty()) {
-      String message =
-          "Ambiente local fora do ar (faltam "
-              + missing
-              + "). Rode scripts/dev-credentials.sh, scripts/dev-pki.sh e"
-              + " docker compose up -d --wait.";
-      if (Boolean.getBoolean("okei.local.required")) {
-        fail(message);
-      }
-      System.err.println("EnvironmentStorageIT pulado: " + message);
-      abort(message);
-    }
+    LocalProjectOwnership.requireComposeEnvironment(
+        "EnvironmentStorageIT", repositoryRoot(), PORTS, USED_PORTS, List.of("compose.env"), false);
     http = HttpClient.newHttpClient();
   }
 

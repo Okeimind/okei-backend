@@ -183,7 +183,10 @@ class ArchitectureTest {
           "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
               + " instante e motivo da destruição de chave",
           "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
-          "porta do repositório de signer_key_tombstone, sem tenant");
+          "porta do repositório de signer_key_tombstone, sem tenant",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
+          "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
+              + " por resto de partição, sem chave nem key_ref");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -1802,6 +1805,39 @@ class ArchitectureTest {
             production.contain(
                 "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
         .isTrue();
+  }
+
+  @Test
+  void rewriteStateRepositoryIsAnExceptionOfRuleThreeWithItsReason() {
+    String name = "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository";
+    assertThat(NON_TENANT_REPOSITORIES).containsKey(name);
+    assertThat(NON_TENANT_REPOSITORIES.get(name))
+        .contains("signer_key_rewrite")
+        .contains("sem tenant");
+    assertThat(production.contain(name)).isTrue();
+    assertThat(isRepository(production.get(name))).isTrue();
+  }
+
+  /**
+   * A verificação de partições e o job da reescrita não criam dependência nova: as classes ficam no
+   * pacote interno da {@code privacy} e não alcançam a {@code audit} (regra que a varredura acima
+   * já aplica a todo o código de produção).
+   */
+  @Test
+  void partitionCheckAndRewriteStayInsidePrivacyWithoutReachingAudit() {
+    for (String name :
+        List.of(
+            "io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier",
+            "io.github.okeimind.privacy.internal.keys.KeystoreRewrite",
+            "io.github.okeimind.privacy.internal.keys.SignerKeyPartition",
+            "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository")) {
+      assertThat(production.contain(name)).as(name).isTrue();
+      assertThat(production.get(name).getDirectDependenciesFromSelf())
+          .as(name)
+          .noneMatch(dependency ->
+              dependency.getTargetClass().getPackageName().startsWith(ROOT + ".audit")
+                  || dependency.getTargetClass().getPackageName().startsWith(ROOT + ".ops"));
+    }
   }
 
   @Test

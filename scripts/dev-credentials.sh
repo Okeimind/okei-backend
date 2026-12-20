@@ -20,7 +20,8 @@
 # Sem --force, não refaz o compose.env existente; só acrescenta as variáveis que
 # faltam nele, como as que chegaram depois da primeira execução. Os bancos
 # guardam a senha no volume na primeira subida; depois de --force, ou quando uma
-# variável de banco foi acrescentada, recrie os volumes com docker compose down -v.
+# variável de banco foi acrescentada, recrie os volumes com
+# docker compose --env-file .okei-local/ports.env down -v.
 set -euo pipefail
 
 if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--force" ]; }; then
@@ -94,7 +95,7 @@ if [ -e "$file" ] && [ "${1:-}" != "--force" ]; then
     echo "Credenciais já existem em $file; o arquivo não muda. Use --force para gerar outras."
   else
     echo "Acrescentadas a $file:$added. Os valores que já existiam não mudam."
-    echo "Os bancos criam os papéis só com o volume vazio: recrie os volumes com docker compose down -v."
+    echo "Os bancos criam os papéis só com o volume vazio: recrie os volumes com docker compose --env-file .okei-local/ports.env down -v."
   fi
 else
   tmp="$(mktemp "$dir/compose.env.XXXXXX")"
@@ -130,5 +131,5 @@ else
   mv "$tmp" "$master"
   tmp=""
   echo "Chave mestra do KMS local gerada em $master."
-  echo "Se o volume do keystore já tinha chaves, recrie-o (docker compose down -v): elas não abrem com outra chave mestra."
+  echo "Se o volume do keystore já tinha chaves, recrie-o (docker compose --env-file .okei-local/ports.env down -v): elas não abrem com outra chave mestra."
 fi

@@ -78,7 +78,7 @@ class TimestampConfigTest {
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
         .withPropertyValues(
             "okei.environment=test",
-            "okei.tsa.production.url=http://localhost:18318/tsa",
+            "okei.tsa.production.url=http://localhost:28318/tsa",
             "okei.tsa.production.trust-anchors=" + anchor)
         .run(context -> {
           TsaProperties properties = context.getBean(TsaProperties.class);
@@ -138,7 +138,7 @@ class TimestampConfigTest {
       strings = {
         "https://okei:%s@tsa.example.com/tsa",
         "https://%s@tsa.example.com/tsa",
-        "http://okei:%s@localhost:18318/tsa"
+        "http://okei:%s@localhost:28318/tsa"
       })
   void urlWithUserAndPasswordIsRefusedWithoutRepeatingIt(String template) {
     String url = template.formatted(canary);
@@ -154,7 +154,7 @@ class TimestampConfigTest {
 
   @ParameterizedTest
   @ValueSource(
-      strings = {"http://localhost:18318/tsa", "http://127.0.0.1:1/tsa", "http://[::1]:1/tsa"})
+      strings = {"http://localhost:28318/tsa", "http://127.0.0.1:1/tsa", "http://[::1]:1/tsa"})
   void httpOnTheLoopbackIsAcceptedInLocalAndTest(String url) {
     assertThat(read(endpoint(url, null, null), true).https()).isFalse();
   }
@@ -171,7 +171,7 @@ class TimestampConfigTest {
 
   @Test
   void credentialsAreRefusedOverHttp() {
-    assertThatThrownBy(() -> read(endpoint("http://localhost:18318/tsa", "okei", canary), true))
+    assertThatThrownBy(() -> read(endpoint("http://localhost:28318/tsa", "okei", canary), true))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("only over https")
         .hasMessageNotContaining(canary);
