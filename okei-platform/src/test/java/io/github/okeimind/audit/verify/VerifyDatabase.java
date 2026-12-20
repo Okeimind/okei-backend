@@ -457,6 +457,17 @@ public final class VerifyDatabase implements AutoCloseable {
       java.util.function.LongFunction<Instant> createdAt,
       java.util.function.LongFunction<Instant> stampAt)
       throws SQLException {
+    forgeCheckpoints(environment, fromId, createdAt, stampAt, stamps);
+  }
+
+  /** Como o anterior, com o carimbo da TSA dada. */
+  public void forgeCheckpoints(
+      String environment,
+      long fromId,
+      java.util.function.LongFunction<Instant> createdAt,
+      java.util.function.LongFunction<Instant> stampAt,
+      TestStamps with)
+      throws SQLException {
     List<TrailSource.Checkpoint> rows = checkpoints(environment);
     List<List<Leaf>> leaves = new ArrayList<>();
     for (TrailSource.Checkpoint row : rows) {
@@ -477,7 +488,7 @@ public final class VerifyDatabase implements AutoCloseable {
         }
         CheckpointBuilder.Built built =
             CheckpointBuilder.build(
-                stamps,
+                with,
                 environment,
                 row.id(),
                 createdAt.apply(row.id()),

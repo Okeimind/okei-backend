@@ -10,7 +10,7 @@ Este guia descreve o verificador da trilha do módulo `audit` (`audit.verify`): 
 | Só com o banco (`DATABASE_ONLY`) | `AuditVerifier` | eventos, cabeças, checkpoints e folhas de um ambiente | Diagnóstico e perícia com a conexão administrativa |
 | Com a WORM | ainda não existe | o banco e o export da WORM com as versões | A verificação completa. Chega depois e acrescenta as conferências contra a WORM |
 
-O relatório do modo só com o banco declara o modo e traz `notCovered` com `RESTAMPED_CHECKPOINT` e `DELETED_LAST_CHECKPOINTS`. Também diz `stamp_signature_checked: false`: neste modo o `genTime` e o resumo são lidos do token sem validar a assinatura nem a cadeia de certificados da TSA.
+O relatório do modo só com o banco declara o modo e traz `notCovered` com `RESTAMPED_CHECKPOINT` e `DELETED_LAST_CHECKPOINTS`. Ao lado, diz `stamp_signature_checked: false` e `stamp_not_covered` com `STAMP_FROM_ANOTHER_KEY`: neste modo o `genTime` e o resumo são lidos do token sem validar a assinatura nem a cadeia de certificados da TSA, e um carimbo de uma TSA com outra chave passa.
 
 ## O que cada modo cobre
 
@@ -31,8 +31,9 @@ O modo só com o banco não cobre:
 |---|---|
 | `RESTAMPED_CHECKPOINT` | Quem tem o banco e acesso à mesma TSA refaz o checkpoint e pede um carimbo novo. Com o instante trocado pelo `genTime` novo, passa e deixa só uma lacuna como sinal; com o carimbo pedido 4 minutos depois e o instante mantido, cabe na tolerância e não deixa nem lacuna |
 | `DELETED_LAST_CHECKPOINTS` | Apagados os últimos checkpoints, os eventos que só eles cobriam voltam a sair sem âncora, e a verificação passa |
+| `STAMP_FROM_ANOTHER_KEY` (em `stamp_not_covered`) | Quem tem o banco reescreve a cadeia e refaz os checkpoints com o carimbo de uma TSA própria, com outra chave, mantendo o `created_at` e o `genTime`. Não precisa de acesso à TSA da plataforma e não deixa nem lacuna, porque este modo não valida a assinatura do carimbo |
 
-Esses dois ataques são reprovados pela comparação com a WORM, do modo completo. Os testes `restampedCheckpointThreeDaysLaterPassesInThisMode`, `fourMinuteRestampFitsTheToleranceLeavesNoGapAndIsDeclaredNotCovered` e `deletedLastCheckpointPassesInThisModeWithItsEventsUnanchored` mostram os dois passando neste modo.
+Esses três ataques são reprovados só no modo com a WORM: os dois primeiros pela comparação com a WORM, e o carimbo de outra chave também pela validação do token contra o TrustStore. Os testes `restampedCheckpointThreeDaysLaterPassesInThisMode`, `fourMinuteRestampFitsTheToleranceLeavesNoGapAndIsDeclaredNotCovered`, `deletedLastCheckpointPassesInThisModeWithItsEventsUnanchored` e `checkpointsRedoneWithAStampFromAnotherKeyPassInThisMode` mostram os três passando neste modo.
 
 ## Conferências
 
@@ -98,7 +99,7 @@ Sinais, que entram no relatório e não reprovam:
 - `anchor_gap`: intervalo entre os `genTime` de dois checkpoints consecutivos acima de `gapLimit`, com os dois ids e o intervalo. Queda da TSA, da WORM ou do worker produz a mesma lacuna;
 - `retroactive_event`: evento cujo `occurred_at` fica mais de `gapLimit` antes do `genTime` do primeiro checkpoint que o cobre, fora de uma lacuna.
 
-O relatório (`VerificationReport`, com `toJson()` em JCS) traz só o ambiente, ids opacos de escopo e de checkpoint, `seq`, motivos, intervalos e contagens. Não traz conteúdo do `payload`, tipo de evento, ator, `organization_id` nem `account_id`. As listas param no teto `maxListedFindings`; as contagens (`totals`) seguem até o fim, e o `ScopeListener` recebe todos os escopos. O log segue a mesma regra: uma linha por checkpoint e por escopo reprovados, até o teto, e uma linha de resumo.
+O relatório (`VerificationReport`, com `toJson()` em JCS) traz só o ambiente, o escopo (tipo e id), o id do checkpoint, `seq`, motivos, intervalos e contagens. Não traz conteúdo do `payload`, tipo de evento, ator nem os campos `organization_id` e `account_id` dos eventos. O id do escopo de conta é o id da conta, e o do escopo de organização é o id da organização: nesses dois escopos, o relatório leva esse id, porque o perito precisa saber qual escopo reprovou e quem roda o verificador já conhece o escopo. As listas param no teto `maxListedFindings`; as contagens (`totals`) seguem até o fim, e o `ScopeListener` recebe todos os escopos. O log não leva id de escopo: uma linha por checkpoint reprovado (ambiente, id do checkpoint e motivos), uma por escopo reprovado (ambiente, tipo do escopo, `seq`, motivo e contagem), até o teto, e uma linha de resumo.
 
 ## Regras de tempo
 
@@ -125,6 +126,7 @@ Lidos de `okei.audit.verify.*` por `VerifierOptions.from(environment)`, com os p
 
 O verificador não é bean do Spring e não abre conexão: lê pela conexão que o chamador entrega, só com `SELECT`. Antes de qualquer leitura da trilha, confere no servidor, por `current_setting('transaction_read_only')` e `current_setting('transaction_isolation')`, que a transação é somente leitura e tem um instantâneo só: autocommit desligado e isolamento `REPEATABLE READ` ou `SERIALIZABLE`. Recusa a que não é somente leitura (`CONNECTION_NOT_READ_ONLY`) e a que está em `READ COMMITTED` ou em autocommit (`CONNECTION_WITHOUT_SNAPSHOT`), inclusive com o padrão somente leitura da sessão. Sem o instantâneo, cada consulta veria um estado novo, e um `append` ou um checkpoint gravado durante a leitura faria uma trilha íntegra sair com `SEQ_GAP` ou `CHECKPOINT_MISSING`. Com ele, o que é gravado depois do começo da leitura fica de fora do relatório. A leitura é por páginas com chave (`seq`, id, índice ou escopo), nunca com cursor `WITH HOLD`, e cada consulta filtra pelo ambiente e começa pelo índice do escopo ou do checkpoint. Guarda só a página corrente e, de cada checkpoint, a contagem, a raiz, o `genTime` e os motivos. A verificação de um ambiente não lê checkpoint nem folha do outro; lê o hash de um evento do outro ambiente só para nomear a folha trocada de ambiente.
 
+- Escopo sem eventos e sem cabeça, como o envelope de outra conta escondido pela RLS ou um escopo apagado por inteiro sem folha, passa no `ChainVerifier` com `lastSeq` 0. Quem chama confere o `lastSeq`.
 - Um envelope, no contexto da conta: `ChainVerifier` com a conexão do papel de runtime e o contexto aberto pelo `TenantContext`, numa transação somente leitura em `REPEATABLE READ`. A RLS mostra só as cadeias da conta. Os papéis de runtime não têm grant nas tabelas da âncora, e o `AuditVerifier` com essa conexão falha com `READ_FAILED` e SQLSTATE `42501`.
 - Todos os escopos de um ambiente: `AuditVerifier` com a conexão administrativa de uma ferramenta de operação ou de perícia. Verificar todos os escopos de todas as contas é trabalho de operação, fora do caminho de requisição.
 

@@ -396,14 +396,15 @@ class LogPiiScanTest {
    * Caminhos de falha do verificador da trilha: cadeia quebrada, checkpoint que não confere,
    * reescrita consistente, escopo apagado, folha de outro ambiente, lacuna e evento retroativo, com
    * canários no payload, no tipo, no ator e no token do carimbo. O log, o relatório e as exceções
-   * trazem só ids opacos, {@code seq}, motivos e contagens: nenhum canário e nenhum tenant.
+   * trazem só ids opacos, {@code seq}, motivos e contagens: nenhum canário e nenhum tenant. No
+   * escopo de conta, o id do escopo é o da conta: ele vai ao relatório e não ao log.
    */
   @Test
   void auditVerifierFailurePathsLeaveNoPayloadTokenOrTenantInLogsOrReports() {
     io.github.okeimind.audit.verify.VerifierLogScan scan =
         io.github.okeimind.audit.verify.VerifierLogScan.run();
 
-    assertThat(scan.failedReports).isEqualTo(18);
+    assertThat(scan.failedReports).isEqualTo(19);
     assertThat(scan.lines)
         .filteredOn(line -> line.contains("audit verify"))
         .hasSizeGreaterThanOrEqualTo(19);
@@ -422,6 +423,11 @@ class LogPiiScanTest {
         .contains("STAMP_INVALID")
         .contains("ANCHORED_HEAD_MISMATCH")
         .contains("LEAF_FROM_OTHER_ENVIRONMENT");
+    // Escopo de conta: o id do escopo é o da conta; vai ao relatório, que o perito usa para achar o
+    // escopo, e não vai ao log, que tem só o tipo do escopo
+    assertThat(String.join("", scan.lines)).doesNotContain(scan.accountScopeId);
+    assertThat(scan.accountScopeReport).contains("account:" + scan.accountScopeId);
+    assertThat(String.join("", scan.lines)).contains("scope_type=account");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }

@@ -47,6 +47,19 @@ public record VerificationReport(
   }
 
   /**
+   * O que o modo não cobre porque o carimbo é lido sem validar a assinatura nem a cadeia de
+   * certificados da TSA. Fica fora de {@link Limitation}, que é o conjunto do modo.
+   */
+  public enum StampLimitation {
+    /**
+     * Checkpoints refeitos com o carimbo de uma TSA com outra chave, mantidos o {@code created_at}
+     * e o {@code genTime}: passam sem lacuna neste modo, e só a validação contra o TrustStore e a
+     * WORM os reprovam.
+     */
+    STAMP_FROM_ANOTHER_KEY
+  }
+
+  /**
    * Contagens do ambiente inteiro, inclusive do que passou do teto das listas.
    *
    * @param checkpoints checkpoints lidos
@@ -91,6 +104,11 @@ public record VerificationReport(
     return false;
   }
 
+  /** O que a leitura do carimbo sem validar a assinatura deixa passar neste modo. */
+  public List<StampLimitation> stampNotCovered() {
+    return List.of(StampLimitation.STAMP_FROM_ANOTHER_KEY);
+  }
+
   public boolean passed() {
     return complete && totals.failedCheckpoints() == 0 && totals.failedScopes() == 0;
   }
@@ -109,6 +127,7 @@ public record VerificationReport(
     json.put("passed", passed());
     json.put("not_covered", notCovered().stream().map(Enum::name).toList());
     json.put("stamp_signature_checked", stampSignatureChecked());
+    json.put("stamp_not_covered", stampNotCovered().stream().map(Enum::name).toList());
     Map<String, @Nullable Object> parametersJson = new LinkedHashMap<>();
     parametersJson.put("max_stamp_delay", parameters.maxStampDelay().toString());
     parametersJson.put("gap_limit", parameters.gapLimit().toString());

@@ -23,7 +23,9 @@ import org.slf4j.LoggerFactory;
  * runtime lê as tabelas da âncora (para esse caso, {@link ChainVerifier}).
  *
  * <p>Log: uma linha por checkpoint e por escopo reprovados, até o teto do relatório, e uma linha de
- * resumo, só com ambiente, ids opacos, {@code seq}, motivos e contagens.
+ * resumo, só com ambiente, id do checkpoint, tipo do escopo, {@code seq}, motivos e contagens. O id
+ * do escopo fica só no relatório: nos escopos de conta e de organização, ele é o id da conta ou da
+ * organização.
  */
 public final class AuditVerifier {
 
@@ -119,9 +121,9 @@ public final class AuditVerifier {
         if (failedScopes <= options.maxListedFindings()) {
           Finding first = result.firstInvalid().orElseThrow();
           LOG.warn(
-              "audit verify scope failed: environment={} scope={} seq={} reason={} findings={}",
+              "audit verify scope failed: environment={} scope_type={} seq={} reason={} findings={}",
               environment,
-              scope.opaque(),
+              scope.type().value(),
               first.seq(),
               first.reason(),
               result.findings().size() + result.omittedFindings());

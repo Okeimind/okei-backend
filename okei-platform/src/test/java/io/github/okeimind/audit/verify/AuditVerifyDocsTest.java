@@ -45,9 +45,13 @@ class AuditVerifyDocsTest {
     assertThat(section(guide, "Modos"))
         .contains("`ChainVerifier`", "`AuditVerifier`", "`DATABASE_ONLY`", "WORM")
         .contains("`RESTAMPED_CHECKPOINT`", "`DELETED_LAST_CHECKPOINTS`")
-        .contains("stamp_signature_checked");
+        .contains("stamp_signature_checked", "`stamp_not_covered`", "`STAMP_FROM_ANOTHER_KEY`");
     assertThat(section(guide, "O que cada modo cobre"))
         .contains("`RESTAMPED_CHECKPOINT`", "`DELETED_LAST_CHECKPOINTS`", "4 minutos")
+        .contains(
+            "`STAMP_FROM_ANOTHER_KEY`",
+            "outra chave",
+            "checkpointsRedoneWithAStampFromAnotherKeyPassInThisMode")
         .contains("deletedLastCheckpointPassesInThisModeWithItsEventsUnanchored");
   }
 
@@ -77,6 +81,9 @@ class AuditVerifyDocsTest {
     }
     assertThat(reasons).contains("`anchor_gap`", "`retroactive_event`", "não reprovam");
     assertThat(reasons).contains("`organization_id`", "`account_id`", "`payload`");
+    assertThat(reasons)
+        .contains("O id do escopo de conta é o id da conta")
+        .contains("O log não leva id de escopo");
   }
 
   @Test
@@ -96,6 +103,8 @@ class AuditVerifyDocsTest {
     assertThat(section(guide, "Leitura e papel"))
         .contains("não é bean", "somente leitura", "`CONNECTION_NOT_READ_ONLY`")
         .contains("`WITH HOLD`", "conexão administrativa", "contexto da conta")
+        .contains(
+            "`REPEATABLE READ`", "`SERIALIZABLE`", "`CONNECTION_WITHOUT_SNAPSHOT`", "`lastSeq` 0")
         .contains("`BYPASSRLS`", "papel de leitura de auditoria", "`42501`")
         .contains("regra transitiva");
     assertThat(section(guide, "Como o perito roda"))

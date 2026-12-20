@@ -659,6 +659,44 @@ class CheckpointVerifierIT {
             VerificationReport.Limitation.DELETED_LAST_CHECKPOINTS);
   }
 
+  /**
+   * Evento alterado, cadeia reescrita e todos os checkpoints refeitos com o carimbo de uma TSA com
+   * outra chave, mantidos o {@code created_at} e o {@code genTime}: passa neste modo, sem lacuna,
+   * porque a assinatura do carimbo não é validada. O relatório diz isso em {@code
+   * stamp_not_covered}; a validação contra o TrustStore e a WORM o reprovam.
+   */
+  @Test
+  void checkpointsRedoneWithAStampFromAnotherKeyPassInThisMode() throws SQLException {
+    AuditScope scope = db.envelope(tenant);
+    db.appendMany(tenant, scope, 4);
+    db.checkpoint(PRODUCTION);
+    db.clock.advance(Duration.ofMinutes(30));
+    db.appendMany(tenant, scope, 2);
+    db.checkpoint(PRODUCTION);
+    assertPasses(PRODUCTION);
+    List<Checkpoint> rows = db.checkpoints(PRODUCTION);
+    db.rewrite(PRODUCTION, scope, alterAt(scope, 2));
+    db.forgeCheckpoints(
+        PRODUCTION,
+        1,
+        id -> rows.get((int) id - 1).createdAt(),
+        id -> rows.get((int) id - 1).createdAt(),
+        TestStamps.foreign());
+
+    VerificationReport report = db.verify(PRODUCTION);
+
+    List<Checkpoint> forged = db.checkpoints(PRODUCTION);
+    assertThat(forged.getFirst().tsaToken()).isNotEqualTo(rows.getFirst().tsaToken());
+    assertThat(forged.getFirst().tsaGenTime()).isEqualTo(rows.getFirst().tsaGenTime());
+    assertThat(report.passed()).isTrue();
+    assertThat(report.gaps()).isEmpty();
+    assertThat(report.scope(scope).orElseThrow().count(EventStatus.APPROVED)).isEqualTo(6);
+    assertThat(report.stampSignatureChecked()).isFalse();
+    assertThat(report.stampNotCovered())
+        .containsExactly(VerificationReport.StampLimitation.STAMP_FROM_ANOTHER_KEY);
+    assertThat(report.toJson()).contains("\"stamp_not_covered\":[\"STAMP_FROM_ANOTHER_KEY\"]");
+  }
+
   /** Último checkpoint apagado com um evento coberto alterado: os eventos 5 e 6 saem sem âncora. */
   @Test
   void deletedLastCheckpointPassesInThisModeWithItsEventsUnanchored() throws SQLException {

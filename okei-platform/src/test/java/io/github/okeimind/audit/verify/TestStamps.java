@@ -25,19 +25,37 @@ public final class TestStamps {
   private static final Instant PKI_START = Instant.parse("2026-01-01T00:00:00Z");
 
   private static volatile TestPki pki;
+  private static volatile TestPki foreignPki;
 
   private final MutableClock tsaClock;
   private final DevTsa tsa;
 
-  private TestStamps(MutableClock tsaClock) {
+  private TestStamps(MutableClock tsaClock, TestPki current) {
     this.tsaClock = tsaClock;
-    TestPki current = pki();
     this.tsa = new DevTsa(current.tsa(), current.chainOf(current.tsa()), tsaClock);
   }
 
   /** TSA com o relógio próprio, posto pelo chamador antes de cada carimbo. */
   public static TestStamps create() {
-    return new TestStamps(new MutableClock(PKI_START, ZoneOffset.UTC));
+    return new TestStamps(new MutableClock(PKI_START, ZoneOffset.UTC), pki());
+  }
+
+  /** TSA de outra AC, com outra chave: a do atacante que monta a própria TSA. */
+  public static TestStamps foreign() {
+    TestPki current = foreignPki;
+    if (current == null) {
+      synchronized (TestStamps.class) {
+        current = foreignPki;
+        if (current == null) {
+          current =
+              TestPkiGenerator.generate(
+                  new PkiOptions(
+                      Clock.fixed(PKI_START, ZoneOffset.UTC), URI.create("http://localhost:9")));
+          foreignPki = current;
+        }
+      }
+    }
+    return new TestStamps(new MutableClock(PKI_START, ZoneOffset.UTC), current);
   }
 
   private static TestPki pki() {

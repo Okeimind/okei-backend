@@ -47,9 +47,9 @@ public final class ChainVerifier {
             .toChainResult();
     if (!result.passed()) {
       LOG.warn(
-          "audit verify chain failed: environment={} scope={} seq={} reason={} complete={}",
+          "audit verify chain failed: environment={} scope_type={} seq={} reason={} complete={}",
           environment,
-          scope.opaque(),
+          scope.type().value(),
           result.firstInvalid().map(Finding::seq).orElse(0L),
           result.firstInvalid().map(Finding::reason).orElse(null),
           result.complete());

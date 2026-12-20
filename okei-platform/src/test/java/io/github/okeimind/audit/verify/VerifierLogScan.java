@@ -33,6 +33,13 @@ public final class VerifierLogScan {
   public final List<String> exceptionTexts = new ArrayList<>();
   public final Map<String, String> canaries = new LinkedHashMap<>();
   public final List<String> tenantIds = new ArrayList<>();
+
+  /** Id da conta usada como escopo {@code account}: o id do escopo é o da conta. */
+  public String accountScopeId = "";
+
+  /** Relatório do escopo de conta reprovado, que traz o id do escopo. */
+  public String accountScopeReport = "";
+
   public int failedReports;
 
   public static VerifierLogScan run() {
@@ -180,6 +187,24 @@ public final class VerifierLogScan {
               .verify(ENV, target);
       reports.add(chain.toString());
     }
+    // Escopo de conta: o id do escopo é o id da conta, que vai ao relatório e não ao log
+    MemoryAnchor accountAnchor = new MemoryAnchor();
+    AuditScope accountScope = AuditScope.account(accountAnchor.account);
+    accountScopeId = accountAnchor.account.toString();
+    accountAnchor.append(ENV, accountScope, Map.of("email", canaries.get("email")));
+    accountAnchor.append(ENV, accountScope, Map.of("n", 2L));
+    accountAnchor.checkpoint(ENV);
+    java.util.TreeMap<Long, Event> accountEvents = accountAnchor.trail.events(ENV, accountScope);
+    accountEvents.put(2L, MemoryAnchor.withPayload(accountEvents.get(2L), payload()));
+    VerificationReport accountReport = accountAnchor.verify(ENV);
+    if (!accountReport.passed()) {
+      failedReports++;
+    }
+    accountScopeReport = accountReport.toJson();
+    new ChainVerifier(accountAnchor.trail, VerifierOptions.defaults(), accountAnchor.clock)
+        .verify(ENV, accountScope);
+    tenantIds.add(accountAnchor.organization.toString());
+
     try {
       AuditVerifier.requireEnvironment(canaries.get("type"));
     } catch (AuditVerificationException e) {
