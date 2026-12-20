@@ -18,8 +18,9 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * Lint do contrato {@code docs/api/openapi.yaml}: nomes de identificador, link e token de
- * assinatura, segredo em exemplo, corpo de requisição fechado e conteúdo público. Cada regra tem
- * isca, sobre uma cópia do contrato.
+ * assinatura, segredo em exemplo, corpo de requisição fechado, conteúdo público e as convenções
+ * comuns (datas, paginação, conta-alvo, respostas comuns e esquema de erro). Cada regra tem isca,
+ * sobre uma cópia do contrato.
  */
 class OpenApiLintTest {
 
@@ -32,6 +33,7 @@ class OpenApiLintTest {
     assertThat(ContractLint.secrets(contract, contract.text())).isEmpty();
     assertThat(ContractLint.closedRequestBodies(contract)).isEmpty();
     assertThat(ContractLint.publicContent(contract.text())).isEmpty();
+    assertThat(ContractConventions.problems(contract)).isEmpty();
   }
 
   @Test
@@ -45,6 +47,113 @@ class OpenApiLintTest {
     assertThat(ContractLint.forbiddenTerms(contract.text(), terms))
         .as("termos proibidos no contrato (a contagem não revela o termo)")
         .isZero();
+  }
+
+  // Convenções
+
+  @Test
+  void dateOutsideTheTimestampSchemaOrInstantWithAnOffsetFails() {
+    OpenApiContract date = contract.copy();
+    node(date, "/components/schemas/Envelope/properties")
+        .putObject("signed_on")
+        .put("type", "string")
+        .put("format", "date");
+    OpenApiContract dateTime = contract.copy();
+    node(dateTime, "/components/schemas/Envelope/properties/created_at")
+        .put("type", "string")
+        .put("format", "date-time")
+        .remove("$ref");
+    OpenApiContract offset = contract.copy();
+    node(offset, "/paths/~1envelopes~1{id}/get/responses/200/content/application~1json/example")
+        .put("created_at", "2026-12-11T10:15:30-03:00");
+
+    assertThat(ContractConventions.dates(date)).anyMatch(p -> p.startsWith("format date at"));
+    assertThat(ContractConventions.dates(dateTime))
+        .anyMatch(p -> p.startsWith("date-time outside the Timestamp schema"));
+    assertThat(ContractConventions.dates(offset)).anyMatch(p -> p.startsWith("instant without Z"));
+  }
+
+  @Test
+  void listWithoutTheCursorParametersOrTheNextCursorFails() {
+    OpenApiContract parameter = contract.copy();
+    ((tools.jackson.databind.node.ArrayNode)
+            parameter.root().at("/paths/~1accounts/get/parameters"))
+        .removeAll();
+    OpenApiContract property = contract.copy();
+    node(property, "/components/schemas/AccountList/properties").remove("next_cursor");
+    OpenApiContract limit = contract.copy();
+    node(limit, "/components/parameters/Limit/schema").put("maximum", 500);
+
+    assertThat(ContractConventions.pagination(parameter))
+        .contains("GET /v1/accounts (listAccounts) lists without the Cursor parameter");
+    assertThat(ContractConventions.pagination(property))
+        .contains("#/components/schemas/AccountList without next_cursor");
+    assertThat(ContractConventions.pagination(limit))
+        .contains("limit must have default 20 and maximum 100");
+  }
+
+  @Test
+  void businessOperationWithoutTheTargetAccountMarkFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1envelopes/post").remove(ContractConventions.TARGET_ACCOUNT);
+
+    assertThat(ContractConventions.targetAccount(bait))
+        .containsExactly(
+            "POST /v1/envelopes (createEnvelope) is neither an organization route nor marked "
+                + ContractConventions.TARGET_ACCOUNT);
+  }
+
+  @Test
+  void organizationRouteWithTheMarkOrMarkWithoutTheParameterFails() {
+    OpenApiContract organization = contract.copy();
+    node(organization, "/paths/~1accounts/get").put(ContractConventions.TARGET_ACCOUNT, "required");
+    OpenApiContract parameter = contract.copy();
+    ((tools.jackson.databind.node.ArrayNode)
+            parameter.root().at("/paths/~1events~1{id}/get/parameters"))
+        .removeAll();
+    OpenApiContract value = contract.copy();
+    node(value, "/paths/~1events~1{id}/get").put(ContractConventions.TARGET_ACCOUNT, "optional");
+
+    assertThat(ContractConventions.targetAccount(organization))
+        .contains(
+            "GET /v1/accounts (listAccounts) is an organization route and requires a target"
+                + " account");
+    assertThat(ContractConventions.targetAccount(parameter))
+        .contains(
+            "GET /v1/events/{id} (getEvent) requires a target account without the account_id"
+                + " parameter");
+    assertThat(ContractConventions.targetAccount(value))
+        .anyMatch(p -> p.startsWith("GET /v1/events/{id} (getEvent) has x-target-account"));
+  }
+
+  @Test
+  void operationWithoutTheCommonResponsesFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1envelopes/post/responses").remove(List.of("409", "413", "429"));
+    OpenApiContract headers = contract.copy();
+    node(headers, "/components/responses/TooManyRequests/headers").remove("Retry-After");
+
+    assertThat(ContractConventions.commonResponses(bait))
+        .containsExactlyInAnyOrder(
+            "POST /v1/envelopes (createEnvelope) lacks the 429 response"
+                + " #/components/responses/TooManyRequests",
+            "POST /v1/envelopes (createEnvelope) lacks the 413 response"
+                + " #/components/responses/PayloadTooLarge",
+            "POST /v1/envelopes (createEnvelope) lacks the 409 response"
+                + " #/components/responses/Conflict");
+    assertThat(ContractConventions.commonResponses(headers))
+        .contains("429 response without Retry-After");
+  }
+
+  @Test
+  void errorSchemaWithoutTheFieldsLimitFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/components/schemas/Error/properties/error/properties/fields").remove("maxItems");
+    node(bait, "/components/schemas/Error/properties/error/properties").remove("fields_truncated");
+
+    assertThat(ContractConventions.errorSchema(bait))
+        .containsExactly(
+            "Error.fields without maxItems 20", "Error without the boolean fields_truncated");
   }
 
   // Identificadores

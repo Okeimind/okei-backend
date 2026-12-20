@@ -56,6 +56,20 @@ final class ContractResponses {
         .toList();
   }
 
+  /**
+   * Problemas do corpo {@code body} contra o esquema {@code Error} do contrato, com o mesmo
+   * validador de JSON Schema 2020-12 e o mesmo mundo fechado; vazio quando valida.
+   */
+  static List<String> errorProblems(OpenApiContract contract, String body) {
+    ObjectNode document = JSON.createObjectNode();
+    document.set("components", closed(contract.root().path("components").deepCopy()));
+    document.put("$ref", "#/components/schemas/Error");
+    Schema validator = SchemaRegistry.withDefaultDialect(DIALECT).getSchema(document);
+    return validator.validate(JSON.readTree(body)).stream()
+        .map(error -> error.getInstanceLocation() + " " + error.getMessage())
+        .toList();
+  }
+
   /** Fecha todo objeto de esquema sem regra explícita para campos não declarados. */
   private static JsonNode closed(JsonNode node) {
     if (node instanceof ObjectNode object) {
