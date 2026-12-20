@@ -23,6 +23,12 @@ public record ImageBinding(
     Objects.requireNonNull(evidenceId, "evidenceId");
   }
 
+  /** Só a finalidade: tabela e coluna, sem o {@code key_ref}, o tenant nem o id da evidência. */
+  @Override
+  public String toString() {
+    return "ImageBinding[" + TABLE + "." + COLUMN + "]";
+  }
+
   byte[] aad() {
     return Aad.v1(
         Aad.USE_IMAGE, environment, organizationId, accountId, keyRef, evidenceId, TABLE, COLUMN);

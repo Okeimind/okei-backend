@@ -25,6 +25,9 @@ public class CryptoAutoConfiguration {
   static final String FIELD_MAX_SIZE = "okei.crypto.field.max-size";
   static final String IMAGE_MAX_SIZE = "okei.crypto.image.max-size";
 
+  /** Teto dos dois limites: 1 GiB, inclusive. */
+  static final long MAX_LIMIT_BYTES = 1L << 30;
+
   @Bean
   TrailHmac trailHmac(KeyService keys) {
     return new TrailHmac(keys);
@@ -45,7 +48,7 @@ public class CryptoAutoConfiguration {
   private static int bytes(Environment environment, String name, DataSize fallback) {
     DataSize size = environment.getProperty(name, DataSize.class, fallback);
     long bytes = size.toBytes();
-    if (bytes < 1 || bytes > Integer.MAX_VALUE / 2) {
+    if (bytes < 1 || bytes > MAX_LIMIT_BYTES) {
       throw new IllegalStateException(name + " must be between 1 byte and 1 GiB");
     }
     return (int) bytes;

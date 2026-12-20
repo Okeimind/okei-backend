@@ -180,11 +180,31 @@ class FieldCryptoTest {
   void textThatIsNotValidUnicodeIsRefused() {
     FieldBinding binding = binding(key());
 
-    assertThatThrownBy(() -> service.encrypt(binding, "abc\uD800"))
-        .isInstanceOfSatisfying(
-            CryptoInputRejectedException.class,
-            e ->
-                assertThat(e.reason()).isEqualTo(CryptoInputRejectedException.Reason.INVALID_TEXT));
+    for (String malformed : List.of("abc\uD800", "abc\uDC00", "\uDE00\uD83Dabc", "abc?\uD83D")) {
+      assertThatThrownBy(() -> service.encrypt(binding, malformed))
+          .isInstanceOfSatisfying(
+              CryptoInputRejectedException.class,
+              e ->
+                  assertThat(e.reason())
+                      .isEqualTo(CryptoInputRejectedException.Reason.INVALID_TEXT));
+    }
+  }
+
+  @Test
+  void bindingToStringShowsOnlyTheTableAndTheColumn() {
+    FieldBinding field =
+        new FieldBinding(
+            KeyEnvironment.PRODUCTION, ORGANIZATION, ACCOUNT, KEY_REF, "signer", "phone_enc", ROW);
+    ImageBinding image =
+        new ImageBinding(KeyEnvironment.SANDBOX, ORGANIZATION, ACCOUNT, KEY_REF, ROW);
+
+    assertThat(field.toString()).isEqualTo("FieldBinding[signer.phone_enc]");
+    assertThat(image.toString()).isEqualTo("ImageBinding[evidence.storage_key]");
+    for (UUID id : List.of(ORGANIZATION, ACCOUNT, KEY_REF, ROW)) {
+      assertThat(field.toString() + image.toString())
+          .doesNotContain(id.toString())
+          .doesNotContain(hex(id));
+    }
   }
 
   // Nomes de tabela e coluna

@@ -6,6 +6,8 @@ Este guia descreve os três serviços do pacote `privacy.crypto` que protegem o 
 
 Os três serviços existem só nos perfis `api`, `worker` e `seal`, sobre o `KeyService`. No perfil `validator` não há bean, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`.
 
+O pacote `privacy.crypto` é subpacote público da `privacy` na regra de fronteira do `ArchitectureTest` (só o pacote exato). Outro módulo usa `TrailHmac`, `FieldCrypto` e `ImageCrypto` injetados como beans montados pela `privacy`, os vínculos `FieldBinding` e `ImageBinding` e as exceções. `Aad`, `CiphertextV1`, `Purpose`, `StrictUtf8` e `SubkeyLease` ficam fechados no pacote. A regra "chave só na `privacy`" recusa, fora da `privacy`, depender de `SignerSubkeys`, `GeneratedDataKey`, `KmsPort` ou de `privacy.internal`, chamar `KeyService.subkeys` e construir os três serviços. `KeyService.create` continua livre, porque a criação do signatário cria a chave.
+
 Cada serviço usa uma subchave, derivada da chave do signatário por HKDF-SHA256 com o rótulo como `info`:
 
 | Serviço | Subchave | Uso na AAD |
@@ -20,7 +22,7 @@ A subchave vem só do `KeyService`. A cada operação o serviço pede as subchav
 
 `hmac(key_ref, valor)` devolve o HMAC-SHA256 dos bytes UTF-8 do valor com a subchave `trail-hmac-v1`, em hexadecimal minúsculo de 64 caracteres. O primitivo é o `Mac` do JCE, conferido com os casos 1 a 4 da RFC 4231. O mesmo valor dá HMACs diferentes para dois signatários, da mesma conta ou de contas e ambientes diferentes, e quem tem o banco sem a chave do signatário não acha o valor por dicionário de CPF, e-mail ou telefone.
 
-O serviço não normaliza: maiúscula, espaço, acento e a forma de composição do acento mudam o HMAC. A normalização de cada campo (e-mail em minúsculas, telefone em formato único, data em ISO-8601) é de quem chama e fica definida no catálogo de eventos da trilha.
+O serviço não normaliza: maiúscula, espaço, acento e a forma de composição do acento mudam o HMAC. Texto com UTF-16 malformado (surrogate sem par) é recusado com `CryptoInputRejectedException` (`INVALID_TEXT`) antes de buscar a chave: a conversão comum do Java troca o surrogate por `?`, e `ana\uD800` e `ana?` dariam o mesmo HMAC. A cifra de campo recusa o mesmo texto. A normalização de cada campo (e-mail em minúsculas, telefone em formato único, data em ISO-8601) é de quem chama e fica definida no catálogo de eventos da trilha.
 
 `matches(key_ref, valor, recebido)` recalcula e compara em tempo constante, com `MessageDigest.isEqual`. O recebido fora do formato (64 caracteres `[0-9a-f]`) não confere. Entrada nula é recusada com `NullPointerException`.
 
@@ -58,6 +60,10 @@ Os UUIDs entram com os 16 bytes na ordem do UUID. O tamanho na frente de cada no
 
 O vínculo de campo é o `FieldBinding`: ambiente, `organization_id`, `account_id`, `key_ref`, tabela, coluna e id da linha. A finalidade do campo é o par tabela e coluna, com os nomes físicos do banco, em ASCII `[a-z0-9_]`, de 1 a 63 bytes. Nome vazio, acima de 63 bytes ou com caractere fora do conjunto é recusado na criação do vínculo, antes de cifrar e de decifrar, com `InvalidBindingException` (parte e problema, sem o nome). O id da linha é o UUIDv7 que a aplicação gera antes do `INSERT`.
 
+O `toString` dos dois vínculos mostra só a tabela e a coluna (`FieldBinding[signer.phone_enc]`): um log do vínculo não junta o `key_ref` ao nome do campo.
+
+O serviço não confere o vínculo contra o dono da chave: o `KeyService` busca a chave só pelo `key_ref`, e a conta e o ambiente do vínculo não são comparados com os da linha do keystore. A AAD impede abrir o texto de outro tenant, mas um `key_ref` errado em quem chama prende o dado à chave de outro signatário, e a destruição da chave certa não o apaga. Quem chama lê o `key_ref` da mesma linha que grava.
+
 O vínculo de imagem é o `ImageBinding`: ambiente, `organization_id`, `account_id`, `key_ref` e o id da evidência. Na AAD, a tabela é `evidence`, a coluna é `storage_key`, que aponta o objeto, e o uso é `0x02`.
 
 O texto cifrado posto em outra coluna, linha, tabela, conta, organização ou ambiente, com o `key_ref` de outro signatário, ou aberto como imagem sendo campo (e o inverso) não abre.
@@ -71,7 +77,7 @@ Custo: renomear uma coluna cifrada, ou a tabela dela, muda a AAD. A migração q
 | `FieldCrypto` | 64 KiB em UTF-8 | `okei.crypto.field.max-size` |
 | `ImageCrypto` | 20 MiB | `okei.crypto.image.max-size` |
 
-As propriedades aceitam tamanho do Spring (`64KB`, `20MB`), de 1 byte a 1 GiB. Valor acima do limite, imagem vazia e texto com surrogate sem par saem com `CryptoInputRejectedException` antes de buscar a chave e de alocar o buffer de saída. O limite vale só para cifrar: baixar o limite depois não impede ler o que já foi gravado.
+As propriedades aceitam tamanho do Spring (`64KB`, `20MB`), de 1 byte a 1 GiB, inclusive (`1GB` sobe; `1073741825B` não). Valor acima do limite, imagem vazia e texto com surrogate sem par saem com `CryptoInputRejectedException` antes de buscar a chave e de alocar o buffer de saída. O limite vale só para cifrar: baixar o limite depois não impede ler o que já foi gravado.
 
 `ImageCrypto` recebe e devolve `byte[]`, com o arquivo inteiro em memória. O limite protege a memória da instância. Se o upload precisar de partes, a mudança fica com o fluxo do upload.
 
@@ -82,7 +88,7 @@ As propriedades aceitam tamanho do Spring (`64KB`, `20MB`), de 1 byte a 1 GiB. V
 | `CiphertextAuthenticationException` | bit trocado no nonce, no cifrado ou na tag; texto truncado em qualquer tamanho, estendido ou vazio; nonce de outro texto; outra chave ou outro vínculo |
 | `CiphertextFormatException` | primeiro byte diferente de `0x01`, inclusive `0x00` e `0xFF`; um bit trocado no byte de versão cai aqui |
 | `InvalidBindingException` | tabela ou coluna fora da regra do vínculo |
-| `CryptoInputRejectedException` | acima do limite, imagem vazia, texto que não é Unicode válido |
+| `CryptoInputRejectedException` | acima do limite, imagem vazia, texto com surrogate sem par (no HMAC e na cifra de campo) |
 | `SignerKeyUnavailableException` | chave destruída ou ausente (`DESTROYED_OR_ABSENT`), ou linha do keystore que não desembrulha, copiada para outro `key_ref`, conta ou ambiente (`DOES_NOT_UNWRAP`) |
 
 Todas estendem `CryptoException`. A mensagem é fixa: nunca traz o valor em claro, o texto cifrado, o HMAC, a chave nem o `key_ref`, e a causa do JCE não é anexada. Nenhum byte de texto claro é devolvido numa falha. Os serviços não registram log nem métrica; quem chama registra no máximo o motivo da falha e a finalidade (tabela e coluna), nunca o valor, o HMAC nem o `key_ref` junto do nome do campo.

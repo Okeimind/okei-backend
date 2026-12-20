@@ -1,9 +1,9 @@
 package io.github.okeimind.privacy.crypto;
 
 import io.github.okeimind.privacy.KeyService;
-import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
+import java.util.Arrays;
 import java.util.HexFormat;
 import java.util.Objects;
 import java.util.UUID;
@@ -15,9 +15,10 @@ import javax.crypto.spec.SecretKeySpec;
  * signatário, sobre os bytes UTF-8 do valor, em hexadecimal minúsculo de {@value #HEX_LENGTH}
  * caracteres.
  *
- * <p>O serviço não normaliza: maiúscula, espaço e acento mudam o HMAC. A normalização de cada campo
- * (e-mail, telefone, data) é de quem chama. A comparação com um HMAC recebido é em tempo constante,
- * por {@link MessageDigest#isEqual}.
+ * <p>O serviço não normaliza: maiúscula, espaço e acento mudam o HMAC. Texto com surrogate sem par
+ * é recusado ({@link CryptoInputRejectedException}), para dois valores diferentes nunca darem os
+ * mesmos bytes. A normalização de cada campo (e-mail, telefone, data) é de quem chama. A comparação
+ * com um HMAC recebido é em tempo constante, por {@link MessageDigest#isEqual}.
  */
 public final class TrailHmac {
 
@@ -48,6 +49,7 @@ public final class TrailHmac {
   /**
    * HMAC do valor com a subchave da trilha do signatário.
    *
+   * @throws CryptoInputRejectedException com surrogate sem par
    * @throws SignerKeyUnavailableException se a chave foi destruída ou não desembrulha
    */
   public String hmac(UUID keyRef, String value) {
@@ -75,8 +77,12 @@ public final class TrailHmac {
   }
 
   private byte[] compute(UUID keyRef, String value) {
-    byte[] data = value.getBytes(StandardCharsets.UTF_8);
-    return subkeys.use(keyRef, Purpose.TRAIL_HMAC, subkey -> hmacSha256(subkey, data));
+    byte[] data = StrictUtf8.encode(value);
+    try {
+      return subkeys.use(keyRef, Purpose.TRAIL_HMAC, subkey -> hmacSha256(subkey, data));
+    } finally {
+      Arrays.fill(data, (byte) 0);
+    }
   }
 
   /** HMAC-SHA256 do JCE, com um {@link Mac} por chamada. */

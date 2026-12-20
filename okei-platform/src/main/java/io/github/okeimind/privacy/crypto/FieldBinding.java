@@ -34,6 +34,15 @@ public record FieldBinding(
     Aad.checkName(InvalidBindingException.Part.COLUMN, column);
   }
 
+  /**
+   * Só a finalidade: tabela e coluna. O {@code key_ref}, o tenant e o id da linha ficam fora, para
+   * um log do vínculo não juntar o {@code key_ref} ao nome do campo.
+   */
+  @Override
+  public String toString() {
+    return "FieldBinding[" + table + "." + column + "]";
+  }
+
   byte[] aad() {
     return Aad.v1(
         Aad.USE_FIELD, environment, organizationId, accountId, keyRef, rowId, table, column);

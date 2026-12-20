@@ -1,10 +1,6 @@
 package io.github.okeimind.privacy.crypto;
 
 import io.github.okeimind.privacy.KeyService;
-import java.nio.ByteBuffer;
-import java.nio.CharBuffer;
-import java.nio.charset.CharacterCodingException;
-import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.Objects;
@@ -53,7 +49,7 @@ public final class FieldCrypto {
     if (value.length() > maxBytes) {
       throw new CryptoInputRejectedException(CryptoInputRejectedException.Reason.TOO_LARGE);
     }
-    byte[] plaintext = utf8(value);
+    byte[] plaintext = StrictUtf8.encode(value);
     try {
       if (plaintext.length > maxBytes) {
         throw new CryptoInputRejectedException(CryptoInputRejectedException.Reason.TOO_LARGE);
@@ -85,25 +81,6 @@ public final class FieldCrypto {
       return new String(plaintext, StandardCharsets.UTF_8);
     } finally {
       Arrays.fill(plaintext, (byte) 0);
-    }
-  }
-
-  private static byte[] utf8(String value) {
-    try {
-      ByteBuffer encoded =
-          StandardCharsets.UTF_8
-              .newEncoder()
-              .onMalformedInput(CodingErrorAction.REPORT)
-              .onUnmappableCharacter(CodingErrorAction.REPORT)
-              .encode(CharBuffer.wrap(value));
-      byte[] bytes = new byte[encoded.remaining()];
-      encoded.get(bytes);
-      if (encoded.hasArray()) {
-        Arrays.fill(encoded.array(), (byte) 0);
-      }
-      return bytes;
-    } catch (CharacterCodingException e) {
-      throw new CryptoInputRejectedException(CryptoInputRejectedException.Reason.INVALID_TEXT);
     }
   }
 }

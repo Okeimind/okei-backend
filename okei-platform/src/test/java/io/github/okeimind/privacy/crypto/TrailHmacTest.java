@@ -219,6 +219,33 @@ class TrailHmacTest {
   }
 
   @Test
+  void unpairedSurrogatesAreRefusedBeforeTheKeyAndNeverCollideWithAQuestionMark() {
+    UUID keyRef = fixture.newKey(UUID.randomUUID(), KeyEnvironment.PRODUCTION);
+    UUID missing = UUID.randomUUID();
+    String questionMark = service.hmac(keyRef, "ana?");
+
+    for (String malformed :
+        List.of("ana\uD800", "ana\uDC00", "\uD800ana", "ana\uDE00\uD83D", "ana\uD83D?")) {
+      assertThatThrownBy(() -> service.hmac(keyRef, malformed))
+          .as(HEX.formatHex(malformed.getBytes(StandardCharsets.UTF_16BE)))
+          .isInstanceOfSatisfying(
+              CryptoInputRejectedException.class,
+              e ->
+                  assertThat(e.reason())
+                      .isEqualTo(CryptoInputRejectedException.Reason.INVALID_TEXT))
+          .hasNoCause();
+      assertThatThrownBy(() -> service.matches(keyRef, malformed, questionMark))
+          .isInstanceOf(CryptoInputRejectedException.class);
+      assertThatThrownBy(() -> service.hmac(missing, malformed))
+          .as("recusado antes de buscar a chave")
+          .isInstanceOf(CryptoInputRejectedException.class);
+    }
+    assertThat(service.hmac(keyRef, "ana\uD83D\uDE00"))
+        .as("o par completo é aceito")
+        .isNotEqualTo(questionMark);
+  }
+
+  @Test
   void nullInputIsRefused() {
     UUID keyRef = fixture.newKey(UUID.randomUUID(), KeyEnvironment.PRODUCTION);
     String hmac = service.hmac(keyRef, "x");

@@ -176,6 +176,28 @@ class ProfilesHealthTest {
   }
 
   @Test
+  void cryptoLimitOfExactlyOneGibibyteStartsAndOneByteMoreDoesNot() {
+    SpringApplicationBuilder atCeiling =
+        roleApplication("api")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .properties("okei.crypto.image.max-size=1GB", "okei.crypto.field.max-size=1GB");
+    try (var context = atCeiling.run()) {
+      assertThat(context.getBean(ImageCrypto.class).maxBytes()).isEqualTo(1 << 30);
+      assertThat(context.getBean(FieldCrypto.class).maxBytes()).isEqualTo(1 << 30);
+    }
+
+    SpringApplicationBuilder above =
+        roleApplication("api")
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .properties("okei.crypto.field.max-size=1073741825B");
+    assertThatThrownBy(() -> above.run().close())
+        .rootCause()
+        .hasMessage("okei.crypto.field.max-size must be between 1 byte and 1 GiB");
+  }
+
+  @Test
   void cryptoLimitOutOfRangeDoesNotStart() {
     SpringApplicationBuilder application =
         roleApplication("api")
