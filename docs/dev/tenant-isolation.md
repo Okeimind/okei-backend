@@ -281,6 +281,52 @@ Para acrescentar uma função à lista:
 
 O `BootstrapCatalogIT` falha se o catálogo tiver uma função `SECURITY DEFINER` fora da lista, em qualquer schema fora de `pg_catalog` e `information_schema`, ou se faltar uma função listada.
 
+## Produção e sandbox
+
+Produção e sandbox dividem o mesmo deployment e o mesmo banco. O ambiente faz parte do tenant: cada conta é de um ambiente só, e a mesma organização tem contas nos dois. As barreiras abaixo separam os dois ambientes, e cada uma tem o teste que a prova.
+
+### Política
+
+Toda tabela de tenant com a coluna `environment` compara essa coluna com `app.env` no `USING` e no `WITH CHECK` da política `tenant_isolation`. No escopo `org`, a organização vê só as linhas do ambiente do contexto; no escopo `account`, a conta de um ambiente aberta com o ambiente do outro não vê nada. O `INSERT` com o ambiente diferente do contexto é recusado pelo `WITH CHECK`. A tabela `organization` não tem ambiente, porque a organização tem contas dos dois, e só o escopo `org` a vê. A `storage_location` tem ambiente e não é de tenant: guarda as rotas de storage.
+
+### Trio
+
+A chave estrangeira composta `(account_id, organization_id, environment)` para `account (id, organization_id, environment)` recusa gravar a conta de um ambiente com o `environment` do outro, com `23503`, mesmo para quem ignora a RLS.
+
+### Credencial
+
+O ambiente do escopo da requisição vem só da linha da credencial, devolvida pela `resolve_credential`. O prefixo da chave (`ak_live_` ou `ak_test_`) só confere: o prefixo trocado recebe o mesmo 401 da chave desconhecida, também com a linha no cache, e nenhum cabeçalho, parâmetro de consulta, campo do corpo ou `X-Request-Id` muda o ambiente. O cache de credenciais guarda a linha por `key_id`, com o ambiente da linha. A credencial de um ambiente recebe, para o recurso do outro, o mesmo 404 do recurso inexistente, e a credencial de organização com a conta do outro ambiente como conta-alvo recebe o 404 da conta inexistente.
+
+### Fila
+
+A `claim_jobs` devolve o ambiente da linha do job, e o `JobRunner` abre o escopo `account` do job com esse ambiente. O tratador vê só as linhas e os jobs do ambiente do job.
+
+### Rota de storage
+
+A porta de storage escolhe o bucket pelo par (ambiente, classe), em `storage_location`, e não tem bucket padrão: sem rota para o par, a operação falha e nada é gravado. Os buckets seguem o padrão `okei-<ambiente>-<classe>`; no perfil `local` são oito, quatro de produção e quatro de sandbox, e nenhum perfil grava rota de uma classe do sandbox para um bucket de produção.
+
+### Componente de acesso
+
+O `EnvironmentStorageAccess`, de `tenancy.environment`, é o único chamador da `StoragePort`. Ele recebe o `TenantScope` da execução e deriva dele o ambiente, que nenhum método recebe como parâmetro. A chave do objeto começa pelo ambiente, com o valor inteiro (`production` ou `sandbox`); o componente monta a chave assim e recusa, antes da porta, chave de outro ambiente, sem o segmento de ambiente, com o segmento abreviado, em maiúsculas ou com sufixo, e chave fora do formato da `ObjectKeys`. A recusa é uma `ObjectKeyRefusedException`, com mensagem fixa por motivo e sem a chave. O `ArchitectureTest` recusa qualquer classe fora de `tenancy.environment` e dos adaptadores de `files` que alcance a `StoragePort`, direto ou por outras classes da aplicação. A regra não pega a porta buscada por reflexão nem um cliente S3 criado à mão; esses casos ficam com a revisão de código.
+
+### O que não atravessa
+
+Nenhum destes alcança o outro ambiente: linha de tabela de tenant, por leitura, escrita, listagem ou remoção; credencial e linha do cache; job e o escopo em que ele roda; objeto de storage, pela chave ou pela rota; URL pré-assinada de PUT, que o storage recusa com outro bucket ou outra chave no caminho. O log e os rótulos de métrica das requisições entre ambientes não trazem rótulo de recurso, conta, organização nem `key_id`.
+
+Limite declarado: um papel de runtime com SQL arbitrário pode trocar `app.env` com `set_config` na própria transação, como pode montar qualquer contexto (seção "Contexto de tenant"). A troca mostra só as linhas do ambiente novo da mesma organização, nunca as de outra organização, e o `TenantContext` da aplicação recusa escopo de outro ambiente na mesma transação com `SCOPE_CHANGED`.
+
+### O que uma mudança futura prova
+
+Toda tabela de tenant nova com `environment` entra na lista fixa do `EnvironmentCatalogIT`, com a condição de ambiente na política e a chave composta. Toda rota nova da API com recurso entra na suíte que confere o 404 entre ambientes. Todo módulo que grava objeto usa o `EnvironmentStorageAccess`, com a chave montada por ele. Todo cache ou chave de idempotência novo inclui o ambiente na chave e prova, com o mesmo valor nos dois ambientes, que um não serve o outro.
+
+### Verificação
+
+`SandboxIsolationIT` (pela cadeia real da API, num Tomcat de uma thread, e por um worker `app_worker` no mesmo banco) confere o 404 igual ao do recurso inexistente em leitura, escrita, listagem e remoção nos dois sentidos, com o controle de 200 no próprio ambiente; a credencial de organização com a conta do outro ambiente; os valores forjados em cabeçalho, consulta, corpo e `X-Request-Id`; o prefixo trocado; o cache com as duas credenciais de mesmo nome; a troca de ambiente na transação recusada; o job de cada ambiente no próprio escopo; e o log e as métricas sem valor de tenant.
+
+`EnvironmentCatalogIT` confere, com a lista fixa das tabelas com `environment` e iscas numa transação desfeita (tabela nova sem política nem chave, política sem a condição de ambiente, chave removida), que cada tabela tem a condição e a chave; e, como `app_api` e `app_worker` com SQL direto, o isolamento entre os ambientes no escopo `org` e no `account`, o `WITH CHECK`, o trio e o contexto montado à mão com `set_config`.
+
+`EnvironmentKeyPrefixTest` confere o prefixo com um corpus fixo, e `EnvironmentStorageAccessTest` confere o componente com uma porta espiã e um corpus fixo de chaves. `EnvironmentStorageIT`, no SeaweedFS do Compose, confere o bucket de cada ambiente nas quatro classes, a ausência com o escopo do outro ambiente, a URL pré-assinada e a falta de rota. `StorageRoutingIT` confere as rotas de cada perfil.
+
 ## Verificação
 
 `RlsCatalogIT` confere no catálogo:

@@ -98,7 +98,7 @@ okei-production-evidence-images  okei-sandbox-evidence-images
 okei-production-anchors          okei-sandbox-anchors
 ```
 
-O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicação roda. O SeaweedFS cria os buckets na subida (opção `-bucket`), sem versionamento. O bucket de `anchors` é um bucket comum: a recusa de sobrescrita e de remoção fica no adaptador local de WORM, e não no S3.
+O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicação roda. Os quatro buckets `okei-sandbox-*` recebem só objetos de escopo de sandbox: a aplicação grava pelo `EnvironmentStorageAccess`, que tira o ambiente do `TenantScope` e exige a chave começando por `sandbox/` ou `production/`, igual ao escopo (guia em `docs/dev/tenant-isolation.md`, seção "Produção e sandbox"). O SeaweedFS cria os buckets na subida (opção `-bucket`), sem versionamento. O bucket de `anchors` é um bucket comum: a recusa de sobrescrita e de remoção fica no adaptador local de WORM, e não no S3.
 
 ## Aplicação no perfil local
 
@@ -180,10 +180,12 @@ O serviço encontra o jar por `okei-devtools-*.jar` e não fixa a versão; se ho
 ```sh
 docker compose up -d --wait
 ./mvnw -B verify
-./mvnw -B -pl okei-platform -am verify -Dit.test=LocalEnvironmentIT -Dokei.local.required=true
+./mvnw -B -pl okei-platform -am verify -Dit.test='LocalEnvironmentIT,EnvironmentStorageIT' -Dokei.local.required=true
 ```
 
 O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA em `http://localhost:18318/tsa` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
+
+O `EnvironmentStorageIT` também roda no perfil `local`, com o Compose de pé, e confere pelo `EnvironmentStorageAccess` que cada objeto vai ao bucket do ambiente do escopo nas quatro classes, que o escopo do outro ambiente não lê o objeto nem com a chave exata, que a URL pré-assinada de PUT do sandbox grava só no bucket do sandbox e é recusada com outro bucket ou outra chave, e que sem a rota do par nada é gravado. Ele tira a rota `sandbox`/`manifests` do banco do Compose e a devolve com o mesmo id; o `afterMigrate.sql` também a regrava na próxima subida. Sem o Compose, é pulado como o `LocalEnvironmentIT`; com `-Dokei.local.required=true`, falha.
 
 Os testes com Testcontainers (`*IT` do banco) usam a mesma imagem `postgres:18` e não dependem do Compose.
 
