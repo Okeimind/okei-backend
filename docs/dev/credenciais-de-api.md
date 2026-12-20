@@ -102,7 +102,7 @@ Com conta-alvo, a autenticação lê a conta numa transação própria do `Tenan
 
 O escopo `accounts:manage` só chega ao ator no escopo `org`. Uma credencial de conta com esse escopo, gravada à força no banco, e a credencial de organização que age numa conta-alvo não o recebem.
 
-O veículo da conta-alvo no contrato HTTP fica com o OpenAPI (parâmetro de consulta `account_id`). O filtro lê a conta-alvo de um bean `TargetAccountSource`; sem ele, nenhuma requisição indica conta-alvo. Os testes usam um que lê o caminho.
+A conta-alvo vem só do parâmetro de consulta `account_id`, declarado no OpenAPI. O filtro o lê da query string (`TargetAccountParameter`), sem ler o corpo; repetido, vazio ou malformado, ele recebe 422 `validation_failed` nomeando `account_id`, depois da autenticação. Na operação de negócio (`@RequiresTargetAccount`), a credencial de organização sem o parâmetro recebe 422 com o motivo `required`. Os detalhes estão em `docs/dev/api.md`.
 
 O serviço lê o ator com `@AuthenticationPrincipal RequestActor` e roda o trabalho com dado de tenant em `tenantContext.call(actor.scope(), ...)`. O contexto de segurança fica só no atributo da requisição e é limpo pelo Spring Security ao fim de cada uma; o escopo de tenant vale só dentro do `call`. A requisição seguinte na mesma thread não herda nada, nem depois de exceção.
 
@@ -156,7 +156,6 @@ O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no lo
 
 - Limite de tentativas por credencial e por IP: até ele chegar, tentativas inválidas repetidas não são limitadas. A defesa é o tamanho do segredo (256 bits) e do `key_id` (128 bits), a resposta igual para todo 401 e o 401 antes de qualquer acesso a dado.
 - Criar, listar, rotacionar e revogar credenciais pela API, e a gravação do último uso, que fica fora da requisição.
-- O veículo da conta-alvo e o `x-scopes` no OpenAPI, conferido contra as declarações de `@PreAuthorize`.
 
 ## Regras de build
 

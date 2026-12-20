@@ -190,7 +190,7 @@ paths:
                 - file_id: 0193b8a0-0000-7000-8000-000000000001
                   name: Contrato de prestação de serviço
               signers:
-                - external_reference: locatario:987
+                - external_reference: 'cliente:987'
                   name: Pessoa Exemplo
                   phone: '+5500900000001'
                   role: party
@@ -312,7 +312,7 @@ paths:
                     name: Contrato de prestação de serviço
                 signers:
                   - id: 0193b8a0-0000-7000-8000-000000000012
-                    external_reference: locatario:987
+                    external_reference: 'cliente:987'
                     name: Pessoa Exemplo
                     role: party
                     status: pending
@@ -702,7 +702,7 @@ paths:
                 external_reference: 'pedido:123'
                 data:
                   signer_id: 0193b8a0-0000-7000-8000-000000000012
-                  signer_external_reference: locatario:987
+                  signer_external_reference: 'cliente:987'
                   status: signed
         '401':
           $ref: '#/components/responses/Unauthorized'

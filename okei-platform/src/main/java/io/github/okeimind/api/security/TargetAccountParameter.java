@@ -9,7 +9,7 @@ import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 
 /**
- * Conta-alvo da requisição: o parâmetro de consulta {@code account_id}, o único veículo. Lido da
+ * Conta-alvo da requisição: o parâmetro de consulta {@code account_id}, a única origem. Lida da
  * query string, nunca do corpo, do caminho nem de cabeçalho. Repetido, vazio ou fora do formato de
  * identificador, o parâmetro é inválido.
  */
