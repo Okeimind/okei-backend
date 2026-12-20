@@ -3,11 +3,13 @@ package io.github.okeimind.shared;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.util.List;
 import java.util.Objects;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
 import org.apache.catalina.valves.ValveBase;
 import org.slf4j.MDC;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Válvula do motor do Tomcat que põe o request id no MDC antes da cadeia de filtros e o tira depois
@@ -21,10 +23,14 @@ import org.slf4j.MDC;
  *
  * <p>A exceção que sai de uma válvula do motor posta depois desta não chega à cadeia de filtros nem
  * ao tratamento de erro do contexto. A válvula a registra no log do motor com o MDC ainda de pé,
- * com a exceção anexada, e responde 500 sem corpo, com o {@code X-Request-Id}. A {@link
- * IOException} passa, como antes: o Tomcat trata a conexão.
+ * com a exceção anexada, e responde 500 no modelo de erro ({@code internal_error}), com o {@code
+ * request_id} no corpo e no {@code X-Request-Id}. A mensagem da exceção não vai à resposta. A
+ * {@link IOException} passa, como antes: o Tomcat trata a conexão.
  */
 public final class RequestIdValve extends ValveBase {
+
+  private static final JsonMapper JSON = JsonMapper.builder().build();
+  private static final String MESSAGE = "Erro interno do servidor.";
 
   private final UuidV7Generator ids;
 
@@ -53,6 +59,17 @@ public final class RequestIdValve extends ValveBase {
       response.reset();
       response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
       response.setHeader(RequestId.HEADER, id);
+      byte[] body =
+          JSON.writeValueAsBytes(
+              new ErrorResponse(
+                  new ErrorDetail(ErrorCodes.INTERNAL_ERROR, MESSAGE, List.of()), id));
+      response.setContentType("application/json");
+      response.setContentLength(body.length);
+      try {
+        response.getOutputStream().write(body);
+      } catch (IOException ignored) {
+        // A conexão caiu: não há a quem responder.
+      }
     }
   }
 }
