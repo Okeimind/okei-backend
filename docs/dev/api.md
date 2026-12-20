@@ -18,8 +18,88 @@ Ao criar, mudar ou remover uma rota em `/v1`, mude o contrato no mesmo commit. P
 8. Identificador de recurso se chama `id` no próprio recurso e `<recurso>_id` nas referências, sempre `type: string`. O nome do recurso é o valor de `x-resource` do esquema dele, em snake_case (`envelope`, `webhook_endpoint`).
 9. Referência só local, a `#/components/...`. Arquivo à parte e URL remota reprovam o build.
 10. Exemplos fictícios: e-mail em `example.com` ou `.test`, telefone com o prefixo `+5500`, nenhum CPF, nenhuma chave de API, segredo, token, senha nem `Authorization` com valor.
+11. Conta-alvo: operação de negócio leva `x-target-account: required` e o parâmetro `#/components/parameters/AccountId`; rota da organização (contas, credenciais e uso) fica sem a marca e entra na lista literal `ContractConventions.ORGANIZATION_ROUTES`. Toda operação é uma das duas coisas. A operação marcada tem, no controller, `@RequiresTargetAccount`.
+12. Respostas comuns: `429` (`TooManyRequests`) em toda operação; `413` (`PayloadTooLarge`) em toda operação com corpo; `409` (`Conflict`, com `Retry-After`) em todo `POST`.
+13. Instante só pelo esquema `Timestamp` (`format: date-time`), nunca `format: date`; exemplo de instante em UTC, com `Z`.
+14. Listagem (resposta `...List`) aceita `Limit` e `Cursor` e devolve `next_cursor`.
 
 O link de assinatura (`signing_url`) aparece só em dois esquemas: `CreatedSigner`, na resposta da criação do envelope, e `SigningLinkReissued`, na resposta da reemissão do link. Nenhum outro esquema, parâmetro, exemplo ou descrição de outra operação traz o `signing_url`, e nenhum esquema tem propriedade chamada `token`, `signing_link`, `signing_token` ou `link`. A descrição do lembrete diz que ele não devolve link nem token.
+
+## Convenções do contrato
+
+O início do contrato descreve as convenções, e cada uma tem um componente reutilizável:
+
+| Convenção | Componente | Valor |
+|---|---|---|
+| Datas e horas | `schemas/Timestamp` | RFC 3339 com offset; o servidor responde em UTC, com `Z` |
+| Paginação | `parameters/Limit`, `parameters/Cursor`, `next_cursor` nas listas | `limit` com padrão 20 e máximo 100; cursor opaco; 400 `invalid_cursor` |
+| Filtros | descrição de `responses/BadRequest` | só os parâmetros declarados; 400 `unknown_parameter`, com o nome em `fields` |
+| Idempotência | `parameters/IdempotencyKey`, `responses/Conflict` | opcional; vale 24 h; 409 `idempotency_key_in_use` com `Retry-After`; 422 `idempotency_key_reused` |
+| Autenticação | `securitySchemes/bearer`, `responses/Unauthorized` | `Authorization: Bearer`; 401 com `WWW-Authenticate: Bearer` |
+| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto; 429 `rate_limited` com `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` |
+| Conta-alvo | `parameters/AccountId`, `x-target-account` | parâmetro de consulta `account_id` |
+| Teto de corpo | `responses/PayloadTooLarge` | 256 KiB; 413 `payload_too_large` antes da autenticação |
+| Erros | `schemas/Error`, `x-error-codes` | `fields` com até 20 itens e `fields_truncated` |
+
+O contrato declara esses comportamentos; a idempotência, a paginação e o limite de requisições ainda não estão implementados, e os códigos deles ficam reservados no catálogo.
+
+## Modelo de erro e catálogo de códigos
+
+Toda resposta de erro usa o esquema `Error`: `error.code`, `error.message`, `error.fields[]` com `field` e `reason`, `error.fields_truncated` só quando a lista foi cortada, e `request_id`, igual ao `X-Request-Id`.
+
+O catálogo fica em `x-error-codes`, no esquema `Error`, uma entrada por código, com o status. O código que ainda não existe no servidor leva `reserved`, com o motivo.
+
+| Status | Código |
+|---|---|
+| 400 | `bad_request`; reservados `invalid_cursor` e `unknown_parameter` |
+| 401 | `unauthorized` |
+| 403 | `forbidden` |
+| 404 | `not_found` |
+| 405 | `method_not_allowed`, com `Allow` |
+| 406 | `not_acceptable` |
+| 409 | `conflict`, `invalid_state_transition`; reservado `idempotency_key_in_use` |
+| 413 | `payload_too_large` |
+| 415 | `unsupported_media_type` |
+| 422 | `validation_failed`; reservado `idempotency_key_reused` |
+| 429 | `rate_limited` |
+| 500 | `internal_error` |
+| 503 | `service_unavailable` |
+
+O `ContractErrorModelTest` confere o catálogo nos dois sentidos: os códigos do código (as constantes do `ErrorCodes`, o `CODE` de toda `DomainException` e a tabela `ErrorResponses.CODES_BY_STATUS`) estão no catálogo, e toda entrada sem `reserved` existe no código. Código novo entra no catálogo no mesmo commit. O teste também manda um conjunto fixo de requisições de erro ao servidor real e valida cada corpo contra o `Error` do contrato, em mundo fechado.
+
+### Recusa do Tomcat e caminho `/error`
+
+O Tomcat recusa algumas requisições antes da cadeia de filtros: caractere de controle ou nome inválido em cabeçalho, cabeçalho ou linha de requisição acima do limite, percent-encoding inválido e caractere de controle no caminho. A `JsonErrorReportValve`, no lugar da válvula de erro do host, responde essas recusas no modelo de erro, com `Content-Type: application/json`, um `X-Request-Id` com UUIDv7 gerado e o mesmo id no corpo, sem HTML, sem nome ou versão do servidor e sem eco do que foi enviado. O Tomcat 11 responde 400 também ao cabeçalho e à linha acima do limite. Falha de TLS e conexão derrubada antes de qualquer byte não têm resposta HTTP.
+
+O `/error` chamado direto pelo cliente responde 404 `not_found` em qualquer método, e não conta como erro de servidor. O `sendError` abaixo de 400 também sai 404. O `sendError(500)` e a exceção lançada num filtro seguem saindo 500 `internal_error`.
+
+## Conta-alvo
+
+A credencial de organização indica a conta em que age pelo parâmetro de consulta `account_id`, e só por ele: cabeçalho, corpo e caminho não indicam conta. O `ApiKeyAuthenticationFilter` lê o parâmetro da query string (`TargetAccountParameter`), sem ler o corpo.
+
+- Conta de outra organização, do outro ambiente ou inexistente: 404, sem distinção. Conta desativada: 403. Credencial de conta que indica outra conta: 404.
+- `account_id` repetido (`duplicate_parameter`), vazio ou fora do formato de identificador (`invalid_format`): 422 `validation_failed` no campo `account_id`, depois da autenticação. Sem credencial válida, o 401 vem antes.
+- Rota da organização (contas, credenciais e uso): a credencial de organização sem `account_id` age no escopo da organização.
+- Rota de negócio (`@RequiresTargetAccount` no método ou na classe do controller, `x-target-account: required` no contrato): a credencial de organização sem `account_id` recebe 422 `validation_failed` nomeando `account_id`, com o motivo `required`, pelo `TargetAccountInterceptor`, antes do método e de qualquer acesso a dado.
+
+O `OpenApiLintTest` confere que toda operação é rota da organização ou tem a marca, e o `OpenApiConformanceTest`, que a marca do contrato bate com o `@RequiresTargetAccount` da rota implementada.
+
+## Tetos de corpo e de erros
+
+Os dois tetos ficam na propriedade `okei.api`:
+
+| Propriedade | Padrão | Efeito |
+|---|---|---|
+| `okei.api.max-request-body` | `256KB` (262.144 bytes) | Corpo acima do teto em toda a `/v1`: 413 `payload_too_large` |
+| `okei.api.max-error-fields` | `20` | Itens em `fields`; acima disso, corte e `fields_truncated: true` |
+
+O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da cadeia do Spring Security. Com `Content-Length` acima do teto, ele responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, hoje vazia; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos.
+
+A segunda barreira é o parser: o `StrictJson` cria o parser com `StreamReadConstraints.maxDocumentLength` igual à mesma propriedade, e a recusa dele sai com o mesmo 413.
+
+Depois do 413 sem ler o corpo, o Tomcat responde com `Connection: close` e tenta descartar até 2 MiB do corpo declarado (`maxSwallowSize`) antes de fechar; se o cliente não manda o corpo, a conexão fica aberta até o tempo limite de leitura.
+
+A lista `fields` é cortada num ponto só, o `ErrorResponses` do pacote `api.error`, para todo erro com campos, venha de onde vier. A leitura estrita também para: o `StrictParser` confere cada nome de campo no momento em que o lê, e o `BodyFields` guarda no máximo 21 campos recusados e interrompe a leitura no 21º.
 
 ## Operação planejada
 
@@ -36,7 +116,8 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. |
-| `OpenApiLintTest` | Nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
+| `OpenApiLintTest` | Convenções (datas, paginação, conta-alvo, respostas 409, 413 e 429 e esquema `Error`), nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
+| `ContractErrorModelTest` | Sondas de erro pelo servidor real contra o esquema `Error`, e o catálogo de códigos contra o código, nos dois sentidos, com iscas. |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
 | `StrictBodyTest` | Corpo estrito pela aplicação real, descrito abaixo. |
 
@@ -72,24 +153,26 @@ O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `Stri
 
 | Corpo | Resposta |
 |---|---|
-| Campo desconhecido, na raiz, aninhado ou dentro de lista | 422 `validation_failed`, um item em `fields` por campo, com `reason` `unknown_field` e o caminho (`nested.extra`, `items[1].extra`) |
+| Campo desconhecido, na raiz, aninhado ou dentro de lista | 422 `validation_failed`, um item em `fields` por campo, até 20, na ordem do corpo, com `reason` `unknown_field` e o caminho (`nested.extra`, `items[1].extra`) |
 | Campo que o servidor define (`id`, `organization_id`, `account_id`, `environment`, `status`, `created_at`) num corpo que não o declara | Campo desconhecido: 422, e o objeto do controller não recebe o valor |
 | Nome repetido no mesmo objeto (`{"a": 1, "a": 2}`) | 422, `reason` `duplicate_field`; não vale nem o primeiro nem o último |
 | Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
 | Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto, número com fração onde se espera inteiro (sem truncar) e número fora da faixa do tipo | 422, `reason` `invalid_format` |
 | `Content-Type` diferente de `application/json` | 415 |
 | Corpo vazio ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
-| JSON malformado | 400 `bad_request`, a não ser que a leitura encontre antes um campo recusado (desconhecido, repetido ou de tipo errado), que sai 422 |
+| JSON malformado | 400 `bad_request`, a não ser que a leitura chegue antes ao 21º campo recusado (desconhecido, repetido ou de tipo errado), que sai 422 |
+| Mais de 20 campos recusados | 422 com os 20 primeiros e `fields_truncated: true`; a leitura para no 21º |
+| Corpo acima de 256 KiB | 413 `payload_too_large` |
 
 O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. As regras valem para corpo lido como objeto (record ou classe), mapa e lista. Corpo lido como `JsonNode` fica fora da recusa de campo desconhecido e dá 400, e não 422, para nome repetido; nenhuma rota lê `JsonNode` hoje, e a rota nova recebe o corpo num record.
 
-O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido e em valor de tipo errado, e confere que nada chega ao log.
+O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido, em valor de tipo errado, no corpo acima do teto e em cabeçalho que o Tomcat recusa, e confere que nada chega ao log nem volta na resposta.
 
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,StrictBodyTest,RequestIdContractTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.
