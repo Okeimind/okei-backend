@@ -72,6 +72,9 @@ class KeystoreDocsTest {
             "extra_grants",
             "subpartition",
             "pg_partition_tree",
+            "dependent_view",
+            "app_functions",
+            "WITH GRANT OPTION",
             "fsync",
             "KeystoreRewriteLoadIT");
   }

@@ -142,6 +142,9 @@ final class FakeKeystoreCatalog {
       maintain,
       false,
       false,
+      false,
+      false,
+      false,
       false
     };
   }
@@ -159,6 +162,9 @@ final class FakeKeystoreCatalog {
       new String[] {"ks_app account_id UPDATE"},
       false,
       true,
+      false,
+      false,
+      false,
       false,
       false,
       false,

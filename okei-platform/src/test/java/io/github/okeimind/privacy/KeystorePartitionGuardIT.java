@@ -173,7 +173,9 @@ class KeystorePartitionGuardIT {
     }
 
     assertThat(verifier(new SimpleMeterRegistry()).verify())
-        .containsExactly(new Finding("4", Item.APP_GRANTS));
+        .containsExactlyInAnyOrder(
+            new Finding("4", Item.APP_GRANTS),
+            new Finding(KeystorePartitionVerifier.PARENT, Item.DEFAULT_PRIVILEGES));
   }
 
   // (iii) Partição sem MAINTAIN do ks_maintainer
@@ -313,6 +315,64 @@ class KeystorePartitionGuardIT {
     assertThat(verifier(new SimpleMeterRegistry()).verify())
         .containsExactlyInAnyOrder(
             new Finding("5", Item.EXTRA_GRANTS), new Finding("6", Item.EXTRA_GRANTS));
+  }
+
+  // Caminhos por DDL do dono fora da matriz de grants
+
+  /** Privilégio com opção de repasse é desvio, mesmo quando o privilégio em si é o esperado. */
+  @Test
+  void grantWithGrantOptionIsFlagged() throws Exception {
+    owner(
+        "GRANT MAINTAIN ON signer_key_p07 TO ks_maintainer WITH GRANT OPTION",
+        "GRANT SELECT ON signer_key TO ks_app WITH GRANT OPTION");
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactlyInAnyOrder(
+            new Finding("7", Item.EXTRA_GRANTS),
+            new Finding(KeystorePartitionVerifier.PARENT, Item.APP_GRANTS));
+  }
+
+  /**
+   * Visão atualizável do dono sobre uma partição, com {@code DELETE} ao {@code ks_app}: ele apaga
+   * as chaves sem lápide pela visão. A verificação aponta a visão na partição.
+   */
+  @Test
+  void updatableViewOverAPartitionIsFlagged() throws Exception {
+    insertKey(7);
+    owner(
+        "CREATE VIEW okei_view_p07 AS SELECT * FROM signer_key_p07",
+        "GRANT SELECT, DELETE ON okei_view_p07 TO ks_app");
+    try (Connection app = as("ks_app").getConnection();
+        Statement statement = app.createStatement()) {
+      assertThat(statement.executeUpdate("DELETE FROM okei_view_p07"))
+          .as("o ataque funciona: o ks_app apaga sem lápide pela visão")
+          .isEqualTo(1);
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactly(new Finding("7", Item.DEPENDENT_VIEW));
+  }
+
+  /**
+   * Função {@code SECURITY DEFINER} do dono que apaga uma partição, com {@code EXECUTE} ao {@code
+   * ks_app}: ele apaga as chaves sem lápide. A verificação aponta a função, na pai.
+   */
+  @Test
+  void securityDefinerFunctionTheAppExecutesIsFlagged() throws Exception {
+    insertKey(7);
+    owner(
+        "CREATE FUNCTION okei_wipe_p07() RETURNS bigint LANGUAGE sql SECURITY DEFINER"
+            + " SET search_path = pg_catalog, pg_temp"
+            + " AS $$ WITH d AS (DELETE FROM public.signer_key_p07 RETURNING 1)"
+            + " SELECT count(*) FROM d $$",
+        "REVOKE ALL ON FUNCTION okei_wipe_p07() FROM PUBLIC",
+        "GRANT EXECUTE ON FUNCTION okei_wipe_p07() TO ks_app");
+    try (Connection app = as("ks_app").getConnection();
+        Statement statement = app.createStatement();
+        ResultSet result = statement.executeQuery("SELECT okei_wipe_p07()")) {
+      result.next();
+      assertThat(result.getLong(1)).as("o ataque funciona pela função").isEqualTo(1);
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS));
   }
 
   // Outros caminhos de estatística da wrapped_key

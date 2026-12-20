@@ -84,6 +84,15 @@ public final class KeystorePartitionVerifier {
      * Partição que é ela mesma particionada: as folhas ficam fora da verificação e da reescrita.
      */
     SUBPARTITION("subpartition"),
+    /** Visão sobre a tabela: com grant ao {@code ks_app}, ela lê ou apaga chave por fora. */
+    DEPENDENT_VIEW("dependent_view"),
+    /** Privilégio padrão de tabelas do {@code ks_migrator}: a tabela criada depois o herda. */
+    DEFAULT_PRIVILEGES("default_privileges"),
+    /**
+     * Função {@code SECURITY DEFINER} que o {@code ks_app} executa, além da {@code
+     * destroy_signer_key}: ela roda com o privilégio do dono e pode apagar chave sem lápide.
+     */
+    APP_FUNCTIONS("app_functions"),
     /** O {@code ks_maintainer} não tem {@code MAINTAIN}: a partição não é reescrita. */
     MAINTAIN("maintain"),
     /**
@@ -180,6 +189,15 @@ public final class KeystorePartitionVerifier {
         if (!row.parent() && row.subpartitioned()) {
           items.add(Item.SUBPARTITION);
         }
+        if (row.dependentView()) {
+          items.add(Item.DEPENDENT_VIEW);
+        }
+        if (row.defaultPrivileges()) {
+          items.add(Item.DEFAULT_PRIVILEGES);
+        }
+        if (row.appFunctions()) {
+          items.add(Item.APP_FUNCTIONS);
+        }
         items.forEach(item -> findings.add(new Finding(label, item)));
       }
     }
@@ -263,6 +281,9 @@ public final class KeystorePartitionVerifier {
   }
 
   private record Row(
+      boolean dependentView,
+      boolean defaultPrivileges,
+      boolean appFunctions,
       boolean parent,
       SignerKeyPartition partition,
       String owner,
@@ -303,11 +324,13 @@ public final class KeystorePartitionVerifier {
                 + "   WHERE x.indrelid = c.oid AND x.indisprimary AND x.indisvalid"
                 + "   AND x.indnkeyatts = 1 AND k.attname = 'key_ref'),"
                 + " ARRAY(SELECT coalesce(r.rolname, 'public') || ' ' || g.privilege_type"
+                + "   || CASE WHEN g.is_grantable THEN ' grantable' ELSE '' END"
                 + "   FROM pg_catalog.aclexplode(c.relacl) g"
                 + "   LEFT JOIN pg_catalog.pg_roles r ON r.oid = g.grantee"
                 + "   WHERE g.grantee <> c.relowner ORDER BY 1),"
                 + " ARRAY(SELECT coalesce(r.rolname, 'public') || ' ' || t.attname || ' '"
-                + "   || g.privilege_type FROM pg_catalog.pg_attribute t"
+                + "   || g.privilege_type || CASE WHEN g.is_grantable THEN ' grantable' ELSE '' END"
+                + "   FROM pg_catalog.pg_attribute t"
                 + "   CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) g"
                 + "   LEFT JOIN pg_catalog.pg_roles r ON r.oid = g.grantee"
                 + "   WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL"
@@ -322,7 +345,20 @@ public final class KeystorePartitionVerifier {
                 + " EXISTS (SELECT 1 FROM pg_catalog.pg_index x WHERE x.indrelid = c.oid"
                 + "   AND (x.indexprs IS NOT NULL OR x.indpred IS NOT NULL)),"
                 + " EXISTS (SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid = c.oid),"
-                + " c.relkind = 'p'"
+                + " c.relkind = 'p',"
+                + " EXISTS (SELECT 1 FROM pg_catalog.pg_depend d"
+                + "   JOIN pg_catalog.pg_rewrite w ON w.oid = d.objid"
+                + "   WHERE d.classid = 'pg_catalog.pg_rewrite'::regclass AND d.refobjid = c.oid"
+                + "   AND w.ev_class <> c.oid),"
+                + " rel.parent AND EXISTS (SELECT 1 FROM pg_catalog.pg_default_acl a"
+                + "   JOIN pg_catalog.pg_roles o ON o.oid = a.defaclrole"
+                + "   WHERE o.rolname = 'ks_migrator' AND a.defaclobjtype IN ('r', 'S')),"
+                + " rel.parent AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f"
+                + "   JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
+                + "   WHERE f.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
+                + "   AND NOT (n.nspname = 'public' AND f.proname = 'destroy_signer_key'"
+                + "     AND f.proargtypes = '2950 1184 25'::pg_catalog.oidvector)"
+                + "   AND pg_catalog.has_function_privilege('ks_app', f.oid, 'EXECUTE'))"
                 + " FROM rel JOIN pg_catalog.pg_class c ON c.oid = rel.oid")) {
       String[] columns = SECRET_COLUMNS.toArray(String[]::new);
       statement.setArray(1, connection.createArrayOf("text", columns));
@@ -331,6 +367,9 @@ public final class KeystorePartitionVerifier {
         while (result.next()) {
           rows.add(
               new Row(
+                  result.getBoolean(15),
+                  result.getBoolean(16),
+                  result.getBoolean(17),
                   result.getBoolean(1),
                   SignerKeyPartition.of(result.getString(2), result.getString(3)),
                   result.getString(4),
