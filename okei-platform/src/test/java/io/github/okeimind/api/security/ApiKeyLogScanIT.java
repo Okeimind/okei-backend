@@ -17,6 +17,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
@@ -24,8 +25,8 @@ import org.junit.jupiter.api.TestInstance;
 /**
  * Varredura do log JSON da aplicação com a chave de API em todo lugar por onde ela pode chegar:
  * cabeçalho, query string, caminho, corpo e {@code X-Request-Id}, em requisições que terminam em
- * 200, 400, 401, 403, 404, 422 e 500 e em exceção lançada dentro do filtro de chave. Nenhuma linha
- * traz a chave, o segredo, o {@code key_id}, o hash (hexadecimal, base64 ou base64url) nem o
+ * 200, 400, 401, 403, 404, 413, 422 e 500 e em exceção lançada dentro do filtro de chave. Nenhuma
+ * linha traz a chave, o segredo, o {@code key_id}, o hash (hexadecimal, base64 ou base64url) nem o
  * cabeçalho {@code Authorization}; nenhuma resposta de erro ecoa a chave.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
@@ -84,16 +85,28 @@ class ApiKeyLogScanIT extends ApiTestBase {
       call(
           "404 target",
           "GET",
-          "/v1/test/on-behalf/" + secret + "/baits" + query,
+          "/v1/test/baits" + query + "&account_id=" + UUID.randomUUID(),
           withAuthorization(everywhere, f.xOrgKey),
           null);
+      call(
+          "422 target",
+          "GET",
+          "/v1/test/baits" + query + "&account_id=" + secret,
+          withAuthorization(everywhere, f.xOrgKey),
+          null);
+      call(
+          "413 body",
+          "POST",
+          "/v1/test/echo" + query,
+          everywhere,
+          "{\"key\": \"" + (key + " ").repeat(262_144 / key.length() + 1) + "\"}");
       call("404 outside the api", "GET", "/" + encodedKey + query, everywhere, null);
       call("422", "GET", "/v1/test/number?value=" + secret, everywhere, null);
       call("500", "GET", "/v1/test/boom?detail=" + encodedKey, everywhere, null);
       call(
           "500 inside the filter",
           "GET",
-          "/v1/test/on-behalf/" + ApiTestConfiguration.EXPLODE + secret + "/baits" + query,
+          "/v1/test/baits" + query + "&account_id=" + ApiTestConfiguration.EXPLODE,
           everywhere,
           null);
       lines = captured.lines();

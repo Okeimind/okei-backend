@@ -1,8 +1,8 @@
 package io.github.okeimind.api.error;
 
-import io.github.okeimind.api.json.DuplicateFieldException;
+import io.github.okeimind.api.ApiLimits;
+import io.github.okeimind.api.json.BodyFieldsException;
 import io.github.okeimind.api.json.FieldNames;
-import io.github.okeimind.api.json.UnknownFieldsException;
 import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorCodes;
 import io.github.okeimind.shared.ErrorResponse;
@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
@@ -52,9 +53,13 @@ import tools.jackson.databind.exc.MismatchedInputException;
  *       fields}.
  *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado (inclusive número com
  *       fração em campo inteiro e número fora da faixa do tipo): 422 com {@code validation_failed},
- *       um item por campo, com o motivo {@code unknown_field}, {@code duplicate_field} ou {@code
- *       invalid_format}. O nome passa pelo {@link FieldNames}, e o valor nunca volta. JSON
- *       malformado e corpo vazio continuam 400.
+ *       um item por campo, na ordem do corpo, com o motivo {@code unknown_field}, {@code
+ *       duplicate_field} ou {@code invalid_format}. O nome passa pelo {@link FieldNames}, e o valor
+ *       nunca volta. JSON malformado e corpo vazio continuam 400.
+ *   <li>A lista {@code fields} de toda resposta tem no máximo o teto de {@link ApiLimits}; acima
+ *       dele, a lista é cortada pelo {@link ErrorResponses} e sai {@code fields_truncated: true}.
+ *   <li>Corpo acima do teto recusado pelo parser ({@code maxDocumentLength}, a segunda barreira
+ *       depois do filtro): 413 com {@code payload_too_large}, sem registro no log.
  *   <li>{@link DomainException}: o status, o código e os campos da exceção, com {@code Retry-After}
  *       quando ela traz um.
  *   <li>Parâmetro que o Tomcat não consegue ler (percent-encoding inválido, parâmetros demais): o
@@ -75,6 +80,18 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   private static final String BODY_FIELD = "body";
   private static final String INVALID = "invalid";
 
+  private final int maxFields;
+
+  /** Com os tetos padrão. */
+  public ApiExceptionHandler() {
+    this(ApiLimits.defaults());
+  }
+
+  @Autowired
+  public ApiExceptionHandler(ApiLimits limits) {
+    this.maxFields = limits.maxErrorFields();
+  }
+
   @ExceptionHandler(DomainException.class)
   ResponseEntity<ErrorResponse> handleDomainException(
       DomainException exception, HttpServletRequest request) {
@@ -85,7 +102,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
             headers.set(
                 HttpHeaders.RETRY_AFTER, Long.toString(delay.plusNanos(999_999_999).toSeconds())));
     return respond(
-        ErrorResponses.of(request, exception.toErrorDetail()),
+        ErrorResponses.of(request, exception.toErrorDetail(), maxFields),
         headers,
         HttpStatusCode.valueOf(exception.status().httpStatus()));
   }
@@ -190,6 +207,10 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpHeaders headers,
       HttpStatusCode status,
       WebRequest request) {
+    HttpServletRequest servlet = servletRequest(request);
+    if (PayloadTooLarge.isDocumentTooLong(exception)) {
+      return respond(ErrorResponses.forStatus(servlet, 413), headers, HttpStatus.CONTENT_TOO_LARGE);
+    }
     List<FieldViolation> fields = bodyFields(exception.getCause());
     if (fields.isEmpty()) {
       return super.handleHttpMessageNotReadable(exception, headers, status, request);
@@ -199,14 +220,10 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   /** Campos do corpo recusados pela leitura estrita; vazio quando o erro não é de um campo. */
   private static List<FieldViolation> bodyFields(@Nullable Throwable cause) {
-    if (cause instanceof UnknownFieldsException unknown) {
-      return unknown.fields().stream()
-          .map(field -> new FieldViolation(FieldNames.forResponse(field), "unknown_field"))
+    if (cause instanceof BodyFieldsException refused) {
+      return refused.fields().stream()
+          .map(field -> new FieldViolation(FieldNames.forResponse(field.path()), field.reason()))
           .toList();
-    }
-    if (cause instanceof DuplicateFieldException duplicate) {
-      return List.of(
-          new FieldViolation(FieldNames.forResponse(duplicate.field()), "duplicate_field"));
     }
     if (cause instanceof JacksonException value
         && (value instanceof MismatchedInputException || value instanceof InputCoercionException)
@@ -263,7 +280,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   private ResponseEntity<Object> validationFailed(
       List<FieldViolation> fields, HttpHeaders headers, WebRequest request) {
     return respond(
-        ErrorResponses.validation(servletRequest(request), fields),
+        ErrorResponses.validation(servletRequest(request), fields, maxFields),
         headers,
         HttpStatus.UNPROCESSABLE_CONTENT);
   }

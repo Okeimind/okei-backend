@@ -37,6 +37,28 @@ final class FieldPaths {
     return pathOf(parser.streamReadContext());
   }
 
+  /**
+   * Caminho do valor em que o parser está: o campo do objeto ({@code pai.nome}) ou o item da lista
+   * ({@code lista[2]}); vazio para o valor da raiz.
+   */
+  static String valuePath(JsonParser parser) {
+    TokenStreamContext context = parser.streamReadContext();
+    JsonToken token = parser.currentToken();
+    if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
+      return pathOf(context);
+    }
+    if (context == null || context.inRoot()) {
+      return "";
+    }
+    String parent = pathOf(context);
+    if (context.inArray()) {
+      return parent + "[" + context.getCurrentIndex() + "]";
+    }
+    String name = context.currentName();
+    String child = name == null ? "" : name;
+    return parent.isEmpty() ? child : parent + "." + child;
+  }
+
   /** Caminho do objeto ou da lista {@code context}, vazio para o valor da raiz. */
   private static String pathOf(TokenStreamContext context) {
     Deque<String> parts = new ArrayDeque<>();

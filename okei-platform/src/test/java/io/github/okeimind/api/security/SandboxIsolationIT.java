@@ -168,7 +168,8 @@ class SandboxIsolationIT extends ApiTestBase {
       headers.put("Okei-Environment", forged);
       headers.put("X-Account-Id", foreignAccount.toString());
       headers.put("X-Request-Id", forged + "-" + UUID.randomUUID());
-      String query = "?environment=" + forged + "&env=" + forged + "&account_id=" + foreignAccount;
+      // O account_id da consulta é a conta-alvo; forjado, ele fica no cabeçalho e no corpo.
+      String query = "?environment=" + forged + "&env=" + forged;
       String created = "forged-" + UUID.randomUUID().toString().substring(0, 8);
       String body =
           "{\"label\":\""
@@ -403,7 +404,7 @@ class SandboxIsolationIT extends ApiTestBase {
   }
 
   private static String onBehalf(UUID account, String rest) {
-    return "/v1/test/on-behalf/" + account + rest;
+    return "/v1/test" + rest + "?account_id=" + account;
   }
 
   private static List<String> labels(JsonNode body) {

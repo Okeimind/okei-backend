@@ -17,6 +17,9 @@ public final class ErrorCodes {
   /** Falha inesperada do servidor. */
   public static final String INTERNAL_ERROR = "internal_error";
 
+  /** Corpo da requisição acima do teto. Sai com status 413, antes da autenticação. */
+  public static final String PAYLOAD_TOO_LARGE = "payload_too_large";
+
   private static final Pattern SNAKE_CASE = Pattern.compile("[a-z][a-z0-9]*(_[a-z0-9]+)*");
   private static final Pattern WORD_BOUNDARY = Pattern.compile("(?<=[a-z0-9])(?=[A-Z])");
   private static final Pattern SEPARATORS = Pattern.compile("[^A-Za-z0-9]+");

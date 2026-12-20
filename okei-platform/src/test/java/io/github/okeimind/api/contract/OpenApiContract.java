@@ -20,7 +20,7 @@ import tools.jackson.dataformat.yaml.YAMLMapper;
  * Contrato OpenAPI lido do YAML: a árvore, as operações e a resolução de {@code $ref} local. As
  * iscas dos testes trabalham sobre uma cópia ({@link #copy()}).
  */
-final class OpenApiContract {
+public final class OpenApiContract {
 
   /** Caminho do contrato, relativo à raiz do repositório. */
   static final String LOCATION = "docs/api/openapi.yaml";
@@ -44,7 +44,7 @@ final class OpenApiContract {
   }
 
   /** O contrato do repositório. */
-  static OpenApiContract load() {
+  public static OpenApiContract load() {
     Path file = repositoryRoot().resolve(LOCATION);
     try {
       return parse(Files.readString(file, StandardCharsets.UTF_8));
@@ -68,7 +68,7 @@ final class OpenApiContract {
   }
 
   /** Cópia independente, para a isca alterar sem mexer no original. */
-  OpenApiContract copy() {
+  public OpenApiContract copy() {
     return new OpenApiContract(text, root.deepCopy());
   }
 
@@ -77,7 +77,7 @@ final class OpenApiContract {
     return text;
   }
 
-  ObjectNode root() {
+  public ObjectNode root() {
     return root;
   }
 
@@ -90,7 +90,7 @@ final class OpenApiContract {
   }
 
   /** Todas as operações, na ordem do contrato. */
-  List<Operation> operations() {
+  public List<Operation> operations() {
     List<Operation> operations = new ArrayList<>();
     JsonNode paths = root.path("paths");
     for (Map.Entry<String, JsonNode> path : paths.properties()) {
@@ -118,7 +118,7 @@ final class OpenApiContract {
   }
 
   /** O próprio nó, ou o nó apontado pelo {@code $ref} dele, seguindo referências em cadeia. */
-  JsonNode resolve(JsonNode node) {
+  public JsonNode resolve(JsonNode node) {
     JsonNode current = node;
     for (int hops = 0; hops < 16 && current.has("$ref"); hops++) {
       String reference = current.get("$ref").asString();
@@ -133,14 +133,14 @@ final class OpenApiContract {
    * Uma operação: método em maiúsculas, caminho do contrato (relativo ao servidor) e os nós da
    * operação e do caminho.
    */
-  record Operation(String method, String path, ObjectNode node, ObjectNode pathItem) {
+  public record Operation(String method, String path, ObjectNode node, ObjectNode pathItem) {
 
-    String operationId() {
+    public String operationId() {
       return node.path("operationId").asString("");
     }
 
     /** Caminho completo, com o prefixo do servidor, como o Spring MVC registra. */
-    String route() {
+    public String route() {
       return SERVER + path;
     }
 
@@ -155,7 +155,7 @@ final class OpenApiContract {
     }
 
     /** Parâmetros da operação e do caminho, como nós ainda sem resolver. */
-    List<JsonNode> parameters() {
+    public List<JsonNode> parameters() {
       List<JsonNode> parameters = new ArrayList<>();
       pathItem.path("parameters").forEach(parameters::add);
       node.path("parameters").forEach(parameters::add);

@@ -1,13 +1,10 @@
 package io.github.okeimind.idempotency;
 
-import io.github.okeimind.api.security.TargetAccountSource;
 import io.github.okeimind.idempotency.internal.LockKeyDerivation;
 import io.github.okeimind.shared.MutableClock;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Proxy;
-import java.net.URLDecoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.ZoneOffset;
@@ -23,9 +20,8 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.datasource.DelegatingDataSource;
 
 /**
- * Beans só de teste da idempotência: relógio simulado, conta-alvo lida do parâmetro de consulta
- * {@code account_id}, repositório e leitor do widget, travas de teste, derivação da trava trocável
- * e o registro dos comandos SQL enviados ao banco.
+ * Beans só de teste da idempotência: relógio simulado, repositório e leitor do widget, travas de
+ * teste, derivação da trava trocável e o registro dos comandos SQL enviados ao banco.
  */
 @TestConfiguration(proxyBeanMethods = false)
 @Import(IdempotencyTestController.class)
@@ -35,23 +31,6 @@ class IdempotencyTestConfiguration {
   @Primary
   MutableClock testClock() {
     return new MutableClock(IdempotencyTestDatabase.START, ZoneOffset.UTC);
-  }
-
-  /** Conta-alvo da credencial de organização no parâmetro de consulta {@code account_id}. */
-  @Bean
-  TargetAccountSource queryTargetAccountSource() {
-    return request -> {
-      String query = request.getQueryString();
-      if (query == null) {
-        return null;
-      }
-      for (String part : query.split("&")) {
-        if (part.startsWith("account_id=")) {
-          return URLDecoder.decode(part.substring("account_id=".length()), StandardCharsets.UTF_8);
-        }
-      }
-      return null;
-    };
   }
 
   @Bean

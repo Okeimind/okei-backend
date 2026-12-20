@@ -52,9 +52,12 @@ import tools.jackson.databind.json.JsonMapper;
  * Varredura do log de aplicação: token de link, segredo de credencial, código de uso único,
  * telefone, CPF e e-mail entram em requisições reais por caminho, cabeçalho, cookie, corpo e
  * parâmetro, inclusive em requisições que terminam em 4xx e 5xx, em corpo recusado pela leitura
- * estrita (campo desconhecido, nome repetido e tipo errado), em exceções lançadas por filtro e em
- * exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção, e nenhum
- * deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em base64.
+ * estrita (campo desconhecido, nome repetido e tipo errado), em corpo acima do teto (413, com um
+ * valor com cara de chave de API no {@code Authorization}), em requisição que o Tomcat recusa antes
+ * da aplicação (cabeçalho com caractere de controle e acima do limite), em exceções lançadas por
+ * filtro e em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção,
+ * e nenhum deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em
+ * base64.
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
@@ -77,6 +80,12 @@ class LogPiiScanTest {
   private final String phone = LogTestData.phone();
   private final String email = LogTestData.email();
   private final String cpf = LogTestData.cpf();
+  private final String apiKeyLike =
+      "ak_"
+          + "live_"
+          + LogTestData.credentialSecret().substring(0, 16)
+          + "."
+          + LogTestData.linkToken();
   private final String hyphenPhone = LogTestData.formattedPhone();
   private final String minusPhone = LogTestData.formattedPhone();
   private final String softHyphenPhone = LogTestData.phone();
@@ -117,6 +126,7 @@ class LogPiiScanTest {
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
   private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
   private final Map<String, String> returnedRequestIdByRequest = new LinkedHashMap<>();
+  private final Map<String, String> bodyByRequest = new LinkedHashMap<>();
 
   @LocalServerPort private int port;
 
@@ -236,6 +246,29 @@ class LogPiiScanTest {
           Map.of(),
           "{\"text\": %s}".formatted(phone.substring(1)));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
+      call(
+          "payload-too-large",
+          "POST",
+          "/v1/test/log-scan/payload",
+          Map.of("Authorization", "Bearer " + apiKeyLike),
+          "{\"secret\": \"%s\", \"token\": \"%s\", \"pad\": \"%s\"}"
+              .formatted(secret, token, "x".repeat(262_144)));
+      rawRequest(
+          "tomcat-control-character",
+          "GET /test/log-scan/otp HTTP/1.1\r\nHost: localhost\r\nX-Token: "
+              + token
+              + "\u001b"
+              + secret
+              + "\r\nAuthorization: Bearer "
+              + apiKeyLike
+              + "\r\nConnection: close\r\n\r\n");
+      rawRequest(
+          "tomcat-header-too-large",
+          "GET /s/"
+              + token
+              + " HTTP/1.1\r\nHost: localhost\r\nX-Token: "
+              + (token + secret + apiKeyLike).repeat(200)
+              + "\r\nConnection: close\r\n\r\n");
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
       callWithRequestId("otp-as-request-id", otp);
@@ -255,10 +288,13 @@ class LogPiiScanTest {
         .containsEntry("link-wrong-method", 405)
         .containsEntry("credentials-ok", 202)
         .containsEntry("credentials-server-error", 500)
-        // O código sem aspas é número onde o corpo espera texto: a leitura estrita recusa com 422
-        // antes de chegar ao fim truncado do JSON.
-        .containsEntry("credentials-malformed", 422)
+        // O código sem aspas é número onde o corpo espera texto, mas a leitura estrita segue para
+        // reunir os outros campos e chega ao fim truncado do JSON: corpo malformado, 400.
+        .containsEntry("credentials-malformed", 400)
         .containsEntry("credentials-no-header", 400)
+        .containsEntry("payload-too-large", 413)
+        .containsEntry("tomcat-control-character", 400)
+        .containsEntry("tomcat-header-too-large", 400)
         .containsEntry("otp-ok", 200)
         .containsEntry("otp-type-mismatch", 422)
         .containsEntry("filter-error", 500)
@@ -281,6 +317,18 @@ class LogPiiScanTest {
   }
 
   @Test
+  void refusalsBeforeTheApplicationDoNotEchoWhatWasSent() {
+    for (String name :
+        List.of("payload-too-large", "tomcat-control-character", "tomcat-header-too-large")) {
+      String body = bodyByRequest.get(name);
+      assertThat(body).as(name).contains("\"request_id\":\"");
+      assertThat(body)
+          .as(name)
+          .doesNotContain(token, secret, apiKeyLike, "Bearer", "<html", "Tomcat");
+    }
+  }
+
+  @Test
   void noInjectedValueReachesTheLogs() {
     assertThat(lines).isNotEmpty();
     String output = String.join("", lines);
@@ -296,6 +344,7 @@ class LogPiiScanTest {
     Set<String> cpfForms = formsOf(cpf);
     cpfForms.addAll(formsOf(LogTestData.formattedCpf(cpf)));
     forms.put("cpf", cpfForms);
+    forms.put("api key", formsOf(apiKeyLike));
     rareFormats.forEach((format, value) -> forms.put(format, formsOf(value)));
 
     List<String> found = new ArrayList<>();
@@ -840,6 +889,7 @@ class LogPiiScanTest {
       HttpResponse<String> response =
           client.send(request.build(), HttpResponse.BodyHandlers.ofString());
       statusByRequest.put(name, response.statusCode());
+      bodyByRequest.put(name, response.body());
       returnedRequestIdByRequest.put(
           name, response.headers().firstValue("X-Request-Id").orElseThrow());
     } catch (IOException e) {
@@ -884,6 +934,21 @@ class LogPiiScanTest {
       out.flush();
       String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
       statusByRequest.put(name, Integer.parseInt(response.substring(9, 12)));
+    } catch (IOException e) {
+      throw new IllegalStateException("Raw HTTP call failed", e);
+    }
+  }
+
+  /** Requisição escrita direto no socket, para o que o Tomcat recusa antes da aplicação. */
+  private void rawRequest(String name, String request) {
+    try (Socket socket = new Socket("localhost", port)) {
+      socket.setSoTimeout(10_000);
+      OutputStream out = socket.getOutputStream();
+      out.write(request.getBytes(StandardCharsets.ISO_8859_1));
+      out.flush();
+      String response = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+      statusByRequest.put(name, Integer.parseInt(response.substring(9, 12)));
+      bodyByRequest.put(name, response);
     } catch (IOException e) {
       throw new IllegalStateException("Raw HTTP call failed", e);
     }

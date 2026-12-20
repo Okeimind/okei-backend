@@ -9,6 +9,7 @@ import contractbaits.AnyMethodBait;
 import contractbaits.EnvelopeSearchBait;
 import contractbaits.EventBait;
 import contractbaits.RenamedVariableBait;
+import contractbaits.TargetAccountBait;
 import contractbaits.UndocumentedRouteBait;
 import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
@@ -255,7 +256,8 @@ class OpenApiConformanceTest {
     WildcardBait.class,
     EnvelopeSearchBait.class,
     UsageScopeBait.class,
-    AnyMethodBait.class
+    AnyMethodBait.class,
+    TargetAccountBait.class
   })
   class Baits {
 
@@ -340,6 +342,23 @@ class OpenApiConformanceTest {
           .anyMatch(d -> d.startsWith("scope of GET /v1/usage"));
       assertThat(RouteConformance.divergences(matching, MvcRoutes.of(mapping)))
           .noneMatch(d -> d.contains("/v1/usage"));
+    }
+
+    @Test
+    void targetAccountOfTheMethodDifferentFromTheContractFails() {
+      OpenApiContract organization = contract.copy();
+      node(organization, "/paths/~1accounts~1{id}/get").remove("x-availability");
+      OpenApiContract business = contract.copy();
+      node(business, "/paths/~1envelopes/get").remove("x-availability");
+
+      assertThat(RouteConformance.divergences(organization, MvcRoutes.of(mapping)))
+          .anyMatch(d ->
+              d.startsWith("target account of GET /v1/accounts/{id}")
+                  && d.contains("is required but the contract does not mark"));
+      assertThat(RouteConformance.divergences(business, MvcRoutes.of(mapping)))
+          .anyMatch(d ->
+              d.startsWith("target account of GET /v1/envelopes")
+                  && d.contains("is not required but the contract marks"));
     }
 
     @Test

@@ -24,6 +24,35 @@ info:
     `created_at`), recebe 422 `validation_failed` com o motivo
     `unknown_field`. Nome repetido no mesmo objeto recebe 422 com
     `duplicate_field`, e valor de tipo errado, 422 com `invalid_format`.
+
+    Convenções comuns, cada uma num componente reutilizável:
+
+    - Datas e horas: texto em RFC 3339 com offset (`format: date-time`,
+      esquema `Timestamp`). O servidor responde em UTC, com `Z`. Nenhum
+      instante usa `format: date`.
+    - Paginação por cursor: `limit` (padrão 20, máximo 100) e `cursor`,
+      opaco. A resposta traz `next_cursor`, nulo na última página.
+    - Filtros: só os parâmetros que a operação declara. Parâmetro de
+      consulta desconhecido recebe 400 `unknown_parameter`, com o nome em
+      `fields`.
+    - Idempotência: todo `POST` aceita o cabeçalho `Idempotency-Key`,
+      opcional. A chave vale por 24 h.
+    - Autenticação: `Authorization: Bearer <chave>`. O 401 traz
+      `WWW-Authenticate: Bearer`.
+    - Limite de requisições: 600 por minuto por credencial. Acima dele, 429
+      `rate_limited` com `Retry-After` e os cabeçalhos `X-RateLimit-Limit`,
+      `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
+    - Conta-alvo: a credencial de organização indica a conta em que age pelo
+      parâmetro de consulta `account_id`. Operação marcada com
+      `x-target-account: required` é de negócio e roda sempre numa conta: a
+      credencial de organização sem `account_id` recebe 422
+      `validation_failed` nomeando `account_id`. As rotas da organização
+      (contas, credenciais e uso) não têm a marca.
+    - Corpo: até 256 KiB em toda operação. Acima disso, 413
+      `payload_too_large`, antes da autenticação.
+    - Erros: todo erro usa o esquema `Error`, com o catálogo de códigos por
+      status em `x-error-codes`. A lista `fields` tem no máximo 20 itens; quando
+      é cortada, `fields_truncated` vem `true`.
 servers:
   - url: /v1
 security:
@@ -53,8 +82,10 @@ paths:
         envelope.
       x-scopes: [files:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -77,10 +108,18 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /files/{id}/complete:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -92,8 +131,10 @@ paths:
       description: Confirma que o conteúdo foi enviado pela URL pré-assinada.
       x-scopes: [files:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: Envio concluído.
@@ -112,6 +153,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -126,8 +171,10 @@ paths:
         resposta e na reemissão; guarde-o cifrado, fora de log.
       x-scopes: [envelopes:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -135,15 +182,15 @@ paths:
             schema:
               $ref: '#/components/schemas/EnvelopeCreate'
             example:
-              external_reference: vistoria:123
+              external_reference: 'pedido:123'
               signing_order: parallel
-              deadline: '2026-12-14T23:59:59-03:00'
+              deadline: '2026-12-15T02:59:59Z'
               refusal_allowed: false
               documents:
                 - file_id: 0193b8a0-0000-7000-8000-000000000001
                   name: Contrato de prestação de serviço
               signers:
-                - external_reference: locatario:987
+                - external_reference: 'cliente:987'
                   name: Pessoa Exemplo
                   phone: '+5500900000001'
                   role: party
@@ -175,10 +222,18 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       operationId: listEnvelopes
       tags: [Envelopes]
@@ -188,8 +243,12 @@ paths:
         devolve lista vazia.
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/ExternalReference'
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Envelopes encontrados.
@@ -206,8 +265,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -222,6 +285,9 @@ paths:
         link de assinatura não aparece aqui.
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: O envelope.
@@ -234,10 +300,10 @@ paths:
                 $ref: '#/components/schemas/Envelope'
               example:
                 id: 0193b8a0-0000-7000-8000-000000000010
-                external_reference: vistoria:123
+                external_reference: 'pedido:123'
                 status: pending
                 signing_order: parallel
-                deadline: '2026-12-14T23:59:59-03:00'
+                deadline: '2026-12-15T02:59:59Z'
                 refusal_allowed: false
                 created_at: '2026-12-11T13:15:30Z'
                 documents:
@@ -246,7 +312,7 @@ paths:
                     name: Contrato de prestação de serviço
                 signers:
                   - id: 0193b8a0-0000-7000-8000-000000000012
-                    external_reference: locatario:987
+                    external_reference: 'cliente:987'
                     name: Pessoa Exemplo
                     role: party
                     status: pending
@@ -264,6 +330,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}/cancel:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -275,8 +345,10 @@ paths:
       description: Cancela um envelope não concluído, com o motivo.
       x-scopes: [envelopes:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -303,10 +375,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}/signers/{signer_id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -322,6 +398,9 @@ paths:
         não é exposto, e o link de assinatura também não.
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: O signatário.
@@ -338,6 +417,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}/signers/{signer_id}/remind:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -353,8 +436,10 @@ paths:
         o da criação do envelope, guardado cifrado, ou pede a reemissão.
       x-scopes: [envelopes:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '202':
           description: Lembrete registrado.
@@ -373,6 +458,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}/signers/{signer_id}/resend:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -388,8 +477,10 @@ paths:
         entrega ao signatário. A resposta não traz o link.
       x-scopes: [envelopes:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: false
         content:
@@ -416,10 +507,14 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /envelopes/{id}/signers/{signer_id}/reissue-link:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -434,8 +529,10 @@ paths:
         anterior, e o devolve nesta resposta. Guarde-o cifrado, fora de log.
       x-scopes: [envelopes:write]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: Link reemitido.
@@ -454,6 +551,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /documents/{id}/signed:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -465,6 +566,9 @@ paths:
       description: PDF final, selado. Documento ainda não concluído recebe 409.
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           $ref: '#/components/responses/Pdf'
@@ -476,6 +580,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /documents/{id}/original:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -486,6 +594,9 @@ paths:
       summary: Baixar o documento original
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           $ref: '#/components/responses/Pdf'
@@ -495,6 +606,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /documents/{id}/pre-seal:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -505,6 +620,9 @@ paths:
       summary: Baixar o documento antes do selo
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           $ref: '#/components/responses/Pdf'
@@ -516,6 +634,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /documents/{id}/manifest:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -526,6 +648,9 @@ paths:
       summary: Baixar o manifesto avulso
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           $ref: '#/components/responses/Pdf'
@@ -537,6 +662,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /events/{id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -550,6 +679,9 @@ paths:
         webhook. Não existe operação para apagar evento.
       x-scopes: [envelopes:read]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: O evento.
@@ -567,10 +699,10 @@ paths:
                 occurred_at: '2026-12-11T17:03:22Z'
                 account_id: 0193b8a0-0000-7000-8000-000000000030
                 envelope_id: 0193b8a0-0000-7000-8000-000000000010
-                external_reference: vistoria:123
+                external_reference: 'pedido:123'
                 data:
                   signer_id: 0193b8a0-0000-7000-8000-000000000012
-                  signer_external_reference: locatario:987
+                  signer_external_reference: 'cliente:987'
                   status: signed
         '401':
           $ref: '#/components/responses/Unauthorized'
@@ -578,6 +710,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -590,8 +726,10 @@ paths:
         endpoint uma única vez.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -614,16 +752,29 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       operationId: listWebhookEndpoints
       tags: [Webhooks]
       summary: Listar os endpoints de webhook
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Endpoints cadastrados, sem o segredo.
@@ -638,6 +789,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -649,6 +806,9 @@ paths:
       description: Inclui o status e o motivo, quando o endpoint foi desligado por falhas.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: O endpoint, sem o segredo.
@@ -665,12 +825,19 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     patch:
       operationId: updateWebhookEndpoint
       tags: [Webhooks]
       summary: Alterar um endpoint de webhook
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -695,16 +862,23 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     delete:
       operationId: deleteWebhookEndpoint
       tags: [Webhooks]
       summary: Remover um endpoint de webhook
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '204':
           description: Endpoint removido.
@@ -717,6 +891,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}/rotate-secret:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -731,8 +909,10 @@ paths:
         só nesta resposta.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: Segredo rotacionado.
@@ -749,6 +929,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}/deliveries:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -760,6 +946,11 @@ paths:
       description: Cada tentativa de entrega, com o status HTTP e a latência.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Tentativas de entrega.
@@ -776,6 +967,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}/redeliveries:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -789,8 +984,10 @@ paths:
         A reentrega leva o mesmo `event_id`, para o receptor deduplicar.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -811,10 +1008,16 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}/test:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -826,8 +1029,10 @@ paths:
       description: Evento assinado como os demais e marcado como teste.
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '202':
           description: Evento de teste enviado para entrega.
@@ -840,6 +1045,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /webhook-endpoints/{id}/reactivate:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -850,8 +1061,10 @@ paths:
       summary: Reativar um endpoint desligado por falhas
       x-scopes: [webhooks:manage]
       x-availability: planned
+      x-target-account: required
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: Endpoint reativado.
@@ -870,6 +1083,10 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /accounts:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -904,10 +1121,16 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       operationId: listAccounts
       tags: [Contas]
@@ -915,6 +1138,9 @@ paths:
       description: Exclusiva da credencial de organização.
       x-scopes: [accounts:manage]
       x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Subcontas da organização.
@@ -929,6 +1155,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /accounts/{id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -956,6 +1184,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     patch:
       operationId: updateAccount
       tags: [Contas]
@@ -987,10 +1217,14 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /accounts/{id}/deactivate:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1022,6 +1256,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /credentials:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1034,6 +1272,7 @@ paths:
       x-availability: planned
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       requestBody:
         required: true
         content:
@@ -1056,10 +1295,18 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
     get:
       operationId: listCredentials
       tags: [Credenciais]
@@ -1067,6 +1314,10 @@ paths:
       description: Nome, escopos, expiração e último uso, nunca o segredo.
       x-scopes: [credentials:manage]
       x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Credenciais da conta ou da organização.
@@ -1081,6 +1332,12 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /credentials/{id}:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1092,6 +1349,8 @@ paths:
       description: Sem o segredo.
       x-scopes: [credentials:manage]
       x-availability: planned
+      parameters:
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: A credencial.
@@ -1108,6 +1367,10 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /credentials/{id}/rotate:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1124,6 +1387,7 @@ paths:
       x-availability: planned
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '201':
           description: Credencial nova criada.
@@ -1140,6 +1404,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /credentials/{id}/revoke:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1153,6 +1423,7 @@ paths:
       x-availability: planned
       parameters:
         - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/AccountId'
       responses:
         '200':
           description: Credencial revogada.
@@ -1169,6 +1440,12 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
   /usage:
     parameters:
       - $ref: '#/components/parameters/RequestId'
@@ -1184,6 +1461,8 @@ paths:
       parameters:
         - $ref: '#/components/parameters/UsageAccountId'
         - $ref: '#/components/parameters/Period'
+        - $ref: '#/components/parameters/Limit'
+        - $ref: '#/components/parameters/Cursor'
       responses:
         '200':
           description: Uso do período.
@@ -1204,6 +1483,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '422':
           $ref: '#/components/responses/ValidationFailed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
 components:
   securitySchemes:
     bearer:
@@ -1233,7 +1514,44 @@ components:
       required: false
       description: |
         Chave de idempotência, opcional. Sem a chave, a requisição segue sem
-        idempotência.
+        idempotência. Com ela, a repetição do mesmo pedido em até 24 h devolve
+        a resposta da primeira. Enquanto a primeira está em processamento, a
+        repetição recebe 409 `idempotency_key_in_use` com `Retry-After`. A
+        mesma chave com outro pedido recebe 422 `idempotency_key_reused`.
+      schema:
+        type: string
+    AccountId:
+      name: account_id
+      in: query
+      required: false
+      description: |
+        Conta-alvo da credencial de organização: a conta em que a requisição
+        age. Só este parâmetro indica a conta; cabeçalho, corpo e caminho não
+        indicam. Conta de outra organização, do outro ambiente ou inexistente
+        recebe 404, sem distinção; conta desativada, 403. A credencial de conta
+        que indica outra conta recebe 404. Parâmetro repetido, vazio ou fora do
+        formato de identificador recebe 422 `validation_failed` nomeando
+        `account_id`, depois da autenticação.
+      schema:
+        type: string
+    Limit:
+      name: limit
+      in: query
+      required: false
+      description: Itens por página.
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: |
+        Cursor opaco da página seguinte, o `next_cursor` da resposta anterior.
+        Cursor inválido, de outra consulta ou de outra conta recebe 400
+        `invalid_cursor`.
       schema:
         type: string
     Id:
@@ -1286,6 +1604,23 @@ components:
       schema:
         type: string
         const: Bearer
+    RetryAfter:
+      description: Segundos de espera antes de repetir a requisição.
+      schema:
+        type: integer
+        minimum: 1
+    RateLimitLimit:
+      description: Requisições por minuto da credencial (600, salvo ajuste da conta).
+      schema:
+        type: integer
+    RateLimitRemaining:
+      description: Requisições que ainda cabem no limite agora.
+      schema:
+        type: integer
+    RateLimitReset:
+      description: Segundos até o limite voltar a aceitar requisições.
+      schema:
+        type: integer
   responses:
     Pdf:
       description: Conteúdo em PDF.
@@ -1298,7 +1633,11 @@ components:
             type: string
             contentMediaType: application/pdf
     BadRequest:
-      description: Requisição malformada, como JSON inválido ou corpo vazio.
+      description: |
+        Requisição malformada, como JSON inválido ou corpo vazio:
+        `bad_request`. Parâmetro de consulta desconhecido recebe
+        `unknown_parameter`, com o nome em `fields`, e cursor inválido,
+        `invalid_cursor`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -1340,10 +1679,15 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     Conflict:
-      description: A operação não vale no estado atual do recurso.
+      description: |
+        A operação não vale no estado atual do recurso, ou a mesma
+        `Idempotency-Key` ainda está em processamento
+        (`idempotency_key_in_use`, com `Retry-After`).
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
       content:
         application/json:
           schema:
@@ -1360,11 +1704,16 @@ components:
     ValidationFailed:
       description: |
         Corpo ou parâmetro inválido: `validation_failed`, com um item em
-        `fields` por campo. No corpo, o motivo é `unknown_field` para campo
-        desconhecido, `duplicate_field` para nome repetido no mesmo objeto e
-        `invalid_format` para valor de tipo errado, inclusive número com
-        fração em campo inteiro e número fora da faixa do tipo. O valor
-        enviado nunca volta na resposta.
+        `fields` por campo, na ordem do corpo, até 20 itens; acima disso a
+        lista é cortada e `fields_truncated` vem `true`. No corpo, o motivo é
+        `unknown_field` para campo desconhecido, `duplicate_field` para nome
+        repetido no mesmo objeto e `invalid_format` para valor de tipo errado,
+        inclusive número com fração em campo inteiro e número fora da faixa do
+        tipo. No `account_id`, o motivo é `required` (credencial de
+        organização sem a conta-alvo numa operação de negócio),
+        `duplicate_parameter` ou `invalid_format`. A mesma `Idempotency-Key`
+        com outro pedido recebe `idempotency_key_reused`. O valor enviado
+        nunca volta na resposta.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -1372,7 +1721,42 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PayloadTooLarge:
+      description: |
+        Corpo acima de 256 KiB: `payload_too_large`, sem `fields`. A recusa
+        vem antes da autenticação e é igual para qualquer credencial.
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    TooManyRequests:
+      description: Limite de requisições excedido (`rate_limited`).
+      headers:
+        X-Request-Id:
+          $ref: '#/components/headers/RequestId'
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
   schemas:
+    Timestamp:
+      type: string
+      format: date-time
+      description: |
+        Instante em RFC 3339 com offset. O servidor responde em UTC, com `Z`.
+      examples:
+        - '2026-12-11T13:15:30Z'
     Error:
       type: object
       required: [error, request_id]
@@ -1390,6 +1774,7 @@ components:
               description: Texto para pessoas, em português. Pode mudar entre versões.
             fields:
               type: array
+              maxItems: 20
               items:
                 type: object
                 required: [field, reason]
@@ -1398,9 +1783,74 @@ components:
                     type: string
                   reason:
                     type: string
+            fields_truncated:
+              type: boolean
+              const: true
+              description: |
+                Presente, com `true`, só quando a lista `fields` foi cortada em
+                20 itens.
         request_id:
           type: string
           description: O mesmo valor do cabeçalho `X-Request-Id` da resposta.
+      x-error-codes:
+        - status: 400
+          code: bad_request
+          description: Requisição malformada ou que o servidor não consegue ler.
+        - status: 400
+          code: invalid_cursor
+          description: Cursor de paginação inválido, de outra consulta ou de outra conta.
+          reserved: A paginação por cursor ainda não está implementada.
+        - status: 400
+          code: unknown_parameter
+          description: Parâmetro de consulta que a operação não declara, nomeado em `fields`.
+          reserved: A conferência dos parâmetros das listagens ainda não está implementada.
+        - status: 401
+          code: unauthorized
+          description: Credencial ausente, inválida, revogada ou expirada.
+        - status: 403
+          code: forbidden
+          description: Organização ou conta desativada, ou credencial sem o escopo.
+        - status: 404
+          code: not_found
+          description: Recurso ou caminho inexistente, de outra conta ou do outro ambiente.
+        - status: 405
+          code: method_not_allowed
+          description: Método que o caminho não aceita, com o cabeçalho `Allow`.
+        - status: 406
+          code: not_acceptable
+          description: Formato de resposta pedido em `Accept` que o servidor não produz.
+        - status: 409
+          code: conflict
+          description: A operação não vale no estado atual do recurso.
+        - status: 409
+          code: invalid_state_transition
+          description: Transição de estado que o recurso não admite.
+        - status: 409
+          code: idempotency_key_in_use
+          description: A mesma `Idempotency-Key` ainda está em processamento.
+          reserved: A idempotência ainda não está implementada.
+        - status: 413
+          code: payload_too_large
+          description: Corpo acima de 256 KiB.
+        - status: 415
+          code: unsupported_media_type
+          description: Corpo com `Content-Type` diferente de `application/json`.
+        - status: 422
+          code: validation_failed
+          description: Corpo ou parâmetro inválido, com os campos em `fields`.
+        - status: 422
+          code: idempotency_key_reused
+          description: A mesma `Idempotency-Key` com outro pedido.
+          reserved: A idempotência ainda não está implementada.
+        - status: 429
+          code: rate_limited
+          description: Limite de requisições excedido.
+        - status: 500
+          code: internal_error
+          description: Falha inesperada do servidor.
+        - status: 503
+          code: service_unavailable
+          description: Serviço indisponível no momento.
     FileCreate:
       type: object
       additionalProperties: false
@@ -1426,8 +1876,7 @@ components:
           format: uri
           description: URL pré-assinada para o envio do conteúdo.
         upload_expires_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     EnvelopeCreate:
       type: object
       additionalProperties: false
@@ -1438,8 +1887,7 @@ components:
         signing_order:
           type: string
         deadline:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         refusal_allowed:
           type: boolean
         documents:
@@ -1535,13 +1983,11 @@ components:
         signing_order:
           type: string
         deadline:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         refusal_allowed:
           type: boolean
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         documents:
           type: array
           items:
@@ -1562,8 +2008,7 @@ components:
         status:
           type: string
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         documents:
           type: array
           items:
@@ -1574,12 +2019,15 @@ components:
             $ref: '#/components/schemas/CreatedSigner'
     EnvelopeList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/Envelope'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.
     Document:
       x-resource: document
       type: object
@@ -1621,8 +2069,7 @@ components:
         status:
           type: string
         occurred_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     NotificationDelivery:
       type: object
       required: [channel, status]
@@ -1636,8 +2083,7 @@ components:
           type: string
           description: Retorno do provedor, como enviado, entregue ou falhou.
         occurred_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     CreatedSigner:
       x-resource: signer
       type: object
@@ -1658,8 +2104,7 @@ components:
         signer_id:
           type: string
         reminded_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     SignerResend:
       type: object
       additionalProperties: false
@@ -1692,8 +2137,7 @@ components:
           type: integer
           description: Número do evento na trilha do envelope. Crescente, sem ser contíguo.
         occurred_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         account_id:
           type: string
         envelope_id:
@@ -1749,8 +2193,7 @@ components:
         status_reason:
           type: string
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     WebhookEndpointCreated:
       x-resource: webhook_endpoint
       type: object
@@ -1768,8 +2211,7 @@ components:
         status:
           type: string
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         secret:
           type: string
           description: Segredo de assinatura do endpoint. Aparece só aqui.
@@ -1785,12 +2227,15 @@ components:
           description: Segredo novo. Aparece só aqui.
     WebhookEndpointList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/WebhookEndpoint'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.
     WebhookDelivery:
       x-resource: webhook_delivery
       type: object
@@ -1801,8 +2246,7 @@ components:
         event_id:
           type: string
         attempted_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         response_status:
           type: integer
           description: Status HTTP devolvido pelo receptor.
@@ -1812,12 +2256,15 @@ components:
           type: string
     WebhookDeliveryList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/WebhookDelivery'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.
     WebhookRedelivery:
       type: object
       additionalProperties: false
@@ -1825,11 +2272,9 @@ components:
         event_id:
           type: string
         from:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         to:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     AccountCreate:
       type: object
       additionalProperties: false
@@ -1855,16 +2300,18 @@ components:
         status:
           type: string
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     AccountList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/Account'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.
     CredentialCreate:
       type: object
       additionalProperties: false
@@ -1878,8 +2325,7 @@ components:
           items:
             type: string
         expires_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     Credential:
       x-resource: credential
       type: object
@@ -1894,14 +2340,11 @@ components:
           items:
             type: string
         expires_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         last_used_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
     CredentialCreated:
       x-resource: credential
       type: object
@@ -1916,22 +2359,23 @@ components:
           items:
             type: string
         expires_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         created_at:
-          type: string
-          format: date-time
+          $ref: '#/components/schemas/Timestamp'
         api_key:
           type: string
           description: Chave de API. Aparece só nesta resposta.
     CredentialList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/Credential'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.
     Usage:
       type: object
       required: [account_id, period]
@@ -1956,9 +2400,12 @@ components:
           type: integer
     UsageList:
       type: object
-      required: [data]
+      required: [data, next_cursor]
       properties:
         data:
           type: array
           items:
             $ref: '#/components/schemas/Usage'
+        next_cursor:
+          type: [string, 'null']
+          description: Cursor da página seguinte; nulo na última página.

@@ -1,5 +1,6 @@
 package io.github.okeimind.api.contract;
 
+import io.github.okeimind.api.security.RequiresTargetAccount;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
@@ -29,8 +30,16 @@ final class MvcRoutes {
 
   private MvcRoutes() {}
 
-  /** Uma rota: método, padrão de caminho e o escopo de API declarado no método do controller. */
-  record Route(String method, String path, String handler, @Nullable String scope) {
+  /**
+   * Uma rota: método, padrão de caminho, o escopo de API declarado no método do controller e se o
+   * método exige conta-alvo ({@code @RequiresTargetAccount}).
+   */
+  record Route(
+      String method, String path, String handler, @Nullable String scope, boolean requiresTarget) {
+
+    Route(String method, String path, String handler, @Nullable String scope) {
+      this(method, path, handler, scope, false);
+    }
 
     @Override
     public String toString() {
@@ -49,11 +58,15 @@ final class MvcRoutes {
       List<String> names =
           methods.isEmpty() ? List.of(ANY_METHOD) : methods.stream().map(Enum::name).toList();
       String scope = scopeOf(handler);
+      boolean requiresTarget =
+          AnnotatedElementUtils.hasAnnotation(handler.getMethod(), RequiresTargetAccount.class)
+              || AnnotatedElementUtils.hasAnnotation(
+                  handler.getBeanType(), RequiresTargetAccount.class);
       String handlerName =
           handler.getBeanType().getSimpleName() + "." + handler.getMethod().getName();
       for (String path : paths(info)) {
         for (String method : names) {
-          routes.add(new Route(method, path, handlerName, scope));
+          routes.add(new Route(method, path, handlerName, scope, requiresTarget));
         }
       }
     }

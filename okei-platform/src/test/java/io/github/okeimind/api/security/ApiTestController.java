@@ -33,8 +33,10 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Controller só de teste, em {@code /v1/test}. Lê e grava a tabela-isca no escopo de tenant do ator
  * troca o rótulo, apaga e devolve o que o ator diz: credencial, escopo e conta-alvo. A conta-alvo
- * vem do caminho {@code /v1/test/on-behalf/{conta}/...}, só no teste. Cada método declara o escopo
- * de API.
+ * vem do parâmetro {@code account_id}, como em produção. Cada método declara o escopo de API. As
+ * operações da isca são de negócio ({@link RequiresTargetAccount}); as de {@code
+ * /v1/test/organization} são rotas da organização, que a credencial de organização chama sem
+ * conta-alvo.
  */
 @TestComponent
 @RestController
@@ -53,6 +55,7 @@ class ApiTestController {
   }
 
   @GetMapping("/baits")
+  @RequiresTargetAccount
   @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
   Map<String, Object> list(@AuthenticationPrincipal RequestActor actor) {
     BODY_CALLS.incrementAndGet();
@@ -60,6 +63,7 @@ class ApiTestController {
   }
 
   @GetMapping("/baits/{label}")
+  @RequiresTargetAccount
   @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
   Map<String, Object> read(
       @AuthenticationPrincipal RequestActor actor, @PathVariable String label) {
@@ -72,6 +76,7 @@ class ApiTestController {
   }
 
   @PostMapping("/baits")
+  @RequiresTargetAccount
   @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
   @ResponseStatus(HttpStatus.CREATED)
   Map<String, Object> create(
@@ -89,6 +94,7 @@ class ApiTestController {
   }
 
   @PutMapping("/baits/{label}")
+  @RequiresTargetAccount
   @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
   Map<String, Object> rename(
       @AuthenticationPrincipal RequestActor actor,
@@ -104,6 +110,7 @@ class ApiTestController {
   }
 
   @DeleteMapping("/baits/{label}")
+  @RequiresTargetAccount
   @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
   Map<String, Object> remove(
       @AuthenticationPrincipal RequestActor actor, @PathVariable String label) {
@@ -115,49 +122,15 @@ class ApiTestController {
     return describe(actor, List.of(label));
   }
 
-  @GetMapping("/on-behalf/{account}/baits")
+  /**
+   * Rota da organização: a credencial de organização sem {@code account_id} lê a isca no escopo
+   * {@code org}; com ele, no escopo da conta-alvo.
+   */
+  @GetMapping("/organization/baits")
   @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
-  Map<String, Object> listOnBehalf(
-      @AuthenticationPrincipal RequestActor actor, @PathVariable String account) {
-    return list(actor);
-  }
-
-  @GetMapping("/on-behalf/{account}/baits/{label}")
-  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
-  Map<String, Object> readOnBehalf(
-      @AuthenticationPrincipal RequestActor actor,
-      @PathVariable String account,
-      @PathVariable String label) {
-    return read(actor, label);
-  }
-
-  @PostMapping("/on-behalf/{account}/baits")
-  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
-  @ResponseStatus(HttpStatus.CREATED)
-  Map<String, Object> createOnBehalf(
-      @AuthenticationPrincipal RequestActor actor,
-      @PathVariable String account,
-      @RequestBody Map<String, String> body) {
-    return create(actor, body);
-  }
-
-  @PutMapping("/on-behalf/{account}/baits/{label}")
-  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
-  Map<String, Object> renameOnBehalf(
-      @AuthenticationPrincipal RequestActor actor,
-      @PathVariable String account,
-      @PathVariable String label,
-      @RequestBody Map<String, String> body) {
-    return rename(actor, label, body);
-  }
-
-  @DeleteMapping("/on-behalf/{account}/baits/{label}")
-  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
-  Map<String, Object> removeOnBehalf(
-      @AuthenticationPrincipal RequestActor actor,
-      @PathVariable String account,
-      @PathVariable String label) {
-    return remove(actor, label);
+  Map<String, Object> organizationList(@AuthenticationPrincipal RequestActor actor) {
+    BODY_CALLS.incrementAndGet();
+    return describe(actor, tenants.call(actor.scope(), status -> baits.labels()));
   }
 
   /** Rota exclusiva da credencial de organização. */

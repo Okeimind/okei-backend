@@ -1,6 +1,7 @@
 package io.github.okeimind.api.error;
 
 import io.github.okeimind.shared.ErrorResponse;
+import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -12,8 +13,9 @@ import org.springframework.http.ResponseEntity;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Montador único das respostas de acesso: 400 do firewall, 401 de credencial ausente ou inválida,
- * 403 de acesso negado e 404 de recurso que a credencial não enxerga.
+ * Montador único das respostas escritas pelos filtros da API: 400 do firewall, 401 de credencial
+ * ausente ou inválida, 403 de acesso negado, 404 de recurso que a credencial não enxerga, 413 de
+ * corpo acima do teto e 422 da conta-alvo.
  *
  * <p>O ponto de entrada, o tratador de acesso negado e o filtro de chave escrevem a resposta pelo
  * {@link #write}; os dois {@code @ExceptionHandler} do {@link ApiExceptionHandler} devolvem a mesma
@@ -45,6 +47,19 @@ public final class AccessErrorResponses {
   /** 404 no modelo de erro, igual ao de um recurso que não existe. */
   public static ResponseEntity<ErrorResponse> notFound(HttpServletRequest request) {
     return entity(request, 404, Map.of());
+  }
+
+  /** 413 {@code payload_too_large}, sem campos. */
+  public static ResponseEntity<ErrorResponse> payloadTooLarge(HttpServletRequest request) {
+    return entity(request, 413, Map.of());
+  }
+
+  /** 422 {@code validation_failed} com um item, no parâmetro {@code field}. */
+  public static ResponseEntity<ErrorResponse> invalidParameter(
+      HttpServletRequest request, String field, String reason) {
+    return ResponseEntity.status(422)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ErrorResponses.validation(request, List.of(new FieldViolation(field, reason)), 1));
   }
 
   /**

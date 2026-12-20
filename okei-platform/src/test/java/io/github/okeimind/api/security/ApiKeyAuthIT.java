@@ -32,6 +32,9 @@ class ApiKeyAuthIT extends ApiTestBase {
 
   private static final SecureApiKeyGenerator KEYS = new SecureApiKeyGenerator();
 
+  /** Rota da organização do controller de teste. */
+  private static final String ORGANIZATION_BAITS = "/v1/test/organization/baits";
+
   @Autowired ContextProbe probe;
 
   // Formato da chave e anti-enumeração
@@ -202,7 +205,7 @@ class ApiKeyAuthIT extends ApiTestBase {
     assertThat(http.get("/v1/test/baits/x1-a", bearer(f.x3SandboxKey)).statusCode()).isEqualTo(404);
     assertThat(labels(json(http.get("/v1/test/baits", bearer(f.x3SandboxKey)))))
         .containsExactly("x3-sandbox");
-    assertThat(labels(json(http.get("/v1/test/baits", bearer(f.xOrgSandboxKey)))))
+    assertThat(labels(json(http.get(ORGANIZATION_BAITS, bearer(f.xOrgSandboxKey)))))
         .containsExactly("x3-sandbox");
     assertThat(http.get(onBehalf(f.x1, "/baits"), bearer(f.xOrgSandboxKey)).statusCode())
         .isEqualTo(404);
@@ -294,8 +297,8 @@ class ApiKeyAuthIT extends ApiTestBase {
   }
 
   @Test
-  void organizationCredentialWithoutTargetRunsInTheOrgScope() {
-    JsonNode body = json(http.get("/v1/test/baits", bearer(f.xOrgKey)));
+  void organizationCredentialWithoutTargetRunsInTheOrgScopeOnAnOrganizationRoute() {
+    JsonNode body = json(http.get(ORGANIZATION_BAITS, bearer(f.xOrgKey)));
 
     assertThat(body.get("level").asString()).isEqualTo("ORG");
     assertThat(labels(body))
@@ -319,7 +322,6 @@ class ApiKeyAuthIT extends ApiTestBase {
         "other environment", http.get(onBehalf(f.x3Sandbox, "/baits"), bearer(f.xOrgKey)));
     responses.put(
         "nonexistent", http.get(onBehalf(UUID.randomUUID(), "/baits"), bearer(f.xOrgKey)));
-    responses.put("not a uuid", http.get("/v1/test/on-behalf/not-a-uuid/baits", bearer(f.xOrgKey)));
     responses.put(
         "account credential naming a sibling", http.get(onBehalf(f.x2, "/baits"), bearer(f.x1Key)));
     responses.put(
@@ -381,7 +383,7 @@ class ApiKeyAuthIT extends ApiTestBase {
     String query =
         "?environment=sandbox&organization_id="
             + f.orgY
-            + "&account_id="
+            + "&account="
             + f.y1
             + "&actor="
             + f.yOrgKey.id()
@@ -408,6 +410,132 @@ class ApiKeyAuthIT extends ApiTestBase {
       assertThat(result.get("account").asString()).isEqualTo(f.x1.toString());
       assertThat(result.get("on_behalf_of").asString()).isEmpty();
     }
+  }
+
+  // Conta-alvo pelo parâmetro account_id
+
+  @Test
+  void organizationCredentialWithoutTargetOnABusinessRouteIsRefusedNamingAccountId()
+      throws Exception {
+    int before = ApiTestController.BODY_CALLS.get();
+    recording().clear();
+
+    List<HttpResponse<String>> responses =
+        List.of(
+            http.get("/v1/test/baits", bearer(f.xOrgKey)),
+            http.get("/v1/test/baits/x1-a", bearer(f.xOrgKey)),
+            http.post("/v1/test/baits", bearer(f.xOrgKey), "{\"label\": \"org-write\"}"));
+
+    for (HttpResponse<String> response : responses) {
+      assertThat(response.statusCode()).isEqualTo(422);
+      JsonNode error = json(response).get("error");
+      assertThat(error.get("code").asString()).isEqualTo("validation_failed");
+      assertThat(error.get("fields")).hasSize(1);
+      assertThat(error.get("fields").get(0).get("field").asString()).isEqualTo("account_id");
+      assertThat(error.get("fields").get(0).get("reason").asString()).isEqualTo("required");
+      assertThat(bodyWithoutRequestId(response)).isEqualTo(bodyWithoutRequestId(responses.get(0)));
+    }
+    assertThat(ApiTestController.BODY_CALLS.get()).isEqualTo(before);
+    assertThat(recording().statements()).noneMatch(sql -> sql.contains("tenant_bait"));
+    assertThat(db.baitLabels(f.x1)).doesNotContain("org-write");
+  }
+
+  @Test
+  void accountIdInAHeaderTheBodyOrThePathDoesNotChooseTheTarget() {
+    Map<String, String> headers = new LinkedHashMap<>();
+    headers.put("Authorization", bearer(f.xOrgKey));
+    headers.put("Content-Type", "application/json");
+    headers.put("X-Account-Id", f.x1.toString());
+    headers.put("Account-Id", f.x1.toString());
+    String body = "{\"label\": \"from-body\", \"account_id\": \"" + f.x1 + "\"}";
+
+    HttpResponse<String> header = http.send("GET", "/v1/test/baits", headers, null);
+    HttpResponse<String> inBody = http.send("POST", "/v1/test/baits", headers, body);
+    HttpResponse<String> inPath = http.send("GET", "/v1/test/baits/" + f.x1, headers, null);
+    HttpResponse<String> organization = http.send("GET", ORGANIZATION_BAITS, headers, null);
+
+    for (HttpResponse<String> response : List.of(header, inBody, inPath)) {
+      assertThat(response.statusCode()).isEqualTo(422);
+      assertThat(json(response).get("error").get("fields").get(0).get("field").asString())
+          .isEqualTo("account_id");
+    }
+    assertThat(json(organization).get("level").asString()).isEqualTo("ORG");
+    assertThat(json(organization).get("on_behalf_of").asString()).isEmpty();
+  }
+
+  @Test
+  void repeatedEmptyOrMalformedAccountIdIsAValidationFailureAfterAuthentication() {
+    Map<String, String> reasons = new LinkedHashMap<>();
+    reasons.put("?account_id=" + f.x1 + "&account_id=" + f.x1, "duplicate_parameter");
+    reasons.put("?account_id=" + f.x1 + "&account%5Fid=" + f.x2, "duplicate_parameter");
+    reasons.put("?account_id=", "invalid_format");
+    reasons.put("?account_id", "invalid_format");
+    reasons.put("?account_id=not-a-uuid", "invalid_format");
+    reasons.put("?account_id=" + f.x1.toString().toUpperCase(), "invalid_format");
+    reasons.put("?account_id=" + f.x1 + "%00", "invalid_format");
+
+    reasons.forEach((query, reason) -> {
+      for (Credential credential : List.of(f.xOrgKey, f.x1Key)) {
+        HttpResponse<String> response = http.get("/v1/test/baits" + query, bearer(credential));
+        assertThat(response.statusCode()).as(query).isEqualTo(422);
+        JsonNode field = json(response).get("error").get("fields").get(0);
+        assertThat(field.get("field").asString()).as(query).isEqualTo("account_id");
+        assertThat(field.get("reason").asString()).as(query).isEqualTo(reason);
+        assertThat(response.body()).as(query).doesNotContain("not-a-uuid");
+      }
+      assertThat(http.get("/v1/test/baits" + query, null).statusCode()).as(query).isEqualTo(401);
+      assertThat(http.get("/v1/test/baits" + query, bearer(f.x1Revoked)).statusCode())
+          .as(query)
+          .isEqualTo(401);
+      assertThat(http.get("/v1/test/baits" + query, bearer(f.xOffKey)).statusCode())
+          .as(query)
+          .isEqualTo(403);
+    });
+    // Percent-encoding inválido, que o cliente HTTP comum não manda.
+    String raw =
+        http.raw("GET", "/v1/test/baits?account_id=%ZZ", "Authorization: " + bearer(f.xOrgKey));
+    assertThat(raw).startsWith("HTTP/1.1 422 ").contains("\"field\":\"account_id\"");
+    assertThat(http.raw("GET", "/v1/test/baits?account_id=%ZZ")).startsWith("HTTP/1.1 401 ");
+  }
+
+  // Teto de corpo antes da autenticação
+
+  @Test
+  void bodyAboveTheLimitIsRefusedBeforeAuthenticationWithTheSameResponse() {
+    GeneratedApiKey lookalike = KEYS.generate("production");
+    String canary = "canario-" + UUID.randomUUID();
+    String body = "{\"label\": \"" + canary + "x".repeat(262_144) + "\"}";
+    Map<String, String> authorizations = new LinkedHashMap<>();
+    authorizations.put("no credential", null);
+    authorizations.put("malformed", "Bearer " + lookalike.key().reveal().replace(".", ""));
+    authorizations.put("valid", bearer(f.x1Key));
+    authorizations.put("revoked", bearer(f.x1Revoked));
+    authorizations.put("other environment", bearer(f.x3SandboxKey).replace("ak_test_", "ak_live_"));
+    authorizations.put("lookalike", "Bearer " + lookalike.key().reveal());
+    int callsBefore = counting().calls();
+    recording().clear();
+
+    Map<String, HttpResponse<String>> responses = new LinkedHashMap<>();
+    authorizations.forEach((name, authorization) ->
+        responses.put(name, http.post("/v1/test/baits", authorization, body)));
+
+    HttpResponse<String> reference = responses.get("no credential");
+    assertThat(reference.statusCode()).isEqualTo(413);
+    assertThat(json(reference).get("error").get("code").asString()).isEqualTo("payload_too_large");
+    responses.forEach((name, response) -> {
+      assertThat(response.statusCode()).as(name).isEqualTo(413);
+      assertThat(bodyWithoutRequestId(response))
+          .as(name)
+          .isEqualTo(bodyWithoutRequestId(reference));
+      assertThat(headersWithoutRequestId(response))
+          .as(name)
+          .isEqualTo(headersWithoutRequestId(reference));
+      assertThat(response.headers().firstValue("WWW-Authenticate")).as(name).isEmpty();
+      assertThat(response.body()).as(name).doesNotContain(canary, lookalike.keyId());
+    });
+    assertThat(counting().calls()).isEqualTo(callsBefore);
+    assertThat(recording().statements())
+        .noneMatch(sql -> sql.contains("resolve_credential") || sql.contains("tenant_bait"));
   }
 
   // Contexto da requisição
@@ -446,8 +574,9 @@ class ApiKeyAuthIT extends ApiTestBase {
     assertThat(labels).contains("x1-a", "x1-b").allMatch(label -> label.startsWith("x1-"));
   }
 
+  /** Caminho de teste com a conta-alvo no parâmetro {@code account_id}. */
   private static String onBehalf(UUID account, String rest) {
-    return "/v1/test/on-behalf/" + account + rest;
+    return "/v1/test" + rest + (rest.contains("?") ? "&" : "?") + "account_id=" + account;
   }
 
   private static List<String> labels(JsonNode body) {

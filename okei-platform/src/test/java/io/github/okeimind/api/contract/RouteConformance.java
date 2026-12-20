@@ -14,8 +14,9 @@ import tools.jackson.databind.JsonNode;
 
 /**
  * Compara, nos dois sentidos, as rotas do Spring MVC com as operações do contrato, pelo método e
- * pelo caminho com o nome das variáveis, e o escopo declarado no método do controller com o {@code
- * x-scopes} da operação.
+ * pelo caminho com o nome das variáveis; o escopo declarado no método do controller com o {@code
+ * x-scopes} da operação; e o {@code @RequiresTargetAccount} do método com o {@code
+ * x-target-account: required} da operação.
  */
 final class RouteConformance {
 
@@ -101,6 +102,7 @@ final class RouteConformance {
         divergences.add("planned operation has a route: " + operation.get());
       } else {
         divergences.addAll(scopeDivergences(operation.get(), route));
+        divergences.addAll(targetDivergences(operation.get(), route));
       }
     }
     for (Operation operation : operations) {
@@ -143,6 +145,21 @@ final class RouteConformance {
               + operation);
     }
     return List.of();
+  }
+
+  private static List<String> targetDivergences(Operation operation, Route route) {
+    boolean marked =
+        "required".equals(operation.node().path(ContractConventions.TARGET_ACCOUNT).asString(""));
+    if (marked == route.requiresTarget()) {
+      return List.of();
+    }
+    return List.of(
+        "target account of "
+            + route
+            + (route.requiresTarget() ? " is required" : " is not required")
+            + " but the contract "
+            + (marked ? "marks " : "does not mark ")
+            + operation);
   }
 
   private static boolean isWildcard(String path) {

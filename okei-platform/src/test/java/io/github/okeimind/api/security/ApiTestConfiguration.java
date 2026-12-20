@@ -15,9 +15,8 @@ import java.sql.Statement;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.config.BeanPostProcessor;
@@ -31,43 +30,20 @@ import org.springframework.jdbc.datasource.DelegatingDataSource;
 import org.springframework.security.core.context.SecurityContextHolder;
 
 /**
- * Beans só de teste da API: relógio simulado, conta-alvo lida do caminho, repositório da isca,
- * contador de chamadas ao autenticador, registro dos comandos SQL e a sonda do contexto da
- * requisição.
+ * Beans só de teste da API: relógio simulado, repositório da isca, contador de chamadas ao
+ * autenticador, registro dos comandos SQL e a sonda do contexto da requisição.
  */
 @TestConfiguration(proxyBeanMethods = false)
 @Import(ApiTestController.class)
 public class ApiTestConfiguration {
 
-  /** Caminho de teste que leva a conta-alvo: {@code /v1/test/on-behalf/{conta}/...}. */
-  /** Conta-alvo que faz a fonte lançar exceção dentro do filtro de chave. */
-  static final String EXPLODE = "explode";
-
-  private static final Pattern ON_BEHALF = Pattern.compile("^/v1/test/on-behalf/([^/]*)(?:/.*)?$");
+  /** Conta-alvo que faz o autenticador de teste lançar exceção dentro do filtro de chave. */
+  static final String EXPLODE = UUID.randomUUID().toString();
 
   @Bean
   @Primary
   MutableClock testClock() {
     return new MutableClock(ApiFixtures.START, ZoneOffset.UTC);
-  }
-
-  @Bean
-  TargetAccountSource pathTargetAccountSource() {
-    return request -> {
-      Matcher matcher = ON_BEHALF.matcher(request.getRequestURI());
-      if (!matcher.matches()) {
-        return null;
-      }
-      if (matcher.group(1).startsWith(EXPLODE)) {
-        // Exceção dentro do filtro de chave, com a chave na mensagem, para a varredura de log.
-        throw new IllegalStateException(
-            "target lookup failed for "
-                + request.getRequestURI()
-                + " with "
-                + request.getHeader("Authorization"));
-      }
-      return matcher.group(1);
-    };
   }
 
   @Bean
@@ -127,6 +103,11 @@ public class ApiTestConfiguration {
     public AuthenticationResult authenticate(
         List<@Nullable String> authorizationValues, @Nullable String targetAccount) {
       calls.incrementAndGet();
+      if (EXPLODE.equals(targetAccount)) {
+        // Exceção dentro do filtro de chave, com a chave na mensagem, para a varredura de log.
+        throw new IllegalStateException(
+            "target lookup failed for " + targetAccount + " with " + authorizationValues);
+      }
       return delegate.authenticate(authorizationValues, targetAccount);
     }
 
