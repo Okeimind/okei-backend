@@ -24,6 +24,17 @@ public class ApiBaitRepository implements TenantScoped {
         "SELECT label FROM rls_test.tenant_bait WHERE label = ?", String.class, label);
   }
 
+  /** Troca o rótulo da linha visível no escopo e devolve quantas linhas mudaram. */
+  public int rename(String label, String newLabel) {
+    return jdbc.update(
+        "UPDATE rls_test.tenant_bait SET label = ? WHERE label = ?", newLabel, label);
+  }
+
+  /** Apaga a linha visível no escopo e devolve quantas linhas saíram. */
+  public int delete(String label) {
+    return jdbc.update("DELETE FROM rls_test.tenant_bait WHERE label = ?", label);
+  }
+
   public void insert(UUID organization, UUID account, String environment, String label) {
     jdbc.update(
         "INSERT INTO rls_test.tenant_bait (id, organization_id, account_id, environment, label)"

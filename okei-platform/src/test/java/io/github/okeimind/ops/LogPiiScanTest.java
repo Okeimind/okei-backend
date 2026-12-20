@@ -310,8 +310,24 @@ class LogPiiScanTest {
     assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
-        .contains("keystore_rewrite_overdue");
+        .contains("keystore_rewrite_overdue")
+        .contains("keystore_partition_unprotected")
+        .contains("keystore_app_plan_unprotected")
+        .contains("keystore_secret_statistics")
+        .contains("dead row versions");
     assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
+    // O único rótulo das métricas do keystore é partition, com o resto (0 a 15) ou other.
+    java.util.regex.Pattern tag = java.util.regex.Pattern.compile("tag\\(([^=]+)=([^)]*)\\)");
+    List<String> keystoreMeters =
+        scan.meterTexts.stream().filter(text -> text.contains("okei.keystore.")).toList();
+    assertThat(keystoreMeters).isNotEmpty();
+    for (String text : keystoreMeters) {
+      java.util.regex.Matcher matcher = tag.matcher(text);
+      while (matcher.find()) {
+        assertThat(matcher.group(1)).as(text).isEqualTo("partition");
+        assertThat(matcher.group(2)).as(text).matches("[0-9]|1[0-5]|other|parent");
+      }
+    }
   }
 
   /**
@@ -373,6 +389,28 @@ class LogPiiScanTest {
   }
 
   /**
+   * Recusas do acesso ao storage por ambiente, nas quatro operações e na montagem da chave: a chave
+   * do objeto não chega ao log nem ao texto da exceção, e nenhuma recusa chama a porta.
+   */
+  @Test
+  void objectKeyRefusalsLeaveNoKeyInLogsOrExceptions() {
+    ObjectKeyLogScan scan = ObjectKeyLogScan.run();
+
+    assertThat(scan.portCalls).isZero();
+    assertThat(scan.exceptionTexts).hasSize(25);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(25);
+    assertThat(scan.canary).as("canário sem dígitos").doesNotContainPattern("[0-9]");
+    assertThat(ObjectKeyLogScan.lettersOnly(new byte[] {0x01, 0x23, 0x45, 0x67, (byte) 0x89}))
+        .isEqualTo("ghijklmnop");
+    assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    assertThat(output).doesNotContain(scan.canary);
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha da trilha: recusa do banco com a linha no texto, {@code append} fora de
    * transação, sem ator, com a plataforma fora dos tipos automáticos e com tipo inválido. O log e o
    * texto das exceções não trazem nenhum canário dos campos do {@code data}; o {@code append}
@@ -404,6 +442,47 @@ class LogPiiScanTest {
             "audit append refused: reason=PLATFORM_NOT_AUTOMATIC type=signer.signed scope="
                 + scopeOf(scan),
             "audit append refused: reason=INVALID_EVENT type=invalid scope=" + scopeOf(scan));
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
+   * Caminhos de falha do verificador da trilha: cadeia quebrada, checkpoint que não confere,
+   * reescrita consistente, escopo apagado, folha de outro ambiente, lacuna e evento retroativo, com
+   * canários no payload, no tipo, no ator e no token do carimbo. O log, o relatório e as exceções
+   * trazem só ids opacos, {@code seq}, motivos e contagens: nenhum canário e nenhum tenant. No
+   * escopo de conta, o id do escopo é o da conta: ele vai ao relatório e não ao log.
+   */
+  @Test
+  void auditVerifierFailurePathsLeaveNoPayloadTokenOrTenantInLogsOrReports() {
+    io.github.okeimind.audit.verify.VerifierLogScan scan =
+        io.github.okeimind.audit.verify.VerifierLogScan.run();
+
+    assertThat(scan.failedReports).isEqualTo(19);
+    assertThat(scan.lines)
+        .filteredOn(line -> line.contains("audit verify"))
+        .hasSizeGreaterThanOrEqualTo(19);
+    assertThat(scan.exceptionTexts).hasSize(1);
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.reports)
+            + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    scan.tenantIds.stream().filter(output::contains).findAny().ifPresent(id -> found.add("tenant"));
+    assertThat(found).as("payload, token or tenant found in logs or reports").isEmpty();
+    assertThat(String.join("", scan.lines))
+        .contains("reason=HASH_MISMATCH")
+        .contains("STAMP_INVALID")
+        .contains("ANCHORED_HEAD_MISMATCH")
+        .contains("LEAF_FROM_OTHER_ENVIRONMENT");
+    // Escopo de conta: o id do escopo é o da conta; vai ao relatório, que o perito usa para achar o
+    // escopo, e não vai ao log, que tem só o tipo do escopo
+    assertThat(String.join("", scan.lines)).doesNotContain(scan.accountScopeId);
+    assertThat(scan.accountScopeReport).contains("account:" + scan.accountScopeId);
+    assertThat(String.join("", scan.lines)).contains("scope_type=account");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }

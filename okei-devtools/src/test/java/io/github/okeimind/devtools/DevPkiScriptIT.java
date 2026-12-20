@@ -62,6 +62,7 @@ class DevPkiScriptIT {
     builder.environment().put("JAVA_HOME", System.getProperty("java.home"));
     builder.environment().remove("OKEI_DEVTOOLS_CRL_PORT");
     builder.environment().remove("OKEI_DEVTOOLS_CRL_HOST");
+    builder.environment().remove("OKEI_PORT_CRL");
     builder.environment().putAll(environment);
     Process process = builder.start();
     String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
@@ -122,6 +123,66 @@ class DevPkiScriptIT {
     assertThat(result.exit()).as(result.output()).isZero();
     assertThat(PkiStore.read(copy.resolve(".okei-local/pki")).crlBaseUri().getPort())
         .isEqualTo(20999);
+  }
+
+  private void writePortsFile(String content) throws IOException {
+    Path local = Files.createDirectories(copy.resolve(".okei-local"));
+    Files.writeString(local.resolve("ports.env"), content);
+  }
+
+  private int materialCrlPort() throws IOException {
+    return PkiStore.read(copy.resolve(".okei-local/pki")).crlBaseUri().getPort();
+  }
+
+  @Test
+  void crlPortComesFromThePortsFileWithoutTheVariables() throws Exception {
+    writePortsFile(
+        "# portas\nCOMPOSE_PROJECT_NAME=okei-a\nOKEI_PORT_TSA=21015\nOKEI_PORT_CRL=21016\n");
+
+    Result result = runScript(Map.of());
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    assertThat(materialCrlPort()).isEqualTo(21016);
+  }
+
+  @Test
+  void crlPortVariableBeatsThePortsFile() throws Exception {
+    writePortsFile("OKEI_PORT_CRL=21016\n");
+
+    Result result = runScript(Map.of("OKEI_DEVTOOLS_CRL_PORT", "21026"));
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    assertThat(materialCrlPort()).isEqualTo(21026);
+  }
+
+  @Test
+  void portVariableOfTheEnvironmentBeatsThePortsFile() throws Exception {
+    writePortsFile("OKEI_PORT_CRL=21016\n");
+
+    Result result = runScript(Map.of("OKEI_PORT_CRL", "21036"));
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    assertThat(materialCrlPort()).isEqualTo(21036);
+  }
+
+  @Test
+  void portsFileWithoutTheCrlPortKeepsTheDefault() throws Exception {
+    writePortsFile("COMPOSE_PROJECT_NAME=okei-a\nOKEI_PORT_TSA=21015\n");
+
+    Result result = runScript(Map.of());
+
+    assertThat(result.exit()).as(result.output()).isZero();
+    assertThat(materialCrlPort()).isEqualTo(18319);
+  }
+
+  @Test
+  void invalidCrlPortInThePortsFileIsRefused() throws Exception {
+    writePortsFile("OKEI_PORT_CRL=porta\n");
+
+    Result result = runScript(Map.of());
+
+    assertThat(result.exit()).isNotZero();
+    assertThat(PkiStore.exists(copy.resolve(".okei-local/pki"))).isFalse();
   }
 
   @Test

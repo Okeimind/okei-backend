@@ -14,7 +14,9 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
+import tools.jackson.core.StreamReadConstraints;
 import tools.jackson.core.StreamReadFeature;
+import tools.jackson.core.json.JsonFactory;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -38,6 +40,12 @@ import tools.jackson.databind.json.JsonMapper;
  * {@code 1e2}, vira o {@link Double} mais próximo. A forma canônica dos dois tipos é a mesma para o
  * mesmo valor. Nome de propriedade repetido é recusado na leitura.
  *
+ * <p>Limites de leitura ({@link #parse}): aninhamento de objetos e listas até {@link
+ * #MAX_NESTING_DEPTH}, nome de propriedade até {@link #MAX_NAME_LENGTH} e texto até {@link
+ * #MAX_STRING_LENGTH} caracteres. A escrita não os impõe sozinha; quem grava um valor que precisa
+ * ser lido de volta, como os dados da trilha, confere antes com {@link #requireReadable}, que usa
+ * as mesmas constantes.
+ *
  * <p>Toda recusa sai como {@link IllegalArgumentException}, sem o valor de entrada na mensagem.
  */
 public final class Jcs {
@@ -49,8 +57,27 @@ public final class Jcs {
   private static final MathContext ONE_DIGIT_DOWN = new MathContext(1, RoundingMode.FLOOR);
   private static final MathContext ONE_DIGIT_UP = new MathContext(1, RoundingMode.CEILING);
 
+  /** Maior aninhamento de objetos e listas que {@link #parse} lê. */
+  public static final int MAX_NESTING_DEPTH = 500;
+
+  /** Maior nome de propriedade, em caracteres, que {@link #parse} lê. */
+  public static final int MAX_NAME_LENGTH = 50_000;
+
+  /** Maior texto, em caracteres, que {@link #parse} lê. */
+  public static final int MAX_STRING_LENGTH = 100_000_000;
+
   private static final JsonMapper MAPPER =
-      JsonMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
+      JsonMapper.builder(
+              JsonFactory.builder()
+                  .streamReadConstraints(
+                      StreamReadConstraints.builder()
+                          .maxNestingDepth(MAX_NESTING_DEPTH)
+                          .maxNameLength(MAX_NAME_LENGTH)
+                          .maxStringLength(MAX_STRING_LENGTH)
+                          .build())
+                  .build())
+          .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+          .build();
 
   private Jcs() {}
 
@@ -64,6 +91,49 @@ public final class Jcs {
     StringBuilder out = new StringBuilder();
     write(value, out);
     return out.toString();
+  }
+
+  /**
+   * Confere que {@link #parse} lê de volta a forma canônica do valor: aninhamento até {@link
+   * #MAX_NESTING_DEPTH}, nomes até {@link #MAX_NAME_LENGTH} e textos até {@link #MAX_STRING_LENGTH}
+   * caracteres.
+   *
+   * @throws IllegalArgumentException com o limite que o valor passa, sem o valor
+   */
+  public static void requireReadable(@Nullable Object value) {
+    requireReadable(value, 0);
+  }
+
+  private static void requireReadable(@Nullable Object value, int depth) {
+    switch (value) {
+      case String text -> {
+        if (text.length() > MAX_STRING_LENGTH) {
+          throw new IllegalArgumentException("string longer than " + MAX_STRING_LENGTH);
+        }
+      }
+      case Map<?, ?> map -> {
+        requireDepth(depth + 1);
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+          if (entry.getKey() instanceof String name && name.length() > MAX_NAME_LENGTH) {
+            throw new IllegalArgumentException("property name longer than " + MAX_NAME_LENGTH);
+          }
+          requireReadable(entry.getValue(), depth + 1);
+        }
+      }
+      case List<?> list -> {
+        requireDepth(depth + 1);
+        for (Object element : list) {
+          requireReadable(element, depth + 1);
+        }
+      }
+      case null, default -> {}
+    }
+  }
+
+  private static void requireDepth(int depth) {
+    if (depth > MAX_NESTING_DEPTH) {
+      throw new IllegalArgumentException("nesting deeper than " + MAX_NESTING_DEPTH);
+    }
   }
 
   /**

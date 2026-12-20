@@ -1,4 +1,4 @@
-package io.github.okeimind.files.internal;
+package io.github.okeimind.files;
 
 import java.util.regex.Pattern;
 

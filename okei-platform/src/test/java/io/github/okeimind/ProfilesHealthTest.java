@@ -3,6 +3,9 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.audit.verify.AuditVerifier;
+import io.github.okeimind.audit.verify.ChainVerifier;
+import io.github.okeimind.audit.verify.TrailSource;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KeystoreTestSupport;
@@ -308,6 +311,18 @@ class ProfilesHealthTest {
     void timestampPortExistsOnlyInWorkerAndSeal() {
       assertThat(context.getBeanNamesForType(TimestampPort.class))
           .hasSize(WITH_TIMESTAMP_PORT.contains(profile) ? 1 : 0);
+    }
+
+    /**
+     * O verificador da trilha não é bean em nenhum perfil: não abre conexão própria nem roda no
+     * caminho de requisição. Quem verifica entrega a conexão, administrativa ou com o contexto de
+     * uma conta.
+     */
+    @Test
+    void auditVerifierIsNotABeanInAnyRole() {
+      assertThat(context.getBeanNamesForType(AuditVerifier.class)).isEmpty();
+      assertThat(context.getBeanNamesForType(ChainVerifier.class)).isEmpty();
+      assertThat(context.getBeanNamesForType(TrailSource.class)).isEmpty();
     }
 
     @Test

@@ -6,8 +6,11 @@
 # Uso: scripts/dev-pki.sh [--force]
 #
 # A URL da LCR gravada nos certificados é http://HOST:PORTA, com o host de
-# OKEI_DEVTOOLS_CRL_HOST (padrão localhost) e a porta de OKEI_DEVTOOLS_CRL_PORT
-# (padrão 18319). Se o jar do okei-devtools ainda não existir, o script o
+# OKEI_DEVTOOLS_CRL_HOST (padrão localhost). A porta vem de
+# OKEI_DEVTOOLS_CRL_PORT; sem ela, de OKEI_PORT_CRL do ambiente ou, sem ela, do
+# .okei-local/ports.env gerado por scripts/dev-ports.sh; sem nenhuma, 18319. É a
+# mesma porta em que o Compose publica a LCR. Cada clone ou worktree gera o
+# próprio material. Se o jar do okei-devtools ainda não existir, o script o
 # empacota com o Maven Wrapper. Se o jar for mais antigo que o pom.xml ou que
 # algum arquivo de src/main do módulo, o script recusa e pede
 # ./mvnw -pl okei-devtools package, em vez de gerar o material com código velho.
@@ -21,7 +24,20 @@ fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 out="$root/.okei-local/pki"
 host="${OKEI_DEVTOOLS_CRL_HOST:-localhost}"
-port="${OKEI_DEVTOOLS_CRL_PORT:-18319}"
+ports_file="$root/.okei-local/ports.env"
+
+crl_port_from_file() {
+  if [ -f "$ports_file" ]; then
+    sed -n 's/^[[:space:]]*OKEI_PORT_CRL[[:space:]]*=[[:space:]]*\([^[:space:]]*\)[[:space:]]*$/\1/p' \
+      "$ports_file" | tail -n 1
+  fi
+}
+
+port="${OKEI_DEVTOOLS_CRL_PORT:-${OKEI_PORT_CRL:-}}"
+if [ -z "$port" ]; then
+  port="$(crl_port_from_file)"
+fi
+port="${port:-18319}"
 
 shopt -s nullglob
 find_jar() {

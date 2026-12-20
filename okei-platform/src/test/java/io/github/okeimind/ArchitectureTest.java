@@ -183,7 +183,10 @@ class ArchitectureTest {
           "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
               + " instante e motivo da destruição de chave",
           "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
-          "porta do repositório de signer_key_tombstone, sem tenant");
+          "porta do repositório de signer_key_tombstone, sem tenant",
+          "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
+          "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
+              + " por resto de partição, sem chave nem key_ref");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -272,7 +275,8 @@ class ArchitectureTest {
                   }
                   String module = targetModule.get();
                   String reason;
-                  if (!target.getPackageName().equals(root + "." + module)) {
+                  if (!target.getPackageName().equals(root + "." + module)
+                      && !isPublicSubpackage(root, target.getPackageName())) {
                     reason = "outside the root package of module " + module;
                   } else if (isRepository(target)) {
                     reason = "repository of module " + module;
@@ -289,6 +293,17 @@ class ArchitectureTest {
                 }
               }
             });
+  }
+
+  /**
+   * Subpacotes que fazem parte da interface pública do módulo, além da raiz dele. O componente de
+   * acesso ao storage por ambiente fica em {@code tenancy.environment} e é chamado pelos módulos
+   * que gravam objetos.
+   */
+  static final Set<String> PUBLIC_SUBPACKAGES = Set.of("tenancy.environment");
+
+  private static boolean isPublicSubpackage(String root, String packageName) {
+    return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
   }
 
   /** Regra 1, complemento: repositórios e entidades ficam em {@code <módulo>.internal}. */
@@ -424,10 +439,24 @@ class ArchitectureTest {
    * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
    */
   static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
+    return doesNotReachSecretsStorageOrNetwork(root, root + ".validator..");
+  }
+
+  /**
+   * Regra 6 aplicada ao verificador da trilha ({@code audit.verify}): a mesma regra transitiva do
+   * validator. O verificador não alcança, direto nem por outras classes da raiz, a porta do carimbo
+   * do tempo, o adaptador da TSA, a porta da WORM e o adaptador dela, segredos, storage nem rede: a
+   * conferência do carimbo contra o TrustStore e a comparação com a WORM rodam fora dele.
+   */
+  static ArchRule auditVerifierDoesNotReachStampWormOrNetwork(String root) {
+    return doesNotReachSecretsStorageOrNetwork(root, root + ".audit.verify..");
+  }
+
+  private static ArchRule doesNotReachSecretsStorageOrNetwork(String root, String origins) {
     DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
     return classes()
         .that()
-        .resideInAPackage(root + ".validator..")
+        .resideInAPackage(origins)
         .should(
             new ArchCondition<JavaClass>(
                 "not reach, directly or through other classes, privacy, files, sealing, "
@@ -1168,6 +1197,68 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 15: só o componente de {@code tenancy.environment} chama a porta de storage. Nenhuma
+   * classe fora dele, dos adaptadores de {@code files} e da própria porta alcança, direto ou por
+   * outras classes da aplicação, um tipo atribuível à {@code StoragePort} de {@code files}. A busca
+   * para no componente: quem passa por ele recebe o ambiente do escopo.
+   */
+  static ArchRule storagePortOnlyThroughTheEnvironmentComponent(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "reach the StoragePort, directly or through other classes, only through "
+                    + "tenancy.environment") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (mayReachTheStoragePort(root, origin)) {
+                  return;
+                }
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (isStoragePort(root, target)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !mayReachTheStoragePort(root, target)
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  /** A porta de storage de {@code files} ou um tipo que a implementa. */
+  private static boolean isStoragePort(String root, JavaClass type) {
+    return type.getAllClassesSelfIsAssignableTo().stream()
+        .anyMatch(supertype -> supertype.getName().equals(root + ".files.StoragePort"));
+  }
+
+  /**
+   * Quem pode depender da porta: o componente de {@code tenancy.environment}, os adaptadores de
+   * {@code files} (implementação e configuração) e a própria porta.
+   */
+  private static boolean mayReachTheStoragePort(String root, JavaClass type) {
+    return isUnder(root + ".tenancy.environment", type.getPackageName())
+        || isUnder(root + ".files.adapters", type.getPackageName())
+        || type.getName().equals(root + ".files.StoragePort");
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1182,6 +1273,7 @@ class ArchitectureTest {
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
+        Named.of("audit verifier transitive", auditVerifierDoesNotReachStampWormOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
         Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
@@ -1194,7 +1286,10 @@ class ArchitectureTest {
         Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
         Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
         Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)),
-        Named.of("pure state machines", stateMachinesArePure(ROOT)));
+        Named.of("pure state machines", stateMachinesArePure(ROOT)),
+        Named.of(
+            "storage only through the environment component",
+            storagePortOnlyThroughTheEnvironmentComponent(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1233,9 +1328,11 @@ class ArchitectureTest {
             base + "envelopes.RepositoryShortcut",
             base + "envelopes.EntityShortcut",
             base + "envelopes.AdapterShortcut",
-            base + "envelopes.AdaptersPackageShortcut"),
+            base + "envelopes.AdaptersPackageShortcut",
+            base + "envelopes.TenancyInternalShortcut"),
         List.of(
             base + "envelopes.EnvelopeService",
+            base + "envelopes.EnvironmentStorageUser",
             base + "envelopes.AnchorClient",
             base + "envelopes.EnvelopeQueries",
             base + "audit.AuditLog"));
@@ -1417,6 +1514,19 @@ class ArchitectureTest {
             base + "DocumentValidator",
             base + "web.ValidationPageController",
             base + "EnvelopeLookupValidator"));
+  }
+
+  @Test
+  void auditVerifierReachingTheStampTheWormOrTheNetworkInTwoHopsIsRejected() {
+    String base = FIXTURES + ".verifiernet.audit.";
+    assertViolations(
+        auditVerifierDoesNotReachStampWormOrNetwork(FIXTURES + ".verifiernet"),
+        fixtures("verifiernet"),
+        List.of(
+            base + "verify.StampCheckingVerifier> via <" + base + "internal.StampLookup",
+            base + "verify.WormComparingVerifier> via <" + base + "internal.WormLookup",
+            base + "verify.RemoteVerifier> via <" + base + "internal.RemoteLookup"),
+        List.of(base + "verify.OfflineVerifier"));
   }
 
   @Test
@@ -1658,6 +1768,34 @@ class ArchitectureTest {
   }
 
   @Test
+  void storagePortReachedOutsideTheEnvironmentComponentIsRejected() {
+    String base = FIXTURES + ".storageaccess.";
+    assertViolations(
+        storagePortOnlyThroughTheEnvironmentComponent(FIXTURES + ".storageaccess"),
+        fixtures("storageaccess"),
+        List.of(
+            base + "envelopes.DirectUpload>",
+            base + "envelopes.internal.UploadBridge>",
+            base + "envelopes.ArchiveJob> via <" + base + "envelopes.internal.UploadBridge>",
+            base + "sealing.AdapterShortcut>",
+            base + "sealing.LazyStorage>"),
+        // O BucketAdapter aparece na mensagem como alvo da isca AdapterShortcut, e não como origem.
+        List.of(
+            base + "envelopes.DocumentArchive",
+            base + "tenancy.environment.EnvironmentStorageAccess",
+            base + "files.adapters.s3.BucketConfiguration",
+            base + "files.ObjectKeys"));
+  }
+
+  /** A regra 15 vale para o componente real e para a porta real. */
+  @Test
+  void productionStorageComponentAndPortAreTheOnesTheStorageRuleNames() {
+    assertThat(production.contain(ROOT + ".tenancy.environment.EnvironmentStorageAccess")).isTrue();
+    assertThat(production.contain(ROOT + ".files.StoragePort")).isTrue();
+    assertThat(production.get(ROOT + ".files.StoragePort").isInterface()).isTrue();
+  }
+
+  @Test
   void productionStateMachinesAreCheckedByThePurityRule() {
     assertThat(production.containPackage(ROOT + ".envelopes.state")).isTrue();
     assertThat(
@@ -1697,6 +1835,39 @@ class ArchitectureTest {
             production.contain(
                 "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
         .isTrue();
+  }
+
+  @Test
+  void rewriteStateRepositoryIsAnExceptionOfRuleThreeWithItsReason() {
+    String name = "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository";
+    assertThat(NON_TENANT_REPOSITORIES).containsKey(name);
+    assertThat(NON_TENANT_REPOSITORIES.get(name))
+        .contains("signer_key_rewrite")
+        .contains("sem tenant");
+    assertThat(production.contain(name)).isTrue();
+    assertThat(isRepository(production.get(name))).isTrue();
+  }
+
+  /**
+   * A verificação de partições e o job da reescrita não criam dependência nova: as classes ficam no
+   * pacote interno da {@code privacy} e não alcançam a {@code audit} (regra que a varredura acima
+   * já aplica a todo o código de produção).
+   */
+  @Test
+  void partitionCheckAndRewriteStayInsidePrivacyWithoutReachingAudit() {
+    for (String name :
+        List.of(
+            "io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier",
+            "io.github.okeimind.privacy.internal.keys.KeystoreRewrite",
+            "io.github.okeimind.privacy.internal.keys.SignerKeyPartition",
+            "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository")) {
+      assertThat(production.contain(name)).as(name).isTrue();
+      assertThat(production.get(name).getDirectDependenciesFromSelf())
+          .as(name)
+          .noneMatch(dependency ->
+              dependency.getTargetClass().getPackageName().startsWith(ROOT + ".audit")
+                  || dependency.getTargetClass().getPackageName().startsWith(ROOT + ".ops"));
+    }
   }
 
   @Test

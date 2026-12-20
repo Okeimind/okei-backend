@@ -1,8 +1,6 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.fail;
-import static org.junit.jupiter.api.Assumptions.abort;
 
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.StorageEnvironment;
@@ -15,14 +13,14 @@ import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
+import io.github.okeimind.testing.LocalPorts;
+import io.github.okeimind.testing.LocalPorts.Port;
+import io.github.okeimind.testing.LocalProjectOwnership;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
-import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.math.BigInteger;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
@@ -42,7 +40,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Properties;
 import java.util.UUID;
@@ -63,6 +60,8 @@ import org.springframework.core.env.Environment;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.core.sync.RequestBody;
@@ -81,8 +80,10 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>O valor de {@code okei.environment} vem do teste, como o {@code OKEI_ENVIRONMENT=local} do
  * comando de execução: nenhum {@code application*.yml} o define.
  *
- * <p>Precisa do Compose de pé ({@code docker compose up -d --wait}). Sem ele, o teste é pulado com
- * aviso; com {@code -Dokei.local.required=true}, falha.
+ * <p>Precisa do Compose de pé ({@code docker compose --env-file .okei-local/ports.env up -d
+ * --wait}). As portas vêm do {@link LocalPorts}, a mesma fonte do Compose, e são entregues ao
+ * contexto nas variáveis {@code OKEI_PORT_*} que o perfil {@code local} lê. Sem o Compose, o teste
+ * é pulado com aviso; com {@code -Dokei.local.required=true}, falha.
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
@@ -101,11 +102,10 @@ class LocalEnvironmentIT {
           "okei-sandbox-evidence-images",
           "okei-sandbox-anchors");
 
-  private static final URI MAILPIT_API = URI.create("http://localhost:18025/api/v1/");
-  private static final URI TSA = URI.create("http://localhost:18318/tsa");
+  private static final LocalPorts PORTS = LocalPorts.of(repositoryRoot());
 
-  /** Portas publicadas pelo Compose: bancos, S3, SMTP, API do Mailpit, TSA e LCR. */
-  private static final int[] PUBLISHED_PORTS = {15432, 15433, 18333, 11025, 18025, 18318, 18319};
+  private static final URI MAILPIT_API = URI.create(PORTS.localhostUrl(Port.MAILPIT) + "/api/v1/");
+  private static final URI TSA = URI.create(PORTS.localhostUrl(Port.TSA) + "/tsa");
 
   private static final Path LOCAL_DIR = repositoryRoot().resolve(".okei-local");
 
@@ -122,37 +122,24 @@ class LocalEnvironmentIT {
     return module.toAbsolutePath().getParent();
   }
 
+  @DynamicPropertySource
+  static void localPorts(DynamicPropertyRegistry registry) {
+    PORTS.asVariables().forEach((name, value) -> registry.add(name, () -> value));
+  }
+
+  /**
+   * Antes de qualquer conexão: cada porta pertence ao projeto deste clone, a porta da LCR do
+   * material é a do {@code ports.env} e os arquivos de {@code .okei-local/} existem.
+   */
   @BeforeAll
   static void requireTheComposeEnvironment() {
-    List<String> missing = new ArrayList<>();
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
-      missing.add(".okei-local/compose.env");
-    }
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("pki/pki.properties"))) {
-      missing.add(".okei-local/pki");
-    }
-    if (!Files.isRegularFile(LOCAL_DIR.resolve("kms/master.key"))) {
-      missing.add(".okei-local/kms/master.key");
-    }
-    for (int port : PUBLISHED_PORTS) {
-      try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
-      } catch (IOException e) {
-        missing.add("127.0.0.1:" + port);
-      }
-    }
-    if (!missing.isEmpty()) {
-      String message =
-          "Ambiente local fora do ar (faltam "
-              + missing
-              + "). Rode scripts/dev-credentials.sh, scripts/dev-pki.sh e"
-              + " docker compose up -d --wait.";
-      if (Boolean.getBoolean("okei.local.required")) {
-        fail(message);
-      }
-      System.err.println("LocalEnvironmentIT pulado: " + message);
-      abort(message);
-    }
+    LocalProjectOwnership.requireComposeEnvironment(
+        "LocalEnvironmentIT",
+        repositoryRoot(),
+        PORTS,
+        List.of(Port.values()),
+        List.of("compose.env", "pki/pki.properties", "kms/master.key"),
+        true);
     http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
   }
 
@@ -318,8 +305,10 @@ class LocalEnvironmentIT {
         org.assertj.core.api.Assertions.assertThatThrownBy(operation)
             .isInstanceOf(io.github.okeimind.privacy.crypto.SignerKeyUnavailableException.class);
       }
-      assertThat(rewrite.rewriteNow())
-          .isEqualTo(io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Outcome.REWRITTEN);
+      io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Round round = rewrite.rewriteNow();
+      assertThat(round.partitions()).hasSize(16);
+      assertThat(round.allRewritten()).isTrue();
+      assertThat(round.findings()).isEmpty();
       assertThat(verifier.verify().findings().values())
           .noneMatch(keyRefs -> keyRefs.contains(keyRef));
     }
