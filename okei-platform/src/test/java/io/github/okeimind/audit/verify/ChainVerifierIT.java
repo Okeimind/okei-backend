@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.audit.ActorType;
+import io.github.okeimind.audit.AuditRejectedException;
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.internal.EventHash;
 import io.github.okeimind.audit.internal.HashedEvent;
@@ -35,6 +36,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -467,6 +469,36 @@ class ChainVerifierIT {
     Event first = db.events(PRODUCTION, scope).getFirst();
     assertThat(first.payload()).isNotEqualTo(Jcs.canonicalString(data));
     assertThat(db.chain(PRODUCTION, scope).passed()).isTrue();
+  }
+
+  /**
+   * O {@code append} grava só o payload que o verificador lê de volta: com 499 e 500 níveis de
+   * aninhamento, grava e a cadeia passa; com 501, recusa com {@code INVALID_EVENT} antes do SQL, e
+   * nada é gravado.
+   */
+  @ParameterizedTest(name = "{0} níveis")
+  @ValueSource(ints = {499, 500, 501})
+  void appendRefusesAPayloadTheVerifierCannotRead(int depth) throws SQLException {
+    AuditScope scope = db.envelope(tenant);
+    db.append(tenant, scope, Map.of("first", true));
+    Map<String, Object> data = Map.of("leaf", 1L);
+    for (int i = 1; i < depth; i++) {
+      data = Map.of("n", data);
+    }
+    Map<String, Object> payload = data;
+
+    if (depth <= Jcs.MAX_NESTING_DEPTH) {
+      db.append(tenant, scope, payload);
+      ChainResult result = db.chain(PRODUCTION, scope);
+      assertThat(result.passed()).isTrue();
+      assertThat(result.lastSeq()).isEqualTo(2);
+    } else {
+      assertThatThrownBy(() -> db.append(tenant, scope, payload))
+          .isInstanceOfSatisfying(
+              AuditRejectedException.class,
+              e -> assertThat(e.reason()).isEqualTo(AuditRejectedException.Reason.INVALID_EVENT));
+      assertThat(db.chain(PRODUCTION, scope).lastSeq()).isEqualTo(1);
+    }
   }
 
   /**

@@ -307,6 +307,62 @@ class JcsTest {
         .isEqualTo(expected);
   }
 
+  /** Objeto com {@code depth} níveis de aninhamento: o mais de dentro tem só um número. */
+  private static Map<String, Object> nested(int depth) {
+    Map<String, Object> value = Map.of("leaf", 1L);
+    for (int i = 1; i < depth; i++) {
+      value = Map.of("n", value);
+    }
+    return value;
+  }
+
+  /**
+   * A escrita e a leitura têm o mesmo teto de aninhamento: até {@link Jcs#MAX_NESTING_DEPTH} níveis
+   * o {@code requireReadable} aceita e o {@code parse} lê; acima, os dois recusam.
+   */
+  @ParameterizedTest(name = "{0} níveis")
+  @ValueSource(ints = {499, 500, 501})
+  void writeAndReadShareTheNestingCeiling(int depth) {
+    Map<String, Object> value = nested(depth);
+    String text = Jcs.canonicalString(value);
+    assertThat(Jcs.MAX_NESTING_DEPTH).isEqualTo(500);
+    if (depth <= 500) {
+      Jcs.requireReadable(value);
+      assertThat(Jcs.canonicalString(Jcs.parse(text))).isEqualTo(text);
+    } else {
+      assertThatThrownBy(() -> Jcs.requireReadable(value))
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage("nesting deeper than 500");
+      assertThatThrownBy(() -> Jcs.parse(text)).isInstanceOf(IllegalArgumentException.class);
+    }
+  }
+
+  @Test
+  void listsCountAsNestingLevelsToo() {
+    Object value = List.of(1L);
+    for (int i = 1; i < 501; i++) {
+      value = List.of(value);
+    }
+    Object deep = value;
+    assertThatThrownBy(() -> Jcs.requireReadable(deep))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> Jcs.parse(Jcs.canonicalString(deep)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  @Test
+  void writeAndReadShareTheNameLengthCeiling() {
+    Map<String, Object> atLimit = Map.of("a".repeat(Jcs.MAX_NAME_LENGTH), 1L);
+    Map<String, Object> above = Map.of("a".repeat(Jcs.MAX_NAME_LENGTH + 1), 1L);
+
+    Jcs.requireReadable(atLimit);
+    assertThat(Jcs.parse(Jcs.canonicalString(atLimit))).isEqualTo(atLimit);
+    assertThatThrownBy(() -> Jcs.requireReadable(above))
+        .isInstanceOf(IllegalArgumentException.class);
+    assertThatThrownBy(() -> Jcs.parse(Jcs.canonicalString(above)))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
   private static byte[] sha256(byte[] data) throws Exception {
     return MessageDigest.getInstance("SHA-256").digest(data);
   }

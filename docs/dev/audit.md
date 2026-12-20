@@ -87,7 +87,7 @@ Criação da cabeça: a cabeça de um escopo novo nasce em `startChain`, chamado
 
 O `append`:
 
-1. confere o tipo do evento (dois a quatro nomes em minúsculas separados por ponto) e os dados (os tipos aceitos pela JCS, sem o caractere nulo em texto ou nome, que o `jsonb` recusa), o ator declarado e a regra do ator plataforma, antes de qualquer SQL;
+1. confere o tipo do evento (dois a quatro nomes em minúsculas separados por ponto) e os dados (os tipos aceitos pela JCS, sem o caractere nulo em texto ou nome, que o `jsonb` recusa, e dentro dos limites de leitura do `Jcs.parse`: até `Jcs.MAX_NESTING_DEPTH`, 500 níveis de aninhamento, nomes até `Jcs.MAX_NAME_LENGTH` e textos até `Jcs.MAX_STRING_LENGTH` caracteres), o ator declarado e a regra do ator plataforma, antes de qualquer SQL. O verificador relê o payload pelo `Jcs.parse`, com as mesmas constantes, e o `append` não grava o que ele não leria; o que passa dos limites é recusado com `INVALID_EVENT`;
 2. lê o ambiente do contexto de tenant (`TenantContext.currentScope()`) e faz `SELECT organization_id, account_id, last_seq, last_hash FROM audit_chain WHERE (environment, scope_type, scope_id) = (?, ?, ?) FOR UPDATE`;
 3. lê o instante do `Clock` depois da trava, truncado em milissegundos;
 4. adia para o `COMMIT` a conferência `audit_event_head_covers` (`SET CONSTRAINTS ... DEFERRED`), para o append passar mesmo se quem chama fez `SET CONSTRAINTS ALL IMMEDIATE`, e grava o evento com `seq = last_seq + 1`, `prev_hash = last_hash` e o tenant da cabeça, e atualiza a cabeça, nessa ordem, que é a que os gatilhos exigem;
