@@ -48,9 +48,27 @@ public final class PiiMasker {
   /** Letra, marca de acento ou dígito de qualquer alfabeto. */
   private static final String WORD = "\\p{L}\\p{M}\\p{N}";
 
+  /** Caracteres do usuário do e-mail. */
+  private static final String EMAIL_USER = "[" + WORD + "._%+-]";
+
+  /**
+   * O usuário só começa fora de uma sequência desses caracteres e é consumido sem volta, e o
+   * domínio é uma classe de caracteres até o último ponto seguido de letras. Assim uma palavra
+   * longa sem arroba custa uma passada, um domínio com muitos rótulos não faz o {@code
+   * java.util.regex} recursar uma vez por rótulo, e a busca fica linear no tamanho do texto. Um
+   * domínio com rótulo vazio ({@code a@b..com}) também é mascarado.
+   */
   private static final Pattern EMAIL =
       Pattern.compile(
-          "([" + WORD + "._%+-]+)@[" + WORD + "-]+(?:\\.[" + WORD + "-]+)*\\.(\\p{L}{2,})");
+          "(?<!"
+              + EMAIL_USER
+              + ")("
+              + EMAIL_USER
+              + "++)@["
+              + WORD
+              + "-]["
+              + WORD
+              + ".-]*\\.(\\p{L}{2,})");
 
   private static final String HEX = "[0-9A-Fa-f]";
 

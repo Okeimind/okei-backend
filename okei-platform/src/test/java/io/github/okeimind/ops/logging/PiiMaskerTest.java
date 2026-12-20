@@ -451,6 +451,33 @@ class PiiMaskerTest {
     }
   }
 
+  /**
+   * Domínio com dezenas de milhares de rótulos: a busca de e-mail não estoura a pilha e o e-mail
+   * sai mascarado. Uma repetição de grupo no domínio faria o {@code java.util.regex} recursar uma
+   * vez por rótulo.
+   */
+  @Test
+  void emailWithAVeryLongDomainIsMaskedWithoutOverflowingTheStack() {
+    String domain = "b.".repeat(50_000);
+
+    assertThat(PiiMasker.mask("to signer@" + domain + "test")).isEqualTo("to s***@***.test");
+    String withoutTopLevelDomain = "to signer@b" + ".c".repeat(50_000) + " ok";
+    assertThat(PiiMasker.mask(withoutTopLevelDomain)).isEqualTo(withoutTopLevelDomain);
+  }
+
+  /** Sequências longas sem arroba e com muitos arrobas não mudam o resultado da busca de e-mail. */
+  @Test
+  void longRunsAroundTheAtSignKeepTheSameMatches() {
+    String word = "a".repeat(20_000);
+
+    assertThat(PiiMasker.mask(word)).isEqualTo(word);
+    assertThat(PiiMasker.mask(word + " signer@example.com")).isEqualTo(word + " s***@***.com");
+    assertThat(PiiMasker.mask("x@y@example.com")).isEqualTo("x@y***@***.com");
+    assertThat(PiiMasker.mask("a@b.com@c.com")).isEqualTo("a***@***.com@c.com");
+    assertThat(PiiMasker.mask("a@example.com.123")).isEqualTo("a***@***.com.123");
+    assertThat(PiiMasker.mask("a@b..com")).isEqualTo("a***@***.com");
+  }
+
   @Test
   void dateWithSpaceBeforeTheTimeStaysTheSame() {
     String text = "scheduled for 2026-12-11 13:15:30";
