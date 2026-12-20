@@ -1,6 +1,6 @@
 # Trilha encadeada
 
-Este guia descreve a trilha do módulo `audit`: as tabelas, as cadeias por escopo e ambiente, o evento e o que o hash cobre, o `append`, o ator e os limites. O verificador da cadeia, o checkpoint carimbado e a escrita na WORM chegam depois e completam este guia.
+Este guia descreve a trilha do módulo `audit`: as tabelas, as cadeias por escopo e ambiente, o evento e o que o hash cobre, o `append`, o ator e os limites. O verificador da cadeia e dos checkpoints, no modo só com o banco, está em `docs/dev/audit-verify.md`. O job do checkpoint carimbado e a escrita na WORM chegam depois.
 
 ## Tabelas
 
