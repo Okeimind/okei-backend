@@ -15,6 +15,11 @@ public final class AuditVerificationException extends RuntimeException {
   public enum Failure {
     /** A conexão dada não está numa transação somente leitura. */
     CONNECTION_NOT_READ_ONLY,
+    /**
+     * A transação não tem um instantâneo só: autocommit ligado, ou isolamento fora de {@code
+     * REPEATABLE READ} e {@code SERIALIZABLE}.
+     */
+    CONNECTION_WITHOUT_SNAPSHOT,
     /** O banco recusou ou interrompeu uma leitura. */
     READ_FAILED,
     /** Ambiente fora de {@code production} e {@code sandbox}. */

@@ -28,9 +28,11 @@ public final class ChainVerifier {
   }
 
   /**
-   * Verificador sobre a conexão dada, que precisa estar numa transação somente leitura.
+   * Verificador sobre a conexão dada, que precisa estar numa transação somente leitura em {@code
+   * REPEATABLE READ} ou {@code SERIALIZABLE}, com o autocommit desligado.
    *
-   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} quando não está
+   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} ou {@code
+   *     CONNECTION_WITHOUT_SNAPSHOT} quando não está
    */
   public static ChainVerifier over(Connection connection, VerifierOptions options, Clock clock) {
     return new ChainVerifier(JdbcTrailSource.readOnly(connection, options), options, clock);

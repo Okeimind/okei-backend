@@ -123,16 +123,16 @@ Lidos de `okei.audit.verify.*` por `VerifierOptions.from(environment)`, com os p
 
 ## Leitura e papel
 
-O verificador não é bean do Spring e não abre conexão: lê pela conexão que o chamador entrega, só com `SELECT`, e recusa (`CONNECTION_NOT_READ_ONLY`) a conexão que não está numa transação somente leitura, conferida no servidor por `current_setting('transaction_read_only')`. A leitura é por páginas com chave (`seq`, id, índice ou escopo), nunca com cursor `WITH HOLD`, e cada consulta filtra pelo ambiente e começa pelo índice do escopo ou do checkpoint. Guarda só a página corrente e, de cada checkpoint, a contagem, a raiz, o `genTime` e os motivos. A verificação de um ambiente não lê checkpoint nem folha do outro; lê o hash de um evento do outro ambiente só para nomear a folha trocada de ambiente.
+O verificador não é bean do Spring e não abre conexão: lê pela conexão que o chamador entrega, só com `SELECT`. Antes de qualquer leitura da trilha, confere no servidor, por `current_setting('transaction_read_only')` e `current_setting('transaction_isolation')`, que a transação é somente leitura e tem um instantâneo só: autocommit desligado e isolamento `REPEATABLE READ` ou `SERIALIZABLE`. Recusa a que não é somente leitura (`CONNECTION_NOT_READ_ONLY`) e a que está em `READ COMMITTED` ou em autocommit (`CONNECTION_WITHOUT_SNAPSHOT`), inclusive com o padrão somente leitura da sessão. Sem o instantâneo, cada consulta veria um estado novo, e um `append` ou um checkpoint gravado durante a leitura faria uma trilha íntegra sair com `SEQ_GAP` ou `CHECKPOINT_MISSING`. Com ele, o que é gravado depois do começo da leitura fica de fora do relatório. A leitura é por páginas com chave (`seq`, id, índice ou escopo), nunca com cursor `WITH HOLD`, e cada consulta filtra pelo ambiente e começa pelo índice do escopo ou do checkpoint. Guarda só a página corrente e, de cada checkpoint, a contagem, a raiz, o `genTime` e os motivos. A verificação de um ambiente não lê checkpoint nem folha do outro; lê o hash de um evento do outro ambiente só para nomear a folha trocada de ambiente.
 
-- Um envelope, no contexto da conta: `ChainVerifier` com a conexão do papel de runtime e o contexto aberto pelo `TenantContext`, numa transação somente leitura. A RLS mostra só as cadeias da conta. Os papéis de runtime não têm grant nas tabelas da âncora, e o `AuditVerifier` com essa conexão falha com `READ_FAILED` e SQLSTATE `42501`.
+- Um envelope, no contexto da conta: `ChainVerifier` com a conexão do papel de runtime e o contexto aberto pelo `TenantContext`, numa transação somente leitura em `REPEATABLE READ`. A RLS mostra só as cadeias da conta. Os papéis de runtime não têm grant nas tabelas da âncora, e o `AuditVerifier` com essa conexão falha com `READ_FAILED` e SQLSTATE `42501`.
 - Todos os escopos de um ambiente: `AuditVerifier` com a conexão administrativa de uma ferramenta de operação ou de perícia. Verificar todos os escopos de todas as contas é trabalho de operação, fora do caminho de requisição.
 
 Nenhum papel de runtime tem `BYPASSRLS`, e não existe papel de leitura de auditoria. O verificador está no módulo `audit`, sem rede: a regra transitiva do `validator` do `ArchitectureTest` vale também para `audit.verify` e recusa a porta do carimbo, a porta da WORM, os adaptadores da TSA e da WORM, segredos, storage e rede, alcançados direto ou por outras classes.
 
 ## Como o perito roda
 
-1. Abre uma conexão administrativa com o banco, desliga o autocommit e marca a conexão como somente leitura, de preferência em `REPEATABLE READ`, para ver um instantâneo só durante toda a verificação.
+1. Abre uma conexão administrativa com o banco, desliga o autocommit, põe o isolamento em `REPEATABLE READ` (ou `SERIALIZABLE`) e marca a conexão como somente leitura. O verificador recusa outra combinação.
 2. Para cada ambiente (`production` e `sandbox`), roda:
 
    ```java

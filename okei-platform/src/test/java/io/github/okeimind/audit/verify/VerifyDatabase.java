@@ -167,10 +167,18 @@ public final class VerifyDatabase implements AutoCloseable {
     T run(Connection connection) throws SQLException;
   }
 
-  /** Roda o trabalho na conexão administrativa, numa transação somente leitura. */
+  /**
+   * Roda o trabalho na conexão administrativa, numa transação somente leitura e com instantâneo.
+   */
   public <T> T readOnly(SqlWork<T> work) throws SQLException {
+    return readOnly(Connection.TRANSACTION_REPEATABLE_READ, work);
+  }
+
+  /** Roda o trabalho na conexão administrativa, somente leitura, no isolamento dado. */
+  public <T> T readOnly(int isolation, SqlWork<T> work) throws SQLException {
     try (Connection admin = database.admin()) {
       admin.setAutoCommit(false);
+      admin.setTransactionIsolation(isolation);
       admin.setReadOnly(true);
       try {
         return work.run(admin);

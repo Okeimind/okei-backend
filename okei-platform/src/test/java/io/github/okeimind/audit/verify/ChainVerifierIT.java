@@ -296,6 +296,7 @@ class ChainVerifierIT {
   private static ChainResult chainAsApi(TenantScope context, AuditScope scope) throws SQLException {
     try (Connection api = db.database.connectAs("app_api")) {
       api.setAutoCommit(false);
+      api.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
       api.setReadOnly(true);
       try {
         openContext(api, context);
@@ -327,6 +328,7 @@ class ChainVerifierIT {
 
     try (Connection api = db.database.connectAs("app_api")) {
       api.setAutoCommit(false);
+      api.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
       api.setReadOnly(true);
       openContext(api, tenant.account());
       assertThatThrownBy(() ->
@@ -372,6 +374,78 @@ class ChainVerifierIT {
           .hasMessage("audit verification failed: CONNECTION_NOT_READ_ONLY");
       admin.rollback();
     }
+  }
+
+  /**
+   * Sem instantâneo só, um {@code append} gravado durante a leitura faria a cadeia íntegra sair com
+   * {@code SEQ_GAP}: a conexão em {@code READ COMMITTED} e a em autocommit com o padrão somente
+   * leitura são recusadas antes de qualquer leitura da trilha.
+   */
+  @Test
+  void connectionWithoutASingleSnapshotIsRefused() throws SQLException {
+    try (Connection admin = db.database.admin()) {
+      admin.setAutoCommit(false);
+      admin.setTransactionIsolation(Connection.TRANSACTION_READ_COMMITTED);
+      admin.setReadOnly(true);
+      assertThatThrownBy(() -> ChainVerifier.over(admin, VerifierOptions.defaults(), db.clock))
+          .isInstanceOfSatisfying(
+              AuditVerificationException.class,
+              e ->
+                  assertThat(e.failure())
+                      .isEqualTo(AuditVerificationException.Failure.CONNECTION_WITHOUT_SNAPSHOT));
+      admin.rollback();
+    }
+    try (Connection admin = db.database.admin()) {
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("SET default_transaction_read_only = on");
+        statement.execute("SET default_transaction_isolation = 'repeatable read'");
+      }
+      assertThat(admin.getAutoCommit()).isTrue();
+      assertThatThrownBy(() -> AuditVerifier.over(admin, VerifierOptions.defaults(), db.clock))
+          .isInstanceOf(AuditVerificationException.class)
+          .hasMessage("audit verification failed: CONNECTION_WITHOUT_SNAPSHOT");
+    }
+    try (Connection admin = db.database.admin()) {
+      admin.setAutoCommit(false);
+      admin.setTransactionIsolation(Connection.TRANSACTION_SERIALIZABLE);
+      admin.setReadOnly(true);
+      assertThat(ChainVerifier.over(admin, VerifierOptions.defaults(), db.clock)).isNotNull();
+      admin.rollback();
+    }
+  }
+
+  /**
+   * Um {@code append} real gravado entre a última página de eventos e a leitura da cabeça: com o
+   * instantâneo do {@code REPEATABLE READ}, a cadeia íntegra passa, com os 8 eventos do começo da
+   * leitura.
+   */
+  @Test
+  void appendDuringTheVerificationIsNotSeenAndTheIntactChainPasses() throws SQLException {
+    AuditScope scope = chainOfEight();
+    java.util.concurrent.atomic.AtomicBoolean fired =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    ChainResult result =
+        db.readOnly(connection -> {
+          TrailSource racing =
+              new DelegatingSource(
+                  JdbcTrailSource.readOnly(connection, VerifierOptions.defaults())) {
+                @Override
+                public java.util.Optional<Head> head(String environment, AuditScope target) {
+                  if (fired.compareAndSet(false, true)) {
+                    db.append(tenant, scope, Map.of("concurrent", 1L));
+                  }
+                  return super.head(environment, target);
+                }
+              };
+          return new ChainVerifier(racing, VerifierOptions.defaults(), db.clock)
+              .verify(PRODUCTION, scope);
+        });
+
+    assertThat(fired).isTrue();
+    assertThat(result.passed()).isTrue();
+    assertThat(result.lastSeq()).isEqualTo(8);
+    assertThat(db.chain(PRODUCTION, scope).lastSeq()).isEqualTo(9);
   }
 
   /**

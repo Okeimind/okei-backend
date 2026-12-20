@@ -12,6 +12,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
@@ -51,27 +52,50 @@ final class JdbcTrailSource implements TrailSource {
         (int) Math.min(Integer.MAX_VALUE, options.queryTimeout().toSeconds());
   }
 
+  /** Níveis de isolamento com um instantâneo só para a transação inteira. */
+  private static final Set<String> SNAPSHOT_LEVELS = Set.of("repeatable read", "serializable");
+
   /**
-   * Fonte sobre a conexão, depois de conferir no servidor que a transação é somente leitura.
+   * Fonte sobre a conexão, depois de conferir no servidor que a transação é somente leitura e tem
+   * um instantâneo só: autocommit desligado e isolamento {@code REPEATABLE READ} ou {@code
+   * SERIALIZABLE}. Em {@code READ COMMITTED} ou em autocommit, cada consulta vê um instantâneo
+   * novo, e um {@code append} ou um checkpoint gravado durante a leitura faria uma trilha íntegra
+   * sair com {@code SEQ_GAP} ou {@code CHECKPOINT_MISSING}. Esta é a primeira consulta da
+   * transação: é ela que fixa o instantâneo.
    *
-   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} quando não é
+   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} quando a transação não
+   *     é somente leitura, e com {@code CONNECTION_WITHOUT_SNAPSHOT} quando não tem instantâneo só
    */
   static JdbcTrailSource readOnly(Connection connection, VerifierOptions options) {
     JdbcTrailSource source = new JdbcTrailSource(connection, options);
-    String readOnly =
+    List<String> settings =
         source
             .query(
-                "SELECT current_setting('transaction_read_only')",
+                "SELECT current_setting('transaction_read_only'),"
+                    + " current_setting('transaction_isolation')",
                 statement -> {},
-                row -> row.getString(1))
+                row -> List.of(row.getString(1), row.getString(2)))
             .stream()
             .findFirst()
-            .orElse("off");
-    if (!"on".equals(readOnly)) {
+            .orElse(List.of("off", ""));
+    if (!"on".equals(settings.get(0))) {
       throw new AuditVerificationException(
           AuditVerificationException.Failure.CONNECTION_NOT_READ_ONLY, null);
     }
+    if (source.autoCommit() || !SNAPSHOT_LEVELS.contains(settings.get(1))) {
+      throw new AuditVerificationException(
+          AuditVerificationException.Failure.CONNECTION_WITHOUT_SNAPSHOT, null);
+    }
     return source;
+  }
+
+  private boolean autoCommit() {
+    try {
+      return connection.getAutoCommit();
+    } catch (SQLException e) {
+      throw new AuditVerificationException(
+          AuditVerificationException.Failure.READ_FAILED, e.getSQLState());
+    }
   }
 
   @Override

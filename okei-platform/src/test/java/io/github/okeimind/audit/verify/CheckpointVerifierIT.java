@@ -4,12 +4,14 @@ import static io.github.okeimind.audit.verify.VerifyDatabase.PRODUCTION;
 import static io.github.okeimind.audit.verify.VerifyDatabase.SANDBOX;
 import static io.github.okeimind.audit.verify.VerifyDatabase.exec;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.verify.TrailSource.Checkpoint;
 import io.github.okeimind.audit.verify.TrailSource.Event;
 import io.github.okeimind.audit.verify.VerifyDatabase.Tenant;
 import io.github.okeimind.db.MigratedPostgres;
+import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
@@ -406,6 +408,63 @@ class CheckpointVerifierIT {
 
     assertPasses(PRODUCTION);
     assertThat(db.verify(SANDBOX).passed()).isFalse();
+  }
+
+  // Instantâneo da leitura
+
+  /**
+   * Um checkpoint gravado depois da leitura dos checkpoints e antes da leitura das folhas do
+   * escopo: com o instantâneo do {@code REPEATABLE READ}, a folha nova não aparece e a trilha
+   * íntegra passa. Em {@code READ COMMITTED}, a conexão é recusada.
+   */
+  @Test
+  void checkpointWrittenDuringTheVerificationIsNotSeenAndTheIntactTrailPasses()
+      throws SQLException {
+    AuditScope scope = db.envelope(tenant);
+    db.appendMany(tenant, scope, 4);
+    db.checkpoint(PRODUCTION);
+    db.clock.advance(Duration.ofMinutes(30));
+    db.appendMany(tenant, scope, 1);
+    assertPasses(PRODUCTION);
+    java.util.concurrent.atomic.AtomicBoolean fired =
+        new java.util.concurrent.atomic.AtomicBoolean();
+
+    VerificationReport report =
+        db.readOnly(connection -> {
+          TrailSource racing =
+              new DelegatingSource(
+                  JdbcTrailSource.readOnly(connection, VerifierOptions.defaults())) {
+                @Override
+                public List<TrailSource.Leaf> scopeLeaves(
+                    String environment,
+                    AuditScope target,
+                    TrailSource.@org.jspecify.annotations.Nullable Leaf after,
+                    int limit) {
+                  if (fired.compareAndSet(false, true)) {
+                    try {
+                      db.checkpoint(PRODUCTION);
+                    } catch (SQLException e) {
+                      throw new IllegalStateException(e);
+                    }
+                  }
+                  return super.scopeLeaves(environment, target, after, limit);
+                }
+              };
+          return new AuditVerifier(racing, VerifierOptions.defaults(), db.clock)
+              .verify(PRODUCTION, ScopeSelection.all());
+        });
+
+    assertThat(fired).isTrue();
+    assertThat(report.passed()).isTrue();
+    assertThat(report.totals().checkpoints()).isEqualTo(1);
+    assertThat(db.checkpoints(PRODUCTION)).hasSize(2);
+    assertPasses(PRODUCTION);
+    assertThatThrownBy(() ->
+            db.readOnly(
+                Connection.TRANSACTION_READ_COMMITTED,
+                connection -> AuditVerifier.over(connection, VerifierOptions.defaults(), db.clock)))
+        .isInstanceOf(AuditVerificationException.class)
+        .hasMessage("audit verification failed: CONNECTION_WITHOUT_SNAPSHOT");
   }
 
   // genTime, lacuna e evento retroativo

@@ -17,8 +17,9 @@ import org.slf4j.LoggerFactory;
  * recalculada e as folhas conferidas contra ela. O relatório diz o que este modo não cobre.
  *
  * <p>Não é bean do Spring e não abre conexão: lê pela conexão que o chamador entrega, que precisa
- * estar numa transação somente leitura. A conexão administrativa de uma ferramenta de operação ou
- * de perícia vê todos os escopos; o contexto de uma conta, pela RLS, só os dela, e nenhum papel de
+ * estar numa transação somente leitura em {@code REPEATABLE READ} ou {@code SERIALIZABLE}, para ler
+ * um instantâneo só do começo ao fim. A conexão administrativa de uma ferramenta de operação ou de
+ * perícia vê todos os escopos; o contexto de uma conta, pela RLS, só os dela, e nenhum papel de
  * runtime lê as tabelas da âncora (para esse caso, {@link ChainVerifier}).
  *
  * <p>Log: uma linha por checkpoint e por escopo reprovados, até o teto do relatório, e uma linha de
@@ -48,9 +49,11 @@ public final class AuditVerifier {
   }
 
   /**
-   * Verificador sobre a conexão dada, que precisa estar numa transação somente leitura.
+   * Verificador sobre a conexão dada, que precisa estar numa transação somente leitura em {@code
+   * REPEATABLE READ} ou {@code SERIALIZABLE}, com o autocommit desligado.
    *
-   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} quando não está
+   * @throws AuditVerificationException com {@code CONNECTION_NOT_READ_ONLY} ou {@code
+   *     CONNECTION_WITHOUT_SNAPSHOT} quando não está
    */
   public static AuditVerifier over(Connection connection, VerifierOptions options, Clock clock) {
     return new AuditVerifier(JdbcTrailSource.readOnly(connection, options), options, clock);
