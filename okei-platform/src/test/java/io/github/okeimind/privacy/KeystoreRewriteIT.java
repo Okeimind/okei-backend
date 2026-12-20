@@ -452,6 +452,78 @@ class KeystoreRewriteIT {
         .isNull();
   }
 
+  // Partição presa em ACCESS EXCLUSIVE por outra sessão
+
+  /**
+   * O administrador segura a partição 11 em {@code ACCESS EXCLUSIVE}: a verificação e a lista de
+   * partições leem o catálogo sem abrir a partição, a reescrita da 11 falha pelo {@code
+   * lock_timeout} e as outras 15 terminam, dentro do limite do teste.
+   */
+  @Test
+  void partitionHeldInAccessExclusiveFailsAloneAndTheRoundEnds() throws Exception {
+    fillEveryPartition(keys(), 1);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    Round round;
+    try (Connection holder = keystore.admin()) {
+      holder.setAutoCommit(false);
+      try (Statement statement = holder.createStatement()) {
+        statement.execute("LOCK TABLE signer_key_p11 IN ACCESS EXCLUSIVE MODE");
+      }
+      CompletableFuture<Round> running =
+          CompletableFuture.supplyAsync(() -> rewrite(registry).run());
+      try {
+        round = running.get(30, TimeUnit.SECONDS);
+      } finally {
+        holder.rollback();
+      }
+    }
+
+    assertThat(round.verified()).as("a verificação concluiu sem esperar a partição").isTrue();
+    assertThat(round.outcome(11)).contains(Outcome.LOCK_TIMEOUT);
+    assertThat(round.rewritten()).hasSize(15).doesNotContain(KeystorePartitions.name(11));
+    assertThat(round.findings()).isEmpty();
+  }
+
+  /**
+   * Um {@code VACUUM FULL} que ficou no servidor depois da queda do worker (aqui parado pela trava
+   * de teste) segura a partição 6: a rodada seguinte não espera por ele, a 6 falha pelo {@code
+   * lock_timeout} e as outras 15 terminam.
+   */
+  @Test
+  void orphanRewriteLeftOnTheServerDoesNotStopTheNextRound() throws Exception {
+    fillEveryPartition(keys(), 1);
+    String held = KeystorePartitions.name(6);
+    partitions.installGate(held);
+    Round round;
+    CompletableFuture<Void> orphan;
+    try (Connection gate = partitions.closeGate()) {
+      orphan =
+          CompletableFuture.runAsync(() -> {
+            try (Connection connection = maintainer.getConnection();
+                Statement statement = connection.createStatement()) {
+              statement.execute("VACUUM (FULL) " + held);
+            } catch (SQLException e) {
+              throw new IllegalStateException("orphan rewrite failed", e);
+            }
+          });
+      partitions.awaitExclusiveLock(held);
+      CompletableFuture<Round> running =
+          CompletableFuture.supplyAsync(() -> rewrite(new SimpleMeterRegistry()).run());
+      try {
+        round = running.get(30, TimeUnit.SECONDS);
+      } finally {
+        try (Statement statement = gate.createStatement()) {
+          statement.execute("SELECT pg_advisory_unlock_all()");
+        }
+      }
+    }
+    orphan.get(60, TimeUnit.SECONDS);
+
+    assertThat(round.verified()).isTrue();
+    assertThat(round.outcome(6)).contains(Outcome.LOCK_TIMEOUT);
+    assertThat(round.rewritten()).hasSize(15).doesNotContain(held);
+  }
+
   // Nova tentativa no mesmo dia e alerta por partição
 
   @Test

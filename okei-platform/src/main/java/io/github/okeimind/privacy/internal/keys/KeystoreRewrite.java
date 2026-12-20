@@ -121,11 +121,14 @@ public final class KeystoreRewrite {
   public record PartitionResult(SignerKeyPartition partition, Outcome outcome) {}
 
   /**
-   * Resultado de uma rodada: o de cada partição listada no catálogo, os desvios da verificação e os
-   * rótulos das partições em atraso.
+   * Resultado de uma rodada: o de cada partição listada no catálogo, se a verificação de partições
+   * concluiu, os desvios dela e os rótulos das partições em atraso.
    */
   public record Round(
-      List<PartitionResult> partitions, List<Finding> findings, Set<String> overdue) {
+      List<PartitionResult> partitions,
+      boolean verified,
+      List<Finding> findings,
+      Set<String> overdue) {
 
     /** Resultado da partição da migração com esse resto, se o catálogo a listou. */
     public Optional<Outcome> outcome(int remainder) {
@@ -182,8 +185,8 @@ public final class KeystoreRewrite {
     this.lockTimeout = lockTimeout;
     this.retryInterval = retryInterval;
     this.durationCeiling = durationCeiling;
-    this.states = new SignerKeyRewriteRepository(maintainer);
-    this.verifier = new KeystorePartitionVerifier(maintainer, registry);
+    this.states = new SignerKeyRewriteRepository(maintainer, lockTimeout);
+    this.verifier = new KeystorePartitionVerifier(maintainer, registry, lockTimeout);
     this.started = clock.instant();
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
       String label = Integer.toString(remainder);
@@ -203,7 +206,9 @@ public final class KeystoreRewrite {
   }
 
   private Round round(boolean force) {
-    List<Finding> findings = verify();
+    Optional<List<Finding>> verification = verify();
+    boolean verified = verification.isPresent();
+    List<Finding> findings = verification.orElse(List.of());
     List<SignerKeyPartition> partitions;
     Map<Integer, State> known;
     try {
@@ -213,7 +218,7 @@ public final class KeystoreRewrite {
       LOG.atWarn()
           .addKeyValue("sql_state", state(e))
           .log("keystore signer_key rewrite could not read its partitions: SQLSTATE {}", state(e));
-      return new Round(List.of(), findings, overdue(List.of(), unreachable()));
+      return new Round(List.of(), verified, findings, overdue(List.of(), unreachable()));
     }
     List<PartitionResult> results = new ArrayList<>();
     for (SignerKeyPartition partition : partitions) {
@@ -230,7 +235,7 @@ public final class KeystoreRewrite {
       }
     }
     lastKnown = Map.copyOf(known);
-    return new Round(List.copyOf(results), findings, overdue(partitions, known));
+    return new Round(List.copyOf(results), verified, findings, overdue(partitions, known));
   }
 
   /**
@@ -249,19 +254,24 @@ public final class KeystoreRewrite {
     return unknown;
   }
 
-  private List<Finding> verify() {
+  /** Desvios da verificação de partições; vazio quando ela não concluiu. */
+  private Optional<List<Finding>> verify() {
     try {
-      return verifier.verify();
+      return Optional.of(verifier.verify());
     } catch (SQLException e) {
-      LOG.atWarn()
+      LOG.atError()
+          .addKeyValue("alert", KeystorePartitionVerifier.ALERT)
           .addKeyValue("sql_state", state(e))
-          .log("keystore signer_key partition check failed with SQLSTATE {}", state(e));
-      return List.of();
+          .log(
+              "{}: keystore signer_key partition check did not finish, SQLSTATE {}",
+              KeystorePartitionVerifier.ALERT,
+              state(e));
+      return Optional.empty();
     }
   }
 
   private List<SignerKeyPartition> partitions() throws SQLException {
-    try (Connection connection = maintainer.getConnection()) {
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout)) {
       return SignerKeyPartition.list(connection);
     }
   }
@@ -283,10 +293,9 @@ public final class KeystoreRewrite {
   private Outcome rewrite(SignerKeyPartition partition) {
     String label = partition.label();
     long elapsed;
-    try (Connection connection = maintainer.getConnection();
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout);
         Statement statement = connection.createStatement()) {
       connection.setAutoCommit(true);
-      statement.execute("SET lock_timeout = '" + lockTimeout.toMillis() + "ms'");
       long before = filenode(connection, partition);
       long begin = System.nanoTime();
       statement.execute("VACUUM (FULL, VERBOSE) " + partition.table());

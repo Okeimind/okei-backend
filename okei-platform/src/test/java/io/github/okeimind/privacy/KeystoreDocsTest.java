@@ -68,6 +68,10 @@ class KeystoreDocsTest {
             "okei.keystore.rewrite.retry-interval",
             "keystore_app_plan_unprotected",
             "57014",
+            "attacl",
+            "extra_grants",
+            "subpartition",
+            "pg_partition_tree",
             "fsync",
             "KeystoreRewriteLoadIT");
   }

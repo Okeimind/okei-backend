@@ -29,8 +29,13 @@ public record SignerKeyPartition(String table, int modulus, int remainder) {
   /** Rótulo de partição fora do módulo e dos restos esperados. */
   public static final String OTHER = "other";
 
+  /**
+   * O limite como o catálogo o guarda ({@code relpartbound} em texto). Ler o texto não abre a
+   * partição; o {@code pg_get_expr} abriria e esperaria a partição presa em {@code ACCESS
+   * EXCLUSIVE} por outra sessão.
+   */
   private static final Pattern HASH_BOUND =
-      Pattern.compile("WITH \\(modulus (\\d+), remainder (\\d+)\\)");
+      Pattern.compile(":strategy h .*:modulus (\\d+) :remainder (\\d+)");
 
   private static final Comparator<SignerKeyPartition> ORDER =
       Comparator.comparingInt(SignerKeyPartition::remainder)
@@ -47,12 +52,15 @@ public record SignerKeyPartition(String table, int modulus, int remainder) {
     return expected() ? Integer.toString(remainder) : OTHER;
   }
 
-  /** Partições da {@code signer_key}, em ordem de resto, módulo e nome. */
+  /**
+   * Partições da {@code signer_key}, em ordem de resto, módulo e nome, só pelo catálogo: nenhuma
+   * partição é aberta nem travada.
+   */
   static List<SignerKeyPartition> list(Connection connection) throws SQLException {
     List<SignerKeyPartition> partitions = new ArrayList<>();
     try (PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT c.oid::pg_catalog.regclass::text, pg_catalog.pg_get_expr(c.relpartbound, c.oid)"
+                "SELECT c.oid::pg_catalog.regclass::text, c.relpartbound::text"
                     + " FROM pg_catalog.pg_inherits i"
                     + " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
                     + " WHERE i.inhparent = 'public.signer_key'::regclass");

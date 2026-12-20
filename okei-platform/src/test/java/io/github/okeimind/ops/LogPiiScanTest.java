@@ -325,7 +325,7 @@ class LogPiiScanTest {
       java.util.regex.Matcher matcher = tag.matcher(text);
       while (matcher.find()) {
         assertThat(matcher.group(1)).as(text).isEqualTo("partition");
-        assertThat(matcher.group(2)).as(text).matches("[0-9]|1[0-5]|other");
+        assertThat(matcher.group(2)).as(text).matches("[0-9]|1[0-5]|other|parent");
       }
     }
   }

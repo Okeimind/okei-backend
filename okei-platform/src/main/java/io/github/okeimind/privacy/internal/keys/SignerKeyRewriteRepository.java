@@ -5,6 +5,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
 import java.util.Optional;
@@ -29,15 +30,21 @@ public final class SignerKeyRewriteRepository {
       Optional<String> lastErrorCode) {}
 
   private final DataSource maintainer;
+  private final Duration lockTimeout;
 
   public SignerKeyRewriteRepository(DataSource maintainer) {
+    this(maintainer, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+  }
+
+  public SignerKeyRewriteRepository(DataSource maintainer, Duration lockTimeout) {
     this.maintainer = maintainer;
+    this.lockTimeout = lockTimeout;
   }
 
   /** As linhas da tabela, por resto. */
   public Map<Integer, State> states() throws SQLException {
     Map<Integer, State> states = new TreeMap<>();
-    try (Connection connection = maintainer.getConnection();
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout);
         PreparedStatement statement =
             connection.prepareStatement(
                 "SELECT partition_remainder, last_success_at, last_attempt_at,"
@@ -84,7 +91,7 @@ public final class SignerKeyRewriteRepository {
 
   private boolean update(String sql, int remainder, Instant at, @Nullable String errorCode)
       throws SQLException {
-    try (Connection connection = maintainer.getConnection();
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout);
         PreparedStatement statement = connection.prepareStatement(sql)) {
       connection.setAutoCommit(true);
       int index = 1;

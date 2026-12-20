@@ -265,6 +265,91 @@ class KeystorePartitionGuardIT {
     assertThat(round.rewritten()).contains("half_low_p07", "half_high_p07");
   }
 
+  // Privilégio de coluna e privilégio a mais
+
+  /**
+   * Ataque pelo dono com grant de coluna: {@code GRANT UPDATE (wrapped_key)} numa partição deixa o
+   * {@code ks_app} sobrescrever as chaves dela sem lápide, com um {@code UPDATE} sem filtro (que
+   * não pede {@code SELECT}). A verificação compara os privilégios de tabela e de coluna com a
+   * matriz e aponta a partição.
+   */
+  @Test
+  void columnGrantToTheAppOnAPartitionIsFlagged() throws Exception {
+    UUID keyRef = insertKey(7);
+    owner("GRANT UPDATE (wrapped_key) ON signer_key_p07 TO ks_app");
+    try (Connection app = as("ks_app").getConnection();
+        Statement statement = app.createStatement()) {
+      assertThat(
+              statement.executeUpdate(
+                  "UPDATE signer_key_p07 SET wrapped_key = decode(repeat('00', 60), 'hex')"))
+          .as("o ataque funciona: o ks_app sobrescreve a chave %s sem lápide", keyRef)
+          .isEqualTo(1);
+    }
+
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactly(new Finding("7", Item.APP_GRANTS));
+  }
+
+  /** Na pai, o {@code ks_app} tem só {@code SELECT} e {@code INSERT} de tabela. */
+  @Test
+  void extraGrantToTheAppOnTheParentIsFlagged() throws Exception {
+    owner("GRANT UPDATE (account_id) ON signer_key TO ks_app");
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.APP_GRANTS));
+
+    owner(
+        "REVOKE UPDATE (account_id) ON signer_key FROM ks_app",
+        "GRANT DELETE ON signer_key TO ks_app");
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.APP_GRANTS));
+  }
+
+  /** Privilégio de outro papel fora da matriz, de tabela ou de coluna, também é desvio. */
+  @Test
+  void grantToAnotherRoleOutsideTheMatrixIsFlagged() throws Exception {
+    owner(
+        "GRANT SELECT ON signer_key_p05 TO ks_maintainer",
+        "GRANT SELECT (wrapped_key) ON signer_key_p06 TO ks_maintainer");
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactlyInAnyOrder(
+            new Finding("5", Item.EXTRA_GRANTS), new Finding("6", Item.EXTRA_GRANTS));
+  }
+
+  // Outros caminhos de estatística da wrapped_key
+
+  /**
+   * Índice de expressão, estatística estendida e subpartição guardam valores das colunas por fora
+   * do alvo de estatística da coluna. A verificação aponta cada um.
+   */
+  @Test
+  void expressionIndexExtendedStatisticsAndSubpartitionAreFlagged() throws Exception {
+    owner(
+        "CREATE INDEX okei_expression ON signer_key_p08 ((substr(wrapped_key, 1, 4)))",
+        "CREATE STATISTICS okei_extended ON account_id, environment FROM signer_key_p09",
+        "ALTER TABLE signer_key DETACH PARTITION signer_key_p05",
+        "CREATE TABLE signer_key_p05_tree PARTITION OF signer_key"
+            + " FOR VALUES WITH (MODULUS 16, REMAINDER 5) PARTITION BY HASH (key_ref)",
+        "ALTER TABLE signer_key_p05_tree ALTER COLUMN wrapped_key SET STATISTICS 0",
+        "GRANT MAINTAIN ON signer_key_p05_tree TO ks_maintainer");
+
+    assertThat(verifier(new SimpleMeterRegistry()).verify())
+        .containsExactlyInAnyOrder(
+            new Finding("8", Item.EXPRESSION_INDEX),
+            new Finding("9", Item.EXTENDED_STATISTICS),
+            new Finding("5", Item.SUBPARTITION));
+  }
+
+  /** O ajuste de plano em maiúsculas vale o mesmo e não é desvio. */
+  @Test
+  void planSettingInUpperCaseIsNotAFinding() throws Exception {
+    try {
+      admin("ALTER ROLE ks_app SET plan_cache_mode = 'FORCE_CUSTOM_PLAN'");
+      assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+    } finally {
+      admin("ALTER ROLE ks_app SET plan_cache_mode = 'force_custom_plan'");
+    }
+  }
+
   // Ajuste de plano do ks_app
 
   /**

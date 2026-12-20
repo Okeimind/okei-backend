@@ -1205,7 +1205,8 @@ class KeystoreMigrationIT {
             "3 rewrite role",
             "4 secret column statistics",
             "5 rewrite rounds and runtime timeouts",
-            "6 signer key hash partitions");
+            "6 signer key hash partitions",
+            "7 secret statistics without partition locks");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

@@ -92,6 +92,7 @@ final class FakeKeystoreCatalog {
       // O ks_app perdeu o ajuste de plano: alerta próprio.
       rows.add(new Object[] {false});
     } else if (sql.contains("has_table_privilege")) {
+      rows.add(parent());
       rows.add(row("signer_key_p00", 0, "ks_migrator", true, true, false, true));
       rows.add(row("signer_key_p01", 1, "ks_migrator", false, true, false, false));
       rows.add(row("signer_key_p02", 2, "ks_migrator", true, true, true, true));
@@ -101,7 +102,9 @@ final class FakeKeystoreCatalog {
         rows.add(
             new Object[] {
               "signer_key_p0" + remainder,
-              "FOR VALUES WITH (modulus 16, remainder " + remainder + ")"
+              "{PARTITIONBOUNDSPEC :strategy h :is_default false :modulus 16 :remainder "
+                  + remainder
+                  + " :listdatums <>}"
             });
       }
     } else if (sql.contains("FROM public.signer_key_rewrite")) {
@@ -124,13 +127,42 @@ final class FakeKeystoreCatalog {
       boolean appPrivilege,
       boolean maintain) {
     return new Object[] {
+      false,
       table,
-      "FOR VALUES WITH (modulus 16, remainder " + remainder + ")",
+      "{PARTITIONBOUNDSPEC :strategy h :is_default false :modulus 16 :remainder "
+          + remainder
+          + " :listdatums <>}",
       owner,
       statistics,
       primaryKey,
+      maintain ? new String[] {"ks_maintainer MAINTAIN"} : new String[0],
+      appPrivilege ? new String[] {"ks_app wrapped_key UPDATE"} : new String[0],
+      false,
       appPrivilege,
-      maintain
+      maintain,
+      false,
+      false,
+      false
+    };
+  }
+
+  /** A pai com um grant de coluna a mais ao ks_app. */
+  private static Object[] parent() {
+    return new Object[] {
+      true,
+      "signer_key",
+      null,
+      "ks_migrator",
+      true,
+      true,
+      new String[] {"ks_app INSERT", "ks_app SELECT"},
+      new String[] {"ks_app account_id UPDATE"},
+      false,
+      true,
+      false,
+      false,
+      false,
+      false
     };
   }
 
@@ -184,6 +216,11 @@ final class FakeKeystoreCatalog {
             case "getInt" -> ((Number) value).intValue();
             case "getLong" -> ((Number) value).longValue();
             case "getTimestamp" -> (Timestamp) value;
+            case "getArray" ->
+                value == null
+                    ? null
+                    : proxy(
+                        Array.class, (p, m, a) -> m.getName().equals("getArray") ? value : null);
             default -> throw new UnsupportedOperationException(name);
           };
         });

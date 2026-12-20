@@ -7,13 +7,17 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -40,6 +44,15 @@ public final class KeystorePartitionVerifier {
   /** Rótulo do desvio que não é de partição: o ajuste de plano do {@code ks_app}. */
   public static final String APP = "ks_app";
 
+  /** Rótulo dos desvios da tabela pai. */
+  public static final String PARENT = "parent";
+
+  /** Privilégios de tabela de quem não é dono, esperados na pai. Lista fixa. */
+  static final Set<String> PARENT_GRANTS = Set.of("ks_app INSERT", "ks_app SELECT");
+
+  /** Privilégios de tabela de quem não é dono, esperados em cada partição. Lista fixa. */
+  static final Set<String> PARTITION_GRANTS = Set.of("ks_maintainer MAINTAIN");
+
   /** Colunas da {@code signer_key} fora das estatísticas do planejador. Lista fixa. */
   static final List<String> SECRET_COLUMNS = List.of("wrapped_key");
 
@@ -56,8 +69,21 @@ public final class KeystorePartitionVerifier {
     STATISTICS("statistics"),
     PRIMARY_KEY("primary_key"),
     OWNER("owner"),
-    /** O {@code ks_app} tem algum privilégio na partição. */
+    /**
+     * O {@code ks_app} (ou {@code PUBLIC}) tem privilégio de tabela ou de coluna fora da matriz: na
+     * partição, nenhum; na pai, só {@code SELECT} e {@code INSERT} de tabela.
+     */
     APP_GRANTS("app_grants"),
+    /** Outro papel tem privilégio de tabela ou de coluna fora da matriz. */
+    EXTRA_GRANTS("extra_grants"),
+    /** Índice de expressão ou parcial: as estatísticas dele guardam valores das colunas. */
+    EXPRESSION_INDEX("expression_index"),
+    /** Estatística estendida na tabela: os dados dela guardam valores das colunas. */
+    EXTENDED_STATISTICS("extended_statistics"),
+    /**
+     * Partição que é ela mesma particionada: as folhas ficam fora da verificação e da reescrita.
+     */
+    SUBPARTITION("subpartition"),
     /** O {@code ks_maintainer} não tem {@code MAINTAIN}: a partição não é reescrita. */
     MAINTAIN("maintain"),
     /**
@@ -81,12 +107,19 @@ public final class KeystorePartitionVerifier {
   public record Finding(String partition, Item item) {}
 
   private final DataSource maintainer;
+  private final Duration lockTimeout;
   private final MeterRegistry registry;
   private final Map<String, AtomicInteger> gauges = new ConcurrentHashMap<>();
   private final AtomicInteger planGauge = new AtomicInteger();
 
   public KeystorePartitionVerifier(DataSource maintainer, MeterRegistry registry) {
+    this(maintainer, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+  }
+
+  public KeystorePartitionVerifier(
+      DataSource maintainer, MeterRegistry registry, Duration lockTimeout) {
     this.maintainer = maintainer;
+    this.lockTimeout = lockTimeout;
     this.registry = registry;
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
       gauge(Integer.toString(remainder));
@@ -100,32 +133,54 @@ public final class KeystorePartitionVerifier {
   public List<Finding> verify() throws SQLException {
     List<Finding> findings = new ArrayList<>();
     boolean[] present = new boolean[SignerKeyPartition.MODULUS];
-    try (Connection connection = maintainer.getConnection()) {
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout)) {
       if (!appPlansWithItsValues(connection)) {
         findings.add(new Finding(APP, Item.PLAN_CACHE_MODE));
       }
       for (Row row : rows(connection)) {
-        String label = row.partition().label();
-        if (row.partition().expected()) {
-          present[row.partition().remainder()] = true;
-        } else {
-          findings.add(new Finding(label, Item.BOUND));
+        String label = row.parent() ? PARENT : row.partition().label();
+        Set<Item> items = new LinkedHashSet<>();
+        if (!row.parent()) {
+          if (row.partition().expected()) {
+            present[row.partition().remainder()] = true;
+          } else {
+            items.add(Item.BOUND);
+          }
         }
         if (!row.secretColumnsWithoutStatistics()) {
-          findings.add(new Finding(label, Item.STATISTICS));
+          items.add(Item.STATISTICS);
         }
         if (!row.primaryKey()) {
-          findings.add(new Finding(label, Item.PRIMARY_KEY));
+          items.add(Item.PRIMARY_KEY);
         }
         if (!OWNER.equals(row.owner())) {
-          findings.add(new Finding(label, Item.OWNER));
+          items.add(Item.OWNER);
         }
-        if (row.appPrivilege()) {
-          findings.add(new Finding(label, Item.APP_GRANTS));
+        Set<String> expected = row.parent() ? PARENT_GRANTS : PARTITION_GRANTS;
+        for (String grant : row.tableGrants()) {
+          if (!expected.contains(grant)) {
+            items.add(grantItem(grant));
+          }
         }
-        if (!row.maintain()) {
-          findings.add(new Finding(label, Item.MAINTAIN));
+        for (String grant : row.columnGrants()) {
+          items.add(grantItem(grant));
         }
+        if (row.appTablePrivilege() || row.appColumnPrivilege()) {
+          items.add(Item.APP_GRANTS);
+        }
+        if (!row.parent() && !row.maintain()) {
+          items.add(Item.MAINTAIN);
+        }
+        if (row.expressionIndex()) {
+          items.add(Item.EXPRESSION_INDEX);
+        }
+        if (row.extendedStatistics()) {
+          items.add(Item.EXTENDED_STATISTICS);
+        }
+        if (!row.parent() && row.subpartitioned()) {
+          items.add(Item.SUBPARTITION);
+        }
+        items.forEach(item -> findings.add(new Finding(label, item)));
       }
     }
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
@@ -185,7 +240,7 @@ public final class KeystorePartitionVerifier {
   private static boolean appPlansWithItsValues(Connection connection) throws SQLException {
     try (PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT coalesce((SELECT split_part(c, '=', 2)"
+                "SELECT lower(coalesce((SELECT split_part(c, '=', 2)"
                     + " FROM pg_catalog.pg_db_role_setting s"
                     + " CROSS JOIN LATERAL unnest(s.setconfig) AS c"
                     + " WHERE s.setrole = (SELECT oid FROM pg_catalog.pg_roles"
@@ -193,27 +248,51 @@ public final class KeystorePartitionVerifier {
                     + " AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database"
                     + "   WHERE datname = current_database()))"
                     + " AND split_part(c, '=', 1) = 'plan_cache_mode'"
-                    + " ORDER BY s.setdatabase DESC LIMIT 1), '') = 'force_custom_plan'");
+                    + " ORDER BY s.setdatabase DESC LIMIT 1), '')) = 'force_custom_plan'");
         ResultSet result = statement.executeQuery()) {
       result.next();
       return result.getBoolean(1);
     }
   }
 
+  /** O privilégio de quem é: do {@code ks_app} ou de {@code PUBLIC}, ou de outro papel. */
+  private static Item grantItem(String grant) {
+    return grant.startsWith("ks_app ") || grant.startsWith("public ")
+        ? Item.APP_GRANTS
+        : Item.EXTRA_GRANTS;
+  }
+
   private record Row(
+      boolean parent,
       SignerKeyPartition partition,
       String owner,
       boolean secretColumnsWithoutStatistics,
       boolean primaryKey,
-      boolean appPrivilege,
-      boolean maintain) {}
+      List<String> tableGrants,
+      List<String> columnGrants,
+      boolean appTablePrivilege,
+      boolean appColumnPrivilege,
+      boolean maintain,
+      boolean expressionIndex,
+      boolean extendedStatistics,
+      boolean subpartitioned) {}
 
+  /**
+   * A pai e cada partição, só pelo catálogo: o limite sai do texto de {@code relpartbound}, e
+   * nenhuma consulta abre ou trava as tabelas. Os privilégios de tabela e de coluna saem de {@code
+   * relacl} e {@code attacl} (sem o dono), e os efetivos do {@code ks_app}, que incluem os de
+   * {@code PUBLIC} e os herdados de outro papel, de {@code has_table_privilege} e {@code
+   * has_any_column_privilege}.
+   */
   private static List<Row> rows(Connection connection) throws SQLException {
     List<Row> rows = new ArrayList<>();
     try (PreparedStatement statement =
         connection.prepareStatement(
-            "SELECT c.oid::pg_catalog.regclass::text,"
-                + " pg_catalog.pg_get_expr(c.relpartbound, c.oid),"
+            "WITH rel AS ("
+                + " SELECT 'public.signer_key'::regclass::oid AS oid, true AS parent"
+                + " UNION ALL SELECT i.inhrelid, false FROM pg_catalog.pg_inherits i"
+                + " WHERE i.inhparent = 'public.signer_key'::regclass)"
+                + " SELECT rel.parent, c.oid::pg_catalog.regclass::text, c.relpartbound::text,"
                 + " pg_catalog.pg_get_userbyid(c.relowner),"
                 + " (SELECT count(*) FROM pg_catalog.pg_attribute a"
                 + "   WHERE a.attrelid = c.oid AND a.attname = ANY (?) AND NOT a.attisdropped"
@@ -223,12 +302,28 @@ public final class KeystorePartitionVerifier {
                 + "     AND k.attnum = x.indkey[0]"
                 + "   WHERE x.indrelid = c.oid AND x.indisprimary AND x.indisvalid"
                 + "   AND x.indnkeyatts = 1 AND k.attname = 'key_ref'),"
-                + " pg_catalog.has_table_privilege('ks_app', c.oid,"
-                + "   'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'),"
-                + " pg_catalog.has_table_privilege('ks_maintainer', c.oid, 'MAINTAIN')"
-                + " FROM pg_catalog.pg_inherits i"
-                + " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
-                + " WHERE i.inhparent = 'public.signer_key'::regclass")) {
+                + " ARRAY(SELECT coalesce(r.rolname, 'public') || ' ' || g.privilege_type"
+                + "   FROM pg_catalog.aclexplode(c.relacl) g"
+                + "   LEFT JOIN pg_catalog.pg_roles r ON r.oid = g.grantee"
+                + "   WHERE g.grantee <> c.relowner ORDER BY 1),"
+                + " ARRAY(SELECT coalesce(r.rolname, 'public') || ' ' || t.attname || ' '"
+                + "   || g.privilege_type FROM pg_catalog.pg_attribute t"
+                + "   CROSS JOIN LATERAL pg_catalog.aclexplode(t.attacl) g"
+                + "   LEFT JOIN pg_catalog.pg_roles r ON r.oid = g.grantee"
+                + "   WHERE t.attrelid = c.oid AND t.attacl IS NOT NULL"
+                + "   AND g.grantee <> c.relowner ORDER BY 1),"
+                + " pg_catalog.has_table_privilege('ks_app', c.oid, CASE WHEN rel.parent"
+                + "   THEN 'UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'"
+                + "   ELSE 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE, REFERENCES, TRIGGER, MAINTAIN'"
+                + "   END),"
+                + " pg_catalog.has_any_column_privilege('ks_app', c.oid, CASE WHEN rel.parent"
+                + "   THEN 'UPDATE, REFERENCES' ELSE 'SELECT, INSERT, UPDATE, REFERENCES' END),"
+                + " pg_catalog.has_table_privilege('ks_maintainer', c.oid, 'MAINTAIN'),"
+                + " EXISTS (SELECT 1 FROM pg_catalog.pg_index x WHERE x.indrelid = c.oid"
+                + "   AND (x.indexprs IS NOT NULL OR x.indpred IS NOT NULL)),"
+                + " EXISTS (SELECT 1 FROM pg_catalog.pg_statistic_ext e WHERE e.stxrelid = c.oid),"
+                + " c.relkind = 'p'"
+                + " FROM rel JOIN pg_catalog.pg_class c ON c.oid = rel.oid")) {
       String[] columns = SECRET_COLUMNS.toArray(String[]::new);
       statement.setArray(1, connection.createArrayOf("text", columns));
       statement.setArray(2, connection.createArrayOf("text", columns));
@@ -236,16 +331,31 @@ public final class KeystorePartitionVerifier {
         while (result.next()) {
           rows.add(
               new Row(
-                  SignerKeyPartition.of(result.getString(1), result.getString(2)),
-                  result.getString(3),
-                  result.getBoolean(4),
+                  result.getBoolean(1),
+                  SignerKeyPartition.of(result.getString(2), result.getString(3)),
+                  result.getString(4),
                   result.getBoolean(5),
                   result.getBoolean(6),
-                  result.getBoolean(7)));
+                  strings(result.getArray(7)),
+                  strings(result.getArray(8)),
+                  result.getBoolean(9),
+                  result.getBoolean(10),
+                  result.getBoolean(11),
+                  result.getBoolean(12),
+                  result.getBoolean(13),
+                  result.getBoolean(14)));
         }
       }
     }
     return rows;
+  }
+
+  private static List<String> strings(java.sql.@Nullable Array array) throws SQLException {
+    if (array == null) {
+      return List.of();
+    }
+    Object values = array.getArray();
+    return values instanceof String[] texts ? List.of(texts) : List.of();
   }
 
   @Override
