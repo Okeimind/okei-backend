@@ -1,13 +1,13 @@
 package io.github.okeimind.files.adapters.s3;
 
 import io.github.okeimind.files.DataClass;
+import io.github.okeimind.files.ObjectKeys;
 import io.github.okeimind.files.PresignedPut;
 import io.github.okeimind.files.StorageEnvironment;
 import io.github.okeimind.files.StorageException;
 import io.github.okeimind.files.StoragePort;
 import io.github.okeimind.files.StoredObject;
 import io.github.okeimind.files.StoredObjectNotFoundException;
-import io.github.okeimind.files.internal.ObjectKeys;
 import io.github.okeimind.files.internal.StorageLocation;
 import io.github.okeimind.files.internal.StorageRouter;
 import java.time.Clock;

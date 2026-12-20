@@ -350,6 +350,28 @@ class LogPiiScanTest {
   }
 
   /**
+   * Recusas do acesso ao storage por ambiente, nas quatro operações e na montagem da chave: a chave
+   * do objeto não chega ao log nem ao texto da exceção, e nenhuma recusa chama a porta.
+   */
+  @Test
+  void objectKeyRefusalsLeaveNoKeyInLogsOrExceptions() {
+    ObjectKeyLogScan scan = ObjectKeyLogScan.run();
+
+    assertThat(scan.portCalls).isZero();
+    assertThat(scan.exceptionTexts).hasSize(25);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(25);
+    assertThat(scan.canary).as("canário sem dígitos").doesNotContainPattern("[0-9]");
+    assertThat(ObjectKeyLogScan.lettersOnly(new byte[] {0x01, 0x23, 0x45, 0x67, (byte) 0x89}))
+        .isEqualTo("ghijklmnop");
+    assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    assertThat(output).doesNotContain(scan.canary);
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha da trilha: recusa do banco com a linha no texto, {@code append} fora de
    * transação, sem ator, com a plataforma fora dos tipos automáticos e com tipo inválido. O log e o
    * texto das exceções não trazem nenhum canário dos campos do {@code data}; o {@code append}
