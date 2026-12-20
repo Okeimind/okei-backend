@@ -77,16 +77,42 @@ class LogPiiScanTest {
   private final String phone = LogTestData.phone();
   private final String email = LogTestData.email();
   private final String cpf = LogTestData.cpf();
+  private final String hyphenPhone = LogTestData.formattedPhone();
+  private final String minusPhone = LogTestData.formattedPhone();
+  private final String softHyphenPhone = LogTestData.phone();
+  private final String zeroWidthPhone = LogTestData.phone();
+  private final String arabicPhone = LogTestData.phone();
+  private final String extendedArabicPhone = LogTestData.phone();
+  private final String devanagariPhone = LogTestData.formattedPhone();
+  private final String combinedPhone = LogTestData.formattedPhone();
+  private final String lineBreakPhone = LogTestData.phone();
+  private final String fullWidthCpf = LogTestData.formattedCpf(LogTestData.cpf());
+  private final String invisibleEmail = "signer\u200B" + System.nanoTime() + "@example\u00AD.com";
   private final Map<String, String> rareFormats =
-      Map.of(
-          "underscored-phone", LogTestData.underscoredPhone(),
-          "no-break-space-phone", LogTestData.phoneWithNoBreakSpaces(),
-          "narrow-no-break-space-phone", LogTestData.phoneSeparatedBy("\u202F"),
-          "tab-phone", LogTestData.phoneSeparatedBy("\t"),
-          "slash-phone", LogTestData.phoneWithSlashAfterTheAreaCode(true),
-          "accented-user-email", LogTestData.emailWithAccentInTheUser(),
-          "accented-domain-email", LogTestData.emailWithAccentInTheDomain(),
-          "encoded-dot-email", LogTestData.emailWithEncodedDot());
+      Map.ofEntries(
+          Map.entry("underscored-phone", LogTestData.underscoredPhone()),
+          Map.entry("no-break-space-phone", LogTestData.phoneWithNoBreakSpaces()),
+          Map.entry("narrow-no-break-space-phone", LogTestData.phoneSeparatedBy("\u202F")),
+          Map.entry("tab-phone", LogTestData.phoneSeparatedBy("\t")),
+          Map.entry("slash-phone", LogTestData.phoneWithSlashAfterTheAreaCode(true)),
+          Map.entry("accented-user-email", LogTestData.emailWithAccentInTheUser()),
+          Map.entry("accented-domain-email", LogTestData.emailWithAccentInTheDomain()),
+          Map.entry("encoded-dot-email", LogTestData.emailWithEncodedDot()),
+          Map.entry("unicode-hyphen-phone", hyphenPhone.replace("-", "\u2011")),
+          Map.entry("minus-sign-phone", minusPhone.replace("-", "\u2212")),
+          Map.entry("soft-hyphen-phone", LogTestData.interleaved(softHyphenPhone, "\u00AD")),
+          Map.entry("zero-width-space-phone", LogTestData.interleaved(zeroWidthPhone, "\u200B")),
+          Map.entry("arabic-indic-phone", LogTestData.inDigits(arabicPhone, 0x0660)),
+          Map.entry(
+              "extended-arabic-indic-phone", LogTestData.inDigits(extendedArabicPhone, 0x06F0)),
+          Map.entry("devanagari-phone", LogTestData.inDigits(devanagariPhone, 0x0966)),
+          Map.entry(
+              "combined-phone",
+              LogTestData.interleaved(
+                  LogTestData.inDigits(combinedPhone.replace("-", "\u2010"), 0x0660), "\u200B")),
+          Map.entry("line-break-phone", LogTestData.interleaved(lineBreakPhone, "\n")),
+          Map.entry("full-width-cpf", LogTestData.fullWidth(fullWidthCpf)),
+          Map.entry("invisible-email", invisibleEmail));
 
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
   private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
@@ -607,6 +633,42 @@ class LogPiiScanTest {
         .isEqualTo("Contact accented-domain-email: s***@***.test");
     assertThat(messageOf("rare-formats", "Contact encoded-dot-email: "))
         .isEqualTo("Contact encoded-dot-email: s***@***.com");
+  }
+
+  @Test
+  void phonesWithUnicodeHyphensInvisiblesAndOtherDigitsAreMasked() {
+    Map<String, String> expected = new LinkedHashMap<>();
+    expected.put("unicode-hyphen-phone", "(**) *****\u2011**" + lastTwo(hyphenPhone));
+    expected.put("minus-sign-phone", "(**) *****\u2212**" + lastTwo(minusPhone));
+    expected.put(
+        "soft-hyphen-phone",
+        LogTestData.interleaved("+***********" + lastTwo(softHyphenPhone), "\u00AD"));
+    expected.put(
+        "zero-width-space-phone",
+        LogTestData.interleaved("+***********" + lastTwo(zeroWidthPhone), "\u200B"));
+    expected.put(
+        "arabic-indic-phone", LogTestData.inDigits("+***********" + lastTwo(arabicPhone), 0x0660));
+    expected.put(
+        "extended-arabic-indic-phone",
+        LogTestData.inDigits("+***********" + lastTwo(extendedArabicPhone), 0x06F0));
+    expected.put(
+        "devanagari-phone",
+        LogTestData.inDigits("(**) *****-**" + lastTwo(devanagariPhone), 0x0966));
+    expected.put(
+        "combined-phone",
+        LogTestData.interleaved(
+            LogTestData.inDigits("(**) *****\u2010**" + lastTwo(combinedPhone), 0x0660), "\u200B"));
+
+    expected.put(
+        "line-break-phone",
+        LogTestData.interleaved("+***********" + lastTwo(lineBreakPhone), "\n"));
+    expected.put("full-width-cpf", LogTestData.fullWidth("***.***.***-" + lastTwo(fullWidthCpf)));
+    expected.put("invisible-email", "s***@***.com");
+
+    expected.forEach((format, masked) -> {
+      String prefix = "Contact " + format + ": ";
+      assertThat(messageOf("rare-formats", prefix)).as(format).isEqualTo(prefix + masked);
+    });
   }
 
   @Test

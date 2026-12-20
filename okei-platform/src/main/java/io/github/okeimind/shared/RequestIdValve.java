@@ -23,6 +23,11 @@ import org.slf4j.MDC;
  * ao tratamento de erro do contexto. A válvula a registra no log do motor com o MDC ainda de pé,
  * com a exceção anexada, e responde 500 sem corpo, com o {@code X-Request-Id}. A {@link
  * IOException} passa, como antes: o Tomcat trata a conexão.
+ *
+ * <p>Um {@link Error} que sai de uma válvula posta depois desta é registrado do mesmo jeito, sem a
+ * mensagem, e a resposta ainda não confirmada vira 500 com o {@code X-Request-Id}. Depois a válvula
+ * relança o erro, e o Tomcat segue com o tratamento dele para a conexão e a thread, enviando o 500.
+ * Quando a resposta já foi confirmada, só a linha de log leva o {@code request_id}.
  */
 public final class RequestIdValve extends ValveBase {
 
@@ -42,12 +47,15 @@ public final class RequestIdValve extends ValveBase {
       getNext().invoke(request, response);
     } catch (RuntimeException | ServletException e) {
       failed(response, id, e);
+    } catch (Error e) {
+      failed(response, id, e);
+      throw e;
     } finally {
       MDC.clear();
     }
   }
 
-  private void failed(Response response, String id, Exception e) {
+  private void failed(Response response, String id, Throwable e) {
     containerLog.error("Exception processing the request in an engine valve", e);
     if (!response.isCommitted()) {
       response.reset();
