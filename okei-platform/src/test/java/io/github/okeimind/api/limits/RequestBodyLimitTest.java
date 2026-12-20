@@ -198,6 +198,20 @@ class RequestBodyLimitTest {
     assertThat(ApiProbe.AUTHENTICATIONS.get()).isZero();
   }
 
+  @Test
+  void headerThatTheFirewallRefusesDoesNotTakeThePlaceOfThe413() {
+    String head = post(DRAFTS, ApiProbe.VALID, LIMIT + 1L) + "\r\nX-Probe: a\u0085b";
+    Response declared = http.exchange(head, Body.none());
+    Response chunked =
+        http.exchange(
+            chunked(DRAFTS, ApiProbe.VALID) + "\r\nX-Probe: a\u0085b",
+            Body.chunked(LIMIT + 1, 8_192, (byte) 'a'));
+
+    assertPayloadTooLarge(declared);
+    assertPayloadTooLarge(chunked);
+    assertThat(ApiProbe.AUTHENTICATIONS.get()).isZero();
+  }
+
   // (d) Toda a /v1
 
   @Test
