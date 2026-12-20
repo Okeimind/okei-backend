@@ -52,22 +52,14 @@ public class ApiSecurityConfiguration {
   @Bean
   @Order(1)
   SecurityFilterChain apiSecurityFilterChain(
-      HttpSecurity http,
-      ObjectProvider<ApiKeyAuthenticator> authenticator,
-      ObjectProvider<TargetAccountSource> targets,
-      JsonMapper json)
+      HttpSecurity http, ObjectProvider<ApiKeyAuthenticator> authenticator, JsonMapper json)
       throws Exception {
     SecurityContextRepository contexts = new RequestAttributeSecurityContextRepository();
     var unauthorized = AccessErrorWriters.unauthorized(json);
     var forbidden = AccessErrorWriters.forbidden(json);
     ApiKeyAuthenticationFilter filter =
         new ApiKeyAuthenticationFilter(
-            authenticator.getIfAvailable(),
-            targets.getIfAvailable(() -> request -> null),
-            unauthorized,
-            forbidden,
-            contexts,
-            json);
+            authenticator.getIfAvailable(), unauthorized, forbidden, contexts, json);
     minimal(http)
         .securityMatcher(API_PATHS)
         .securityContext(context -> context.securityContextRepository(contexts))

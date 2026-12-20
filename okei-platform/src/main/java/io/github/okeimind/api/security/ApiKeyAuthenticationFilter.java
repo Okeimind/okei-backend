@@ -1,6 +1,9 @@
 package io.github.okeimind.api.security;
 
 import io.github.okeimind.api.error.AccessErrorResponses;
+import io.github.okeimind.api.security.TargetAccountParameter.Invalid;
+import io.github.okeimind.api.security.TargetAccountParameter.Present;
+import io.github.okeimind.api.security.TargetAccountParameter.Target;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.AuthenticationResult.Authenticated;
@@ -39,13 +42,17 @@ import tools.jackson.databind.json.JsonMapper;
  * tradução de exceção ao ponto de entrada; ou escreve o 404. Não lê chave de query string nem de
  * corpo.
  *
+ * <p>A conta-alvo vem só do parâmetro de consulta {@code account_id} ({@link
+ * TargetAccountParameter}). Parâmetro repetido, vazio ou fora do formato responde 422 {@code
+ * validation_failed} nomeando {@code account_id}, depois da autenticação: a credencial é conferida
+ * sem conta-alvo, e só a credencial aceita recebe o 422.
+ *
  * <p>Não é bean do Spring, para o Spring Boot não o registrar também como filtro do contêiner. Age
  * só no despacho {@code REQUEST}. Não escreve em log.
  */
 final class ApiKeyAuthenticationFilter implements Filter {
 
   private final @Nullable ApiKeyAuthenticator authenticator;
-  private final TargetAccountSource targets;
   private final AuthenticationEntryPoint entryPoint;
   private final AccessDeniedHandler accessDenied;
   private final SecurityContextRepository contexts;
@@ -55,13 +62,11 @@ final class ApiKeyAuthenticationFilter implements Filter {
 
   ApiKeyAuthenticationFilter(
       @Nullable ApiKeyAuthenticator authenticator,
-      TargetAccountSource targets,
       AuthenticationEntryPoint entryPoint,
       AccessDeniedHandler accessDenied,
       SecurityContextRepository contexts,
       JsonMapper json) {
     this.authenticator = authenticator;
-    this.targets = Objects.requireNonNull(targets, "targets");
     this.entryPoint = Objects.requireNonNull(entryPoint, "entryPoint");
     this.accessDenied = Objects.requireNonNull(accessDenied, "accessDenied");
     this.contexts = Objects.requireNonNull(contexts, "contexts");
@@ -78,7 +83,15 @@ final class ApiKeyAuthenticationFilter implements Filter {
       chain.doFilter(servletRequest, servletResponse);
       return;
     }
-    switch (authenticate(request)) {
+    Target target = TargetAccountParameter.read(request);
+    String targetAccount = target instanceof Present present ? present.accountId() : null;
+    switch (authenticate(request, targetAccount)) {
+      case Authenticated authenticated when target instanceof Invalid invalid ->
+          AccessErrorResponses.write(
+              AccessErrorResponses.invalidParameter(
+                  request, TargetAccountParameter.NAME, invalid.reason()),
+              response,
+              json);
       case Authenticated authenticated -> {
         SecurityContext context = holder.createEmptyContext();
         context.setAuthentication(new ApiKeyAuthentication(authenticated.actor()));
@@ -95,11 +108,12 @@ final class ApiKeyAuthenticationFilter implements Filter {
     }
   }
 
-  private AuthenticationResult authenticate(HttpServletRequest request) {
+  private AuthenticationResult authenticate(
+      HttpServletRequest request, @Nullable String targetAccount) {
     if (authenticator == null) {
       return Refusal.UNAUTHENTICATED;
     }
     List<@Nullable String> values = Collections.list(request.getHeaders(HttpHeaders.AUTHORIZATION));
-    return authenticator.authenticate(values, targets.targetAccount(request));
+    return authenticator.authenticate(values, targetAccount);
   }
 }
