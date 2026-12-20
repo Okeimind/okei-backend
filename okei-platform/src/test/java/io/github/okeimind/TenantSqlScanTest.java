@@ -28,6 +28,10 @@ import org.junit.jupiter.api.Test;
  * <p>Localização da credencial de API: só o módulo {@code iam} chama a função {@code
  * resolve_credential}.
  *
+ * <p>Trava consultiva: só a de transação que não espera ({@code pg_try_advisory_xact_lock}). A de
+ * sessão fica presa na conexão devolvida ao pool, a que espera prende a conexão da requisição, e a
+ * compartilhada não exclui a outra requisição.
+ *
  * <p>As classes são lidas como bytes: as strings ficam no pool de constantes em UTF-8, e um texto
  * em várias linhas continua com os espaços entre as palavras.
  */
@@ -52,6 +56,16 @@ class TenantSqlScanTest {
       Map.of(
           "WITH HOLD", HOLD_SQL.get("WITH HOLD"),
           "HOLD_CURSORS_OVER_COMMIT", Pattern.compile("HOLD_CURSORS_OVER_COMMIT"));
+
+  private static final Map<String, Pattern> ADVISORY_LOCKS =
+      Map.of(
+          "session advisory lock", Pattern.compile("(?i)\\bpg_(try_)?advisory_lock"),
+          "advisory unlock", Pattern.compile("(?i)\\bpg_advisory_unlock"),
+          "waiting advisory lock", Pattern.compile("(?i)\\bpg_advisory_xact_lock"),
+          "shared advisory lock", Pattern.compile("(?i)advisory_xact_lock_shared"));
+
+  private static final Map<String, Pattern> TRY_TRANSACTION_LOCK =
+      Map.of("pg_try_advisory_xact_lock", Pattern.compile("(?i)\\bpg_try_advisory_xact_lock\\b"));
 
   private static Path module;
 
@@ -157,6 +171,48 @@ class TenantSqlScanTest {
         .containsExactlyInAnyOrder(
             "envelopes/HoldCursorQueries.java: WITH HOLD",
             "envelopes/HoldabilityConstant.java: HOLD_CURSORS_OVER_COMMIT");
+  }
+
+  // Trava consultiva
+
+  @Test
+  void productionCodeUsesOnlyTheTransactionLockThatDoesNotWait() throws IOException {
+    assertThat(scan(module.resolve("src/main/java"), ".java", ADVISORY_LOCKS, null)).isEmpty();
+    assertThat(scan(module.resolve("target/classes"), ".class", ADVISORY_LOCKS, null)).isEmpty();
+    assertThat(scan(module.resolve("src/main/resources"), ".sql", ADVISORY_LOCKS, null)).isEmpty();
+    // A varredura enxerga a trava permitida, no repositório do registro de idempotência.
+    assertThat(
+            scan(
+                module.resolve("target/classes/io/github/okeimind/idempotency"),
+                ".class",
+                TRY_TRANSACTION_LOCK,
+                null))
+        .containsExactly("internal/IdempotencyRecordRepository.class: pg_try_advisory_xact_lock");
+  }
+
+  @Test
+  void otherAdvisoryLocksAreFoundInTheBaits() throws IOException {
+    for (String extension : List.of(".java", ".class")) {
+      Path root =
+          extension.equals(".java")
+              ? module.resolve("src/test/java/archfixtures/advisorylock")
+              : module.resolve("target/test-classes/archfixtures/advisorylock");
+
+      assertThat(scan(root, extension, ADVISORY_LOCKS, null))
+          .as(extension)
+          .containsExactlyInAnyOrder(
+              "idempotency/SessionLockQueries" + extension + ": session advisory lock",
+              "idempotency/SessionLockQueries" + extension + ": advisory unlock",
+              "idempotency/WaitingLockQueries" + extension + ": waiting advisory lock",
+              "idempotency/WaitingLockQueries" + extension + ": shared advisory lock");
+    }
+    assertThat(
+            scan(
+                module.resolve("src/test/resources/archfixtures/advisorylock"),
+                ".sql",
+                ADVISORY_LOCKS,
+                null))
+        .containsExactly("session_lock.sql: session advisory lock");
   }
 
   // Apoio

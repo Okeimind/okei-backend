@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -50,6 +51,8 @@ class StatisticsCatalogIT {
           "document.name",
           "envelope.cancel_reason",
           "envelope.external_reference",
+          "idempotency_record.idempotency_key_sha256",
+          "idempotency_record.request_sha256",
           "job.lease_token",
           "signer.email_enc",
           "signer.email_masked",
@@ -125,6 +128,41 @@ class StatisticsCatalogIT {
       if (hasTable(admin, "audit_event")) {
         trail(admin, organization, account, envelope);
       }
+      if (hasTable(admin, "idempotency_record")) {
+        idempotencyRecord(admin, organization, account);
+      }
+    }
+  }
+
+  /** Um registro de idempotência da conta, com os dois hashes da regra. */
+  private static void idempotencyRecord(Connection admin, UUID organization, UUID account)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.idempotency_record (id, organization_id, account_id, environment,"
+                + " owner_type, owner_id, method, route, idempotency_key_sha256, request_sha256,"
+                + " resource_type, resource_id, status_http, created_at, expires_at)"
+                + " VALUES (?, ?, ?, 'production', 'account', ?, 'POST', '/v1/test', ?, ?,"
+                + " 'test_resource', ?, 201, ?, ?)")) {
+      statement.setObject(1, UUID.randomUUID());
+      statement.setObject(2, organization);
+      statement.setObject(3, account);
+      statement.setObject(4, account);
+      statement.setBytes(5, sha256(UUID.randomUUID().toString()));
+      statement.setBytes(6, sha256(UUID.randomUUID().toString()));
+      statement.setObject(7, UUID.randomUUID());
+      statement.setObject(8, OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
+      statement.setObject(9, OffsetDateTime.ofInstant(NOW.plusSeconds(86_400), ZoneOffset.UTC));
+      statement.executeUpdate();
+    }
+  }
+
+  private static byte[] sha256(String text) {
+    try {
+      return java.security.MessageDigest.getInstance("SHA-256")
+          .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
     }
   }
 
