@@ -168,6 +168,7 @@ class EngineValvesTest {
     assertThat(call.response().body()).doesNotContain(CANARY);
     assertThat(call.response().headers().map().toString()).doesNotContain(CANARY);
     assertErrorLoggedWithTheRequestId(call, "java.lang.AssertionError");
+    assertRethrownToTheContainer(call, "java.lang.AssertionError");
   }
 
   /**
@@ -181,6 +182,7 @@ class EngineValvesTest {
     ValveCall call = callAndCapture(STACK_OVERFLOW_PATH);
 
     assertErrorLoggedWithTheRequestId(call, "java.lang.StackOverflowError");
+    assertRethrownToTheContainer(call, "java.lang.StackOverflowError");
     if (call.response() == null) {
       throw new AssertionError(
           "the container closed the connection without a response; only the log was checked",
@@ -236,6 +238,21 @@ class EngineValvesTest {
           assertThat(json.path("logger").asString()).startsWith("org.apache.catalina.");
         });
     assertThat(String.join("", call.lines())).doesNotContain(CANARY);
+  }
+
+  /**
+   * O Tomcat só escreve a própria linha do erro, pelo {@code Http11Processor}, quando a válvula
+   * relança o {@link Error}. Essa linha sai sem {@code request_id}, porque a válvula já limpou o
+   * MDC, e sem a mensagem do erro.
+   */
+  private static void assertRethrownToTheContainer(ValveCall call, String errorType) {
+    assertThat(call.lines().stream().map(JSON::readTree))
+        .as("line of the Http11Processor for the rethrown " + errorType + ": " + call.lines())
+        .anySatisfy(json -> {
+          assertThat(json.path("logger").asString())
+              .isEqualTo("org.apache.coyote.http11.Http11Processor");
+          assertThat(json.path("error_type").asString()).isEqualTo(errorType);
+        });
   }
 
   @Test
