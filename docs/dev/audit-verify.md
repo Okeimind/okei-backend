@@ -10,7 +10,7 @@ Este guia descreve o verificador da trilha do módulo `audit` (`audit.verify`): 
 | Só com o banco (`DATABASE_ONLY`) | `AuditVerifier` | eventos, cabeças, checkpoints e folhas de um ambiente | Diagnóstico e perícia com a conexão administrativa |
 | Com a WORM | ainda não existe | o banco e o export da WORM com as versões | A verificação completa. Chega depois e acrescenta as conferências contra a WORM |
 
-O relatório do modo só com o banco declara o modo e traz `notCovered` com `RESTAMPED_CHECKPOINT` e `DELETED_LAST_CHECKPOINTS`. Ao lado, diz `stamp_signature_checked: false` e `stamp_not_covered` com `STAMP_FROM_ANOTHER_KEY`: neste modo o `genTime` e o resumo são lidos do token sem validar a assinatura nem a cadeia de certificados da TSA, e um carimbo de uma TSA com outra chave passa.
+O relatório do modo só com o banco declara o modo e traz `notCovered` com o conjunto fechado `RESTAMPED_CHECKPOINT`, `DELETED_LAST_CHECKPOINTS` e `STAMP_FROM_ANOTHER_KEY`, a única lista do que o modo não cobre. Ao lado, diz `stamp_signature_checked: false`: neste modo o `genTime` e o resumo são lidos do token sem validar a assinatura nem a cadeia de certificados da TSA, e um carimbo de uma TSA com outra chave passa.
 
 ## O que cada modo cobre
 
@@ -31,7 +31,7 @@ O modo só com o banco não cobre:
 |---|---|
 | `RESTAMPED_CHECKPOINT` | Quem tem o banco e acesso à mesma TSA refaz o checkpoint e pede um carimbo novo. Com o instante trocado pelo `genTime` novo, passa e deixa só uma lacuna como sinal; com o carimbo pedido 4 minutos depois e o instante mantido, cabe na tolerância e não deixa nem lacuna |
 | `DELETED_LAST_CHECKPOINTS` | Apagados os últimos checkpoints, os eventos que só eles cobriam voltam a sair sem âncora, e a verificação passa |
-| `STAMP_FROM_ANOTHER_KEY` (em `stamp_not_covered`) | Quem tem o banco reescreve a cadeia e refaz os checkpoints com o carimbo de uma TSA própria, com outra chave, mantendo o `created_at` e o `genTime`. Não precisa de acesso à TSA da plataforma e não deixa nem lacuna, porque este modo não valida a assinatura do carimbo |
+| `STAMP_FROM_ANOTHER_KEY` | Quem tem o banco reescreve a cadeia e refaz os checkpoints com o carimbo de uma TSA própria, com outra chave, mantendo o `created_at` e o `genTime`. Não precisa de acesso à TSA da plataforma e não deixa nem lacuna, porque este modo não valida a assinatura do carimbo |
 
 Esses três ataques são reprovados só no modo com a WORM: os dois primeiros pela comparação com a WORM, e o carimbo de outra chave também pela validação do token contra o TrustStore. Os testes `restampedCheckpointThreeDaysLaterPassesInThisMode`, `fourMinuteRestampFitsTheToleranceLeavesNoGapAndIsDeclaredNotCovered`, `deletedLastCheckpointPassesInThisModeWithItsEventsUnanchored` e `checkpointsRedoneWithAStampFromAnotherKeyPassInThisMode` mostram os três passando neste modo.
 

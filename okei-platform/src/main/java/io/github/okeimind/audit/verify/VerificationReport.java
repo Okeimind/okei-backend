@@ -38,23 +38,16 @@ public record VerificationReport(
     DATABASE_ONLY
   }
 
-  /** Ataques que o modo não cobre. */
+  /** Ataques que o modo não cobre: conjunto fechado, a única lista de limites do relatório. */
   public enum Limitation {
     /** Checkpoint trocado por um refeito e carimbado de novo na mesma TSA. */
     RESTAMPED_CHECKPOINT,
     /** Últimos checkpoints apagados: os eventos que só eles cobriam voltam a ficar sem âncora. */
-    DELETED_LAST_CHECKPOINTS
-  }
-
-  /**
-   * O que o modo não cobre porque o carimbo é lido sem validar a assinatura nem a cadeia de
-   * certificados da TSA. Fica fora de {@link Limitation}, que é o conjunto do modo.
-   */
-  public enum StampLimitation {
+    DELETED_LAST_CHECKPOINTS,
     /**
      * Checkpoints refeitos com o carimbo de uma TSA com outra chave, mantidos o {@code created_at}
-     * e o {@code genTime}: passam sem lacuna neste modo, e só a validação contra o TrustStore e a
-     * WORM os reprovam.
+     * e o {@code genTime}: passam sem lacuna, porque a assinatura do carimbo não é conferida neste
+     * modo.
      */
     STAMP_FROM_ANOTHER_KEY
   }
@@ -93,7 +86,10 @@ public record VerificationReport(
 
   /** O que este modo não cobre, dito no próprio relatório. */
   public List<Limitation> notCovered() {
-    return List.of(Limitation.RESTAMPED_CHECKPOINT, Limitation.DELETED_LAST_CHECKPOINTS);
+    return List.of(
+        Limitation.RESTAMPED_CHECKPOINT,
+        Limitation.DELETED_LAST_CHECKPOINTS,
+        Limitation.STAMP_FROM_ANOTHER_KEY);
   }
 
   /**
@@ -102,11 +98,6 @@ public record VerificationReport(
    */
   public boolean stampSignatureChecked() {
     return false;
-  }
-
-  /** O que a leitura do carimbo sem validar a assinatura deixa passar neste modo. */
-  public List<StampLimitation> stampNotCovered() {
-    return List.of(StampLimitation.STAMP_FROM_ANOTHER_KEY);
   }
 
   public boolean passed() {
@@ -127,7 +118,6 @@ public record VerificationReport(
     json.put("passed", passed());
     json.put("not_covered", notCovered().stream().map(Enum::name).toList());
     json.put("stamp_signature_checked", stampSignatureChecked());
-    json.put("stamp_not_covered", stampNotCovered().stream().map(Enum::name).toList());
     Map<String, @Nullable Object> parametersJson = new LinkedHashMap<>();
     parametersJson.put("max_stamp_delay", parameters.maxStampDelay().toString());
     parametersJson.put("gap_limit", parameters.gapLimit().toString());

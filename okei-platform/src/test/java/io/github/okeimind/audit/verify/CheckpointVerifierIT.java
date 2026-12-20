@@ -656,14 +656,15 @@ class CheckpointVerifierIT {
     assertThat(report.notCovered())
         .containsExactly(
             VerificationReport.Limitation.RESTAMPED_CHECKPOINT,
-            VerificationReport.Limitation.DELETED_LAST_CHECKPOINTS);
+            VerificationReport.Limitation.DELETED_LAST_CHECKPOINTS,
+            VerificationReport.Limitation.STAMP_FROM_ANOTHER_KEY);
   }
 
   /**
    * Evento alterado, cadeia reescrita e todos os checkpoints refeitos com o carimbo de uma TSA com
    * outra chave, mantidos o {@code created_at} e o {@code genTime}: passa neste modo, sem lacuna,
-   * porque a assinatura do carimbo não é validada. O relatório diz isso em {@code
-   * stamp_not_covered}; a validação contra o TrustStore e a WORM o reprovam.
+   * porque a assinatura do carimbo não é validada. É o controle (c) do {@code notCovered}, com
+   * {@code STAMP_FROM_ANOTHER_KEY}; a validação contra o TrustStore e a WORM o reprovam.
    */
   @Test
   void checkpointsRedoneWithAStampFromAnotherKeyPassInThisMode() throws SQLException {
@@ -692,9 +693,8 @@ class CheckpointVerifierIT {
     assertThat(report.gaps()).isEmpty();
     assertThat(report.scope(scope).orElseThrow().count(EventStatus.APPROVED)).isEqualTo(6);
     assertThat(report.stampSignatureChecked()).isFalse();
-    assertThat(report.stampNotCovered())
-        .containsExactly(VerificationReport.StampLimitation.STAMP_FROM_ANOTHER_KEY);
-    assertThat(report.toJson()).contains("\"stamp_not_covered\":[\"STAMP_FROM_ANOTHER_KEY\"]");
+    assertThat(report.notCovered()).contains(VerificationReport.Limitation.STAMP_FROM_ANOTHER_KEY);
+    assertThat(report.toJson()).doesNotContain("stamp_not_covered");
   }
 
   /** Último checkpoint apagado com um evento coberto alterado: os eventos 5 e 6 saem sem âncora. */

@@ -45,7 +45,8 @@ class AuditVerifyDocsTest {
     assertThat(section(guide, "Modos"))
         .contains("`ChainVerifier`", "`AuditVerifier`", "`DATABASE_ONLY`", "WORM")
         .contains("`RESTAMPED_CHECKPOINT`", "`DELETED_LAST_CHECKPOINTS`")
-        .contains("stamp_signature_checked", "`stamp_not_covered`", "`STAMP_FROM_ANOTHER_KEY`");
+        .contains("stamp_signature_checked", "`STAMP_FROM_ANOTHER_KEY`", "conjunto fechado")
+        .doesNotContain("stamp_not_covered");
     assertThat(section(guide, "O que cada modo cobre"))
         .contains("`RESTAMPED_CHECKPOINT`", "`DELETED_LAST_CHECKPOINTS`", "4 minutos")
         .contains(

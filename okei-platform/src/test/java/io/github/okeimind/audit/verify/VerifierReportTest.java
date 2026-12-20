@@ -104,11 +104,15 @@ class VerifierReportTest {
     assertThat(report.notCovered())
         .containsExactly(
             VerificationReport.Limitation.RESTAMPED_CHECKPOINT,
-            VerificationReport.Limitation.DELETED_LAST_CHECKPOINTS);
+            VerificationReport.Limitation.DELETED_LAST_CHECKPOINTS,
+            VerificationReport.Limitation.STAMP_FROM_ANOTHER_KEY);
     assertThat(report.stampSignatureChecked()).isFalse();
     assertThat(report.toJson())
         .contains("\"mode\":\"DATABASE_ONLY\"")
-        .contains("\"not_covered\":[\"RESTAMPED_CHECKPOINT\",\"DELETED_LAST_CHECKPOINTS\"]")
+        .contains(
+            "\"not_covered\":[\"RESTAMPED_CHECKPOINT\",\"DELETED_LAST_CHECKPOINTS\","
+                + "\"STAMP_FROM_ANOTHER_KEY\"]")
+        .doesNotContain("stamp_not_covered")
         .contains("\"stamp_signature_checked\":false")
         .contains("\"max_stamp_delay\":\"PT5M\"")
         .contains("\"gap_limit\":\"PT1H15M\"");
