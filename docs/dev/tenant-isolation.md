@@ -359,6 +359,8 @@ Toda tabela de tenant com a coluna `environment` compara essa coluna com `app.en
 
 A chave estrangeira composta `(account_id, organization_id, environment)` para `account (id, organization_id, environment)` recusa gravar a conta de um ambiente com o `environment` do outro, com `23503`, mesmo para quem ignora a RLS.
 
+A `V14__file_storage_location_environment.sql` faz o mesmo com a rota de storage: `storage_location` ganha `UNIQUE (id, environment)`, e `file` referencia `storage_location (id, environment)` por `(storage_location_id, environment)`. Uma linha de `file` de sandbox não guarda a rota de produção, e o inverso: o `app_api` no escopo da conta e o administrador recebem `23503`, o mesmo erro da rota inexistente. Quem ler o objeto pela rota gravada na linha lê sempre o bucket do ambiente da linha.
+
 ### Credencial
 
 O ambiente do escopo da requisição vem só da linha da credencial, devolvida pela `resolve_credential`. O prefixo da chave (`ak_live_` ou `ak_test_`) só confere: o prefixo trocado recebe o mesmo 401 da chave desconhecida, também com a linha no cache, e nenhum cabeçalho, parâmetro de consulta, campo do corpo ou `X-Request-Id` muda o ambiente. O cache de credenciais guarda a linha por `key_id`, com o ambiente da linha. A credencial de um ambiente recebe, para o recurso do outro, o mesmo 404 do recurso inexistente, e a credencial de organização com a conta do outro ambiente como conta-alvo recebe o 404 da conta inexistente.
@@ -389,7 +391,7 @@ Toda tabela de tenant nova com `environment` entra na lista fixa do `Environment
 
 `SandboxIsolationIT` (pela cadeia real da API, num Tomcat de uma thread, e por um worker `app_worker` no mesmo banco) confere o 404 igual ao do recurso inexistente em leitura, escrita, listagem e remoção nos dois sentidos, com o controle de 200 no próprio ambiente; a credencial de organização com a conta do outro ambiente; os valores forjados em cabeçalho, consulta, corpo e `X-Request-Id`; o prefixo trocado; o cache com as duas credenciais de mesmo nome; a troca de ambiente na transação recusada; o job de cada ambiente no próprio escopo; e o log e as métricas sem valor de tenant.
 
-`EnvironmentCatalogIT` confere, com a lista fixa das tabelas com `environment` e iscas numa transação desfeita (tabela nova sem política nem chave, política sem a condição de ambiente, chave removida), que cada tabela tem a condição e a chave; e, como `app_api` e `app_worker` com SQL direto, o isolamento entre os ambientes no escopo `org` e no `account`, o `WITH CHECK`, o trio e o contexto montado à mão com `set_config`.
+`EnvironmentCatalogIT` confere, com a lista fixa das tabelas com `environment` e iscas numa transação desfeita (tabela nova sem política nem chave, política sem a condição de ambiente, chave removida), que cada tabela tem a condição e a chave, e que `file` tem a chave composta para a rota de storage; e, como `app_api` e `app_worker` com SQL direto, o isolamento entre os ambientes no escopo `org` e no `account`, o `WITH CHECK`, o trio e o contexto montado à mão com `set_config`.
 
 `EnvironmentKeyPrefixTest` confere o prefixo com um corpus fixo, e `EnvironmentStorageAccessTest` confere o componente com uma porta espiã e um corpus fixo de chaves. `EnvironmentStorageIT`, no SeaweedFS do Compose, confere o bucket de cada ambiente nas quatro classes, a ausência com o escopo do outro ambiente, a URL pré-assinada e a falta de rota. `StorageRoutingIT` confere as rotas de cada perfil.
 

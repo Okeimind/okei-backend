@@ -44,6 +44,8 @@ class EnvironmentDocsTest {
     assertThat(section)
         .contains("### Política", "`app.env`", "`WITH CHECK`")
         .contains("### Trio", "(account_id, organization_id, environment)", "`23503`")
+        .contains(
+            "`V14__file_storage_location_environment.sql`", "`storage_location (id, environment)`")
         .contains("### Credencial", "`resolve_credential`", "`ak_live_`", "`ak_test_`", "404")
         .contains("### Fila", "`claim_jobs`", "`JobRunner`")
         .contains("### Rota de storage", "okei-<ambiente>-<classe>", "bucket padrão")

@@ -39,12 +39,13 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Produção e sandbox no banco, dirigido pelo catálogo: toda tabela com a coluna {@code environment}
  * está numa lista fixa no teste, tem a condição de ambiente na política e a chave composta para
- * {@code account}. Pelos papéis reais {@code app_api} e {@code app_worker}, com SQL direto, as
- * linhas de um ambiente ficam invisíveis no outro, com a mesma organização no escopo {@code org} e
- * com a conta do outro ambiente no escopo {@code account}; o {@code INSERT} com o ambiente
- * diferente do contexto é recusado pelo {@code WITH CHECK}; o trio da chave composta recusa a conta
- * de um ambiente com o {@code environment} do outro; e o contexto montado à mão com {@code
- * set_config} na mesma transação não mostra a organização de outro tenant.
+ * {@code account}, e a que guarda a rota de storage tem a chave composta para {@code
+ * storage_location (id, environment)}. Pelos papéis reais {@code app_api} e {@code app_worker}, com
+ * SQL direto, as linhas de um ambiente ficam invisíveis no outro, com a mesma organização no escopo
+ * {@code org} e com a conta do outro ambiente no escopo {@code account}; o {@code INSERT} com o
+ * ambiente diferente do contexto é recusado pelo {@code WITH CHECK}; o trio da chave composta
+ * recusa a conta de um ambiente com o {@code environment} do outro; e o contexto montado à mão com
+ * {@code set_config} na mesma transação não mostra a organização de outro tenant.
  *
  * <p>A escrita roda como o papel por {@code SET ROLE}, numa transação desfeita do administrador que
  * concede o {@code INSERT} e desliga os gatilhos de usuário: assim só a política decide, também nas
@@ -192,6 +193,8 @@ class EnvironmentCatalogIT {
                 + " ELSE false END)");
         String fileKey = compositeKeyOf(admin, "public.file");
         statement.execute("ALTER TABLE public.file DROP CONSTRAINT " + fileKey);
+        String routeKey = storageRouteKeyOf(admin, "public.file");
+        statement.execute("ALTER TABLE public.file DROP CONSTRAINT " + routeKey);
 
         assertThat(catalogViolations(admin))
             .contains(
@@ -200,7 +203,8 @@ class EnvironmentCatalogIT {
                 "public.bait_environment without the environment condition",
                 "public.bait_environment without the composite key to account",
                 "public.envelope without the environment condition",
-                "public.file without the composite key to account");
+                "public.file without the composite key to account",
+                "public.file without the composite key to storage_location");
       } finally {
         admin.rollback();
       }
@@ -307,6 +311,51 @@ class EnvironmentCatalogIT {
   }
 
   /**
+   * A linha de {@code file} de um ambiente não aponta para a rota de storage do outro: o {@code
+   * app_api}, no escopo da própria conta e com o grant de inserção dele, e o administrador, que
+   * ignora a RLS, recebem {@code 23503}. Com a rota do próprio ambiente, a gravação passa.
+   */
+  @Test
+  void fileCannotPointToTheStorageRouteOfTheOtherEnvironment() throws SQLException {
+    for (Tenant tenant : List.of(X_SANDBOX, X_PRODUCTION)) {
+      String other = tenant.environment().equals(PRODUCTION) ? SANDBOX : PRODUCTION;
+      UUID otherRoute = LOCATIONS.get(other);
+      UUID ownRoute = LOCATIONS.get(tenant.environment());
+
+      assertThat(insertFile("app_api", tenant, otherRoute))
+          .as(tenant.environment())
+          .startsWith("23503");
+      assertThat(insertFile(null, tenant, otherRoute)).as(tenant.environment()).startsWith("23503");
+      assertThat(insertFile("app_api", tenant, ownRoute)).as("controle").isEqualTo("ok");
+      assertThat(insertFile(null, tenant, ownRoute)).as("controle").isEqualTo("ok");
+    }
+  }
+
+  /**
+   * {@code INSERT} de um arquivo novo do tenant com a rota dada, numa transação desfeita: pelo
+   * papel de runtime, com a conexão dele e o contexto da conta, ou pelo administrador quando o
+   * papel é nulo.
+   */
+  private static String insertFile(@Nullable String role, Tenant tenant, UUID route)
+      throws SQLException {
+    try (Connection connection = role == null ? database.admin() : database.connectAs(role)) {
+      connection.setAutoCommit(false);
+      try {
+        if (role != null) {
+          EnvelopeFixtures.openAccount(connection, tenant);
+        }
+        Ids ids = EnvelopeFixtures.newIds(IDS, route);
+        Map<String, @Nullable Object> row =
+            EnvelopeFixtures.defaults("file", ids, tenant, CLOCK.instant());
+        row.put("storage_key", tenant.environment() + "/" + tenant.accountId() + "/" + ids.file());
+        return insertState(connection, "public.file", row);
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  /**
    * O trio da chave composta recusa a conta de um ambiente gravada com o {@code environment} do
    * outro, mesmo pelo administrador, que ignora a RLS.
    */
@@ -359,6 +408,10 @@ class EnvironmentCatalogIT {
       }
       if (!table.equals("public.account") && compositeKeyOf(admin, table) == null) {
         violations.add(table + " without the composite key to account");
+      }
+      if (hasColumn(admin, table, "storage_location_id")
+          && storageRouteKeyOf(admin, table) == null) {
+        violations.add(table + " without the composite key to storage_location");
       }
     }
     for (String table : listed) {
@@ -422,6 +475,40 @@ class EnvironmentCatalogIT {
                 + "    ON r.attrelid = con.confrelid AND r.attnum = k.remote)"
                 + " = ARRAY['account_id>id', 'environment>environment',"
                 + " 'organization_id>organization_id']::text[]",
+            table);
+    return names.isEmpty() ? null : names.getFirst();
+  }
+
+  private static boolean hasColumn(Connection admin, String table, String column)
+      throws SQLException {
+    return !EnvelopeFixtures.strings(
+            admin,
+            "SELECT attname FROM pg_catalog.pg_attribute WHERE attrelid = ?::regclass"
+                + " AND attname = ? AND attnum > 0 AND NOT attisdropped",
+            table,
+            column)
+        .isEmpty();
+  }
+
+  /**
+   * Nome da chave estrangeira de {@code (storage_location_id, environment)} para {@code
+   * storage_location (id, environment)}, coluna por coluna, ou nulo.
+   */
+  static @Nullable String storageRouteKeyOf(Connection admin, String table) throws SQLException {
+    List<String> names =
+        EnvelopeFixtures.strings(
+            admin,
+            "SELECT con.conname FROM pg_catalog.pg_constraint con"
+                + " WHERE con.contype = 'f' AND con.conrelid = ?::regclass"
+                + " AND con.confrelid = 'public.storage_location'::regclass AND con.convalidated"
+                + " AND (SELECT array_agg(a.attname::text || '>' || r.attname::text"
+                + "  ORDER BY a.attname)"
+                + "  FROM unnest(con.conkey, con.confkey) AS k(local, remote)"
+                + "  JOIN pg_catalog.pg_attribute a"
+                + "    ON a.attrelid = con.conrelid AND a.attnum = k.local"
+                + "  JOIN pg_catalog.pg_attribute r"
+                + "    ON r.attrelid = con.confrelid AND r.attnum = k.remote)"
+                + " = ARRAY['environment>environment', 'storage_location_id>id']::text[]",
             table);
     return names.isEmpty() ? null : names.getFirst();
   }
