@@ -71,10 +71,12 @@ published=" "
 if command -v docker >/dev/null 2>&1; then
   ids="$(docker ps -aq 2>/dev/null || true)"
   if [ -n "$ids" ]; then
+    # Um contêiner removido entre as duas consultas faz o inspect sair com erro; a
+    # saída dos outros continua valendo.
     # shellcheck disable=SC2086
-    published=" $(docker inspect --format \
+    published=" $({ docker inspect --format \
       '{{range $p, $b := .HostConfig.PortBindings}}{{range $b}}{{.HostPort}} {{end}}{{end}}' \
-      $ids 2>/dev/null | tr '\n' ' ') "
+      $ids 2>/dev/null || true; } | tr '\n' ' ') "
   fi
 fi
 

@@ -790,6 +790,29 @@ class LocalEnvironmentFilesTest {
   }
 
   @Test
+  void portsScriptToleratesAContainerRemovedDuringTheDockerQuery() throws Exception {
+    copyPortsScript(copy);
+    Path bin = Files.createDirectories(copy.resolve("bin"));
+    Path docker =
+        Files.writeString(
+            bin.resolve("docker"),
+            "#!/bin/sh\ncase \"$1\" in ps) echo removido ;; inspect) exit 1 ;; esac\n");
+    Files.setPosixFilePermissions(docker, PosixFilePermissions.fromString("rwx------"));
+    ProcessBuilder builder =
+        new ProcessBuilder("bash", "scripts/dev-ports.sh", "okei-corrida")
+            .directory(copy.toFile())
+            .redirectErrorStream(true)
+            .redirectOutput(ProcessBuilder.Redirect.DISCARD);
+    builder.environment().put("PATH", bin + ":" + System.getenv("PATH"));
+    Process process = builder.start();
+    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
+
+    assertThat(process.exitValue()).isZero();
+    assertThat(LocalPorts.readFile(copy.resolve(LocalPorts.FILE)))
+        .containsEntry(LocalPorts.PROJECT_VARIABLE, "okei-corrida");
+  }
+
+  @Test
   void portsScriptSkipsABlockWithAPortInUse() throws Exception {
     copyPortsScript(copy);
     Path file = copy.resolve(LocalPorts.FILE);
