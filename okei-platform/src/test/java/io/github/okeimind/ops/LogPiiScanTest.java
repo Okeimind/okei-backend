@@ -85,6 +85,9 @@ class LogPiiScanTest {
   private final String extendedArabicPhone = LogTestData.phone();
   private final String devanagariPhone = LogTestData.formattedPhone();
   private final String combinedPhone = LogTestData.formattedPhone();
+  private final String lineBreakPhone = LogTestData.phone();
+  private final String fullWidthCpf = LogTestData.formattedCpf(LogTestData.cpf());
+  private final String invisibleEmail = "signer\u200B" + System.nanoTime() + "@example\u00AD.com";
   private final Map<String, String> rareFormats =
       Map.ofEntries(
           Map.entry("underscored-phone", LogTestData.underscoredPhone()),
@@ -106,7 +109,10 @@ class LogPiiScanTest {
           Map.entry(
               "combined-phone",
               LogTestData.interleaved(
-                  LogTestData.inDigits(combinedPhone.replace("-", "\u2010"), 0x0660), "\u200B")));
+                  LogTestData.inDigits(combinedPhone.replace("-", "\u2010"), 0x0660), "\u200B")),
+          Map.entry("line-break-phone", LogTestData.interleaved(lineBreakPhone, "\n")),
+          Map.entry("full-width-cpf", LogTestData.fullWidth(fullWidthCpf)),
+          Map.entry("invisible-email", invisibleEmail));
 
   private final Map<String, Integer> statusByRequest = new LinkedHashMap<>();
   private final Map<String, String> requestIdByRequest = new LinkedHashMap<>();
@@ -595,6 +601,12 @@ class LogPiiScanTest {
         "combined-phone",
         LogTestData.interleaved(
             LogTestData.inDigits("(**) *****\u2010**" + lastTwo(combinedPhone), 0x0660), "\u200B"));
+
+    expected.put(
+        "line-break-phone",
+        LogTestData.interleaved("+***********" + lastTwo(lineBreakPhone), "\n"));
+    expected.put("full-width-cpf", LogTestData.fullWidth("***.***.***-" + lastTwo(fullWidthCpf)));
+    expected.put("invisible-email", "s***@***.com");
 
     expected.forEach((format, masked) -> {
       String prefix = "Contact " + format + ": ";

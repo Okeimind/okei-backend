@@ -10,16 +10,19 @@ import java.util.regex.Pattern;
  *
  * <ul>
  *   <li>E-mail: fica a primeira letra do usuário e o domínio de topo ({@code a***@***.com}).
- *       Usuário e domínio podem ter letras acentuadas e de qualquer alfabeto.
+ *       Usuário e domínio podem ter letras acentuadas e de qualquer alfabeto, caracteres invisíveis
+ *       ({@code \p{Cf}}) e hífens do Unicode ({@code \p{Pd}}). Vale também o arroba pequeno U+FE6B
+ *       e o ponto de largura total ou ideográfico antes do domínio de topo.
  *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com dígitos de qualquer
  *       sistema numérico ({@code \p{Nd}}, como os árabes-índicos U+0660 a U+0669 e U+06F0 a
  *       U+06F9), com ou sem {@code +}, espaço, qualquer separador de espaço do Unicode ({@code
  *       \p{Zs}}, como U+00A0 e U+202F), tabulação, ponto, hífen de qualquer alfabeto ({@code
- *       \p{Pd}} e o sinal de menos U+2212), sublinhado, parênteses e caracteres invisíveis ({@code
- *       \p{Cf}}, {@code \p{Mn}} e {@code \p{Me}}) entre os dígitos: todo dígito vira {@code *},
- *       menos os dois últimos, e os separadores ficam no lugar. A barra conta como separador só
- *       entre DDD de 2 dígitos e número de 8 ou 9 dígitos ({@code 71/99999-1234}). O número é
- *       mascarado também quando vem colado a letra, sublinhado ou outro número.
+ *       \p{Pd}} e o sinal de menos U+2212), sublinhado, parênteses, quebra de linha, pontuação de
+ *       largura total, separadores árabes, pontos médios e caracteres invisíveis ({@code \p{Cf}},
+ *       {@code \p{Mn}} e {@code \p{Me}}) entre os dígitos: todo dígito vira {@code *}, menos os
+ *       dois últimos, e os separadores ficam no lugar. A barra conta como separador só entre DDD de
+ *       2 dígitos e número de 8 ou 9 dígitos ({@code 71/99999-1234}). O número é mascarado também
+ *       quando vem colado a letra, sublinhado ou outro número.
  *   <li>Caminho de link de assinatura ({@code /s/<valor>} ou {@code s/<valor>} no começo de uma
  *       palavra): vira o template {@code /s/{token}}.
  * </ul>
@@ -48,8 +51,17 @@ public final class PiiMasker {
   /** Letra, marca de acento ou dígito de qualquer alfabeto. */
   private static final String WORD = "\\p{L}\\p{M}\\p{N}";
 
+  /** Caracteres de formatação invisíveis e hífens do Unicode, aceitos dentro do e-mail. */
+  private static final String EMAIL_EXTRA = "\\p{Cf}\\p{Pd}";
+
   /** Caracteres do usuário do e-mail. */
-  private static final String EMAIL_USER = "[" + WORD + "._%+-]";
+  private static final String EMAIL_USER = "[" + WORD + EMAIL_EXTRA + "._%+-]";
+
+  /** Arroba: o ASCII e o arroba pequeno U+FE6B. */
+  private static final String AT = "[@\\uFE6B]";
+
+  /** Ponto antes do domínio de topo: o ASCII, o de largura total e os ideográficos. */
+  private static final String EMAIL_DOTS = ".\\uFF0E\\uFF61\\u3002";
 
   /**
    * O usuário só começa fora de uma sequência desses caracteres e é consumido sem volta, e o
@@ -64,11 +76,18 @@ public final class PiiMasker {
               + EMAIL_USER
               + ")("
               + EMAIL_USER
-              + "++)@["
+              + "++)"
+              + AT
+              + "["
               + WORD
+              + EMAIL_EXTRA
               + "-]["
               + WORD
-              + ".-]*\\.(\\p{L}{2,})");
+              + EMAIL_EXTRA
+              + EMAIL_DOTS
+              + "-]*["
+              + EMAIL_DOTS
+              + "](\\p{L}{2,})");
 
   private static final String HEX = "[0-9A-Fa-f]";
 
@@ -84,8 +103,19 @@ public final class PiiMasker {
    */
   private static final String INVISIBLES = "\\p{Cf}\\p{Mn}\\p{Me}";
 
+  /** Quebras de linha: LF, CR, U+000B, U+000C, U+0085, U+2028 e U+2029. */
+  private static final String LINE_BREAKS = "\\n\\r\\u000B\\u000C\\u0085\\u2028\\u2029";
+
+  /**
+   * Pontuação de largura total (ponto, parênteses e sublinhado), os separadores árabes U+066B e
+   * U+066C e os pontos médios U+00B7, U+2024, U+2027, U+30FB e U+FF65.
+   */
+  private static final String WIDE_PUNCTUATION =
+      "\\uFF0E\\uFF08\\uFF09\\uFF3F\\u066B\\u066C\\u00B7\\u2024\\u2027\\u30FB\\uFF65";
+
   /** Separadores aceitos entre os dígitos de um número. O hífen ASCII fica no fim da classe. */
-  private static final String SEPARATORS = " ()._\\u00A0\\p{Zs}\\t" + HYPHENS + INVISIBLES + "-";
+  private static final String SEPARATORS =
+      " ()._\\u00A0\\p{Zs}\\t" + LINE_BREAKS + WIDE_PUNCTUATION + HYPHENS + INVISIBLES + "-";
 
   /**
    * Barra entre o DDD e o número: DDD de 2 dígitos, barra e número de 8 ou 9 dígitos com hífen

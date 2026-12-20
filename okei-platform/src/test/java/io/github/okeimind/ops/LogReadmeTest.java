@@ -41,7 +41,24 @@ class LogReadmeTest {
         .contains("`12/12/2026`")
         .contains("O arroba de largura total (U+FF20) não é reconhecido")
         .contains("e-mail escrito com ele sai sem máscara")
-        .contains("Os dígitos de largura total (U+FF10 a U+FF19) estão no `\\p{Nd}`");
+        .contains("Os dígitos de largura total (U+FF10 a U+FF19) estão no `\\p{Nd}`")
+        .contains("também quando o número inteiro vem em largura total")
+        .contains("A barra de largura total (U+FF0F) não conta como a barra do DDD")
+        .contains("como os sobrescritos e os circulados");
+  }
+
+  @Test
+  void readmeListsTheLineBreaksFullWidthPunctuationAndTheEmailCharacters() throws IOException {
+    String section = logSection();
+
+    assertThat(section)
+        .contains("quebra de linha (LF, CR, U+000B, U+000C, U+0085, U+2028 e U+2029)")
+        .contains("ponto U+FF0E, parênteses U+FF08 e U+FF09, sublinhado U+FF3F)")
+        .contains("separadores árabes U+066B e U+066C")
+        .contains("U+00B7, U+2024, U+2027, U+30FB e U+FF65")
+        .contains("com caractere invisível (`\\p{Cf}`")
+        .contains("arroba pequeno U+FE6B")
+        .contains("ideográfico (U+3002 e U+FF61)");
   }
 
   @Test

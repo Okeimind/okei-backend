@@ -479,6 +479,119 @@ class PiiMaskerTest {
   }
 
   @Test
+  void phoneAndCpfWithLineBreaksBetweenTheGroupsAreMasked() {
+    for (String lineBreak :
+        List.of("\n", "\r", "\r\n", "\u000B", "\u000C", "\u0085", "\u2028", "\u2029")) {
+      String phone = LogTestData.phoneSeparatedBy(lineBreak);
+      String cpf = LogTestData.formattedCpf(LogTestData.cpf());
+      String expected =
+          "+**" + lineBreak + "**" + lineBreak + "*****" + lineBreak + "**" + lastTwo(phone);
+
+      assertThat(PiiMasker.mask("to " + phone + " ok"))
+          .as("U+%04X", lineBreak.codePointAt(0))
+          .isEqualTo("to " + expected + " ok");
+      assertThat(PiiMasker.mask("cpf " + cpf.replace(".", "." + lineBreak)))
+          .as("U+%04X", lineBreak.codePointAt(0))
+          .isEqualTo("cpf ***." + lineBreak + "***." + lineBreak + "***-" + lastTwo(cpf));
+    }
+  }
+
+  /** CPF e telefone escritos todo em largura total, com a pontuação de largura total. */
+  @Test
+  void phoneAndCpfWrittenEntirelyInFullWidthAreMasked() {
+    String cpf = LogTestData.formattedCpf(LogTestData.cpf());
+    String phone = LogTestData.formattedPhone();
+    String e164 = LogTestData.phone();
+
+    assertMaskedAnywhere(
+        LogTestData.fullWidth(cpf), LogTestData.fullWidth("***.***.***-" + lastTwo(cpf)));
+    assertMaskedAnywhere(
+        LogTestData.fullWidth(phone), LogTestData.fullWidth("(**) *****-**" + lastTwo(phone)));
+    assertMaskedAnywhere(
+        LogTestData.fullWidth(e164), LogTestData.fullWidth("+***********" + lastTwo(e164)));
+    String underscored = LogTestData.underscoredPhone();
+    assertMaskedAnywhere(
+        LogTestData.fullWidth(underscored),
+        LogTestData.fullWidth("**_*****_**" + lastTwo(underscored)));
+  }
+
+  @Test
+  void numberWithArabicSeparatorsOrMiddleDotsIsMasked() {
+    for (String separator :
+        List.of("\u066B", "\u066C", "\u00B7", "\u2024", "\u2027", "\u30FB", "\uFF65")) {
+      String cpf = LogTestData.cpf();
+      String value =
+          cpf.substring(0, 3) + separator + cpf.substring(3, 6) + separator + cpf.substring(6);
+
+      assertThat(PiiMasker.mask("cpf " + LogTestData.inDigits(value, ARABIC_INDIC_ZERO)))
+          .as("U+%04X", separator.codePointAt(0))
+          .isEqualTo(
+              "cpf "
+                  + LogTestData.inDigits(
+                      "***" + separator + "***" + separator + "***" + lastTwo(cpf),
+                      ARABIC_INDIC_ZERO));
+    }
+  }
+
+  @Test
+  void controlsStayTheSameWithLineBreaksAndFullWidthPunctuation() {
+    String[] texts = {
+      "at a.B.m(B.java:12)\n\tat c.D.n(D.java:34)",
+      "linha 1\nlinha 2\r\nlinha 3",
+      "pedido \uFF08\uFF11\uFF12\uFF13\uFF09",
+      "col\u00B7lecci\u00F3 12\u00B734",
+      "texto\u2028sem\u2029d\u00EDgitos"
+    };
+
+    for (String text : texts) {
+      assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
+    }
+  }
+
+  @Test
+  void emailWithInvisiblesUnicodeHyphensSmallAtSignOrWideDotsIsMasked() {
+    String number = Long.toString(System.nanoTime());
+    String[] emails = {
+      "signer\u200B" + number + "@example.com",
+      "signer" + number + "\u200B@example.com",
+      "signer" + number + "@\u200Bexample.com",
+      "signer" + number + "@example\u00AD.com",
+      "signer" + number + "@exam\u2010ple.com",
+      "signer\u2011" + number + "@example.com",
+      "signer" + number + "\uFE6Bexample.com",
+      "signer" + number + "@example\uFF0Ecom",
+      "signer" + number + "@example\u3002com",
+      "signer" + number + "@example\uFF61com"
+    };
+
+    for (String email : emails) {
+      assertThat(PiiMasker.mask("sent to " + email + " now"))
+          .as(email)
+          .isEqualTo("sent to s***@***.com now");
+    }
+  }
+
+  /**
+   * Limites descritos no README: o arroba de largura total, os dígitos fora do {@code \p{Nd}} e a
+   * barra de largura total entre o DDD e o número não são reconhecidos.
+   */
+  @Test
+  void limitsDescribedInTheReadmeStayUnmasked() {
+    String email = "signer\uFF20example.com";
+    String superscript = "\u00B9\u00B2\u00B3\u2074\u2075\u2076\u2077\u2078\u2079";
+    String phone = LogTestData.formattedPhone();
+    String ddd = phone.substring(1, 3);
+    String slashed =
+        LogTestData.fullWidth(ddd) + "\uFF0F" + LogTestData.fullWidth(phone.substring(5));
+
+    assertThat(PiiMasker.mask("to " + email)).isEqualTo("to " + email);
+    assertThat(PiiMasker.mask("to " + superscript)).isEqualTo("to " + superscript);
+    assertThat(PiiMasker.mask("to " + slashed))
+        .startsWith("to " + LogTestData.fullWidth(ddd) + "\uFF0F*")
+        .endsWith(LogTestData.fullWidth(lastTwo(phone)));
+  }
+
+  @Test
   void dateWithSpaceBeforeTheTimeStaysTheSame() {
     String text = "scheduled for 2026-12-11 13:15:30";
 
