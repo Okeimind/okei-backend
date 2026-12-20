@@ -1,40 +1,45 @@
 package io.github.okeimind.api.json;
 
-import java.util.Deque;
-import java.util.List;
+import java.util.Collection;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
-import tools.jackson.core.exc.StreamReadException;
+import tools.jackson.core.TokenStreamContext;
+import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.DeserializationContext;
 import tools.jackson.databind.ValueDeserializer;
 import tools.jackson.databind.deser.ValueDeserializerModifier;
 import tools.jackson.databind.deser.std.DelegatingDeserializer;
+import tools.jackson.databind.exc.MismatchedInputException;
 import tools.jackson.databind.type.ArrayType;
 import tools.jackson.databind.type.CollectionType;
 import tools.jackson.databind.type.MapType;
 
 /**
- * Envolve os leitores de objeto, de mapa, de lista e de array. Ao terminar o valor da raiz, recusa
- * o corpo com todos os campos desconhecidos que o {@link UnknownFieldCollector} reuniu. Troca a
- * recusa de nome repetido do parser pela {@link DuplicateFieldException}, com o caminho do campo.
+ * Envolve os leitores de valor, de objeto, de mapa, de lista e de array da leitura estrita.
+ *
+ * <ul>
+ *   <li>Na entrada de um objeto, passa ao {@link StrictParser} os nomes que o tipo declara.
+ *   <li>Valor de tipo errado fora da raiz vai para o {@link BodyFields} com o motivo {@code
+ *       invalid_format}, e a leitura segue com o valor nulo do tipo, para os outros campos também
+ *       aparecerem. Só quando o leitor recusou o valor sem consumir nada dele; senão a exceção
+ *       segue.
+ *   <li>Ao terminar o valor da raiz, recusa o corpo com todos os campos reunidos.
+ * </ul>
  */
 final class StrictBodyDeserializers extends ValueDeserializerModifier {
 
   private static final long serialVersionUID = 1L;
-
-  /** Início da mensagem do Jackson para nome repetido com {@code STRICT_DUPLICATE_DETECTION}. */
-  private static final String DUPLICATE_MESSAGE = "Duplicate Object property";
 
   @Override
   public ValueDeserializer<?> modifyDeserializer(
       DeserializationConfig config,
       BeanDescription.Supplier description,
       ValueDeserializer<?> deserializer) {
-    return new RootCheck(deserializer, true);
+    return new RootCheck(deserializer);
   }
 
   @Override
@@ -43,7 +48,7 @@ final class StrictBodyDeserializers extends ValueDeserializerModifier {
       CollectionType type,
       BeanDescription.Supplier description,
       ValueDeserializer<?> deserializer) {
-    return new RootCheck(deserializer, false);
+    return new RootCheck(deserializer);
   }
 
   @Override
@@ -52,7 +57,7 @@ final class StrictBodyDeserializers extends ValueDeserializerModifier {
       MapType type,
       BeanDescription.Supplier description,
       ValueDeserializer<?> deserializer) {
-    return new RootCheck(deserializer, false);
+    return new RootCheck(deserializer);
   }
 
   @Override
@@ -61,24 +66,20 @@ final class StrictBodyDeserializers extends ValueDeserializerModifier {
       ArrayType type,
       BeanDescription.Supplier description,
       ValueDeserializer<?> deserializer) {
-    return new RootCheck(deserializer, false);
+    return new RootCheck(deserializer);
   }
 
   static final class RootCheck extends DelegatingDeserializer {
 
     private static final long serialVersionUID = 1L;
 
-    /** Leitor de objeto, que anota o caminho do objeto na entrada. */
-    private final boolean object;
-
-    RootCheck(ValueDeserializer<?> delegate, boolean object) {
+    RootCheck(ValueDeserializer<?> delegate) {
       super(delegate);
-      this.object = object;
     }
 
     @Override
     protected ValueDeserializer<?> newDelegatingInstance(ValueDeserializer<?> delegate) {
-      return new RootCheck(delegate, object);
+      return new RootCheck(delegate);
     }
 
     @Override
@@ -94,48 +95,43 @@ final class StrictBodyDeserializers extends ValueDeserializerModifier {
 
     private @Nullable Object read(
         JsonParser parser, DeserializationContext context, Supplier<@Nullable Object> reader) {
-      boolean entered = object && entersAnObject(parser);
-      Deque<String> objects = UnknownFieldCollector.objectPaths(context);
-      if (entered) {
-        objects.push(FieldPaths.objectPath(parser));
+      BodyFields fields = BodyFields.of(context);
+      JsonToken entry = parser.currentToken();
+      TokenStreamContext place = parser.streamReadContext();
+      if (entry == JsonToken.START_OBJECT && parser instanceof StrictParser strict) {
+        Collection<Object> known = getDelegatee().getKnownPropertyNames();
+        if (known != null) {
+          strict.expect(known);
+        }
       }
       Object value;
       try {
         value = reader.get();
-      } catch (StreamReadException error) {
-        throw duplicateOr(error, parser);
-      } finally {
-        if (entered) {
-          objects.pop();
+      } catch (MismatchedInputException | InputCoercionException refused) {
+        if (fields == null || !refusedWithoutReading(parser, entry, place)) {
+          throw refused;
         }
+        fields.add(parser, FieldPaths.valuePath(parser), BodyField.INVALID_FORMAT);
+        if (entry == JsonToken.START_OBJECT || entry == JsonToken.START_ARRAY) {
+          parser.skipChildren();
+        }
+        return getNullValue(context);
       }
-      failOnUnknownFieldsAtTheRoot(parser, context);
+      if (fields != null && parser.streamReadContext().inRoot()) {
+        fields.failIfAny(parser);
+      }
       return value;
     }
 
-    private static boolean entersAnObject(JsonParser parser) {
-      JsonToken token = parser.currentToken();
-      return token == JsonToken.START_OBJECT || token == JsonToken.PROPERTY_NAME;
-    }
-
-    private static RuntimeException duplicateOr(StreamReadException error, JsonParser parser) {
-      String message = error.getOriginalMessage();
-      String name = parser.currentName();
-      if (message != null && message.startsWith(DUPLICATE_MESSAGE) && name != null) {
-        return new DuplicateFieldException(parser, FieldPaths.of(parser, name));
-      }
-      return error;
-    }
-
-    private static void failOnUnknownFieldsAtTheRoot(
-        JsonParser parser, DeserializationContext context) {
-      if (!parser.streamReadContext().inRoot()) {
-        return;
-      }
-      List<String> unknown = UnknownFieldCollector.collected(context);
-      if (!unknown.isEmpty()) {
-        throw new UnknownFieldsException(parser, unknown);
-      }
+    /**
+     * O leitor recusou o valor parado onde começou, fora da raiz: dá para pular o valor e seguir.
+     */
+    private static boolean refusedWithoutReading(
+        JsonParser parser, @Nullable JsonToken entry, TokenStreamContext place) {
+      return entry != null
+          && parser.currentToken() == entry
+          && parser.streamReadContext() == place
+          && !FieldPaths.valuePath(parser).isEmpty();
     }
   }
 }
