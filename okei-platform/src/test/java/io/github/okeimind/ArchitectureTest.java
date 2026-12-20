@@ -268,7 +268,8 @@ class ArchitectureTest {
                   }
                   String module = targetModule.get();
                   String reason;
-                  if (!target.getPackageName().equals(root + "." + module)) {
+                  if (!target.getPackageName().equals(root + "." + module)
+                      && !isPublicSubpackage(root, target.getPackageName())) {
                     reason = "outside the root package of module " + module;
                   } else if (isRepository(target)) {
                     reason = "repository of module " + module;
@@ -285,6 +286,17 @@ class ArchitectureTest {
                 }
               }
             });
+  }
+
+  /**
+   * Subpacotes que fazem parte da interface pública do módulo, além da raiz dele. O componente de
+   * acesso ao storage por ambiente fica em {@code tenancy.environment} e é chamado pelos módulos
+   * que gravam objetos.
+   */
+  static final Set<String> PUBLIC_SUBPACKAGES = Set.of("tenancy.environment");
+
+  private static boolean isPublicSubpackage(String root, String packageName) {
+    return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
   }
 
   /** Regra 1, complemento: repositórios e entidades ficam em {@code <módulo>.internal}. */
@@ -1141,6 +1153,68 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 15: só o componente de {@code tenancy.environment} chama a porta de storage. Nenhuma
+   * classe fora dele, dos adaptadores de {@code files} e da própria porta alcança, direto ou por
+   * outras classes da aplicação, um tipo atribuível à {@code StoragePort} de {@code files}. A busca
+   * para no componente: quem passa por ele recebe o ambiente do escopo.
+   */
+  static ArchRule storagePortOnlyThroughTheEnvironmentComponent(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "reach the StoragePort, directly or through other classes, only through "
+                    + "tenancy.environment") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (mayReachTheStoragePort(root, origin)) {
+                  return;
+                }
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (isStoragePort(root, target)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !mayReachTheStoragePort(root, target)
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  /** A porta de storage de {@code files} ou um tipo que a implementa. */
+  private static boolean isStoragePort(String root, JavaClass type) {
+    return type.getAllClassesSelfIsAssignableTo().stream()
+        .anyMatch(supertype -> supertype.getName().equals(root + ".files.StoragePort"));
+  }
+
+  /**
+   * Quem pode depender da porta: o componente de {@code tenancy.environment}, os adaptadores de
+   * {@code files} (implementação e configuração) e a própria porta.
+   */
+  private static boolean mayReachTheStoragePort(String root, JavaClass type) {
+    return isUnder(root + ".tenancy.environment", type.getPackageName())
+        || isUnder(root + ".files.adapters", type.getPackageName())
+        || type.getName().equals(root + ".files.StoragePort");
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1167,7 +1241,10 @@ class ArchitectureTest {
         Named.of("iam without web", iamDependsOnNeitherTheWebNorSpringSecurity(ROOT)),
         Named.of("iam secret comparison", iamComparesTheSecretOnlyInTheComparator(ROOT)),
         Named.of("api scope per method", apiControllerMethodsDeclareTheApiScope(ROOT)),
-        Named.of("pure state machines", stateMachinesArePure(ROOT)));
+        Named.of("pure state machines", stateMachinesArePure(ROOT)),
+        Named.of(
+            "storage only through the environment component",
+            storagePortOnlyThroughTheEnvironmentComponent(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1206,9 +1283,11 @@ class ArchitectureTest {
             base + "envelopes.RepositoryShortcut",
             base + "envelopes.EntityShortcut",
             base + "envelopes.AdapterShortcut",
-            base + "envelopes.AdaptersPackageShortcut"),
+            base + "envelopes.AdaptersPackageShortcut",
+            base + "envelopes.TenancyInternalShortcut"),
         List.of(
             base + "envelopes.EnvelopeService",
+            base + "envelopes.EnvironmentStorageUser",
             base + "envelopes.AnchorClient",
             base + "envelopes.EnvelopeQueries",
             base + "audit.AuditLog"));
@@ -1622,6 +1701,34 @@ class ArchitectureTest {
             base + "state.TwoHopContextMachine> via <" + base + "internal.ContextBridge",
             base + "state.TwoHopJdbcMachine> via <" + base + "internal.ConnectionBridge"),
         List.of(base + "state.PureMachine"));
+  }
+
+  @Test
+  void storagePortReachedOutsideTheEnvironmentComponentIsRejected() {
+    String base = FIXTURES + ".storageaccess.";
+    assertViolations(
+        storagePortOnlyThroughTheEnvironmentComponent(FIXTURES + ".storageaccess"),
+        fixtures("storageaccess"),
+        List.of(
+            base + "envelopes.DirectUpload>",
+            base + "envelopes.internal.UploadBridge>",
+            base + "envelopes.ArchiveJob> via <" + base + "envelopes.internal.UploadBridge>",
+            base + "sealing.AdapterShortcut>",
+            base + "sealing.LazyStorage>"),
+        // O BucketAdapter aparece na mensagem como alvo da isca AdapterShortcut, e não como origem.
+        List.of(
+            base + "envelopes.DocumentArchive",
+            base + "tenancy.environment.EnvironmentStorageAccess",
+            base + "files.adapters.s3.BucketConfiguration",
+            base + "files.ObjectKeys"));
+  }
+
+  /** A regra 15 vale para o componente real e para a porta real. */
+  @Test
+  void productionStorageComponentAndPortAreTheOnesTheStorageRuleNames() {
+    assertThat(production.contain(ROOT + ".tenancy.environment.EnvironmentStorageAccess")).isTrue();
+    assertThat(production.contain(ROOT + ".files.StoragePort")).isTrue();
+    assertThat(production.get(ROOT + ".files.StoragePort").isInterface()).isTrue();
   }
 
   @Test
