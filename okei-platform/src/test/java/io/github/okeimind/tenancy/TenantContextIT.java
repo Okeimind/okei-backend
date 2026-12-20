@@ -135,6 +135,19 @@ class TenantContextIT {
     }
   }
 
+  @Test
+  void currentScopeIsTheDeclaredScopeOpenedInTheTransaction() {
+    TenantScope current =
+        pooled.tenants().call(SCOPE_X1, status -> pooled.tenants().currentScope());
+    assertThat(current).isEqualTo(SCOPE_X1);
+    assertThatThrownBy(() -> pooled.tenants().currentScope())
+        .isInstanceOfSatisfying(
+            TenantContextException.class, e -> assertThat(e.reason()).isEqualTo(Reason.NO_SCOPE));
+    assertThatThrownBy(() -> pooled.plain().execute(status -> pooled.tenants().currentScope()))
+        .isInstanceOfSatisfying(
+            TenantContextException.class, e -> assertThat(e.reason()).isEqualTo(Reason.NO_SCOPE));
+  }
+
   // Barreira do banco e barreira da aplicação
 
   @Test

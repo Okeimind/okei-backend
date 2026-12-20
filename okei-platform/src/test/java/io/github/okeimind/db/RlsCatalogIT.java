@@ -68,7 +68,7 @@ class RlsCatalogIT {
    * Tabelas de tenant esperadas e a variante da política de cada uma. Lista fixa: quem cria tabela
    * de tenant acrescenta a linha aqui.
    */
-  private static final Map<String, PolicyVariant> TENANT_TABLES =
+  static final Map<String, PolicyVariant> TENANT_TABLES =
       Map.ofEntries(
           Map.entry("public.organization", PolicyVariant.ORGANIZATION),
           Map.entry("public.account", PolicyVariant.ACCOUNT),
@@ -80,12 +80,16 @@ class RlsCatalogIT {
           Map.entry("public.signer", PolicyVariant.STANDARD),
           Map.entry("public.signature_field", PolicyVariant.STANDARD),
           Map.entry("public.signing_link", PolicyVariant.STANDARD),
-          Map.entry("public.signing_session", PolicyVariant.STANDARD));
+          Map.entry("public.signing_session", PolicyVariant.STANDARD),
+          Map.entry("public.audit_chain", PolicyVariant.STANDARD),
+          Map.entry("public.audit_event", PolicyVariant.STANDARD));
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
   private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
       List.of(
           "public.api_credential",
+          "public.audit_chain",
+          "public.audit_event",
           "public.document",
           "public.envelope",
           "public.file",
@@ -94,6 +98,13 @@ class RlsCatalogIT {
           "public.signer",
           "public.signing_link",
           "public.signing_session");
+
+  /**
+   * Tabelas de tenant com linha de organização: account_id aceita nulo, e a linha com conta nula só
+   * aparece no escopo org. Lista fixa no teste, nunca derivada da migração.
+   */
+  private static final List<String> TENANT_TABLES_WITH_ORGANIZATION_ROWS =
+      List.of("public.api_credential", "public.audit_chain", "public.audit_event");
 
   /**
    * Privilégios esperados dos papéis de runtime em organization e account: só leitura, e o
@@ -504,6 +515,7 @@ class RlsCatalogIT {
               "6 true",
               "7 true",
               "10 true",
+              "11 true",
               "12 true",
               "1000 true");
       assertThat(
@@ -696,6 +708,30 @@ class RlsCatalogIT {
       assertThat(tenantTables(admin)).containsExactlyInAnyOrderElementsOf(TENANT_TABLES.keySet());
       assertThat(tenantTablesWithAccountId(admin))
           .containsExactlyElementsOf(TENANT_TABLES_WITH_ACCOUNT_ID);
+    }
+  }
+
+  /**
+   * account_id nulo só nas tabelas com linha de organização. Uma tabela nova que aceite conta nula
+   * sem entrar na lista, ou uma da lista que passe a exigir conta, reprova.
+   */
+  @Test
+  void onlyTheListedTenantTablesAcceptANullAccount() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  TENANT_TABLES_SQL
+                      + """
+                       SELECT t.name
+                         FROM tenant t
+                         JOIN pg_catalog.pg_attribute a
+                           ON a.attrelid = t.oid AND a.attname = 'account_id'
+                          AND a.attnum > 0 AND NOT a.attisdropped
+                        WHERE NOT a.attnotnull
+                        ORDER BY 1
+                      """))
+          .containsExactlyElementsOf(TENANT_TABLES_WITH_ORGANIZATION_ROWS);
     }
   }
 
