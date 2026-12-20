@@ -85,7 +85,7 @@ O `scripts/dev-credentials.sh` grava 32 bytes aleatórios em `.okei-local/kms/ma
 
 O keystore tem migrações próprias em `db/keystore`, com histórico do Flyway separado do banco principal. A `V1__keystore.sql` cria os papéis `ks_migrator`, dono das tabelas, e `ks_app`, o runtime, sem senha. No ambiente local, o PostgreSQL do keystore roda `scripts/compose/postgres-keystore-roles.sh` na primeira subida, que cria os dois papéis com as senhas de `.okei-local/compose/postgres-keystore.env`; as migrações rodam com o administrador `okei_keystore_admin`, e a aplicação conecta como `ks_app`. O esquema e os grants estão em `docs/dev/keystore.md`.
 
-Quem já tinha o volume do keystore de antes dos papéis recria o volume: `docker compose down -v`, ou só `docker volume rm` do volume `postgres-keystore-data` do projeto.
+Quem já tinha o volume do keystore de antes dos papéis recria o volume: `docker compose down -v`, ou só `docker volume rm` do volume `postgres-keystore-data` do projeto. A V6 do keystore converte a `signer_key` em tabela particionada só com a tabela vazia: num volume com chave já gravada, a aplicação não sobe, e a mensagem da migração manda recriar o volume (`docker compose down -v`).
 
 ## Buckets do S3
 

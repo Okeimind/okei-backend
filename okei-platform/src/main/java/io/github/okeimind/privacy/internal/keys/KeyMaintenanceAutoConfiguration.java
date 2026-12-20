@@ -66,7 +66,12 @@ public class KeyMaintenanceAutoConfiguration {
         environment.getProperty(
             "okei.keystore.rewrite.lock-timeout",
             Duration.class,
-            KeystoreRewrite.DEFAULT_LOCK_TIMEOUT));
+            KeystoreRewrite.DEFAULT_LOCK_TIMEOUT),
+        environment.getProperty(
+            "okei.keystore.rewrite.retry-interval",
+            Duration.class,
+            KeystoreRewrite.DEFAULT_RETRY_INTERVAL),
+        KeystoreRewrite.DURATION_CEILING);
   }
 
   @Bean
