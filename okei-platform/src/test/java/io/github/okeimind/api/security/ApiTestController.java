@@ -19,9 +19,11 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.authentication.AuthenticationCredentialsNotFoundException;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -30,8 +32,9 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Controller só de teste, em {@code /v1/test}. Lê e grava a tabela-isca no escopo de tenant do ator
- * e devolve o que o ator diz: credencial, escopo e conta-alvo. A conta-alvo vem do caminho {@code
- * /v1/test/on-behalf/{conta}/...}, só no teste. Cada método declara o escopo de API.
+ * troca o rótulo, apaga e devolve o que o ator diz: credencial, escopo e conta-alvo. A conta-alvo
+ * vem do caminho {@code /v1/test/on-behalf/{conta}/...}, só no teste. Cada método declara o escopo
+ * de API.
  */
 @TestComponent
 @RestController
@@ -63,7 +66,7 @@ class ApiTestController {
     BODY_CALLS.incrementAndGet();
     List<String> found = tenants.call(actor.scope(), status -> baits.withLabel(label));
     if (found.isEmpty()) {
-      throw new DomainException(ErrorStatus.NOT_FOUND, "not_found", "Recurso não encontrado.");
+      throw notFound();
     }
     return describe(actor, found);
   }
@@ -82,6 +85,33 @@ class ApiTestController {
     String label = body.getOrDefault("label", "created");
     tenants.run(
         scope, status -> baits.insert(scope.organizationId(), account, scope.environment(), label));
+    return describe(actor, List.of(label));
+  }
+
+  @PutMapping("/baits/{label}")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  Map<String, Object> rename(
+      @AuthenticationPrincipal RequestActor actor,
+      @PathVariable String label,
+      @RequestBody Map<String, String> body) {
+    BODY_CALLS.incrementAndGet();
+    String newLabel = body.getOrDefault("label", label);
+    int changed = tenants.call(actor.scope(), status -> baits.rename(label, newLabel));
+    if (changed == 0) {
+      throw notFound();
+    }
+    return describe(actor, List.of(newLabel));
+  }
+
+  @DeleteMapping("/baits/{label}")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  Map<String, Object> remove(
+      @AuthenticationPrincipal RequestActor actor, @PathVariable String label) {
+    BODY_CALLS.incrementAndGet();
+    int removed = tenants.call(actor.scope(), status -> baits.delete(label));
+    if (removed == 0) {
+      throw notFound();
+    }
     return describe(actor, List.of(label));
   }
 
@@ -109,6 +139,25 @@ class ApiTestController {
       @PathVariable String account,
       @RequestBody Map<String, String> body) {
     return create(actor, body);
+  }
+
+  @PutMapping("/on-behalf/{account}/baits/{label}")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  Map<String, Object> renameOnBehalf(
+      @AuthenticationPrincipal RequestActor actor,
+      @PathVariable String account,
+      @PathVariable String label,
+      @RequestBody Map<String, String> body) {
+    return rename(actor, label, body);
+  }
+
+  @DeleteMapping("/on-behalf/{account}/baits/{label}")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  Map<String, Object> removeOnBehalf(
+      @AuthenticationPrincipal RequestActor actor,
+      @PathVariable String account,
+      @PathVariable String label) {
+    return remove(actor, label);
   }
 
   /** Rota exclusiva da credencial de organização. */
@@ -179,6 +228,10 @@ class ApiTestController {
         status -> {
           throw new IllegalStateException("failure inside the tenant context");
         });
+  }
+
+  private static DomainException notFound() {
+    return new DomainException(ErrorStatus.NOT_FOUND, "not_found", "Recurso não encontrado.");
   }
 
   static Map<String, Object> describe(RequestActor actor, List<String> labels) {
