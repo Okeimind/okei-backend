@@ -108,10 +108,15 @@ public final class JdbcAuditTrail implements AuditTrail {
         operation, "outside_transaction", type, scope, new AuditOutsideTransactionException());
   }
 
-  /** Os dados que a JCS aceita e o {@code jsonb} grava: sem o caractere nulo em texto ou nome. */
+  /**
+   * Os dados que a JCS aceita, que o {@code Jcs.parse} lê de volta (os limites de {@code Jcs}) e o
+   * {@code jsonb} grava: sem o caractere nulo em texto ou nome.
+   */
   private static boolean canonical(Map<String, ? extends @Nullable Object> data) {
     try {
       Jcs.canonicalString(data);
+      // O verificador relê o payload pelo Jcs.parse: o que ele não lê não é gravado
+      Jcs.requireReadable(data);
     } catch (IllegalArgumentException | ClassCastException e) {
       return false;
     }

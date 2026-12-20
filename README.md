@@ -319,6 +319,8 @@ A `V10__envelopes.sql` cria as tabelas do envelope (`file`, `envelope`, `documen
 
 A `V11__audit_trail.sql` cria a trilha encadeada do módulo `audit`: `audit_chain` e `audit_event`, tabelas de tenant com RLS forçada e cadeias chaveadas por ambiente, tipo de escopo (`envelope`, `account` ou `organization`) e id, e `audit_checkpoint` e `audit_checkpoint_leaf`, sem dado de tenant e sem grant para os papéis de runtime. Gatilhos recusam alterar, apagar ou esvaziar evento, avançar a cabeça sem evento e gravar evento que não encadeia. A mesma migração aplica a regra de estatísticas do planejador (`SET STATISTICS 0`) ao `payload` da trilha, ao hash do segredo da credencial e ao token de lease da fila. O `append`, o hash, o ator e os limites estão em `docs/dev/audit.md`; a regra de estatísticas, em `docs/dev/tenant-isolation.md`.
 
+O verificador da trilha (`audit.verify`) recalcula a cadeia de cada escopo e confere a cadeia de checkpoints de cada ambiente, a árvore de Merkle da RFC 9162, as folhas contra as cabeças recalculadas e o `genTime` de cada carimbo, no modo só com o banco. Lê pela conexão de quem chama, numa transação somente leitura e em páginas, e o relatório traz só ids opacos, `seq`, motivos e contagens, com o que o modo não cobre. Os modos, os motivos, os parâmetros `okei.audit.verify.*` e como o perito roda estão em `docs/dev/audit-verify.md`.
+
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
 Os testes com banco abaixo guardam o isolamento:
