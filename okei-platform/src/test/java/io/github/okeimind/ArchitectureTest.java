@@ -119,9 +119,13 @@ class ArchitectureTest {
       Set.of(
           "jakarta.persistence.Entity", "org.springframework.data.relational.core.mapping.Table");
 
-  /** Propagações com que o método roda sem transação mesmo anotado com {@code @Transactional}. */
+  /**
+   * Propagações com que o método roda, ou pode rodar, sem transação mesmo anotado com
+   * {@code @Transactional}. {@code SUPPORTS} roda sem transação quando não há uma em curso.
+   */
   private static final Set<String> NO_TRANSACTION =
-      Set.of(Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name());
+      Set.of(
+          Propagation.NEVER.name(), Propagation.NOT_SUPPORTED.name(), Propagation.SUPPORTS.name());
 
   private static final Set<String> URL_OPENING_METHODS = Set.of("openStream", "openConnection");
 
@@ -355,9 +359,10 @@ class ArchitectureTest {
 
   /**
    * Regra 4: quem chama audit.append e webhooks.outbox roda em transação. O método ou a classe
-   * precisa de {@code @Transactional} sem {@code NEVER} nem {@code NOT_SUPPORTED}, e o método
-   * transacional que faz a chamada não pode ser chamado pela própria classe a partir de um método
-   * sem transação, porque a autochamada não passa pelo proxy do Spring.
+   * precisa de {@code @Transactional} sem {@code NEVER}, {@code NOT_SUPPORTED} nem {@code
+   * SUPPORTS}, e o método transacional que faz a chamada não pode ser alcançado, por autochamadas
+   * da própria classe em qualquer profundidade, a partir de um método sem transação: a autochamada
+   * não passa pelo proxy do Spring.
    */
   static ArchRule auditAndOutboxRunInsideATransaction(String root) {
     return classes()
@@ -384,7 +389,7 @@ class ArchitectureTest {
                                 + " (no @Transactional that opens or joins a transaction)"));
                     continue;
                   }
-                  for (JavaCodeUnitAccess<?> selfCall : selfInvocations(caller)) {
+                  for (JavaCodeUnitAccess<?> selfCall : transitiveSelfInvocations(caller)) {
                     if (!runsInTransaction(selfCall.getOrigin()) && reported.add(selfCall)) {
                       events.add(
                           SimpleConditionEvent.violated(
@@ -974,6 +979,28 @@ class ArchitectureTest {
         .toList();
   }
 
+  /**
+   * Autochamadas que chegam ao método, direto ou por outros métodos da mesma classe, em qualquer
+   * profundidade. Um método intermediário anotado com {@code @Transactional} não interrompe a
+   * cadeia: chamado pela própria instância, a anotação dele também não vale.
+   */
+  private static List<JavaCodeUnitAccess<?>> transitiveSelfInvocations(JavaCodeUnit codeUnit) {
+    List<JavaCodeUnitAccess<?>> found = new ArrayList<>();
+    Set<JavaCodeUnit> visited = new HashSet<>();
+    Deque<JavaCodeUnit> queue = new ArrayDeque<>();
+    visited.add(codeUnit);
+    queue.add(codeUnit);
+    while (!queue.isEmpty()) {
+      for (JavaCodeUnitAccess<?> call : selfInvocations(queue.poll())) {
+        found.add(call);
+        if (visited.add(call.getOrigin())) {
+          queue.add(call.getOrigin());
+        }
+      }
+    }
+    return found;
+  }
+
   private static DescribedPredicate<JavaClass> validatorForbiddenClasses(String root) {
     return resideInAnyPackage(
             root + ".privacy..",
@@ -1391,7 +1418,11 @@ class ArchitectureTest {
             base + "UntransactionalOutboxCaller",
             base + "NeverPropagationCaller",
             base + "NotSupportedClassCaller",
-            base + "SelfInvokingCaller.send()"),
+            base + "SelfInvokingCaller.send()",
+            base + "SupportsPropagationCaller.send()",
+            base + "TwoLevelSelfInvokingCaller.send()",
+            base + "TwoLevelSelfInvokingCaller.prepare(java.lang.String)",
+            base + "TransactionalMiddleSelfInvokingCaller.send()"),
         List.of(base + "TransactionalMethodCaller", base + "TransactionalClassCaller"));
   }
 

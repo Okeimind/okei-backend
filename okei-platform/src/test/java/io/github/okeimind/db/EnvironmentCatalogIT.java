@@ -61,9 +61,12 @@ class EnvironmentCatalogIT {
       List.of(
           "public.account",
           "public.api_credential",
+          "public.audit_chain",
+          "public.audit_event",
           "public.document",
           "public.envelope",
           "public.file",
+          "public.idempotency_record",
           "public.job",
           "public.signature_field",
           "public.signer",
@@ -74,7 +77,11 @@ class EnvironmentCatalogIT {
   static final Map<String, String> ENVIRONMENT_TABLES_WITHOUT_TENANT =
       Map.of(
           "public.storage_location",
-          "rotas de storage por ambiente e classe de dado, sem organização nem conta");
+          "rotas de storage por ambiente e classe de dado, sem organização nem conta",
+          "public.audit_checkpoint",
+          "checkpoints da âncora, um por ambiente, sem dado de tenant",
+          "public.audit_checkpoint_leaf",
+          "folhas dos checkpoints da âncora, com o escopo opaco, sem dado de tenant");
 
   /** Condição de ambiente da política, como o {@code pg_get_expr} a escreve. */
   private static final Pattern ENVIRONMENT_CONDITION =
@@ -130,6 +137,9 @@ class EnvironmentCatalogIT {
             admin,
             CredentialFixtures.Spec.of(tenant.organizationId(), null, tenant.environment(), now));
         insertJob(admin, tenant, IDS.next());
+        insertAuditRows(admin, tenant);
+        EnvelopeFixtures.insert(
+            admin, "idempotency_record", idempotencyRow(tenant, CLOCK.instant()));
         admin.setAutoCommit(false);
         ENVELOPES.put(
             tenant,
@@ -562,6 +572,28 @@ class EnvironmentCatalogIT {
         row.put("created_at", now);
         yield row;
       }
+      case "audit_chain" -> {
+        Map<String, @Nullable Object> row = auditRow(tenant);
+        row.put("scope_type", "envelope");
+        row.put("scope_id", ENVELOPES.get(parents).envelope());
+        row.put("last_seq", 0L);
+        yield row;
+      }
+      case "audit_event" -> {
+        Map<String, @Nullable Object> row = auditRow(tenant);
+        row.put("scope_type", "account");
+        row.put("scope_id", tenant.accountId());
+        row.put("seq", 1_000L + Math.floorMod(IDS.next().getLeastSignificantBits(), 1_000_000L));
+        row.put("prev_hash", EnvelopeFixtures.hex(EnvelopeFixtures.randomBytes(32)));
+        row.put("hash", EnvelopeFixtures.hex(EnvelopeFixtures.randomBytes(32)));
+        row.put("event_type", "test.environment");
+        row.put("occurred_at", now);
+        row.put("actor_type", "platform");
+        row.put("actor_id", "test");
+        row.put("payload", jsonb("{}"));
+        yield row;
+      }
+      case "idempotency_record" -> idempotencyRow(tenant, now);
       case "job" -> {
         Map<String, @Nullable Object> row = new LinkedHashMap<>();
         row.put("id", IDS.next());
@@ -629,6 +661,77 @@ class EnvironmentCatalogIT {
               : value);
     }
     return converted;
+  }
+
+  private static Map<String, @Nullable Object> auditRow(Tenant tenant) {
+    Map<String, @Nullable Object> row = new LinkedHashMap<>();
+    row.put("environment", tenant.environment());
+    row.put("organization_id", tenant.organizationId());
+    row.put("account_id", tenant.accountId());
+    return row;
+  }
+
+  private static org.postgresql.util.PGobject jsonb(String value) throws SQLException {
+    org.postgresql.util.PGobject json = new org.postgresql.util.PGobject();
+    json.setType("jsonb");
+    json.setValue(value);
+    return json;
+  }
+
+  /**
+   * Cabeça e primeiro evento da trilha da conta do tenant, gravados pelo administrador com os
+   * gatilhos de usuário desligados só nesta transação: o teste prova a política, não o
+   * encadeamento.
+   */
+  private static void insertAuditRows(Connection admin, Tenant tenant) throws SQLException {
+    String hash = EnvelopeFixtures.hex(EnvelopeFixtures.randomBytes(32));
+    Map<String, @Nullable Object> chain = auditRow(tenant);
+    chain.put("scope_type", "account");
+    chain.put("scope_id", tenant.accountId());
+    chain.put("last_seq", 1L);
+    chain.put("last_hash", hash);
+    Map<String, @Nullable Object> event = auditRow(tenant);
+    event.put("scope_type", "account");
+    event.put("scope_id", tenant.accountId());
+    event.put("seq", 1L);
+    event.put("hash", hash);
+    event.put("event_type", "test.environment");
+    event.put("occurred_at", CLOCK.instant());
+    event.put("actor_type", "platform");
+    event.put("actor_id", "test");
+    event.put("payload", jsonb("{}"));
+    admin.setAutoCommit(false);
+    try (Statement statement = admin.createStatement()) {
+      statement.execute("ALTER TABLE public.audit_chain DISABLE TRIGGER USER");
+      statement.execute("ALTER TABLE public.audit_event DISABLE TRIGGER USER");
+      EnvelopeFixtures.insert(admin, "audit_chain", chain);
+      EnvelopeFixtures.insert(admin, "audit_event", event);
+      statement.execute("ALTER TABLE public.audit_chain ENABLE TRIGGER USER");
+      statement.execute("ALTER TABLE public.audit_event ENABLE TRIGGER USER");
+    }
+    admin.commit();
+    admin.setAutoCommit(true);
+  }
+
+  /** Registro de idempotência de dono conta, com chave e pedido sorteados. */
+  private static Map<String, @Nullable Object> idempotencyRow(Tenant tenant, Instant now) {
+    Map<String, @Nullable Object> row = new LinkedHashMap<>();
+    row.put("id", IDS.next());
+    row.put("organization_id", tenant.organizationId());
+    row.put("account_id", tenant.accountId());
+    row.put("environment", tenant.environment());
+    row.put("owner_type", "account");
+    row.put("owner_id", tenant.accountId());
+    row.put("method", "POST");
+    row.put("route", "/v1/test");
+    row.put("idempotency_key_sha256", EnvelopeFixtures.randomBytes(32));
+    row.put("request_sha256", EnvelopeFixtures.randomBytes(32));
+    row.put("resource_type", "test_resource");
+    row.put("resource_id", IDS.next());
+    row.put("status_http", (short) 201);
+    row.put("created_at", now);
+    row.put("expires_at", now.plus(java.time.Duration.ofHours(24)));
+    return row;
   }
 
   private static void insertJob(Connection admin, Tenant tenant, UUID id) throws SQLException {

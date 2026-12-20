@@ -57,10 +57,10 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Esquema das sete tabelas do envelope: colunas, tipos e nulabilidade contra uma lista fixa,
- * índices únicos com isca e controle, índices de consulta, {@code CHECK} de domínio e de coerência
- * de estado, colunas de texto permitidas, a chave composta contra o trio incoerente e o caminho de
- * falha de gravação, que não leva a linha recusada à exceção nem ao log.
+ * Esquema das sete tabelas do envelope e do registro de idempotência: colunas, tipos e nulabilidade
+ * contra uma lista fixa, índices únicos com isca e controle, índices de consulta, {@code CHECK} de
+ * domínio e de coerência de estado, colunas de texto permitidas, a chave composta contra o trio
+ * incoerente e o caminho de falha de gravação, que não leva a linha recusada à exceção nem ao log.
  *
  * <p>As iscas de {@code CHECK} rodam como administrador com {@code session_replication_role =
  * replica}, que desliga os gatilhos e as chaves estrangeiras na transação: só a restrição em teste
@@ -400,6 +400,8 @@ class SchemaConstraintsIT {
           "signer.name_enc",
           "signer.phone_enc",
           "signer.phone_masked",
+          "idempotency_record.idempotency_key_sha256",
+          "idempotency_record.request_sha256",
           "signing_link.token_sha256",
           "signing_session.session_sha256");
 
@@ -1283,5 +1285,257 @@ class SchemaConstraintsIT {
                 NOW,
                 "motivo"))
         .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  // idempotency_record
+
+  /** Colunas do registro de idempotência, na ordem do catálogo. Lista fixa. */
+  private static final List<String> IDEMPOTENCY_COLUMNS =
+      List.of(
+          "id uuid not null",
+          "organization_id uuid not null",
+          "account_id uuid null",
+          "environment text not null",
+          "owner_type text not null",
+          "owner_id uuid not null",
+          "method text not null",
+          "route text not null",
+          "idempotency_key_sha256 bytea not null",
+          "request_sha256 bytea not null",
+          "resource_type text not null",
+          "resource_id uuid not null",
+          "status_http smallint not null",
+          "created_at timestamp with time zone not null",
+          "expires_at timestamp with time zone not null");
+
+  /**
+   * Colunas de texto, binárias e JSON do registro. Nenhuma guarda corpo de requisição nem de
+   * resposta, e nenhuma guarda estado intermediário. Lista fixa.
+   */
+  private static final List<String> IDEMPOTENCY_VARIABLE_COLUMNS =
+      List.of(
+          "environment text",
+          "owner_type text",
+          "method text",
+          "route text",
+          "idempotency_key_sha256 bytea",
+          "request_sha256 bytea",
+          "resource_type text");
+
+  @Test
+  void idempotencyRecordHasTheFixedColumnsWithoutBodyNorState() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.attname || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)"
+                      + " || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END"
+                      + " FROM pg_catalog.pg_attribute a"
+                      + " WHERE a.attrelid = 'public.idempotency_record'::regclass"
+                      + " AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"))
+          .containsExactlyElementsOf(IDEMPOTENCY_COLUMNS);
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.attname || ' ' || pg_catalog.format_type(a.atttypid, NULL)"
+                      + " FROM pg_catalog.pg_attribute a"
+                      + " WHERE a.attrelid = 'public.idempotency_record'::regclass"
+                      + " AND a.attnum > 0 AND NOT a.attisdropped"
+                      + " AND a.atttypid = ANY ('{text,bytea,json,jsonb,varchar,bpchar}'::regtype[])"
+                      + " ORDER BY a.attnum"))
+          .containsExactlyElementsOf(IDEMPOTENCY_VARIABLE_COLUMNS);
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.attname FROM pg_catalog.pg_attribute a"
+                      + " WHERE a.attrelid = 'public.idempotency_record'::regclass"
+                      + " AND a.attnum > 0 AND (a.atthasdef OR a.attidentity <> ''"
+                      + " OR a.attgenerated <> '')"))
+          .as("sem DEFAULT: id e instantes vêm da aplicação")
+          .isEmpty();
+    }
+  }
+
+  @Test
+  void idempotencyRecordIndexesAreTheFixedDefinitions() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index i"
+                      + " WHERE i.indrelid = 'public.idempotency_record'::regclass ORDER BY 1"))
+          .containsExactly(
+              "CREATE INDEX idempotency_record_tenant_idx ON public.idempotency_record USING btree"
+                  + " (organization_id, account_id)",
+              "CREATE UNIQUE INDEX idempotency_record_key ON public.idempotency_record USING btree"
+                  + " (environment, owner_type, owner_id, method, route, idempotency_key_sha256)",
+              "CREATE UNIQUE INDEX idempotency_record_pkey ON public.idempotency_record USING"
+                  + " btree (id)");
+    }
+  }
+
+  /**
+   * Duas linhas iguais são recusadas pelo índice; a mesma chave, rota e dono em produção e no
+   * sandbox são aceitas, porque o ambiente faz parte da unicidade.
+   */
+  @Test
+  void idempotencyRecordUniquenessIncludesTheEnvironment() throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            Map<String, @Nullable Object> organizationRow = idempotencyRow(X);
+            organizationRow.put("owner_type", "organization");
+            organizationRow.put("owner_id", ORG_X);
+            organizationRow.put("account_id", null);
+            insertIdempotency(admin, organizationRow);
+
+            Map<String, @Nullable Object> sandbox = new LinkedHashMap<>(organizationRow);
+            sandbox.put("id", IDS.next());
+            sandbox.put("environment", SANDBOX);
+            sandbox.put("resource_id", IDS.next());
+            insertIdempotency(admin, sandbox);
+
+            Map<String, @Nullable Object> twin = new LinkedHashMap<>(organizationRow);
+            twin.put("id", IDS.next());
+            assertThat(idempotencyFailure(admin, twin)).isEqualTo("23505");
+
+            Map<String, @Nullable Object> accountRow = idempotencyRow(X);
+            insertIdempotency(admin, accountRow);
+            Map<String, @Nullable Object> accountTwin = new LinkedHashMap<>(accountRow);
+            accountTwin.put("id", IDS.next());
+            accountTwin.put("request_sha256", randomBytes(32));
+            assertThat(idempotencyFailure(admin, accountTwin)).isEqualTo("23505");
+          });
+    }
+  }
+
+  static Stream<Arguments> idempotencyBaits() {
+    return Stream.of(
+        Arguments.of("owner_id de outra conta", Map.of("owner_id", Y_PROD)),
+        Arguments.of("dono conta sem conta", nullable("account_id", null)),
+        Arguments.of(
+            "dono organização com outra organização",
+            Map.of("owner_type", "organization", "owner_id", ORG_Y)),
+        Arguments.of("dono desconhecido", Map.of("owner_type", "credential")),
+        Arguments.of("hash do pedido curto", Map.of("request_sha256", new byte[31])),
+        Arguments.of("hash do pedido longo", Map.of("request_sha256", new byte[33])),
+        Arguments.of("hash da chave curto", Map.of("idempotency_key_sha256", new byte[16])),
+        Arguments.of("status abaixo de 200", Map.of("status_http", (short) 199)),
+        Arguments.of("status acima de 299", Map.of("status_http", (short) 300)),
+        Arguments.of("método que não é POST", Map.of("method", "GET")),
+        Arguments.of("rota sem barra", Map.of("route", "v1/x")),
+        Arguments.of("tipo de recurso fora do formato", Map.of("resource_type", "Widget")),
+        Arguments.of("ambiente desconhecido", Map.of("environment", "staging")),
+        Arguments.of("validade diferente de 24 h", Map.of("expires_at", NOW.plusSeconds(3600))));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("idempotencyBaits")
+  void idempotencyRecordChecksRefuseTheirBaits(
+      String description, Map<String, @Nullable Object> overrides) throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            Map<String, @Nullable Object> row = idempotencyRow(X);
+            row.putAll(overrides);
+            assertThat(idempotencyFailure(admin, row)).isEqualTo("23514");
+          });
+    }
+  }
+
+  @Test
+  void idempotencyRecordValidRowsPassTheChecks() throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            insertIdempotency(admin, idempotencyRow(X));
+            Map<String, @Nullable Object> onBehalf = idempotencyRow(X);
+            onBehalf.put("owner_type", "organization");
+            onBehalf.put("owner_id", ORG_X);
+            insertIdempotency(admin, onBehalf);
+          });
+    }
+  }
+
+  /** Com linhas no registro, o {@code ANALYZE} não grava estatística dos dois hashes. */
+  @Test
+  void analyzeKeepsNoSampleOfTheIdempotencyHashes() throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            for (int i = 0; i < 20; i++) {
+              insertIdempotency(admin, idempotencyRow(i % 2 == 0 ? X : Y));
+            }
+            try (Statement statement = admin.createStatement()) {
+              statement.execute("ANALYZE public.idempotency_record");
+            }
+            List<String> analyzed =
+                strings(
+                    admin,
+                    "SELECT a.attname FROM pg_catalog.pg_statistic s"
+                        + " JOIN pg_catalog.pg_attribute a ON a.attrelid = s.starelid"
+                        + " AND a.attnum = s.staattnum"
+                        + " WHERE s.starelid = 'public.idempotency_record'::regclass ORDER BY 1");
+            assertThat(analyzed).contains("status_http", "resource_id");
+            assertThat(analyzed).doesNotContain("request_sha256", "idempotency_key_sha256");
+          });
+    }
+  }
+
+  private static Map<String, @Nullable Object> nullable(String column, @Nullable Object value) {
+    Map<String, @Nullable Object> map = new LinkedHashMap<>();
+    map.put(column, value);
+    return map;
+  }
+
+  private static Map<String, @Nullable Object> idempotencyRow(Tenant tenant) {
+    Map<String, @Nullable Object> row = new LinkedHashMap<>();
+    row.put("id", IDS.next());
+    row.put("organization_id", tenant.organizationId());
+    row.put("account_id", tenant.accountId());
+    row.put("environment", tenant.environment());
+    row.put("owner_type", "account");
+    row.put("owner_id", tenant.accountId());
+    row.put("method", "POST");
+    row.put("route", "/v1/test/{id}/cancel");
+    row.put("idempotency_key_sha256", randomBytes(32));
+    row.put("request_sha256", randomBytes(32));
+    row.put("resource_type", "test_widget");
+    row.put("resource_id", IDS.next());
+    row.put("status_http", (short) 201);
+    row.put("created_at", NOW);
+    row.put("expires_at", NOW.plus(Duration.ofHours(24)));
+    return row;
+  }
+
+  private static void insertIdempotency(Connection admin, Map<String, @Nullable Object> row)
+      throws SQLException {
+    EnvelopeFixtures.update(admin, idempotencyInsert(row), row.values().toArray());
+  }
+
+  /** SQLSTATE da gravação recusada; a transação continua, pelo savepoint. */
+  private static String idempotencyFailure(Connection admin, Map<String, @Nullable Object> row)
+      throws SQLException {
+    var savepoint = admin.setSavepoint();
+    try {
+      EnvelopeFixtures.update(admin, idempotencyInsert(row), row.values().toArray());
+      throw new AssertionError("the idempotency row was accepted");
+    } catch (PSQLException e) {
+      return e.getSQLState();
+    } finally {
+      admin.rollback(savepoint);
+    }
+  }
+
+  private static String idempotencyInsert(Map<String, @Nullable Object> row) {
+    return "INSERT INTO public.idempotency_record ("
+        + String.join(", ", row.keySet())
+        + ") VALUES ("
+        + String.join(", ", java.util.Collections.nCopies(row.size(), "?"))
+        + ")";
   }
 }

@@ -87,6 +87,11 @@ public final class JdbcTenantContext implements TenantContext {
             }));
   }
 
+  @Override
+  public TenantScope currentScope() {
+    return TenantScopedInterceptor.check();
+  }
+
   private static boolean joinsCurrentTransaction(TransactionDefinition transaction) {
     return TransactionSynchronizationManager.isActualTransactionActive()
         && !NOT_JOINING.contains(transaction.getPropagationBehavior());
