@@ -31,8 +31,20 @@ final class ObjectKeyLogScan {
   final List<String> lines = new ArrayList<>();
   final List<String> exceptionTexts = new ArrayList<>();
   final List<String> controlLines = new ArrayList<>();
-  final String canary = "canary" + HexFormat.of().formatHex(new SecureRandom().generateSeed(12));
+  final String canary = "canary" + lettersOnly(new SecureRandom().generateSeed(12));
   int portCalls;
+
+  /**
+   * Hexadecimal com os dígitos 0 a 9 trocados pelas letras g a p. Sem dígitos, a máscara de PII não
+   * confunde o canário com telefone ou documento, e o controle não depende do sorteio.
+   */
+  static String lettersOnly(byte[] random) {
+    StringBuilder text = new StringBuilder();
+    for (char c : HexFormat.of().formatHex(random).toCharArray()) {
+      text.append(Character.isDigit(c) ? (char) ('g' + (c - '0')) : c);
+    }
+    return text.toString();
+  }
 
   static ObjectKeyLogScan run() {
     ObjectKeyLogScan scan = new ObjectKeyLogScan();
