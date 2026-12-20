@@ -424,10 +424,24 @@ class ArchitectureTest {
    * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
    */
   static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
+    return doesNotReachSecretsStorageOrNetwork(root, root + ".validator..");
+  }
+
+  /**
+   * Regra 6 aplicada ao verificador da trilha ({@code audit.verify}): a mesma regra transitiva do
+   * validator. O verificador não alcança, direto nem por outras classes da raiz, a porta do carimbo
+   * do tempo, o adaptador da TSA, a porta da WORM e o adaptador dela, segredos, storage nem rede: a
+   * conferência do carimbo contra o TrustStore e a comparação com a WORM rodam fora dele.
+   */
+  static ArchRule auditVerifierDoesNotReachStampWormOrNetwork(String root) {
+    return doesNotReachSecretsStorageOrNetwork(root, root + ".audit.verify..");
+  }
+
+  private static ArchRule doesNotReachSecretsStorageOrNetwork(String root, String origins) {
     DescribedPredicate<JavaClass> forbidden = validatorForbiddenClasses(root);
     return classes()
         .that()
-        .resideInAPackage(root + ".validator..")
+        .resideInAPackage(origins)
         .should(
             new ArchCondition<JavaClass>(
                 "not reach, directly or through other classes, privacy, files, sealing, "
@@ -1182,6 +1196,7 @@ class ArchitectureTest {
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
+        Named.of("audit verifier transitive", auditVerifierDoesNotReachStampWormOrNetwork(ROOT)),
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
         Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
@@ -1415,6 +1430,19 @@ class ArchitectureTest {
             base + "DocumentValidator",
             base + "web.ValidationPageController",
             base + "EnvelopeLookupValidator"));
+  }
+
+  @Test
+  void auditVerifierReachingTheStampTheWormOrTheNetworkInTwoHopsIsRejected() {
+    String base = FIXTURES + ".verifiernet.audit.";
+    assertViolations(
+        auditVerifierDoesNotReachStampWormOrNetwork(FIXTURES + ".verifiernet"),
+        fixtures("verifiernet"),
+        List.of(
+            base + "verify.StampCheckingVerifier> via <" + base + "internal.StampLookup",
+            base + "verify.WormComparingVerifier> via <" + base + "internal.WormLookup",
+            base + "verify.RemoteVerifier> via <" + base + "internal.RemoteLookup"),
+        List.of(base + "verify.OfflineVerifier"));
   }
 
   @Test
