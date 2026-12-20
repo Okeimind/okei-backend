@@ -13,6 +13,8 @@ import io.github.okeimind.files.StorageRouteNotFoundException;
 import io.github.okeimind.files.StoredObjectNotFoundException;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.testing.LocalPorts;
+import io.github.okeimind.testing.LocalPorts.Port;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.net.Socket;
@@ -42,6 +44,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.StaticCredentialsProvider;
 import software.amazon.awssdk.http.urlconnection.UrlConnectionHttpClient;
@@ -57,8 +61,9 @@ import software.amazon.awssdk.services.s3.model.S3Object;
  * ambiente, mesmo com a chave exata, devolve ausência; a camada de API de teste do fim da classe a
  * traduz em 404, como faria uma rota.
  *
- * <p>Precisa do Compose de pé ({@code docker compose up -d --wait}). Sem ele, o teste é pulado com
- * aviso; com {@code -Dokei.local.required=true}, falha.
+ * <p>Precisa do Compose de pé ({@code docker compose --env-file .okei-local/ports.env up -d
+ * --wait}), nas portas do {@link LocalPorts}. Sem ele, o teste é pulado com aviso; com {@code
+ * -Dokei.local.required=true}, falha.
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
@@ -72,7 +77,9 @@ class EnvironmentStorageIT {
           DataClass.DOCUMENTS, DataClass.MANIFESTS, DataClass.EVIDENCE_IMAGES, DataClass.ANCHORS);
 
   /** Portas publicadas pelo Compose que o teste usa: banco principal e S3. */
-  private static final int[] PUBLISHED_PORTS = {15432, 18333};
+  private static final List<Port> USED_PORTS = List.of(Port.POSTGRES, Port.S3);
+
+  private static final LocalPorts PORTS = LocalPorts.of(repositoryRoot());
 
   private static final Path LOCAL_DIR = repositoryRoot().resolve(".okei-local");
   private static final SecureRandom RANDOM = new SecureRandom();
@@ -95,25 +102,30 @@ class EnvironmentStorageIT {
     return module.toAbsolutePath().getParent();
   }
 
+  @DynamicPropertySource
+  static void localPorts(DynamicPropertyRegistry registry) {
+    PORTS.asVariables().forEach((name, value) -> registry.add(name, () -> value));
+  }
+
   @BeforeAll
   static void requireTheComposeEnvironment() {
     List<String> missing = new ArrayList<>();
     if (!Files.isRegularFile(LOCAL_DIR.resolve("compose.env"))) {
       missing.add(".okei-local/compose.env");
     }
-    for (int port : PUBLISHED_PORTS) {
+    for (Port port : USED_PORTS) {
       try (Socket socket = new Socket()) {
-        socket.connect(new InetSocketAddress("127.0.0.1", port), 500);
+        socket.connect(new InetSocketAddress("127.0.0.1", PORTS.port(port)), 500);
       } catch (IOException e) {
-        missing.add("127.0.0.1:" + port);
+        missing.add("127.0.0.1:" + PORTS.port(port));
       }
     }
     if (!missing.isEmpty()) {
       String message =
           "Ambiente local fora do ar (faltam "
               + missing
-              + "). Rode scripts/dev-credentials.sh, scripts/dev-pki.sh e"
-              + " docker compose up -d --wait.";
+              + "). Rode scripts/dev-credentials.sh, scripts/dev-ports.sh, scripts/dev-pki.sh e"
+              + " docker compose --env-file .okei-local/ports.env up -d --wait.";
       if (Boolean.getBoolean("okei.local.required")) {
         fail(message);
       }

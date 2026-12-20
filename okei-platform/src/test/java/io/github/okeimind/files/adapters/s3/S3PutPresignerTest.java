@@ -119,7 +119,7 @@ class S3PutPresignerTest {
     "http://storage.test:8333, true, us-east-1, docs/a-b_c.d.pdf",
     "https://storage.test, false, sa-east-1, x/1.2/y_z-w",
     "https://storage.test:8443, true, auto, a.b/c-d/e_f",
-    "http://127.0.0.1:18333, true, us-east-1, prod/0193f2c0/original",
+    "http://127.0.0.1:28333, true, us-east-1, prod/0193f2c0/original",
     "https://s3.storage.test:9000, false, auto, k"
   })
   void matchesTheOfficialPresignerSignedAtTheSameInstant(

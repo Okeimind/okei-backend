@@ -47,6 +47,8 @@ import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.EnableAutoConfiguration;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.bind.Bindable;
+import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.testcontainers.containers.GenericContainer;
@@ -305,8 +307,8 @@ class StorageRoutingIT {
             "https://storage.test",
             "http://storage.test:8333",
             "https://storage.test:8443/s3",
-            "http://127.0.0.1:18333",
-            "http://localhost:18333")) {
+            "http://127.0.0.1:28333",
+            "http://localhost:28333")) {
       assertThat(endpointAccepted(endpoint)).as(endpoint).isTrue();
     }
     for (String endpoint :
@@ -363,18 +365,20 @@ class StorageRoutingIT {
   /**
    * Nenhuma classe do sandbox aponta para um bucket de produção, nem pelas rotas que a configuração
    * do perfil {@code local} grava nem pela configuração dos outros perfis. Para cada perfil, o
-   * teste sobe um contexto só com a configuração dele, lê os locais do Flyway que ela define e
-   * aplica as migrações com esses locais num banco novo do mesmo cluster. As rotas esperadas do
-   * perfil local ficam fixas no teste; nos outros perfis, a migração não grava rota nenhuma, e cada
-   * ambiente grava as suas.
+   * teste sobe um contexto só com a configuração dele, lê os locais e os placeholders do Flyway que
+   * ela define e aplica as migrações com eles num banco novo do mesmo cluster. As rotas esperadas
+   * do perfil local ficam fixas no teste; nos outros perfis, a migração não grava rota nenhuma, e
+   * cada ambiente grava as suas.
    */
   @Test
   void noSandboxClassRoutesToAProductionBucketInAnyProfileConfiguration() throws SQLException {
     for (String profile : List.of("local", "api", "worker", "seal", "validator", "keystore", "")) {
-      String locations = flywayLocationsOf(profile);
-      List<String> routes = routesAfterMigrating(profile, locations);
+      FlywayConfiguration flyway = flywayConfigurationOf(profile);
+      String locations = flyway.locations();
+      List<String> routes = routesAfterMigrating(profile, flyway);
 
       if (profile.equals("local")) {
+        assertThat(flyway.placeholders()).as(profile).containsOnlyKeys("okei_s3_endpoint");
         assertThat(routes).as(profile).containsExactlyInAnyOrderElementsOf(LOCAL_ROUTES);
       } else {
         assertThat(locations).as(profile).doesNotContain("db/local");
@@ -407,12 +411,15 @@ class StorageRoutingIT {
           "sandbox evidence-images okei-sandbox-evidence-images",
           "sandbox anchors okei-sandbox-anchors");
 
+  /** Locais e placeholders do Flyway definidos pela configuração de um perfil. */
+  private record FlywayConfiguration(String locations, Map<String, String> placeholders) {}
+
   /**
-   * Locais do Flyway que a configuração do perfil define, lidos de um contexto que carrega só os
-   * arquivos de configuração, sem configuração automática. Sem a propriedade, vale o padrão do
-   * Flyway.
+   * Locais e placeholders do Flyway que a configuração do perfil define, lidos de um contexto que
+   * carrega só os arquivos de configuração, sem configuração automática. Sem a propriedade de
+   * locais, vale o padrão do Flyway.
    */
-  private static String flywayLocationsOf(String profile) {
+  private static FlywayConfiguration flywayConfigurationOf(String profile) {
     SpringApplicationBuilder builder =
         new SpringApplicationBuilder(ConfigurationOnly.class)
             .web(WebApplicationType.NONE)
@@ -425,14 +432,21 @@ class StorageRoutingIT {
       builder.profiles(profile);
     }
     try (ConfigurableApplicationContext context = builder.run()) {
-      return context
-          .getEnvironment()
-          .getProperty("spring.flyway.locations", "classpath:db/migration");
+      String locations =
+          context.getEnvironment().getProperty("spring.flyway.locations", "classpath:db/migration");
+      Map<String, String> placeholders =
+          Binder.get(context.getEnvironment())
+              .bind("spring.flyway.placeholders", Bindable.mapOf(String.class, String.class))
+              .orElse(Map.of());
+      return new FlywayConfiguration(locations, placeholders);
     }
   }
 
-  /** Aplica as migrações com os locais dados num banco novo e devolve as rotas gravadas. */
-  private static List<String> routesAfterMigrating(String profile, String locations)
+  /**
+   * Aplica as migrações com os locais e placeholders dados num banco novo e devolve as rotas
+   * gravadas.
+   */
+  private static List<String> routesAfterMigrating(String profile, FlywayConfiguration flyway)
       throws SQLException {
     String name = "routes_" + (profile.isEmpty() ? "default" : profile);
     try (Connection admin = database.admin();
@@ -448,7 +462,8 @@ class StorageRoutingIT {
             + name;
     Flyway.configure()
         .dataSource(url, POSTGRES.getUsername(), POSTGRES.getPassword())
-        .locations(locations.split("\\s*,\\s*"))
+        .locations(flyway.locations().split("\\s*,\\s*"))
+        .placeholders(flyway.placeholders())
         .load()
         .migrate();
     List<String> routes = new ArrayList<>();

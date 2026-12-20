@@ -2,6 +2,8 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.testing.LocalPorts;
+import io.github.okeimind.testing.LocalPorts.Port;
 import java.io.IOException;
 import java.io.Reader;
 import java.nio.charset.StandardCharsets;
@@ -26,8 +28,8 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /**
  * Arquivos do ambiente local no repositório: nenhuma credencial versionada, o {@code .env.example}
- * só com nomes, o script de credenciais e as portas do {@code compose.yaml} só em {@code
- * 127.0.0.1}.
+ * só com nomes, os scripts de credenciais e de portas, e as portas do {@code compose.yaml} só em
+ * {@code 127.0.0.1}, cada uma na variável dela, com o padrão do {@link LocalPorts}.
  */
 class LocalEnvironmentFilesTest {
 
@@ -47,6 +49,16 @@ class LocalEnvironmentFilesTest {
   private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{[A-Za-z0-9_.:-]+}");
 
   private static final Pattern OKEI_VARIABLE = Pattern.compile("\\bOKEI_[A-Z0-9_]+");
+
+  /**
+   * Porta publicada na forma {@code 127.0.0.1:${OKEI_PORT_<NOME>:-<padrão>}:<porta do contêiner>}.
+   */
+  private static final Pattern PUBLISHED_PORT =
+      Pattern.compile("127\\.0\\.0\\.1:\\$\\{(OKEI_PORT_[A-Z0-9_]+):-([0-9]+)}:(.+)");
+
+  /** Variáveis do ports.env: o nome do projeto e as portas, nada além. */
+  private static final Pattern PORTS_FILE_LINE =
+      Pattern.compile("(COMPOSE_PROJECT_NAME=[a-z0-9][a-z0-9_-]*|OKEI_PORT_[A-Z0-9_]+=[0-9]{1,5})");
 
   @TempDir Path copy;
 
@@ -157,6 +169,8 @@ class LocalEnvironmentFilesTest {
     if (definition.get("environment") instanceof Map<?, ?> fixed) {
       fixed.keySet().forEach(names::remove);
     }
+    // As portas são lidas pelo próprio Compose, ao montar o mapeamento, e não pelo contêiner.
+    names.removeIf(name -> name.startsWith("OKEI_PORT_"));
     return names;
   }
 
@@ -423,8 +437,13 @@ class LocalEnvironmentFilesTest {
     assertThat(buckets)
         .containsExactlyInAnyOrder(String.valueOf(composeBuckets).strip().split(","));
     String publishedS3Port = String.valueOf(((List<?>) seaweedfs.get("ports")).getFirst());
-    assertThat(publishedS3Port).startsWith("127.0.0.1:18333:");
-    assertThat(routes).contains("'http://localhost:18333'");
+    String s3Port = "${" + Port.S3.variable() + ":-" + Port.S3.defaultPort() + "}";
+    assertThat(publishedS3Port).startsWith("127.0.0.1:" + s3Port + ":");
+    assertThat(routes).doesNotContain("http://").contains("'${okei_s3_endpoint}'");
+    Map<String, Object> profile =
+        scalars(yaml(resources.resolve("application-local.yml")), "", new LinkedHashMap<>());
+    assertThat(profile.get(".spring.flyway.placeholders.[okei_s3_endpoint]"))
+        .isEqualTo("http://localhost:${" + Port.S3.variable() + ":" + Port.S3.defaultPort() + "}");
   }
 
   @Test
@@ -446,7 +465,11 @@ class LocalEnvironmentFilesTest {
     assertThat(exec(copy, "bash", "scripts/dev-credentials.sh")).isZero();
 
     assertThat(envKeys(generated))
-        .containsExactlyInAnyOrderElementsOf(envKeys(ROOT.resolve(".env.example")));
+        .containsExactlyInAnyOrderElementsOf(
+            envKeys(ROOT.resolve(".env.example")).stream()
+                .filter(name -> !name.startsWith("OKEI_PORT_"))
+                .filter(name -> !name.equals(LocalPorts.PROJECT_VARIABLE))
+                .toList());
     List<String> values =
         Files.readAllLines(generated).stream()
             .filter(line -> !line.startsWith("#") && line.contains("="))
@@ -553,5 +576,316 @@ class LocalEnvironmentFilesTest {
       }
     }
     assertThat(envKeys(ROOT.resolve(".env.example"))).doesNotContain("OKEI_ENVIRONMENT");
+  }
+
+  // Portas por variável no compose.yaml
+
+  /** Entradas de porta de cada serviço, como {@code serviço entrada}, na ordem do arquivo. */
+  private static List<String> publishedPorts(Map<String, Object> services) {
+    List<String> ports = new ArrayList<>();
+    services.forEach((name, definition) -> {
+      Object list = ((Map<?, ?>) definition).get("ports");
+      if (list instanceof List<?> entries) {
+        for (Object entry : entries) {
+          ports.add(name + " " + (entry instanceof Map<?, ?> ? "forma longa " + entry : entry));
+        }
+      }
+    });
+    return ports;
+  }
+
+  /**
+   * Problemas das portas publicadas: entrada fora da forma {@code 127.0.0.1:${VAR:-padrão}:porta},
+   * variável que não é a da porta, padrão diferente do de hoje, LCR com porta do contêiner fixa,
+   * porta do contêiner com variável fora da LCR e porta que falta.
+   */
+  private static List<String> portProblems(Map<String, Object> services) {
+    List<String> problems = new ArrayList<>();
+    Map<String, Port> byVariable = new LinkedHashMap<>();
+    for (Port port : Port.values()) {
+      byVariable.put(port.variable(), port);
+    }
+    Set<Port> seen = new TreeSet<>();
+    for (String entry : publishedPorts(services)) {
+      String service = entry.substring(0, entry.indexOf(' '));
+      Matcher matcher = PUBLISHED_PORT.matcher(entry.substring(entry.indexOf(' ') + 1));
+      if (!matcher.matches()) {
+        problems.add(entry + ": fora da forma 127.0.0.1:${OKEI_PORT_<NOME>:-<padrão>}:<porta>");
+        continue;
+      }
+      Port port = byVariable.get(matcher.group(1));
+      if (port == null || !port.service().equals(service) || !seen.add(port)) {
+        problems.add(entry + ": variável que não é a de uma porta deste serviço");
+        continue;
+      }
+      if (!matcher.group(2).equals(String.valueOf(port.defaultPort()))) {
+        problems.add(entry + ": padrão diferente de " + port.defaultPort());
+      }
+      String container = matcher.group(3);
+      String sameVariable = "${" + port.variable() + ":-" + port.defaultPort() + "}";
+      if (port == Port.CRL ? !container.equals(sameVariable) : !container.matches("[0-9]+")) {
+        problems.add(entry + ": porta do contêiner inesperada");
+      }
+    }
+    for (Port port : Port.values()) {
+      if (!seen.contains(port)) {
+        problems.add(port.variable() + ": nenhuma porta publicada com a variável");
+      }
+    }
+    return problems;
+  }
+
+  @Test
+  void everyPublishedPortHasItsOwnVariableWithTodaysDefaultAndOnlyLoopback() throws Exception {
+    assertThat(portProblems(services())).isEmpty();
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  void portCheckFindsFixedPortsChangedDefaultsAndAnotherBindAddress() throws Exception {
+    Map<String, Object> real = services();
+    String postgres = "${OKEI_PORT_POSTGRES:-" + Port.POSTGRES.defaultPort() + "}";
+    String crl = "${OKEI_PORT_CRL:-" + Port.CRL.defaultPort() + "}";
+    List<List<String>> baits =
+        List.of(
+            List.of("postgres", "127.0.0.1:" + Port.POSTGRES.defaultPort() + ":5432"),
+            List.of("postgres", "127.0.0.1:${OKEI_PORT_POSTGRES:-25432}:5432"),
+            List.of("postgres", "0.0.0.0:" + postgres + ":5432"),
+            List.of("postgres", postgres + ":5432"),
+            List.of("postgres", "${OKEI_BIND:-127.0.0.1}:" + postgres + ":5432"),
+            List.of(
+                "postgres",
+                "127.0.0.1:${OKEI_PORT_KEYSTORE:-" + Port.KEYSTORE.defaultPort() + "}:5432"),
+            List.of("okei-devtools", "127.0.0.1:" + crl + ":" + Port.CRL.defaultPort()));
+    for (List<String> bait : baits) {
+      Map<String, Object> services = new LinkedHashMap<>(real);
+      Map<String, Object> service =
+          new LinkedHashMap<>((Map<String, Object>) real.get(bait.get(0)));
+      List<Object> ports = new ArrayList<>((List<?>) service.get("ports"));
+      int index = bait.get(0).equals("okei-devtools") ? 1 : 0;
+      ports.set(index, bait.get(1));
+      service.put("ports", ports);
+      services.put(bait.get(0), service);
+
+      assertThat(portProblems(services)).as(bait.get(1)).isNotEmpty();
+    }
+  }
+
+  @Test
+  void crlHealthcheckReadsTheSameVariableAndNoServiceFixesItsContainerName() throws Exception {
+    Map<String, Object> services = services();
+    String healthcheck =
+        String.valueOf(
+            ((Map<?, ?>) ((Map<?, ?>) services.get("okei-devtools")).get("healthcheck")));
+    String crl = "${" + Port.CRL.variable() + ":-" + Port.CRL.defaultPort() + "}";
+
+    assertThat(healthcheck).contains("/dev/tcp/127.0.0.1/" + crl);
+    assertThat(healthcheck.replace(crl, "")).doesNotContainPattern("/dev/tcp/[^ ]*/[0-9]");
+    services.forEach((name, definition) ->
+        assertThat(((Map<?, ?>) definition).containsKey("container_name")).as(name).isFalse());
+  }
+
+  @Test
+  void localProfileReadsThePortsFileAndEveryPortFromItsVariable() throws Exception {
+    Map<String, Object> profile =
+        scalars(
+            yaml(ROOT.resolve("okei-platform/src/main/resources/application-local.yml")),
+            "",
+            new LinkedHashMap<>());
+    java.util.function.Function<Port, String> variable =
+        port -> "${" + port.variable() + ":" + port.defaultPort() + "}";
+
+    assertThat(profile)
+        .containsValues(
+            "optional:file:.okei-local/ports.env[.properties]",
+            "optional:file:../.okei-local/ports.env[.properties]");
+    assertThat(String.valueOf(profile.get(".spring.datasource.url")))
+        .contains("localhost:" + variable.apply(Port.POSTGRES) + "/");
+    assertThat(String.valueOf(profile.get(".okei.keystore.datasource.url")))
+        .contains("localhost:" + variable.apply(Port.KEYSTORE) + "/");
+    assertThat(profile.get(".spring.mail.port")).isEqualTo(variable.apply(Port.SMTP));
+    assertThat(profile.get(".okei.tsa.production.url"))
+        .isEqualTo("http://localhost:" + variable.apply(Port.TSA) + "/tsa");
+    assertThat(profile.get(".okei.tsa.sandbox.url"))
+        .isEqualTo("http://localhost:" + variable.apply(Port.TSA) + "/tsa");
+  }
+
+  @Test
+  void envExampleListsThePortVariablesAndTheProjectName() throws Exception {
+    List<String> expected = new ArrayList<>(List.of(LocalPorts.PROJECT_VARIABLE));
+    for (Port port : Port.values()) {
+      expected.add(port.variable());
+    }
+
+    assertThat(envKeys(ROOT.resolve(".env.example"))).containsAll(expected);
+  }
+
+  // scripts/dev-ports.sh
+
+  private static Path copyPortsScript(Path directory) throws IOException {
+    Path scripts = Files.createDirectories(directory.resolve("scripts"));
+    return Files.copy(ROOT.resolve("scripts/dev-ports.sh"), scripts.resolve("dev-ports.sh"));
+  }
+
+  @Test
+  void portsScriptWritesOnlyTheProjectAndSevenFreePortsOwnerOnly() throws Exception {
+    copyPortsScript(copy);
+    Path file = copy.resolve(LocalPorts.FILE);
+
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "Okei-Teste.A")).isZero();
+
+    List<String> lines =
+        Files.readAllLines(file).stream().filter(line -> !line.startsWith("#")).toList();
+    assertThat(lines).hasSize(8).allMatch(line -> PORTS_FILE_LINE.matcher(line).matches());
+    Map<String, String> values = LocalPorts.readFile(file);
+    List<String> expectedKeys = new ArrayList<>(List.of(LocalPorts.PROJECT_VARIABLE));
+    for (Port port : Port.values()) {
+      expectedKeys.add(port.variable());
+    }
+    assertThat(values).containsOnlyKeys(expectedKeys);
+    assertThat(values.get(LocalPorts.PROJECT_VARIABLE)).isEqualTo("okei-testea");
+    LocalPorts ports = LocalPorts.resolve(name -> null, name -> null, values, copy);
+    for (Port port : Port.values()) {
+      assertThat(ports.port(port)).as(port.variable()).isBetween(20000, 29999);
+      assertThat(ports.port(port)).isNotEqualTo(port.defaultPort());
+    }
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+        .isEqualTo("rw-------");
+    assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file.getParent())))
+        .isEqualTo("rwx------");
+    assertThat(Files.readString(file)).doesNotContainPattern("(?i)password|secret|access|token");
+    try (var leftovers = Files.list(file.getParent())) {
+      assertThat(leftovers).containsExactly(file);
+    }
+  }
+
+  @Test
+  void portsScriptRefusesToOverwriteWithoutForceAndRefusesBadArguments() throws Exception {
+    copyPortsScript(copy);
+    Path file = copy.resolve(LocalPorts.FILE);
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "okei-a")).isZero();
+    String first = Files.readString(file);
+
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "okei-b")).isEqualTo(1);
+    assertThat(Files.readString(file)).isEqualTo(first);
+
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "--force", "okei-b")).isZero();
+    assertThat(LocalPorts.readFile(file)).containsEntry(LocalPorts.PROJECT_VARIABLE, "okei-b");
+
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "--force", "--dir")).isEqualTo(2);
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "--force", "a", "b")).isEqualTo(2);
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "--force", "-_.")).isEqualTo(2);
+    assertThat(LocalPorts.readFile(file)).containsEntry(LocalPorts.PROJECT_VARIABLE, "okei-b");
+  }
+
+  @Test
+  void portsScriptWithoutANameUsesTheNormalizedDirectoryName() throws Exception {
+    Path repository = Files.createDirectories(copy.resolve("Okei Clone_B"));
+    copyPortsScript(repository);
+
+    assertThat(exec(repository, "bash", "scripts/dev-ports.sh")).isZero();
+
+    assertThat(LocalPorts.readFile(repository.resolve(LocalPorts.FILE)))
+        .containsEntry(LocalPorts.PROJECT_VARIABLE, "okeiclone_b");
+  }
+
+  @Test
+  void portsScriptSkipsABlockWithAPortInUse() throws Exception {
+    copyPortsScript(copy);
+    Path file = copy.resolve(LocalPorts.FILE);
+    assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "okei-ocupado")).isZero();
+    int first = Integer.parseInt(LocalPorts.readFile(file).get(Port.S3.variable()));
+
+    try (java.net.ServerSocket busy =
+        new java.net.ServerSocket(first, 1, java.net.InetAddress.getLoopbackAddress())) {
+      assertThat(exec(copy, "bash", "scripts/dev-ports.sh", "--force", "okei-ocupado")).isZero();
+    }
+
+    Map<String, String> values = LocalPorts.readFile(file);
+    for (Port port : Port.values()) {
+      assertThat(Integer.parseInt(values.get(port.variable()))).isNotEqualTo(first);
+    }
+  }
+
+  // Números de porta do ambiente local fora da fonte única
+
+  private static final Path LOCAL_PORTS_SOURCE =
+      Path.of("src/test/java/io/github/okeimind/testing/LocalPorts.java");
+
+  private static final Path LOCAL_PROFILE = Path.of("src/main/resources/application-local.yml");
+
+  /**
+   * Ocorrências dos sete números padrão nos fontes do módulo, como {@code arquivo:linha número}.
+   * Ficam de fora o {@link LocalPorts} e, no {@code application-local.yml}, só o padrão da própria
+   * variável ({@code ${OKEI_PORT_<NOME>:<padrão>}}).
+   */
+  private static List<String> fixedPortNumbersIn(Path module) throws IOException {
+    StringBuilder alternatives = new StringBuilder();
+    for (Port port : Port.values()) {
+      alternatives.append(alternatives.isEmpty() ? "" : "|").append(port.defaultPort());
+    }
+    Pattern number = Pattern.compile("(?<![0-9])(" + alternatives + ")(?![0-9])");
+    List<String> found = new ArrayList<>();
+    try (var files = Files.walk(module.resolve("src"))) {
+      for (Path file : files.filter(Files::isRegularFile).sorted().toList()) {
+        Path relative = module.relativize(file);
+        if (relative.equals(LOCAL_PORTS_SOURCE)) {
+          continue;
+        }
+        List<String> lines = Files.readAllLines(file, StandardCharsets.ISO_8859_1);
+        for (int i = 0; i < lines.size(); i++) {
+          String line = lines.get(i);
+          if (relative.equals(LOCAL_PROFILE)) {
+            for (Port port : Port.values()) {
+              line = line.replace("${" + port.variable() + ":" + port.defaultPort() + "}", "");
+            }
+          }
+          Matcher matcher = number.matcher(line);
+          while (matcher.find()) {
+            found.add(relative + ":" + (i + 1) + " " + matcher.group(1));
+          }
+        }
+      }
+    }
+    return found;
+  }
+
+  @Test
+  void noLocalPortNumberIsWrittenOutsideTheLocalPortsType() throws Exception {
+    assertThat(fixedPortNumbersIn(ROOT.resolve("okei-platform"))).isEmpty();
+  }
+
+  @Test
+  void portNumberScanFindsTheBaitInCodeYamlAndSql() throws Exception {
+    Path module = copy.resolve("module");
+    Path tests =
+        Files.createDirectories(module.resolve("src/test/java/io/github/okeimind/testing"));
+    Path resources = Files.createDirectories(module.resolve("src/main/resources/db/local"));
+    int s3 = Port.S3.defaultPort();
+    int tsa = Port.TSA.defaultPort();
+    Files.writeString(tests.resolve("LocalPorts.java"), "int s3 = " + s3 + ";\n");
+    Files.writeString(
+        tests.resolve("SomeIT.java"), "URI.create(\"http://localhost:" + tsa + "\");\n");
+    Files.writeString(
+        tests.resolve("OtherTest.java"), "int port = 2" + s3 + "; int id = " + s3 + "1;\n");
+    Files.writeString(
+        resources.getParent().getParent().resolve("application-local.yml"),
+        "url: http://localhost:${OKEI_PORT_TSA:"
+            + tsa
+            + "}/tsa\n"
+            + "smtp: ${OKEI_PORT_SMTP:"
+            + tsa
+            + "}\n"
+            + "port: "
+            + Port.SMTP.defaultPort()
+            + "\n");
+    Files.writeString(resources.resolve("afterMigrate.sql"), "'http://localhost:" + s3 + "'\n");
+
+    assertThat(fixedPortNumbersIn(module))
+        .containsExactlyInAnyOrder(
+            "src/main/resources/application-local.yml:2 " + tsa,
+            "src/main/resources/application-local.yml:3 " + Port.SMTP.defaultPort(),
+            "src/main/resources/db/local/afterMigrate.sql:1 " + s3,
+            "src/test/java/io/github/okeimind/testing/SomeIT.java:1 " + tsa);
   }
 }
