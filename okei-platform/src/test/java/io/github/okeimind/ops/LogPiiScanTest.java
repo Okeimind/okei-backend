@@ -371,6 +371,41 @@ class LogPiiScanTest {
   }
 
   /**
+   * Caminhos de falha do verificador da trilha: cadeia quebrada, checkpoint que não confere,
+   * reescrita consistente, escopo apagado, folha de outro ambiente, lacuna e evento retroativo, com
+   * canários no payload, no tipo, no ator e no token do carimbo. O log, o relatório e as exceções
+   * trazem só ids opacos, {@code seq}, motivos e contagens: nenhum canário e nenhum tenant.
+   */
+  @Test
+  void auditVerifierFailurePathsLeaveNoPayloadTokenOrTenantInLogsOrReports() {
+    io.github.okeimind.audit.verify.VerifierLogScan scan =
+        io.github.okeimind.audit.verify.VerifierLogScan.run();
+
+    assertThat(scan.failedReports).isEqualTo(18);
+    assertThat(scan.lines)
+        .filteredOn(line -> line.contains("audit verify"))
+        .hasSizeGreaterThanOrEqualTo(19);
+    assertThat(scan.exceptionTexts).hasSize(1);
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.reports)
+            + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    scan.tenantIds.stream().filter(output::contains).findAny().ifPresent(id -> found.add("tenant"));
+    assertThat(found).as("payload, token or tenant found in logs or reports").isEmpty();
+    assertThat(String.join("", scan.lines))
+        .contains("reason=HASH_MISMATCH")
+        .contains("STAMP_INVALID")
+        .contains("ANCHORED_HEAD_MISMATCH")
+        .contains("LEAF_FROM_OTHER_ENVIRONMENT");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
    * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
    * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
