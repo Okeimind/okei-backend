@@ -54,6 +54,7 @@ class KeystorePartitionGuardIT {
   private static KeystorePostgres keystore;
 
   private MutableClock clock;
+  private String database;
   private String url;
 
   @BeforeAll
@@ -69,7 +70,7 @@ class KeystorePartitionGuardIT {
   @BeforeEach
   void freshDatabase() throws Exception {
     clock = new MutableClock(Instant.parse("2026-12-13T03:00:00.123456Z"), ZoneOffset.UTC);
-    String database = "okei_keystore_guard_" + DATABASES.incrementAndGet();
+    database = "okei_keystore_guard_" + DATABASES.incrementAndGet();
     keystore.executeAsAdmin("CREATE DATABASE " + database);
     url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
     Flyway.configure()
@@ -106,6 +107,7 @@ class KeystorePartitionGuardIT {
     for (int remainder = 0; remainder < 16; remainder++) {
       assertThat(gauge(registry, Integer.toString(remainder))).isZero();
     }
+    assertThat(registry.get(KeystorePartitionVerifier.PLAN_METRIC).gauge().value()).isZero();
     Round round = rewrite(new SimpleMeterRegistry()).run();
     assertThat(round.findings()).isEmpty();
     assertThat(round.allRewritten()).isTrue();
@@ -261,6 +263,37 @@ class KeystorePartitionGuardIT {
             new Finding("other", Item.BOUND),
             new Finding("7", Item.MISSING));
     assertThat(round.rewritten()).contains("half_low_p07", "half_high_p07");
+  }
+
+  // Ajuste de plano do ks_app
+
+  /**
+   * O ajuste {@code plan_cache_mode = force_custom_plan} do {@code ks_app} mora no catálogo da
+   * instância e se perde sem aviso (papel recriado, troca de instância, ajuste só deste banco). A
+   * verificação do começo da rodada aponta a perda e a troca por um ajuste do banco, com alerta e
+   * métrica próprios; com o ajuste de volta, nada.
+   */
+  @Test
+  void runtimeRoleThatLostItsCustomPlanSettingIsFlagged() throws Exception {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystorePartitionVerifier verifier = verifier(registry);
+    Finding lost = new Finding(KeystorePartitionVerifier.APP, Item.PLAN_CACHE_MODE);
+    try {
+      admin("ALTER ROLE ks_app RESET plan_cache_mode");
+      assertThat(verifier.verify()).containsExactly(lost);
+      assertThat(registry.get(KeystorePartitionVerifier.PLAN_METRIC).gauge().value()).isEqualTo(1);
+
+      admin("ALTER ROLE ks_app SET plan_cache_mode = 'force_custom_plan'");
+      admin("ALTER ROLE ks_app IN DATABASE " + database + " SET plan_cache_mode = 'auto'");
+      assertThat(verifier.verify())
+          .as("ajuste do banco que troca o do papel")
+          .containsExactly(lost);
+    } finally {
+      admin("ALTER ROLE ks_app SET plan_cache_mode = 'force_custom_plan'");
+      admin("ALTER ROLE ks_app IN DATABASE " + database + " RESET plan_cache_mode");
+    }
+    assertThat(verifier.verify()).isEmpty();
+    assertThat(registry.get(KeystorePartitionVerifier.PLAN_METRIC).gauge().value()).isZero();
   }
 
   // Apoio

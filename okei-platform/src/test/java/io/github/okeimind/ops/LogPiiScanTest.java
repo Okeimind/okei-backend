@@ -312,6 +312,7 @@ class LogPiiScanTest {
         .contains("destroyed_key_present")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
+        .contains("keystore_app_plan_unprotected")
         .contains("keystore_secret_statistics")
         .contains("dead row versions");
     assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");

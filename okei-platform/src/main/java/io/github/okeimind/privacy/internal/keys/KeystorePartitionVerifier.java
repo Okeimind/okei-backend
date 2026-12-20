@@ -34,6 +34,11 @@ public final class KeystorePartitionVerifier {
 
   public static final String METRIC = "okei.keystore.partition.unprotected";
   public static final String ALERT = "keystore_partition_unprotected";
+  public static final String PLAN_METRIC = "okei.keystore.app.plan.unprotected";
+  public static final String PLAN_ALERT = "keystore_app_plan_unprotected";
+
+  /** Rótulo do desvio que não é de partição: o ajuste de plano do {@code ks_app}. */
+  public static final String APP = "ks_app";
 
   /** Colunas da {@code signer_key} fora das estatísticas do planejador. Lista fixa. */
   static final List<String> SECRET_COLUMNS = List.of("wrapped_key");
@@ -54,7 +59,12 @@ public final class KeystorePartitionVerifier {
     /** O {@code ks_app} tem algum privilégio na partição. */
     APP_GRANTS("app_grants"),
     /** O {@code ks_maintainer} não tem {@code MAINTAIN}: a partição não é reescrita. */
-    MAINTAIN("maintain");
+    MAINTAIN("maintain"),
+    /**
+     * O {@code ks_app} perdeu o {@code plan_cache_mode = force_custom_plan} do papel: o plano
+     * genérico volta a travar todas as partições, e a leitura espera a partição em reescrita.
+     */
+    PLAN_CACHE_MODE("plan_cache_mode");
 
     private final String value;
 
@@ -73,6 +83,7 @@ public final class KeystorePartitionVerifier {
   private final DataSource maintainer;
   private final MeterRegistry registry;
   private final Map<String, AtomicInteger> gauges = new ConcurrentHashMap<>();
+  private final AtomicInteger planGauge = new AtomicInteger();
 
   public KeystorePartitionVerifier(DataSource maintainer, MeterRegistry registry) {
     this.maintainer = maintainer;
@@ -80,6 +91,9 @@ public final class KeystorePartitionVerifier {
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
       gauge(Integer.toString(remainder));
     }
+    Gauge.builder(PLAN_METRIC, planGauge, AtomicInteger::get)
+        .strongReference(true)
+        .register(registry);
   }
 
   /** Confere as partições, emite os alertas e devolve os desvios. */
@@ -87,6 +101,9 @@ public final class KeystorePartitionVerifier {
     List<Finding> findings = new ArrayList<>();
     boolean[] present = new boolean[SignerKeyPartition.MODULUS];
     try (Connection connection = maintainer.getConnection()) {
+      if (!appPlansWithItsValues(connection)) {
+        findings.add(new Finding(APP, Item.PLAN_CACHE_MODE));
+      }
       for (Row row : rows(connection)) {
         String label = row.partition().label();
         if (row.partition().expected()) {
@@ -123,7 +140,15 @@ public final class KeystorePartitionVerifier {
   private void publish(List<Finding> findings) {
     Map<String, Integer> counts = new TreeMap<>();
     gauges.keySet().forEach(label -> counts.put(label, 0));
+    planGauge.set(0);
     for (Finding finding : findings) {
+      if (finding.item() == Item.PLAN_CACHE_MODE) {
+        planGauge.set(1);
+        LOG.atError()
+            .addKeyValue("alert", PLAN_ALERT)
+            .log("{}: ks_app role lost plan_cache_mode = force_custom_plan", PLAN_ALERT);
+        continue;
+      }
       counts.merge(finding.partition(), 1, Integer::sum);
       LOG.atError()
           .addKeyValue("alert", ALERT)
@@ -149,6 +174,30 @@ public final class KeystorePartitionVerifier {
               .register(registry);
           return value;
         });
+  }
+
+  /**
+   * O papel {@code ks_app} tem {@code plan_cache_mode = force_custom_plan} em {@code
+   * pg_db_role_setting}, para o banco todo ou para este banco, e nenhum ajuste deste banco o troca.
+   * A configuração de sessão ({@code SET}, {@code options} da conexão) não aparece no catálogo e
+   * fica fora.
+   */
+  private static boolean appPlansWithItsValues(Connection connection) throws SQLException {
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                "SELECT coalesce((SELECT split_part(c, '=', 2)"
+                    + " FROM pg_catalog.pg_db_role_setting s"
+                    + " CROSS JOIN LATERAL unnest(s.setconfig) AS c"
+                    + " WHERE s.setrole = (SELECT oid FROM pg_catalog.pg_roles"
+                    + "   WHERE rolname = 'ks_app')"
+                    + " AND s.setdatabase IN (0, (SELECT oid FROM pg_catalog.pg_database"
+                    + "   WHERE datname = current_database()))"
+                    + " AND split_part(c, '=', 1) = 'plan_cache_mode'"
+                    + " ORDER BY s.setdatabase DESC LIMIT 1), '') = 'force_custom_plan'");
+        ResultSet result = statement.executeQuery()) {
+      result.next();
+      return result.getBoolean(1);
+    }
   }
 
   private record Row(

@@ -66,6 +66,8 @@ class KeystoreDocsTest {
             "keystore_rewrite_slow",
             "force_custom_plan",
             "okei.keystore.rewrite.retry-interval",
+            "keystore_app_plan_unprotected",
+            "57014",
             "KeystoreRewriteLoadIT");
   }
 }

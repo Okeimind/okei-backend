@@ -88,7 +88,10 @@ final class FakeKeystoreCatalog {
 
   private List<Object[]> rowsFor(String sql) {
     List<Object[]> rows = new ArrayList<>();
-    if (sql.contains("has_table_privilege")) {
+    if (sql.contains("pg_db_role_setting")) {
+      // O ks_app perdeu o ajuste de plano: alerta próprio.
+      rows.add(new Object[] {false});
+    } else if (sql.contains("has_table_privilege")) {
       rows.add(row("signer_key_p00", 0, "ks_migrator", true, true, false, true));
       rows.add(row("signer_key_p01", 1, "ks_migrator", false, true, false, false));
       rows.add(row("signer_key_p02", 2, "ks_migrator", true, true, true, true));
