@@ -32,11 +32,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Medição do tempo de bloqueio da reescrita por partição, com volume dado por {@code
  * okei.keystore.load.rows} (padrão pequeno; 1 milhão e 10 milhões na medição registrada no guia). A
  * carga é feita pelo dono com {@code generate_series}, distribuída pelo hash, num {@code
- * postgres:18} com a configuração do Compose. Três repetições: em cada uma, cada partição é
- * reescrita com o comando do job ({@code VACUUM (FULL, VERBOSE)} pelo {@code ks_maintainer}, com o
- * {@code lock_timeout} do guia), enquanto uma leitura de chave da própria partição espera a trava e
- * leituras das outras 15 medem a latência. O resultado vai para {@code
- * target/keystore-rewrite-load.txt}. Os tempos são registro, nunca critério do teste; o teto
+ * postgres:18} com a configuração do Compose, inclusive {@code fsync} ligado. Três repetições: em
+ * cada uma, cada partição é reescrita com o comando do job ({@code VACUUM (FULL, VERBOSE)} pelo
+ * {@code ks_maintainer}, com o {@code lock_timeout} do guia), enquanto uma leitura de chave da
+ * própria partição espera a trava e leituras das outras 15 medem a latência. O resultado vai para
+ * {@code target/keystore-rewrite-load.txt}. Os tempos são registro, nunca critério do teste; o teto
  * ({@value #CEILING_TEXT}) é conferido contra o registro na revisão.
  */
 @Testcontainers
@@ -45,7 +45,15 @@ class KeystoreRewriteLoadIT {
   static final String CEILING_TEXT =
       "5 s de ACCESS EXCLUSIVE por partição com 10 milhões de chaves";
 
-  @Container private static final PostgreSQLContainer KEYSTORE = KeystorePostgres.newContainer();
+  /**
+   * O contêiner padrão do Testcontainers sobe o servidor com {@code -c fsync=off}, que tira a
+   * espera de disco da reescrita. A medição sobe só {@code postgres}, com os padrões duráveis do
+   * Compose ({@code fsync}, {@code synchronous_commit} e {@code full_page_writes} ligados), e
+   * confere isso.
+   */
+  @Container
+  private static final PostgreSQLContainer KEYSTORE =
+      KeystorePostgres.newContainer().withCommand("postgres");
 
   private static final Path REPORT = Path.of("target", "keystore-rewrite-load.txt");
   private static final int REPETITIONS = 3;
@@ -374,11 +382,21 @@ class KeystoreRewriteLoadIT {
         ResultSet result =
             statement.executeQuery(
                 "SELECT version(), current_setting('shared_buffers'),"
-                    + " current_setting('max_wal_size')")) {
+                    + " current_setting('max_wal_size'), current_setting('fsync'),"
+                    + " current_setting('synchronous_commit'), current_setting('full_page_writes')")) {
       result.next();
       line(
-          "servidor: %s; shared_buffers %s; max_wal_size %s",
-          result.getString(1), result.getString(2), result.getString(3));
+          "servidor: %s; shared_buffers %s; max_wal_size %s; fsync %s; synchronous_commit %s;"
+              + " full_page_writes %s",
+          result.getString(1),
+          result.getString(2),
+          result.getString(3),
+          result.getString(4),
+          result.getString(5),
+          result.getString(6));
+      assertThat(result.getString(4)).as("medição com fsync ligado").isEqualTo("on");
+      assertThat(result.getString(5)).isEqualTo("on");
+      assertThat(result.getString(6)).isEqualTo("on");
     }
   }
 

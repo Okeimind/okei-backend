@@ -214,16 +214,17 @@ O teto é de 5 s de `ACCESS EXCLUSIVE` por partição com 10 milhões de chaves:
 
 O `KeystoreRewriteLoadIT` mede, com o volume de `okei.keystore.load.rows` (padrão pequeno no CI; 1 milhão e 10 milhões na medição abaixo), três repetições de cada partição: a duração do `VACUUM FULL`, a espera da leitura da própria partição, a latência das outras 15, o tamanho antes e depois, o WAL por partição e da rodada, e a máquina. O espaço livre que a reescrita pede é o de uma partição, não o da tabela.
 
-Medição de 19 de dezembro de 2026, num Mac aarch64 com Docker de 10 núcleos e 8 GB e disco local, `postgres:18` (18.7) com a configuração do Compose (`shared_buffers` de 128 MB, `max_wal_size` de 1 GB). A máquina estava dividida com os contêineres de outro projeto, com média de carga entre 10 e 15. Três repetições de cada uma das 16 partições por execução; tempos em milissegundos.
+Medição de 19 de dezembro de 2026, num Mac aarch64 com Docker de 10 núcleos e 8 GB e disco local, `postgres:18` (18.7) com `shared_buffers` de 128 MB e `max_wal_size` de 1 GB. A máquina estava dividida com os contêineres de outros projetos, com média de carga entre 7 e 15. Três repetições de cada uma das 16 partições por execução; tempos em milissegundos. O contêiner padrão do Testcontainers sobe com `fsync` desligado, o que deixa a reescrita mais rápida que no Compose e no keystore de verdade; o `KeystoreRewriteLoadIT` sobe o servidor com `fsync`, `synchronous_commit` e `full_page_writes` ligados e confere isso. A medição que vale contra o teto é a de `fsync` ligado; as quatro primeiras linhas, de antes dessa correção, ficam como registro.
 
 | Volume | `VACUUM FULL` por partição (mínimo, mediana, máximo) | Espera máxima da leitura da própria partição | Outras 15 partições durante a reescrita (p50, p99) | Linha de base sem reescrita (p50, p99) |
 |---|---|---|---|---|
-| 1 milhão | 69, 108, 251 | 234 | 0,36, 3,44 | 0,23, 0,42 |
-| 10 milhões, execução A | 1.133, 1.940, 12.795 | 12.715 | 0,54, 10,46 | 0,34, 1,19 |
-| 10 milhões, execução B | 589, 1.189, 2.746 | 2.688 | 0,37, 3,74 | 0,35, 1,62 |
-| 10 milhões, execução C | 500, 807, 1.226 | 1.209 | 0,34, 2,33 | 0,25, 0,77 |
+| 1 milhão, `fsync` desligado | 69, 108, 251 | 234 | 0,36, 3,44 | 0,23, 0,42 |
+| 10 milhões, `fsync` desligado, execução A | 1.133, 1.940, 12.795 | 12.715 | 0,54, 10,46 | 0,34, 1,19 |
+| 10 milhões, `fsync` desligado, execução B | 589, 1.189, 2.746 | 2.688 | 0,37, 3,74 | 0,35, 1,62 |
+| 10 milhões, `fsync` desligado, execução C | 500, 807, 1.226 | 1.209 | 0,34, 2,33 | 0,25, 0,77 |
+| 10 milhões, `fsync` ligado | 926, 1.281, 2.335 | 2.319 | 0,43, 2,77 | 0,27, 0,45 |
 
-Na execução A, três partições seguidas da segunda repetição levaram entre 10,3 s e 12,8 s, acima do teto de 5 s; as outras 45 amostras ficaram entre 1,1 s e 4,0 s. Nas execuções B e C, nenhuma passou de 2,8 s. Os checkpoints medidos na execução B (um a cada nove partições, por volume de WAL) não coincidiram com as partições mais lentas. A duração do `VACUUM FULL` é o tempo de `ACCESS EXCLUSIVE` da partição: a amostra de `pg_locks` viu a trava por 10 a 100 ms menos que a duração do comando, e a leitura da própria partição esperou o mesmo tempo.
+Na execução A, três partições seguidas da segunda repetição levaram entre 10,3 s e 12,8 s, acima do teto de 5 s; as outras 45 amostras ficaram entre 1,1 s e 4,0 s. Nas execuções B e C, nenhuma passou de 2,8 s. Com `fsync` ligado, nenhuma das 48 amostras passou de 2,4 s. Os checkpoints medidos na execução B (um a cada nove partições, por volume de WAL) não coincidiram com as partições mais lentas. A duração do `VACUUM FULL` é o tempo de `ACCESS EXCLUSIVE` da partição: a amostra de `pg_locks` viu a trava por 10 a 100 ms menos que a duração do comando, e a leitura da própria partição esperou o mesmo tempo.
 
 Com 10 milhões de chaves, a tabela tem 1.421 MB e os índices 384 MB antes da reescrita e 301 MB depois; cada partição tem 89 MB de tabela e 24 MB de índice, e é esse o espaço livre que a reescrita de uma partição pede. Cada partição gera cerca de 106 MB de WAL, e a rodada inteira 1.694 MB. Com 1 milhão, 143 MB de tabela e 38 MB de índice, 11 MB de WAL por partição e 169 MB por rodada. A carga de 10 milhões por `generate_series` levou de 200 a 425 s, e o contêiner usou no máximo cerca de 480 MB de memória.
 
