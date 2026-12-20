@@ -11,6 +11,8 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import io.github.okeimind.audit.ActorContext;
+import io.github.okeimind.audit.AuditActor;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobPayload;
@@ -91,6 +93,32 @@ class JobRunnerTest {
     verify(store, never()).fail(any(), any(), any());
   }
 
+  /** O runner não declara ator de trilha: o tratador roda sem ator e declara o dele. */
+  @Test
+  void handlerRunsWithoutADeclaredAuditActor() {
+    JobStore store = storeWithOneRunningJob("anchors.stamp", 1, 3);
+    List<Optional<AuditActor>> seen = new java.util.ArrayList<>();
+    JobRunner runner =
+        runner(
+            store,
+            new JobHandler() {
+              @Override
+              public String type() {
+                return "anchors.stamp";
+              }
+
+              @Override
+              public void handle(Job job) {
+                seen.add(ActorContext.current());
+              }
+            });
+
+    ActorContext.run(AuditActor.operator(UUID.randomUUID()), () -> {});
+    runner.runOnce("anchors.stamp");
+
+    assertThat(seen).containsExactly(Optional.empty());
+  }
+
   private static final UUID JOB = UUID.randomUUID();
   private static final UUID TOKEN = UUID.randomUUID();
 
@@ -155,6 +183,11 @@ class JobRunnerTest {
     public <T> T call(
         TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work) {
       return work.doInTransaction(new SimpleTransactionStatus());
+    }
+
+    @Override
+    public TenantScope currentScope() {
+      throw new UnsupportedOperationException("not used by the job runner");
     }
   }
 

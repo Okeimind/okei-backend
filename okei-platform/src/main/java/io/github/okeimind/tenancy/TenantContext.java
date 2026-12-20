@@ -34,6 +34,18 @@ public interface TenantContext {
   <T extends @Nullable Object> T call(
       TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work);
 
+  /**
+   * Escopo em que a chamada corrente roda: o declarado na execução, que precisa ser o mesmo aberto
+   * na transação física corrente. É a mesma conferência do interceptor dos repositórios de tenant.
+   *
+   * @throws TenantContextException sem escopo declarado ({@link
+   *     TenantContextException.Reason#NO_SCOPE}), sem transação ativa ({@link
+   *     TenantContextException.Reason#NO_TRANSACTION}), com a transação sem contexto ({@link
+   *     TenantContextException.Reason#NOT_OPENED}) ou com outro escopo aberto nela ({@link
+   *     TenantContextException.Reason#SCOPE_CHANGED})
+   */
+  TenantScope currentScope();
+
   /** Executa o trabalho com o escopo numa transação {@code REQUIRED}. */
   default void run(TenantScope scope, Consumer<TransactionStatus> work) {
     call(

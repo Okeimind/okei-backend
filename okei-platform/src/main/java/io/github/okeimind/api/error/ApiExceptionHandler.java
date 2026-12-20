@@ -26,6 +26,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
+import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.validation.Errors;
 import org.springframework.validation.FieldError;
 import org.springframework.validation.method.ParameterValidationResult;
@@ -66,6 +67,8 @@ import tools.jackson.databind.exc.MismatchedInputException;
  *   <li>{@code AuthenticationException}: 401 com {@code WWW-Authenticate: Bearer}; {@code
  *       AccessDeniedException}, inclusive a da segurança de método: 403. Os dois pelo {@link
  *       AccessErrorResponses}, sem registro no log.
+ *   <li>Valor recusado pelo firewall do Spring Security na leitura, depois da cadeia de filtros:
+ *       400 {@code bad_request}, sem registro no log.
  *   <li>Demais exceções do Spring MVC: o status delas e um código derivado do status.
  *   <li>Qualquer outra exceção: 500 com {@code internal_error}, registrada no log.
  * </ul>
@@ -133,6 +136,18 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   ResponseEntity<ErrorResponse> handleAccessDenied(
       AccessDeniedException exception, HttpServletRequest request) {
     return AccessErrorResponses.forbidden(request);
+  }
+
+  /**
+   * Valor que o firewall do Spring Security recusa só quando é lido, depois da cadeia de filtros,
+   * como um cabeçalho com controle C1: 400, a mesma resposta da recusa na entrada, sem registro no
+   * log, porque o erro é do cliente. A recusa na entrada continua com o {@code
+   * RequestRejectedHandler}.
+   */
+  @ExceptionHandler(RequestRejectedException.class)
+  ResponseEntity<ErrorResponse> handleRequestRejected(
+      RequestRejectedException exception, HttpServletRequest request) {
+    return AccessErrorResponses.rejected(request);
   }
 
   @ExceptionHandler(Exception.class)

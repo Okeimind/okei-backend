@@ -9,3 +9,5 @@ io.github.okeimind.privacy.adapters.kms.LocalKmsAutoConfiguration
 io.github.okeimind.privacy.internal.keys.KeysAutoConfiguration
 io.github.okeimind.privacy.internal.keys.DestructionAutoConfiguration
 io.github.okeimind.privacy.internal.keys.KeyMaintenanceAutoConfiguration
+io.github.okeimind.audit.internal.AuditAutoConfiguration
+io.github.okeimind.idempotency.internal.IdempotencyAutoConfiguration
