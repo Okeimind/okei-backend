@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
+import java.util.UUID;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
@@ -278,6 +279,176 @@ class PiiMaskerTest {
   void emailWhoseUserStartsOutsideTheBasicPlaneKeepsTheWholeFirstCharacter() {
     assertThat(PiiMasker.mask("\uD835\uDC00signer@example.com"))
         .isEqualTo("\uD835\uDC00***@***.com");
+  }
+
+  private static final int ARABIC_INDIC_ZERO = 0x0660;
+  private static final int EXTENDED_ARABIC_INDIC_ZERO = 0x06F0;
+
+  /** Hífens do Unicode ({@code \p{Pd}}, de vários alfabetos) e o sinal de menos U+2212. */
+  private static List<String> unicodeHyphens() {
+    return IntStream.rangeClosed(0, Character.MAX_CODE_POINT)
+        .filter(c -> c != '-')
+        .filter(c -> Character.getType(c) == Character.DASH_PUNCTUATION || c == 0x2212)
+        .mapToObj(Character::toString)
+        .toList();
+  }
+
+  /** Caracteres de formatação ({@code \p{Cf}}) e marcas combinantes sem largura. */
+  private static List<String> invisibles() {
+    return IntStream.rangeClosed(0, Character.MAX_CODE_POINT)
+        .filter(c -> {
+          int type = Character.getType(c);
+          return type == Character.FORMAT
+              || type == Character.NON_SPACING_MARK
+              || type == Character.ENCLOSING_MARK;
+        })
+        .mapToObj(Character::toString)
+        .toList();
+  }
+
+  /** Zero de cada sistema numérico do {@code \p{Nd}}, menos o ASCII. */
+  private static List<Integer> digitZeros() {
+    return IntStream.rangeClosed(0x80, Character.MAX_CODE_POINT)
+        .filter(c -> Character.getType(c) == Character.DECIMAL_DIGIT_NUMBER)
+        .filter(c -> Character.digit(c, 10) == 0)
+        .boxed()
+        .toList();
+  }
+
+  /** Confere a máscara com o valor no início, no meio e no fim da linha, e o resto intacto. */
+  private static void assertMaskedAnywhere(String value, String expected) {
+    assertThat(PiiMasker.mask(value)).isEqualTo(expected);
+    assertThat(PiiMasker.mask(value + " enviado")).isEqualTo(expected + " enviado");
+    assertThat(PiiMasker.mask("para " + value + ", ok")).isEqualTo("para " + expected + ", ok");
+    assertThat(PiiMasker.mask("أرسل إلى " + value)).isEqualTo("أرسل إلى " + expected);
+  }
+
+  @Test
+  void phoneWithAUnicodeHyphenIsMasked() {
+    List<String> hyphens = unicodeHyphens();
+
+    assertThat(hyphens)
+        .contains("\u2010", "\u2011", "\u2012", "\u2013", "\u2014", "\u2015", "\u2212")
+        .contains("\u058A", "\u05BE", "\uFE63", "\uFF0D");
+    for (String hyphen : hyphens) {
+      String phone = LogTestData.formattedPhone();
+      String value = phone.replace("-", hyphen);
+      String expected = "(**) *****" + hyphen + "**" + lastTwo(phone);
+
+      assertThat(PiiMasker.mask("to " + value))
+          .as("U+%04X", hyphen.codePointAt(0))
+          .isEqualTo("to " + expected);
+    }
+    String phone = LogTestData.formattedPhone();
+    assertMaskedAnywhere(phone.replace("-", "\u2212"), "(**) *****\u2212**" + lastTwo(phone));
+  }
+
+  @Test
+  void phoneWithInvisibleCharactersBetweenDigitsAndSeparatorsIsMasked() {
+    List<String> invisibles = invisibles();
+
+    assertThat(invisibles)
+        .contains("\u00AD", "\u200B", "\u200C", "\u200D", "\u2060", "\uFEFF")
+        .contains("\u200E", "\u200F", "\u061C", "\uFE0F", "\u20E3");
+    for (String invisible : invisibles) {
+      String phone = LogTestData.phone();
+      String formatted = LogTestData.formattedPhone();
+      String masked = "+***********" + lastTwo(phone);
+      String maskedFormatted = "(**) *****-**" + lastTwo(formatted);
+
+      assertThat(PiiMasker.mask("to " + LogTestData.interleaved(phone, invisible)))
+          .as("U+%04X", invisible.codePointAt(0))
+          .isEqualTo("to " + LogTestData.interleaved(masked, invisible));
+      assertThat(PiiMasker.mask("to " + LogTestData.interleaved(formatted, invisible)))
+          .as("U+%04X", invisible.codePointAt(0))
+          .isEqualTo("to " + LogTestData.interleaved(maskedFormatted, invisible));
+    }
+    for (String invisible : List.of("\u00AD", "\u200B")) {
+      String digits = LogTestData.phone().substring(1);
+      String split = digits.substring(0, 5) + invisible + digits.substring(5);
+
+      assertMaskedAnywhere(split, "*****" + invisible + "******" + lastTwo(digits));
+    }
+  }
+
+  @Test
+  void phoneWithArabicIndicDigitsIsMasked() {
+    for (int zero : List.of(ARABIC_INDIC_ZERO, EXTENDED_ARABIC_INDIC_ZERO)) {
+      String phone = LogTestData.phone();
+      String formatted = LogTestData.formattedPhone();
+
+      assertMaskedAnywhere(
+          LogTestData.inDigits(phone, zero),
+          LogTestData.inDigits("+***********" + lastTwo(phone), zero));
+      assertMaskedAnywhere(
+          LogTestData.inDigits(formatted, zero),
+          LogTestData.inDigits("(**) *****-**" + lastTwo(formatted), zero));
+    }
+  }
+
+  @Test
+  void phoneWithDigitsOfAnyOtherNumberSystemIsMasked() {
+    List<Integer> zeros = digitZeros();
+
+    assertThat(zeros)
+        .hasSizeGreaterThan(40)
+        .contains(ARABIC_INDIC_ZERO, EXTENDED_ARABIC_INDIC_ZERO)
+        // Devanágari, bengali, tailandês, largura total e negrito matemático (fora do plano
+        // básico).
+        .contains(0x0966, 0x09E6, 0x0E50, 0xFF10, 0x1D7CE);
+    for (int zero : zeros) {
+      String phone = LogTestData.phone();
+      String cpf = LogTestData.formattedCpf(LogTestData.cpf());
+
+      assertThat(PiiMasker.mask("to " + LogTestData.inDigits(phone, zero)))
+          .as("U+%04X", zero)
+          .isEqualTo("to " + LogTestData.inDigits("+***********" + lastTwo(phone), zero));
+      assertThat(PiiMasker.mask("cpf " + LogTestData.inDigits(cpf, zero)))
+          .as("U+%04X", zero)
+          .isEqualTo("cpf " + LogTestData.inDigits("***.***.***-" + lastTwo(cpf), zero));
+    }
+  }
+
+  @Test
+  void phoneWithUnicodeHyphenInvisiblesAndArabicDigitsTogetherIsMasked() {
+    for (String hyphen : List.of("\u2010", "\u2212")) {
+      for (String invisible : List.of("\u00AD", "\u200B", "\u2060")) {
+        for (int zero : List.of(ARABIC_INDIC_ZERO, EXTENDED_ARABIC_INDIC_ZERO)) {
+          String phone = LogTestData.formattedPhone();
+          String value =
+              LogTestData.interleaved(
+                  LogTestData.inDigits(phone.replace("-", hyphen), zero), invisible);
+          String expected =
+              LogTestData.interleaved(
+                  LogTestData.inDigits("(**) *****" + hyphen + "**" + lastTwo(phone), zero),
+                  invisible);
+
+          assertMaskedAnywhere(value, expected);
+        }
+      }
+    }
+  }
+
+  @Test
+  void controlsStayTheSameWithTheNewCharacters() {
+    String requestId = UUID.randomUUID().toString();
+    String[] texts = {
+      "request " + requestId,
+      "prazo 2026-12-11 e 2026-12-11T13:15:30Z, venceu em 12/12/2026",
+      "pedido " + LogTestData.inDigits("1234567", ARABIC_INDIC_ZERO),
+      "pedido " + LogTestData.inDigits("1234567", EXTENDED_ARABIC_INDIC_ZERO),
+      "ramal 123\u20104567",
+      "código 123\u200B4567",
+      "código 1\u00AD2\u00AD3\u00AD4\u00AD5\u00AD6\u00AD7",
+      "co\u00ADmo\u2010assim\u200B, sem dígitos \u2212 nenhum",
+      "تم إرسال الرمز إلى العميل",
+      "الطلب رقم ١٢٣ في عام ٢٠٢٦",
+      "الطلب رقم ۱۲۳ في عام ۲۰۲۶"
+    };
+
+    for (String text : texts) {
+      assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
+    }
   }
 
   @Test

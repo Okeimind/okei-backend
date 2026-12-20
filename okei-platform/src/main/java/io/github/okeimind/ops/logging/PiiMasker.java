@@ -11,12 +11,15 @@ import java.util.regex.Pattern;
  * <ul>
  *   <li>E-mail: fica a primeira letra do usuário e o domínio de topo ({@code a***@***.com}).
  *       Usuário e domínio podem ter letras acentuadas e de qualquer alfabeto.
- *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com ou sem {@code +},
- *       espaço, qualquer separador de espaço do Unicode ({@code \p{Zs}}, como U+00A0 e U+202F),
- *       tabulação, ponto, hífen, sublinhado e parênteses entre os dígitos: todo dígito vira {@code
- *       *}, menos os dois últimos. A barra conta como separador só entre DDD de 2 dígitos e número
- *       de 8 ou 9 dígitos ({@code 71/99999-1234}). O número é mascarado também quando vem colado a
- *       letra, sublinhado ou outro número.
+ *   <li>Número com 8 dígitos ou mais (telefone, CPF ou qualquer outro), com dígitos de qualquer
+ *       sistema numérico ({@code \p{Nd}}, como os árabes-índicos U+0660 a U+0669 e U+06F0 a
+ *       U+06F9), com ou sem {@code +}, espaço, qualquer separador de espaço do Unicode ({@code
+ *       \p{Zs}}, como U+00A0 e U+202F), tabulação, ponto, hífen de qualquer alfabeto ({@code
+ *       \p{Pd}} e o sinal de menos U+2212), sublinhado, parênteses e caracteres invisíveis ({@code
+ *       \p{Cf}}, {@code \p{Mn}} e {@code \p{Me}}) entre os dígitos: todo dígito vira {@code *},
+ *       menos os dois últimos, e os separadores ficam no lugar. A barra conta como separador só
+ *       entre DDD de 2 dígitos e número de 8 ou 9 dígitos ({@code 71/99999-1234}). O número é
+ *       mascarado também quando vem colado a letra, sublinhado ou outro número.
  *   <li>Caminho de link de assinatura ({@code /s/<valor>} ou {@code s/<valor>} no começo de uma
  *       palavra): vira o template {@code /s/{token}}.
  * </ul>
@@ -25,9 +28,10 @@ import java.util.regex.Pattern;
  * decodificados, para que e-mail, caminho e telefone codificados em URL também sejam reconhecidos.
  *
  * <p>Ficam intactos UUIDs ({@code 8-4-4-4-12} em hexadecimal), datas {@code yyyy-MM-dd} e datas
- * {@code dd/MM/yyyy}, que seriam confundidos com número longo. Dígitos e arroba de largura total
- * (U+FF10 a U+FF19 e U+FF20) não são reconhecidos. A máscara erra para o lado de esconder: um id
- * numérico, um epoch, um IPv4 ou um valor com 8 dígitos ou mais também são mascarados.
+ * {@code dd/MM/yyyy} em dígitos ASCII, que seriam confundidos com número longo. O arroba de largura
+ * total (U+FF20) não é reconhecido. A máscara erra para o lado de esconder: um id numérico, um
+ * epoch, um IPv4, uma data em dígitos não ASCII ou um valor com 8 dígitos ou mais também são
+ * mascarados.
  */
 public final class PiiMasker {
 
@@ -50,12 +54,29 @@ public final class PiiMasker {
 
   private static final String HEX = "[0-9A-Fa-f]";
 
+  /** Dígito de qualquer sistema numérico: ASCII, árabe-índico, devanágari, largura total etc. */
+  private static final String DIGIT = "\\p{Nd}";
+
+  /** Hífens do Unicode ({@code \p{Pd}}, que inclui o ASCII) e o sinal de menos U+2212. */
+  private static final String HYPHENS = "\\p{Pd}\\u2212";
+
+  /**
+   * Caracteres invisíveis: de formatação ({@code \p{Cf}}, como U+00AD, U+200B a U+200F, U+2060 e
+   * U+FEFF) e marcas combinantes sem largura própria ({@code \p{Mn}} e {@code \p{Me}}).
+   */
+  private static final String INVISIBLES = "\\p{Cf}\\p{Mn}\\p{Me}";
+
+  /** Separadores aceitos entre os dígitos de um número. O hífen ASCII fica no fim da classe. */
+  private static final String SEPARATORS = " ()._\\u00A0\\p{Zs}\\t" + HYPHENS + INVISIBLES + "-";
+
   /**
    * Barra entre o DDD e o número: DDD de 2 dígitos, barra e número de 8 ou 9 dígitos com hífen
    * opcional. Fora desse formato a barra separa os números, e datas como {@code 12/12/2026} ficam
    * intactas.
    */
-  private static final String SLASH_PHONE = "(?<!\\d)\\d{2}/\\d{4,5}-?\\d{4}(?!\\d)";
+  private static final String SLASH_PHONE =
+      "(?<!" + DIGIT + ")" + DIGIT + "{2}/" + DIGIT + "{4,5}[" + HYPHENS + "-]?" + DIGIT + "{4}(?!"
+          + DIGIT + ")";
 
   /**
    * UUID e data ficam no grupo {@code keep} e saem como estão; o resto é sequência de dígitos com
@@ -77,7 +98,14 @@ public final class PiiMasker {
               + "|(?<!\\d)(?:19|20)\\d{2}-(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\\d|3[01])(?!\\d))"
               + "|(?<number>"
               + SLASH_PHONE
-              + "|\\+?\\(?\\d[\\d ()._\\u00A0\\p{Zs}\\t-]*\\d)");
+              + "|\\+?\\(?"
+              + DIGIT
+              + "["
+              + DIGIT
+              + SEPARATORS
+              + "]*"
+              + DIGIT
+              + ")");
 
   private static final int MIN_MASKED_DIGITS = 8;
   private static final int VISIBLE_DIGITS = 2;
@@ -129,18 +157,18 @@ public final class PiiMasker {
 
   private static String maskNumber(MatchResult match) {
     String candidate = match.group();
-    long digits = candidate.chars().filter(Character::isDigit).count();
+    long digits = candidate.codePoints().filter(Character::isDigit).count();
     if (match.start("number") < 0 || digits < MIN_MASKED_DIGITS) {
       return Matcher.quoteReplacement(candidate);
     }
     StringBuilder masked = new StringBuilder(candidate.length());
     long hidden = digits - VISIBLE_DIGITS;
-    for (char c : candidate.toCharArray()) {
+    for (int c : candidate.codePoints().toArray()) {
       if (Character.isDigit(c) && hidden > 0) {
         masked.append('*');
         hidden--;
       } else {
-        masked.append(c);
+        masked.appendCodePoint(c);
       }
     }
     return Matcher.quoteReplacement(masked.toString());

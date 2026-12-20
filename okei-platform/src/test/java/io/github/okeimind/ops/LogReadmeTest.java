@@ -39,8 +39,28 @@ class LogReadmeTest {
         .contains("tabulação")
         .contains("`71/99999-1234` vira `**/*****-**34`")
         .contains("`12/12/2026`")
-        .contains("Dígitos e arroba de largura total (U+FF10 a U+FF19 e U+FF20)")
-        .contains("saem sem máscara");
+        .contains("O arroba de largura total (U+FF20) não é reconhecido")
+        .contains("e-mail escrito com ele sai sem máscara")
+        .contains("Os dígitos de largura total (U+FF10 a U+FF19) estão no `\\p{Nd}`");
+  }
+
+  @Test
+  void readmeListsTheUnicodeHyphensInvisiblesAndDigitSystems() throws IOException {
+    String section = logSection();
+
+    assertThat(section)
+        .contains("qualquer hífen do Unicode (`\\p{Pd}`")
+        .contains("U+2010 a U+2015")
+        .contains("sinal de menos U+2212")
+        .contains("`\\p{Cf}`")
+        .contains("U+00AD")
+        .contains("U+200B")
+        .contains("U+200C, U+200D, U+2060 e U+FEFF")
+        .contains("`\\p{Mn}` e `\\p{Me}`")
+        .contains("qualquer sistema numérico (`\\p{Nd}`)")
+        .contains("árabes-índicos (U+0660 a U+0669)")
+        .contains("árabes-índicos estendidos (U+06F0 a U+06F9)")
+        .contains("o texto fora do número fica como está");
   }
 
   private static String logSection() throws IOException {
