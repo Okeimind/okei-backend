@@ -472,7 +472,6 @@ class ApiKeyAuthIT extends ApiTestBase {
     reasons.put("?account_id", "invalid_format");
     reasons.put("?account_id=not-a-uuid", "invalid_format");
     reasons.put("?account_id=" + f.x1.toString().toUpperCase(), "invalid_format");
-    reasons.put("?account_id=%ZZ", "invalid_format");
     reasons.put("?account_id=" + f.x1 + "%00", "invalid_format");
 
     reasons.forEach((query, reason) -> {
@@ -492,6 +491,11 @@ class ApiKeyAuthIT extends ApiTestBase {
           .as(query)
           .isEqualTo(403);
     });
+    // Percent-encoding inválido, que o cliente HTTP comum não manda.
+    String raw =
+        http.raw("GET", "/v1/test/baits?account_id=%ZZ", "Authorization: " + bearer(f.xOrgKey));
+    assertThat(raw).startsWith("HTTP/1.1 422 ").contains("\"field\":\"account_id\"");
+    assertThat(http.raw("GET", "/v1/test/baits?account_id=%ZZ")).startsWith("HTTP/1.1 401 ");
   }
 
   // Teto de corpo antes da autenticação
