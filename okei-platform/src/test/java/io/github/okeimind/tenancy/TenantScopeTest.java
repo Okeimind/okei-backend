@@ -85,11 +85,23 @@ class TenantScopeTest {
     assertThat(factories).containsExactlyInAnyOrder("org", "account");
   }
 
+  /**
+   * Todo método que roda trabalho recebe o escopo. A única exceção é {@code currentScope}, que não
+   * roda trabalho nem abre contexto: só lê o escopo da chamada em curso.
+   */
   @Test
   void theTenantContextHasNoMethodWithoutAScope() {
     assertThat(TenantContext.class.getMethods())
+        .filteredOn(method -> !method.getName().equals("currentScope"))
         .isNotEmpty()
         .allSatisfy(method -> assertThat(method.getParameterTypes()).contains(TenantScope.class));
+    assertThat(TenantContext.class.getMethods())
+        .filteredOn(method -> method.getParameterCount() == 0)
+        .singleElement()
+        .satisfies(method -> {
+          assertThat(method.getName()).isEqualTo("currentScope");
+          assertThat(method.getReturnType()).isEqualTo(TenantScope.class);
+        });
   }
 
   @Test

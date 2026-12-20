@@ -334,6 +334,43 @@ class LogPiiScanTest {
   }
 
   /**
+   * Caminhos de falha da trilha: recusa do banco com a linha no texto, {@code append} fora de
+   * transação, sem ator, com a plataforma fora dos tipos automáticos e com tipo inválido. O log e o
+   * texto das exceções não trazem nenhum canário dos campos do {@code data}; o {@code append}
+   * registra só a operação, o motivo, o tipo e o escopo opaco.
+   */
+  @Test
+  void auditFailurePathsLeaveNoPayloadInLogsOrExceptions() {
+    AuditLogScan scan = AuditLogScan.run();
+
+    assertThat(scan.exceptionTexts).hasSize(6);
+    assertThat(scan.lines)
+        .filteredOn(line -> line.contains("audit "))
+        .hasSizeGreaterThanOrEqualTo(6);
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("audit payload found in logs or exceptions").isEmpty();
+    assertThat(scan.lines)
+        .filteredOn(
+            line -> JSON.readTree(line).get("logger").asString().endsWith(".JdbcAuditTrail"))
+        .extracting(line -> JSON.readTree(line).get("message").asString())
+        .containsExactlyInAnyOrder(
+            "audit append refused: reason=WRITE_FAILED type=signer.signed scope=" + scopeOf(scan),
+            "audit append refused: reason=outside_transaction type=signer.signed scope="
+                + scopeOf(scan),
+            "audit start refused: reason=outside_transaction type=invalid scope=" + scopeOf(scan),
+            "audit append refused: reason=NO_ACTOR type=signer.signed scope=" + scopeOf(scan),
+            "audit append refused: reason=PLATFORM_NOT_AUTOMATIC type=signer.signed scope="
+                + scopeOf(scan),
+            "audit append refused: reason=INVALID_EVENT type=invalid scope=" + scopeOf(scan));
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
    * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
    * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
@@ -365,6 +402,14 @@ class LogPiiScanTest {
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }
+  }
+
+  private static String scopeOf(AuditLogScan scan) {
+    return scan.lines.stream()
+        .filter(line -> line.contains("scope=envelope:"))
+        .map(line -> line.replaceAll("(?s).*scope=(envelope:[0-9a-f-]{36}).*", "$1"))
+        .findFirst()
+        .orElseThrow();
   }
 
   @Test

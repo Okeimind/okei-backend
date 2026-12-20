@@ -75,6 +75,8 @@ List<Envelope> envelopes =
 - uma transação nova (`REQUIRES_NEW`) aberta pelo `TenantContext` abre o escopo dela na outra conexão; a externa continua com o dela quando a interna termina. Uma `REQUIRES_NEW` aberta de outro jeito, como um `@Transactional(propagation = REQUIRES_NEW)` ou um `TransactionTemplate`, não herda o contexto da externa, e o repositório de tenant chamado dentro dela falha com `NOT_OPENED`;
 - o contexto não é aberto sem transação ativa: `SUPPORTS` sem transação em curso, `NOT_SUPPORTED` e `NEVER` falham antes do trabalho. Uma transação somente leitura (`readOnly = true`) abre o contexto e lê normalmente.
 
+`currentScope()` devolve o escopo em que a chamada corrente roda, com a mesma conferência do interceptor dos repositórios de tenant: escopo declarado, transação ativa e o mesmo escopo aberto na transação física corrente. Faltando um deles, falha com a `TenantContextException` do motivo correspondente. É por ele que a trilha (`docs/dev/audit.md`) lê o ambiente, a organização e a conta, sem recebê-los de quem chama.
+
 A recusa é uma `TenantContextException` com um motivo (`NO_SCOPE`, `NO_TRANSACTION`, `NOT_OPENED`, `SCOPE_CHANGED`, `INVALID_SCOPE` ou `OPEN_FAILED`). A mensagem é fixa por motivo, sem organização, conta, valor de escopo nem texto de SQL, e o `toString()` do `TenantScope` não mostra os valores.
 
 O escopo declarado fica num `ScopedValue` do JDK e vale só durante o trabalho, na thread que o declarou. Ele termina com o trabalho, com sucesso ou com exceção, sem passo de limpeza. Uma tarefa de executor, um `CompletableFuture`, uma thread nova, uma thread virtual ou o trabalhador do `ForkJoinPool` num `parallelStream` começam sem escopo e precisam declarar o delas. No `parallelStream`, os itens que rodam na thread que chamou têm o escopo e os outros falham: a falha é fechada, mas o resultado sai parcial.
@@ -225,6 +227,44 @@ A `V10__envelopes.sql` cria `file`, `envelope`, `document`, `signer`, `signature
 
 `token_sha256` e `session_sha256` são únicos na tabela inteira, entre tenants, porque a busca do link pelo hash é global. Um `23505` por hash repetido exige o mesmo hash de 256 bits; um hash que difere num bit grava normalmente.
 
+## Trilha encadeada
+
+A `V11__audit_trail.sql` cria as tabelas da trilha. O guia completo, com os gatilhos, o `append` e o ator, está em `docs/dev/audit.md`.
+
+| Tabela | Tenant | Colunas de tenant e chave |
+|---|---|---|
+| `audit_chain` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id)`; a cabeça de escopo `envelope` referencia `envelope (id, account_id, organization_id, environment)` |
+| `audit_event` | sim, política padrão | `organization_id`, `account_id` (nulo só no escopo `organization`), `environment`; chave primária `(environment, scope_type, scope_id, seq)` |
+| `audit_checkpoint` | não | `environment` sem dado de tenant; chave primária `(environment, id)` |
+| `audit_checkpoint_leaf` | não | `environment` sem dado de tenant; chave estrangeira `(environment, checkpoint_id)` |
+
+Como em `api_credential`, `account_id` nulo marca a linha da organização: a chave composta para `account` não a confere, e `organization_id` também referencia `organization (id)`. Com a política padrão, essa linha só aparece no escopo `org` da própria organização e do mesmo ambiente. As tabelas de checkpoint nascem sem grant para os papéis de runtime.
+
+`app_api`, `app_worker` e `app_seal` têm `SELECT` e `INSERT` em `audit_chain` e em `audit_event`, e `UPDATE` só em `last_seq` e `last_hash` de `audit_chain`. Nenhum `UPDATE`, `DELETE` nem `TRUNCATE` em `audit_event`; um gatilho recusa os três para todo papel, inclusive o dono e o administrador.
+
+## Estatísticas do planejador
+
+O `ANALYZE` copia amostras de cada coluna para `pg_statistic`, e a visão `pg_stats` as mostra a quem tem `SELECT` na coluna, salvo quando a tabela tem RLS ativa para quem consulta: no PostgreSQL 18 a visão filtra por `has_column_privilege` e por `relrowsecurity = false OR NOT row_security_active(...)`, e `pg_statistic` não tem `SELECT` para os papéis de runtime. Nas tabelas de tenant a RLS é forçada, e o runtime não vê nenhuma linha delas em `pg_stats`. O canal existe em tabela sem RLS com coluna sensível legível por um papel de runtime, e no que o dono e o administrador leem.
+
+Regra: toda coluna secreta (segredo, hash de token, de sessão ou de segredo, chave embrulhada, `*_enc`, referência a PFX), pseudonimizada (HMAC, `payload` da trilha) ou com dado pessoal em claro ou mascarado (`*_masked`, destino mascarado, `external_reference`, `document.name`, `cancel_reason`, códigos e hashes da projeção do validador) nasce com `ALTER COLUMN ... SET STATISTICS 0` na migração que a cria. Coluna que já existe e já tem dado recebe também `pg_clear_attribute_stats`, numa migração nova, sem editar migração aplicada. O planejador não precisa dessas amostras: as buscas nelas são por igualdade em índice único ou vêm depois do filtro de tenant. A leitura de `pg_stats` não é revogada dos papéis de runtime.
+
+Colunas da regra no banco principal:
+
+| Coluna | Migração | Limpeza |
+|---|---|---|
+| `audit_event.payload` | `V11__audit_trail.sql`, que cria a coluna | não precisa, a coluna nasce vazia |
+| `api_credential.secret_sha256` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
+| `job.lease_token` | `V11__audit_trail.sql` | `pg_clear_attribute_stats` |
+| `signer.name_enc`, `signer.email_enc`, `signer.phone_enc`, `signer.email_masked`, `signer.phone_masked`, `signer.external_reference` | `V10__envelopes.sql`, que cria as colunas | não precisa |
+| `envelope.external_reference`, `envelope.cancel_reason` | `V10__envelopes.sql` | não precisa |
+| `document.name` | `V10__envelopes.sql` | não precisa |
+| `signing_link.token_sha256`, `signing_session.session_sha256` | `V10__envelopes.sql` | não precisa |
+| `idempotency_record.idempotency_key_sha256`, `idempotency_record.request_sha256` | `V13__idempotency.sql`, que cria as colunas | não precisa |
+
+Ficam fora da regra, com o motivo na lista de exceções do teste: `audit_checkpoint.tsa_token` (carimbo público da TSA), `document.dtbs_sha256` (hash dos atributos assinados, que quem tem os bytes já conhece e que não aparece na validação pública) e `signer.key_ref` (UUID opaco da chave no keystore). Nenhuma delas é segredo, pseudônimo ou dado pessoal.
+
+Quem cria coluna da regra acrescenta, no mesmo commit, o `SET STATISTICS 0` na migração que a cria e a linha nova na lista fixa do `StatisticsCatalogIT` e nesta tabela. O `StatisticsCatalogIT` confere que cada coluna da lista tem estatística 0 e que a lista é exatamente o conjunto de colunas com estatística 0, procura pelo nome as colunas que parecem da regra e não estão na lista (rede de segurança: uma coluna com dado pessoal e nome neutro escapa da busca, e a lista fixa continua a cargo de quem cria a coluna), confere a limpeza do que já existia (migra até a versão anterior, grava, roda `ANALYZE`, aplica a regra e vê a amostra sumir) e, como cada papel de runtime, com linhas gravadas e `ANALYZE`, encontra zero linhas das tabelas de tenant em `pg_stats`. O controle é uma tabela sem RLS com `SELECT` para o papel, que aparece em `pg_stats`: o teste vê a perda do filtro numa troca de versão do PostgreSQL. A lista cobre só o banco principal; o keystore tem a dele.
+
 ## Registro de idempotência
 
 A `V13__idempotency.sql` cria `idempotency_record`, tabela de tenant com a política padrão. O filtro que a usa está em `docs/dev/idempotencia.md`.
@@ -339,6 +379,8 @@ As tabelas-isca dos outros testes ficam fora do catálogo que o `RlsCatalogIT` v
 `TenantJobIT` roda jobs pela fila como `app_worker`, com pool de uma conexão: o tratador lê só a linha da conta do job; dois jobs de organizações diferentes, na mesma conexão e na mesma thread, não herdam nada; o tratador que lança exceção não deixa contexto para o job seguinte; o job com ambiente inválido não chega ao tratador; e a reivindicação roda sem contexto.
 
 `EnvelopeTenantIsolationIT` cria uma linha em cada tabela do envelope na conta A pelos repositórios no `TenantContext`, como `app_api`, e confere, como `app_api` e `app_worker` com SQL direto, zero linhas lidas, mudadas e apagadas e o `INSERT` recusado pela política nos contextos da conta irmã, de outra organização e da conta A em `sandbox`, com o contexto de A em produção como controle.
+
+Os testes da trilha (`AuditImmutabilityIT`, `AuditChainHeadIT`, `AuditActorIT` e `AuditOrganizationScopeIT`) conferem, pelo papel de runtime real, a RLS de `audit_chain` e de `audit_event`: zero linhas sem contexto, a conta irmã, a outra organização e o outro ambiente sem acesso, o `WITH CHECK` na escrita fora do contexto e a linha da organização só no escopo `org`.
 
 `SchemaConstraintsIT` confere as colunas fixas de `idempotency_record`, a lista fixa das colunas de texto e binárias (nenhuma de corpo nem de estado), os índices, o `23505` de duas linhas iguais com a mesma chave aceita em produção e no sandbox, as iscas de cada `CHECK` e a ausência dos dois hashes em `pg_statistic` depois do `ANALYZE`. `RlsCatalogIT` confere a matriz de grants da tabela, com uma isca de `UPDATE (resource_id)` para `app_api`, e uma isca sem RLS forçada, sem `WITH CHECK` e sem as duas chaves. `IdempotencyAttackIT` ataca a tabela por SQL direto como `app_api`.
 
