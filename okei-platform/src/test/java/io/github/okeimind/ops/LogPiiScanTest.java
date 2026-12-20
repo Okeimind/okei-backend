@@ -334,6 +334,25 @@ class LogPiiScanTest {
   }
 
   /**
+   * Recusas do acesso ao storage por ambiente, nas quatro operações e na montagem da chave: a chave
+   * do objeto não chega ao log nem ao texto da exceção, e nenhuma recusa chama a porta.
+   */
+  @Test
+  void objectKeyRefusalsLeaveNoKeyInLogsOrExceptions() {
+    ObjectKeyLogScan scan = ObjectKeyLogScan.run();
+
+    assertThat(scan.portCalls).isZero();
+    assertThat(scan.exceptionTexts).hasSize(25);
+    assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(25);
+    assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    assertThat(output).doesNotContain(scan.canary);
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
    * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
    * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
