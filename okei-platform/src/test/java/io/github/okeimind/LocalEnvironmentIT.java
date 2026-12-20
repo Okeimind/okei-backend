@@ -244,8 +244,9 @@ class LocalEnvironmentIT {
   /**
    * Com o perfil {@code worker} junto do {@code local}, o ciclo vai até a destruição: a chave é
    * criada e aberta, destruída com as três lápides (WORM local, {@code signer_key_tombstone} pelo
-   * {@code app_worker} e {@code tombstone_log}), deixa de abrir, a reescrita diária roda pelo
-   * {@code ks_maintainer} e o verificador não aponta a chave.
+   * {@code app_worker} e {@code tombstone_log}), deixa de abrir (e com ela o HMAC da trilha e a
+   * cifra de campo e de imagem), a reescrita diária roda pelo {@code ks_maintainer} e o verificador
+   * não aponta a chave.
    */
   @Nested
   @ActiveProfiles("worker")
@@ -261,13 +262,37 @@ class LocalEnvironmentIT {
     @Autowired private io.github.okeimind.privacy.KeyDestruction destruction;
     @Autowired private io.github.okeimind.privacy.internal.keys.KeystoreRewrite rewrite;
     @Autowired private io.github.okeimind.privacy.DestructionVerifier verifier;
+    @Autowired private io.github.okeimind.privacy.crypto.TrailHmac trailHmac;
+    @Autowired private io.github.okeimind.privacy.crypto.FieldCrypto fieldCrypto;
+    @Autowired private io.github.okeimind.privacy.crypto.ImageCrypto imageCrypto;
     @Autowired private Environment roleEnvironment;
 
     @Test
     void createsOpensDestroysRewritesAndVerifiesInTheComposeEnvironment() throws Exception {
       assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "worker");
-      UUID keyRef = keys.create(UUID.randomUUID(), KeyEnvironment.SANDBOX);
+      UUID account = UUID.randomUUID();
+      UUID keyRef = keys.create(account, KeyEnvironment.SANDBOX);
       assertThat(keys.subkeys(keyRef)).isNotNull();
+      io.github.okeimind.privacy.crypto.FieldBinding field =
+          new io.github.okeimind.privacy.crypto.FieldBinding(
+              KeyEnvironment.SANDBOX,
+              UUID.randomUUID(),
+              account,
+              keyRef,
+              "signer",
+              "phone_enc",
+              UUID.randomUUID());
+      io.github.okeimind.privacy.crypto.ImageBinding image =
+          new io.github.okeimind.privacy.crypto.ImageBinding(
+              KeyEnvironment.SANDBOX, field.organizationId(), account, keyRef, UUID.randomUUID());
+      String phone = "+5500900003333";
+      byte[] picture = phone.repeat(8).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+      String hmac = trailHmac.hmac(keyRef, phone);
+      byte[] sealed = fieldCrypto.encrypt(field, phone);
+      byte[] sealedPicture = imageCrypto.encrypt(image, picture);
+      assertThat(hmac).hasSize(64);
+      assertThat(fieldCrypto.decrypt(field, sealed)).isEqualTo(phone);
+      assertThat(imageCrypto.decrypt(image, sealedPicture)).isEqualTo(picture);
 
       io.github.okeimind.privacy.DestructionReport report =
           destruction.destroy(
@@ -282,6 +307,17 @@ class LocalEnvironmentIT {
       assertThat(report.keyDeleted()).isTrue();
       org.assertj.core.api.Assertions.assertThatThrownBy(() -> keys.subkeys(keyRef))
           .isInstanceOf(io.github.okeimind.privacy.SignerKeyNotFoundException.class);
+      for (org.assertj.core.api.ThrowableAssert.ThrowingCallable operation :
+          java.util.List.<org.assertj.core.api.ThrowableAssert.ThrowingCallable>of(
+              () -> trailHmac.hmac(keyRef, phone),
+              () -> trailHmac.matches(keyRef, phone, hmac),
+              () -> fieldCrypto.decrypt(field, sealed),
+              () -> fieldCrypto.encrypt(field, phone),
+              () -> imageCrypto.decrypt(image, sealedPicture),
+              () -> imageCrypto.encrypt(image, picture))) {
+        org.assertj.core.api.Assertions.assertThatThrownBy(operation)
+            .isInstanceOf(io.github.okeimind.privacy.crypto.SignerKeyUnavailableException.class);
+      }
       assertThat(rewrite.rewriteNow())
           .isEqualTo(io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Outcome.REWRITTEN);
       assertThat(verifier.verify().findings().values())
