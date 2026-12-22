@@ -31,9 +31,21 @@ import tools.jackson.databind.type.LogicalType;
  *       recusado, em vez de truncado.
  *   <li>Tamanho do documento: o parser recusa o corpo acima de {@code maxDocumentLength} bytes,
  *       pelo {@code StreamReadConstraints} do Jackson.
+ *   <li>Aninhamento: o parser recusa o corpo com mais de {@link #MAX_NESTING_DEPTH} níveis de
+ *       objeto e lista, também pelo {@code StreamReadConstraints}.
  * </ul>
  */
 public final class StrictJson {
+
+  /**
+   * Teto de aninhamento do corpo. O parser só confere a profundidade quando chega ao nível de cima
+   * do teto, e a leitura estrita já desceu uma chamada recursiva por nível, cada uma com vários
+   * quadros na pilha da thread do Tomcat. Com o padrão do Jackson 3 (500), a pilha de 1 MiB de uma
+   * thread no Linux x86_64 acabava antes do teto, e o corpo fundo saía 500 por {@link
+   * StackOverflowError}. Com 64 níveis, a leitura no teto cabe numa pilha de 512 KiB, e sobra a
+   * outra metade para a cadeia de filtros.
+   */
+  public static final int MAX_NESTING_DEPTH = 64;
 
   private final JsonMapper mapper;
   private final JsonFactory parsers;
@@ -72,7 +84,12 @@ public final class StrictJson {
             .build();
     JsonFactory factory = (JsonFactory) mapper.tokenStreamFactory();
     StreamReadConstraints constraints =
-        factory.streamReadConstraints().rebuild().maxDocumentLength(maxDocumentLength).build();
+        factory
+            .streamReadConstraints()
+            .rebuild()
+            .maxDocumentLength(maxDocumentLength)
+            .maxNestingDepth(MAX_NESTING_DEPTH)
+            .build();
     JsonFactory parsers = factory.rebuild().streamReadConstraints(constraints).build();
     return new StrictJson(mapper, parsers, maxFields);
   }
@@ -82,7 +99,7 @@ public final class StrictJson {
     return mapper;
   }
 
-  /** Limites do parser do corpo, com o {@code maxDocumentLength}. */
+  /** Limites do parser do corpo, com o {@code maxDocumentLength} e o teto de aninhamento. */
   public StreamReadConstraints streamReadConstraints() {
     return parsers.streamReadConstraints();
   }
