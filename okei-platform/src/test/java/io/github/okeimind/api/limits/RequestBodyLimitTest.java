@@ -341,6 +341,37 @@ class RequestBodyLimitTest {
     }
   }
 
+  /**
+   * O mesmo teto quando o charset não é Unicode: o conversor decodifica o corpo em texto e o {@code
+   * StrictJson} lê por um {@link java.io.Reader}, com outro parser. No teto o corpo é lido, e um
+   * nível acima sai 400.
+   */
+  @Test
+  void nestingCeilingAlsoHoldsWhenTheBodyIsReadAsText() {
+    int ceiling = StrictJson.MAX_NESTING_DEPTH;
+    for (int depth : List.of(ceiling, ceiling + 1)) {
+      ApiProbe.reset();
+      byte[] bytes =
+          ("{\"a\":".repeat(depth) + "1" + "}".repeat(depth)).getBytes(StandardCharsets.ISO_8859_1);
+      String head =
+          post("/v1/test/probe/map", ApiProbe.VALID, bytes.length)
+              .replace(
+                  "Content-Type: application/json",
+                  "Content-Type: application/json; charset=ISO-8859-1");
+
+      Response response = http.exchange(head, Body.of(bytes));
+
+      if (depth == ceiling) {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(200);
+        assertThat(ApiProbe.RECEIVED.get()).isNotNull();
+      } else {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(400);
+        assertThat(response.json().get("error").get("code").asString()).isEqualTo("bad_request");
+        assertThat(ApiProbe.RECEIVED.get()).isNull();
+      }
+    }
+  }
+
   // Apoio
 
   /**
