@@ -1,0 +1,66 @@
+package io.github.okeimind.api.paging;
+
+import java.util.Map;
+import org.springframework.boot.test.context.TestComponent;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+/**
+ * Listagens só de teste, em {@code /v1/test/paging}, sobre a {@link MemoryRows}: a mesma fonte com
+ * duas listagens de recursos diferentes, uma na ordem crescente e uma sem a anotação.
+ */
+@TestComponent
+@RestController
+@RequestMapping("/v1/test/paging")
+class PagingTestController {
+
+  static final int REFERENCE_MAX = 255;
+
+  private final MemoryRows rows;
+
+  PagingTestController(MemoryRows rows) {
+    this.rows = rows;
+  }
+
+  @GetMapping("/items")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  Page<Map<String, Object>> items(
+      @Listing(
+              resource = "test_items",
+              acceptsAccountId = true,
+              filters = @ListingFilter(name = "external_reference", maxLength = REFERENCE_MAX))
+          PageRequest page) {
+    return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
+  }
+
+  @GetMapping("/others")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  Page<Map<String, Object>> others(
+      @Listing(
+              resource = "test_others",
+              acceptsAccountId = true,
+              filters = @ListingFilter(name = "external_reference", maxLength = REFERENCE_MAX))
+          PageRequest page) {
+    return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
+  }
+
+  @GetMapping("/oldest")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  Page<Map<String, Object>> oldest(
+      @Listing(
+              resource = "test_items",
+              direction = Direction.OLDEST_FIRST,
+              acceptsAccountId = true,
+              filters = @ListingFilter(name = "external_reference", maxLength = REFERENCE_MAX))
+          PageRequest page) {
+    return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
+  }
+
+  @GetMapping("/undeclared")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  Page<Map<String, Object>> undeclared(PageRequest page) {
+    return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
+  }
+}

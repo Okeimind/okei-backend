@@ -32,7 +32,7 @@ O início do contrato descreve as convenções, e cada uma tem um componente reu
 | Convenção | Componente | Valor |
 |---|---|---|
 | Datas e horas | `schemas/Timestamp` | RFC 3339 com offset; o servidor responde em UTC, com `Z` |
-| Paginação | `parameters/Limit`, `parameters/Cursor`, `next_cursor` nas listas | `limit` com padrão 20 e máximo 100; cursor opaco; 400 `invalid_cursor` |
+| Paginação | `parameters/Limit`, `parameters/Cursor`, `next_cursor` nas listas | `limit` com padrão 20 e máximo 100; cursor opaco; 400 `invalid_cursor`; parâmetro de valor único repetido, 400 `bad_request` com o motivo `duplicate_parameter` |
 | Filtros | descrição de `responses/BadRequest` | só os parâmetros declarados; 400 `unknown_parameter`, com o nome em `fields` |
 | Idempotência | `parameters/IdempotencyKey`, `responses/Conflict` | opcional; vale 24 h; 409 `idempotency_key_in_use` com `Retry-After`; 422 `idempotency_key_reused` |
 | Autenticação | `securitySchemes/bearer`, `responses/Unauthorized` | `Authorization: Bearer`; 401 com `WWW-Authenticate: Bearer` |
@@ -41,7 +41,7 @@ O início do contrato descreve as convenções, e cada uma tem um componente reu
 | Teto de corpo | `responses/PayloadTooLarge` | 256 KiB; 413 `payload_too_large` antes da autenticação |
 | Erros | `schemas/Error`, `x-error-codes` | `fields` com até 20 itens e `fields_truncated` |
 
-O contrato declara esses comportamentos; a idempotência, a paginação e o limite de requisições ainda não estão implementados, e os códigos deles ficam reservados no catálogo.
+O contrato declara esses comportamentos; a idempotência e o limite de requisições ainda não estão implementados, e os códigos deles ficam reservados no catálogo. A paginação e os parâmetros estritos estão em `docs/dev/paginacao.md`.
 
 ## Modelo de erro e catálogo de códigos
 
@@ -51,7 +51,7 @@ O catálogo fica em `x-error-codes`, no esquema `Error`, uma entrada por código
 
 | Status | Código |
 |---|---|
-| 400 | `bad_request`; reservados `invalid_cursor` e `unknown_parameter` |
+| 400 | `bad_request`, `invalid_cursor` e `unknown_parameter` |
 | 401 | `unauthorized` |
 | 403 | `forbidden` |
 | 404 | `not_found` |
@@ -115,13 +115,13 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 
 | Teste | O que confere |
 |---|---|
-| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. |
+| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. Na operação de listagem, compara o conjunto de parâmetros de consulta do contrato com o que o método declara no `@Listing` e em `@RequestParam`, e os valores de paginação do contrato com as constantes do código. |
 | `OpenApiLintTest` | Convenções (datas, paginação, conta-alvo, respostas 409, 413 e 429 e esquema `Error`), nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
 | `ContractErrorModelTest` | Sondas de erro pelo servidor real contra o esquema `Error`, e o catálogo de códigos contra o código, nos dois sentidos, com iscas. |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
 | `StrictBodyTest` | Corpo estrito pela aplicação real, descrito abaixo. |
 
-Cada regra tem uma isca que precisa falhar. As iscas do contrato alteram uma cópia do contrato em memória. As iscas de rota são controllers do pacote `contractbaits`, em `okei-platform/src/test/java/contractbaits/`, fora de `io.github.okeimind`: nem a varredura de componentes da aplicação nem o `ArchitectureTest` as alcançam, e só o contexto à parte do `OpenApiConformanceTest` as registra. Elas cobrem rota sem entrada no contrato, método a mais num caminho documentado, variável de caminho com outro nome, mapeamento curinga (`/v1/.../**` e `{*path}`), rota sem método declarado, operação `planned` com rota, escopo diferente nos dois sentidos, alias por barra final e por extensão (`/v1/envelopes/` e `/v1/envelopes.json` respondem 404 pela aplicação) e resposta com campo fora do contrato.
+Cada regra tem uma isca que precisa falhar. As iscas do contrato alteram uma cópia do contrato em memória. As iscas de rota são controllers do pacote `contractbaits`, em `okei-platform/src/test/java/contractbaits/`, fora de `io.github.okeimind`: nem a varredura de componentes da aplicação nem o `ArchitectureTest` as alcançam, e só o contexto à parte do `OpenApiConformanceTest` as registra. Elas cobrem rota sem entrada no contrato, método a mais num caminho documentado, variável de caminho com outro nome, mapeamento curinga (`/v1/.../**` e `{*path}`), rota sem método declarado, operação `planned` com rota, escopo diferente nos dois sentidos, alias por barra final e por extensão (`/v1/envelopes/` e `/v1/envelopes.json` respondem 404 pela aplicação), resposta com campo fora do contrato, listagem com filtro que o contrato não tem, listagem que lê parâmetro por `@RequestParam` fora da declaração e listagem sem `@Listing`, com uma listagem conforme como controle.
 
 ### Lista de exceções da conformidade
 

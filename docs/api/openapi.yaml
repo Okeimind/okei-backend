@@ -1538,7 +1538,11 @@ components:
       name: limit
       in: query
       required: false
-      description: Itens por página.
+      description: |
+        Itens por página. Fora de 1 a 100, vazio ou fora do formato de número
+        decimal recebe 422 `validation_failed` nomeando `limit`, sem ajuste.
+        Parâmetro de consulta de valor único repetido, como `limit`, recebe 400
+        `bad_request` com o motivo `duplicate_parameter`.
       schema:
         type: integer
         minimum: 1
@@ -1799,11 +1803,9 @@ components:
         - status: 400
           code: invalid_cursor
           description: Cursor de paginação inválido, de outra consulta ou de outra conta.
-          reserved: A paginação por cursor ainda não está implementada.
         - status: 400
           code: unknown_parameter
           description: Parâmetro de consulta que a operação não declara, nomeado em `fields`.
-          reserved: A conferência dos parâmetros das listagens ainda não está implementada.
         - status: 401
           code: unauthorized
           description: Credencial ausente, inválida, revogada ou expirada.
