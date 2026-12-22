@@ -1634,8 +1634,8 @@ components:
             contentMediaType: application/pdf
     BadRequest:
       description: |
-        Requisição malformada, como JSON inválido ou corpo vazio:
-        `bad_request`. Parâmetro de consulta desconhecido recebe
+        Requisição malformada, como JSON inválido, corpo vazio ou corpo com
+        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro de consulta desconhecido recebe
         `unknown_parameter`, com o nome em `fields`, e cursor inválido,
         `invalid_cursor`.
       headers:
