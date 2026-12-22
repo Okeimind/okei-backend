@@ -8,12 +8,19 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import contractbaits.AnyMethodBait;
 import contractbaits.EnvelopeSearchBait;
 import contractbaits.EventBait;
+import contractbaits.ListingBait;
+import contractbaits.ListingFilterBait;
 import contractbaits.RenamedVariableBait;
+import contractbaits.RequestParamListingBait;
 import contractbaits.TargetAccountBait;
+import contractbaits.UndeclaredListingBait;
 import contractbaits.UndocumentedRouteBait;
 import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.api.paging.InvalidCursorException;
+import io.github.okeimind.api.paging.Paging;
+import io.github.okeimind.api.paging.UnknownParameterException;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -87,6 +94,33 @@ class OpenApiConformanceTest {
     assertThat(MvcRoutes.of(mapping))
         .extracting(Route::path)
         .allMatch(path -> path.equals("/error") || path.startsWith("/v1/"));
+  }
+
+  /**
+   * Os valores da paginação no contrato são os do código: {@code limit} de 1 a 100 com padrão 20,
+   * os códigos {@code invalid_cursor} e {@code unknown_parameter} no catálogo com o status 400, sem
+   * reserva, e o motivo {@code duplicate_parameter} do 400 no parâmetro {@code Limit}.
+   */
+  @Test
+  void pagingValuesOfTheContractAreTheConstantsOfTheCode() {
+    var limit = contract.root().at("/components/parameters/Limit");
+
+    assertThat(limit.at("/schema/default").asInt()).isEqualTo(Paging.DEFAULT_LIMIT).isEqualTo(20);
+    assertThat(limit.at("/schema/maximum").asInt()).isEqualTo(Paging.MAX_LIMIT).isEqualTo(100);
+    assertThat(limit.at("/schema/minimum").asInt()).isEqualTo(1);
+    assertThat(limit.path("name").asString()).isEqualTo(Paging.LIMIT);
+    assertThat(contract.root().at("/components/parameters/Cursor/name").asString())
+        .isEqualTo(Paging.CURSOR);
+    assertThat(ErrorCatalog.has(contract, 400, InvalidCursorException.CODE)).isTrue();
+    assertThat(ErrorCatalog.has(contract, 400, UnknownParameterException.CODE)).isTrue();
+    assertThat(ErrorCatalog.entries(contract))
+        .filteredOn(entry ->
+            entry.code().equals(InvalidCursorException.CODE)
+                || entry.code().equals(UnknownParameterException.CODE))
+        .extracting(ErrorCatalog.Entry::reserved)
+        .containsOnly("");
+    assertThat(limit.path("description").asString().replaceAll("\\s+", " "))
+        .contains("`" + Paging.DUPLICATE_PARAMETER + "`", "400 `bad_request`");
   }
 
   // Iscas do contrato quebrado
@@ -257,7 +291,11 @@ class OpenApiConformanceTest {
     EnvelopeSearchBait.class,
     UsageScopeBait.class,
     AnyMethodBait.class,
-    TargetAccountBait.class
+    TargetAccountBait.class,
+    ListingFilterBait.class,
+    ListingBait.class,
+    UndeclaredListingBait.class,
+    RequestParamListingBait.class
   })
   class Baits {
 
@@ -359,6 +397,66 @@ class OpenApiConformanceTest {
           .anyMatch(d ->
               d.startsWith("target account of GET /v1/envelopes")
                   && d.contains("is not required but the contract marks"));
+    }
+
+    @Test
+    void listingThatAcceptsAParameterTheContractDoesNotHaveFails() {
+      OpenApiContract implemented = contract.copy();
+      node(implemented, "/paths/~1webhook-endpoints/get").remove("x-availability");
+
+      assertThat(RouteConformance.divergences(implemented, MvcRoutes.of(mapping)))
+          .anyMatch(d ->
+              d.startsWith("query parameters of GET /v1/webhook-endpoints (ListingFilterBait")
+                  && d.contains("are [account_id, cursor, limit, status]")
+                  && d.contains("the contract declares [account_id, cursor, limit]"));
+    }
+
+    @Test
+    void listingThatReadsAnUndeclaredRequestParamFails() {
+      OpenApiContract implemented = contract.copy();
+      node(implemented, "/paths/~1accounts/get").remove("x-availability");
+
+      assertThat(RouteConformance.divergences(implemented, MvcRoutes.of(mapping)))
+          .anyMatch(d ->
+              d.startsWith("query parameters of GET /v1/accounts (RequestParamListingBait")
+                  && d.contains("are [cursor, limit, status]"));
+    }
+
+    @Test
+    void listingWithoutTheDeclarationFails() {
+      OpenApiContract implemented = contract.copy();
+      node(implemented, "/paths/~1credentials/get").remove("x-availability");
+
+      assertThat(RouteConformance.divergences(implemented, MvcRoutes.of(mapping)))
+          .anyMatch(d -> d.startsWith("listing without @Listing: GET /v1/credentials"));
+    }
+
+    @Test
+    void listingThatMatchesTheContractHasNoDivergence() {
+      OpenApiContract implemented = contract.copy();
+      node(implemented, "/paths/~1webhook-endpoints~1{id}~1deliveries/get")
+          .remove("x-availability");
+
+      assertThat(RouteConformance.divergences(implemented, MvcRoutes.of(mapping)))
+          .noneMatch(d -> d.contains("/v1/webhook-endpoints/{id}/deliveries"));
+    }
+
+    @Test
+    void listingDeclaredOnAnOperationThatDoesNotListFails() {
+      Route route =
+          new Route(
+              "GET",
+              "/v1/events/{id}",
+              "Bait.event",
+              "envelopes:read",
+              false,
+              java.util.Set.of("limit", "cursor"),
+              java.util.Set.of());
+
+      assertThat(RouteConformance.queryDivergences(contract, contract.operation("getEvent"), route))
+          .singleElement()
+          .asString()
+          .startsWith("listing declared on GET /v1/events/{id}");
     }
 
     @Test

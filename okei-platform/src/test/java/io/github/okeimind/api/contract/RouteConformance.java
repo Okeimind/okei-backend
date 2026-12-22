@@ -7,6 +7,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import org.springframework.http.server.PathContainer;
 import org.springframework.web.util.pattern.PathPattern;
 import org.springframework.web.util.pattern.PathPatternParser;
@@ -15,8 +16,9 @@ import tools.jackson.databind.JsonNode;
 /**
  * Compara, nos dois sentidos, as rotas do Spring MVC com as operações do contrato, pelo método e
  * pelo caminho com o nome das variáveis; o escopo declarado no método do controller com o {@code
- * x-scopes} da operação; e o {@code @RequiresTargetAccount} do método com o {@code
- * x-target-account: required} da operação.
+ * x-scopes} da operação; o {@code @RequiresTargetAccount} do método com o {@code x-target-account:
+ * required} da operação; e, nas operações de listagem, os parâmetros de consulta que a listagem
+ * declara com os do contrato.
  */
 final class RouteConformance {
 
@@ -103,6 +105,7 @@ final class RouteConformance {
       } else {
         divergences.addAll(scopeDivergences(operation.get(), route));
         divergences.addAll(targetDivergences(operation.get(), route));
+        divergences.addAll(queryDivergences(contract, operation.get(), route));
       }
     }
     for (Operation operation : operations) {
@@ -160,6 +163,60 @@ final class RouteConformance {
             + " but the contract "
             + (marked ? "marks " : "does not mark ")
             + operation);
+  }
+
+  /**
+   * Operação de listagem (a resposta 200 é um esquema {@code ...List}): o método declara a listagem
+   * com {@code @Listing}, e o conjunto de parâmetros de consulta que ela aceita, somado aos lidos
+   * por {@code @RequestParam}, é o mesmo do contrato. Rota com listagem em operação que não lista
+   * também diverge.
+   */
+  static List<String> queryDivergences(OpenApiContract contract, Operation operation, Route route) {
+    boolean lists = isListing(operation);
+    Set<String> listing = route.listingParameters();
+    if (!lists) {
+      return listing == null
+          ? List.of()
+          : List.of("listing declared on " + route + " but " + operation + " does not list");
+    }
+    if (listing == null) {
+      return List.of("listing without @Listing: " + route + " for " + operation);
+    }
+    Set<String> declared = new TreeSet<>(listing);
+    declared.addAll(route.requestParameters());
+    Set<String> documented = new TreeSet<>();
+    for (JsonNode parameter : operation.parameters()) {
+      JsonNode resolved = contract.resolve(parameter);
+      if ("query".equals(resolved.path("in").asString(""))) {
+        documented.add(resolved.path("name").asString(""));
+      }
+    }
+    if (declared.equals(documented)) {
+      return List.of();
+    }
+    return List.of(
+        "query parameters of "
+            + route
+            + " are "
+            + declared
+            + " but the contract declares "
+            + documented
+            + " for "
+            + operation);
+  }
+
+  /** A operação responde uma lista: a resposta 200 é um esquema {@code ...List}. */
+  static boolean isListing(Operation operation) {
+    return operation
+        .node()
+        .path("responses")
+        .path("200")
+        .path("content")
+        .path("application/json")
+        .path("schema")
+        .path("$ref")
+        .asString("")
+        .endsWith("List");
   }
 
   private static boolean isWildcard(String path) {
