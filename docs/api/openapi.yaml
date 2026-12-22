@@ -50,6 +50,8 @@ info:
       (contas, credenciais e uso) não têm a marca.
     - Corpo: até 256 KiB em toda operação. Acima disso, 413
       `payload_too_large`, antes da autenticação.
+    - Aninhamento: até 64 níveis de objeto e lista no corpo JSON. Acima
+      disso, 400 `bad_request`.
     - Erros: todo erro usa o esquema `Error`, com o catálogo de códigos por
       status em `x-error-codes`. A lista `fields` tem no máximo 20 itens; quando
       é cortada, `fields_truncated` vem `true`.
@@ -1634,8 +1636,8 @@ components:
             contentMediaType: application/pdf
     BadRequest:
       description: |
-        Requisição malformada, como JSON inválido ou corpo vazio:
-        `bad_request`. Parâmetro de consulta desconhecido recebe
+        Requisição malformada, como JSON inválido, corpo vazio ou corpo com
+        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro de consulta desconhecido recebe
         `unknown_parameter`, com o nome em `fields`, e cursor inválido,
         `invalid_cursor`.
       headers:
