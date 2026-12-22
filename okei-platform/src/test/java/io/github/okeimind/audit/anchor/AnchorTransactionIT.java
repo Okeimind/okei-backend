@@ -74,12 +74,15 @@ class AnchorTransactionIT {
     Future<Round> round = executor.submit(() -> checkpointer.run(PRODUCTION));
     assertThat(rig.productionTsa.awaitArrived()).isTrue();
 
-    List<String> observed = observeWhilePending(single);
-    rig.productionTsa.release();
+    List<String> observed;
+    try {
+      observed = observeWhilePending(single);
+    } finally {
+      rig.productionTsa.release();
+    }
+    assertThat(observed).containsExactly("in_transaction=0", "other_thread_connection=ok");
     Round finished = round.get(30, TimeUnit.SECONDS);
     long millis = (System.nanoTime() - start) / 1_000_000;
-
-    assertThat(observed).containsExactly("in_transaction=0", "other_thread_connection=ok");
     assertThat(finished.outcome()).isEqualTo(Outcome.WRITTEN);
     System.out.printf("anchor slow tsa: round_ms=%d%n", millis);
   }
@@ -95,12 +98,14 @@ class AnchorTransactionIT {
     Future<Round> round = executor.submit(() -> checkpointer.run(PRODUCTION));
     assertThat(slow.awaitWrite()).isTrue();
 
-    List<String> observed = observeWhilePending(single);
-    slow.release();
-    Round finished = round.get(30, TimeUnit.SECONDS);
-
+    List<String> observed;
+    try {
+      observed = observeWhilePending(single);
+    } finally {
+      slow.release();
+    }
     assertThat(observed).containsExactly("in_transaction=0", "other_thread_connection=ok");
-    assertThat(finished.outcome()).isEqualTo(Outcome.WRITTEN);
+    assertThat(round.get(30, TimeUnit.SECONDS).outcome()).isEqualTo(Outcome.WRITTEN);
   }
 
   /**
