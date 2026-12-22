@@ -7,6 +7,7 @@ import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository
 import io.github.okeimind.privacy.internal.keys.TombstoneWormKeys;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
+import io.github.okeimind.tenancy.TenantContext;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -19,6 +20,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
@@ -153,6 +155,49 @@ public final class DestructionFixture {
         resolver,
         hook,
         probe);
+  }
+
+  /**
+   * Destruição sobre o {@code DataSource} e o {@link TenantContext} dados, que precisam ser os
+   * mesmos, como na aplicação. Com {@code failAfter}, a destruição cai logo depois do passo com
+   * esse nome ({@code WORM_WRITTEN}, {@code MAIN_COMMITTED}, {@code KEYSTORE_BEFORE_COMMIT} ou
+   * {@code KEYSTORE_COMMITTED}).
+   */
+  public KeyDestruction destruction(
+      KeyService keys,
+      DataSource main,
+      TenantContext tenants,
+      DestructionScopeResolver resolver,
+      KeyDestructionHook hook,
+      @Nullable String failAfter) {
+    KeyDestruction.Probe probe =
+        failAfter == null
+            ? KeyDestruction.Probe.NONE
+            : (step, keyRef) -> {
+              if (step.name().equals(failAfter)) {
+                throw new IllegalStateException("crash after " + step);
+              }
+            };
+    return new KeyDestruction(
+        keys,
+        new JdbcSignerKeyRepository(keystoreApp),
+        new JdbcSignerKeyTombstoneRepository(main),
+        worm,
+        main,
+        resolver,
+        hook,
+        probe,
+        tenants);
+  }
+
+  /** Verificador de destruição sobre o principal dado, com as cobranças extras. */
+  public DestructionVerifier verifier(DataSource main, List<DestructionVerifier.Check> checks) {
+    return new DestructionVerifier(
+        new JdbcSignerKeyRepository(keystoreApp),
+        new JdbcSignerKeyTombstoneRepository(main),
+        worm,
+        new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+        checks);
   }
 
   // Consultas às três fontes, pelo administrador de cada banco
