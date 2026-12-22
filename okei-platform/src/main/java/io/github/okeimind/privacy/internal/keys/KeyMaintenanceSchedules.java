@@ -10,9 +10,10 @@ import org.springframework.scheduling.annotation.Scheduled;
 /**
  * Tarefas do keystore no {@code worker}, uma execução por rodada no cluster (ShedLock): as rodadas
  * de 15 em 15 minutos da reescrita da {@code signer_key}, que reescreve cada partição uma vez por
- * dia e tenta de novo a que falhou, e o verificador de destruição, diário. Os horários são UTC e
- * mudam por {@code okei.keystore.rewrite.cron} e {@code okei.privacy.destruction-verifier.cron}. A
- * classe não é final porque o ShedLock a envolve num proxy.
+ * dia, tenta de novo a que falhou e faz o ciclo de WAL ao fim da rodada, e o verificador de
+ * destruição, diário. Os horários são UTC e mudam por {@code okei.keystore.rewrite.cron} e {@code
+ * okei.privacy.destruction-verifier.cron}. A classe não é final porque o ShedLock a envolve num
+ * proxy.
  */
 public class KeyMaintenanceSchedules {
 
