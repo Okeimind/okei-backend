@@ -54,7 +54,7 @@ class AuditTenantBindingIT {
     second = AuditFixtures.account(database, organization, PRODUCTION);
     operator = AuditActor.operator(UUID.randomUUID());
     ownCredential = AuditActor.credential(UUID.randomUUID(), first.accountId());
-    app = AuditApp.start(POSTGRES, database, "app_api", 2);
+    app = AuditApp.start(POSTGRES, database, "app_api", 2, AuditApp.FreePayloadApplication.class);
   }
 
   @AfterAll

@@ -4,6 +4,7 @@ import io.github.okeimind.audit.AuditTrail;
 import io.github.okeimind.tenancy.TenantContext;
 import java.time.Clock;
 import javax.sql.DataSource;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnSingleCandidate;
@@ -33,7 +34,7 @@ public class AuditAutoConfiguration {
 
   @Bean
   @ConditionalOnBean(ChainWriter.class)
-  AuditTrail auditTrail(ChainWriter writer) {
-    return new JdbcAuditTrail(writer);
+  AuditTrail auditTrail(ChainWriter writer, ObjectProvider<AuditEventCatalog> catalog) {
+    return new JdbcAuditTrail(writer, catalog.getIfAvailable(() -> AuditEventCatalog.STANDARD));
   }
 }

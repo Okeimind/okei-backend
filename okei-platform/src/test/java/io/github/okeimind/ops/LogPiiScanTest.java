@@ -487,39 +487,66 @@ class LogPiiScanTest {
 
   /**
    * Caminhos de falha da trilha: recusa do banco com a linha no texto, {@code append} fora de
-   * transação, sem ator, com a plataforma fora dos tipos automáticos e com tipo inválido. O log e o
-   * texto das exceções não trazem nenhum canário dos campos do {@code data}; o {@code append}
-   * registra só a operação, o motivo, o tipo e o escopo opaco.
+   * transação, sem ator, com a plataforma fora dos tipos automáticos e com tipo inválido; recusas
+   * do catálogo (campo pessoal em claro com nome próprio e no lugar do HMAC, texto da recusa em
+   * claro, tipo desconhecido, caractere nulo no valor e no nome, surrogate isolado); o evento de
+   * destruição de chave recusado pelo banco; e o item 3 do verificador de destruição reprovando. O
+   * log e o texto das exceções não trazem nenhum canário dos campos do {@code data}; o {@code
+   * append} registra só a operação, o motivo, o tipo e o escopo opaco, e o verificador só o alerta
+   * e a contagem, com os {@code key_ref} só no relatório.
    */
   @Test
-  void auditFailurePathsLeaveNoPayloadInLogsOrExceptions() {
-    AuditLogScan scan = AuditLogScan.run();
+  void auditFailurePathsLeaveNoPayloadInLogsOrExceptions(@TempDir Path directory) {
+    AuditLogScan scan = AuditLogScan.run(directory);
 
-    assertThat(scan.exceptionTexts).hasSize(6);
+    assertThat(scan.exceptionTexts).hasSize(14);
     assertThat(scan.lines)
         .filteredOn(line -> line.contains("audit "))
-        .hasSizeGreaterThanOrEqualTo(6);
+        .hasSizeGreaterThanOrEqualTo(14);
     String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
     List<String> found = new ArrayList<>();
     scan.canaries.forEach((name, value) ->
         formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
     assertThat(found).as("audit payload found in logs or exceptions").isEmpty();
+    String scope = scopeOf(scan);
     assertThat(scan.lines)
         .filteredOn(
             line -> JSON.readTree(line).get("logger").asString().endsWith(".JdbcAuditTrail"))
         .extracting(line -> JSON.readTree(line).get("message").asString())
         .containsExactlyInAnyOrder(
-            "audit append refused: reason=WRITE_FAILED type=signer.signed scope=" + scopeOf(scan),
-            "audit append refused: reason=outside_transaction type=signer.signed scope="
-                + scopeOf(scan),
-            "audit start refused: reason=outside_transaction type=invalid scope=" + scopeOf(scan),
-            "audit append refused: reason=NO_ACTOR type=signer.signed scope=" + scopeOf(scan),
-            "audit append refused: reason=PLATFORM_NOT_AUTOMATIC type=signer.signed scope="
-                + scopeOf(scan),
-            "audit append refused: reason=INVALID_EVENT type=invalid scope=" + scopeOf(scan));
+            "audit append refused: reason=WRITE_FAILED type=signer.signed scope=" + scope,
+            "audit append refused: reason=outside_transaction type=signer.signed scope=" + scope,
+            "audit start refused: reason=outside_transaction type=invalid scope=" + scope,
+            "audit append refused: reason=NO_ACTOR type=signer.signed scope=" + scope,
+            "audit append refused: reason=PLATFORM_NOT_AUTOMATIC type=signer.signed scope=" + scope,
+            "audit append refused: reason=INVALID_EVENT type=invalid scope=" + scope,
+            "audit append refused: reason=UNKNOWN_FIELD type=signer.signed scope=" + scope,
+            "audit append refused: reason=INVALID_FIELD type=signer.signed scope=" + scope,
+            "audit append refused: reason=INVALID_FIELD type=signer.refused scope=" + scope,
+            "audit append refused: reason=UNKNOWN_TYPE type=signer.teleported scope=" + scope,
+            "audit append refused: reason=INVALID_EVENT type=signer.refused scope=" + scope,
+            "audit append refused: reason=INVALID_EVENT type=signer.refused scope=" + scope,
+            "audit append refused: reason=INVALID_EVENT type=signer.refused scope=" + scope,
+            "audit append refused: reason=WRITE_FAILED type=signer.key_destroyed scope=" + scope);
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }
+    // O verificador de destruição: log só com o alerta e a contagem; key_ref só no relatório.
+    List<String> verifierLines =
+        scan.lines.stream()
+            .filter(line ->
+                JSON.readTree(line).get("logger").asString().endsWith(".DestructionVerifier"))
+            .toList();
+    assertThat(verifierLines)
+        .anySatisfy(line -> assertThat(line).contains("key_destruction_incomplete count=3"));
+    for (UUID keyRef : scan.verifierKeyRefs) {
+      assertThat(String.join("", scan.lines)).doesNotContain(keyRef.toString());
+    }
+    assertThat(scan.verifierReport).isNotNull();
+    assertThat(
+            scan.verifierReport.of(
+                io.github.okeimind.privacy.DestructionVerifier.Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .containsExactlyInAnyOrderElementsOf(scan.verifierKeyRefs);
   }
 
   /**

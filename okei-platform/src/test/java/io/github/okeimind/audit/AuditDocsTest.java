@@ -124,9 +124,56 @@ class AuditDocsTest {
   }
 
   @Test
+  void catalogListsTheTypesTheShapesTheMarksAndTheNormalization() {
+    String catalog = section(audit, "Catálogo de eventos");
+    assertThat(catalog)
+        .contains("AuditCatalog", "AuditEventTypes", "AuditHmac", "PersonalField")
+        .contains("tipo automático", "tipo de webhook")
+        .contains("`envelope.*`, `signer.*` e `document.*`")
+        .contains("Nenhum tipo de conta, credencial ou organização é marcado")
+        .contains("UNKNOWN_TYPE", "UNKNOWN_FIELD", "MISSING_FIELD", "INVALID_FIELD")
+        .contains("Normalização antes do HMAC")
+        .contains("E.164", "NFC", "ISO-8601")
+        .contains("64 hexadecimais minúsculos");
+    for (String type : AuditPayloadTest.ALL_TYPES) {
+      assertThat(catalog).as(type).contains("`" + type + "`");
+    }
+    assertThat(section(audit, "Append"))
+        .contains("caractere nulo")
+        .contains("22P05")
+        .contains("surrogate isolado")
+        .contains("2^53 - 1")
+        .contains("antes da canonicalização");
+  }
+
+  @Test
+  void keyDestructionEventAndItemThreeAreDescribed() {
+    assertThat(section(audit, "Evento de destruição de chave"))
+        .contains("signer.key_destroyed")
+        .contains("KeyDestructionHook")
+        .contains("mesma transação")
+        .contains("TenantContext")
+        .contains("`signer_id`, `key_ref`, motivo")
+        .contains("ActorContext")
+        .contains("relatório da união lista o `key_ref`");
+    assertThat(section(audit, "Item 3 do verificador de destruição"))
+        .contains("list_destroyed_key_events(p_after uuid, p_limit integer)")
+        .contains("key_destruction_incomplete")
+        .contains("lápide sem evento, evento sem lápide e mais de um evento")
+        .contains("`app_worker`")
+        .contains("BYPASSRLS")
+        .contains("sem sinal")
+        .contains("audit_event_destroyed_key_ref_idx");
+    assertThat(section(tenantIsolation, "Funções de bootstrap"))
+        .contains("list_destroyed_key_events(uuid, integer)")
+        .contains("V16__list_destroyed_key_events.sql");
+  }
+
+  @Test
   void readmeCitesTheTrailMigrationAndTheStatisticsTest() {
     assertThat(readme)
         .contains("V11__audit_trail.sql")
+        .contains("V16__list_destroyed_key_events.sql")
         .contains("docs/dev/audit.md")
         .contains("StatisticsCatalogIT");
   }

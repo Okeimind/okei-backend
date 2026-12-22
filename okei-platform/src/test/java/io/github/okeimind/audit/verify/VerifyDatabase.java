@@ -52,9 +52,18 @@ public final class VerifyDatabase implements AutoCloseable {
   public static final String SANDBOX = "sandbox";
   public static final Instant START = Instant.parse("2026-12-19T10:00:00Z");
 
-  /** Aplicação com a configuração automática real, sem varredura de componentes. */
+  /**
+   * Aplicação com a configuração automática real, sem varredura de componentes, e o catálogo livre:
+   * os testes do verificador gravam payloads fora do catálogo de eventos.
+   */
   @EnableAutoConfiguration
-  static class VerifyApplication {}
+  static class VerifyApplication {
+
+    @org.springframework.context.annotation.Bean
+    io.github.okeimind.audit.FreePayloadCatalog freePayloadCatalog() {
+      return new io.github.okeimind.audit.FreePayloadCatalog();
+    }
+  }
 
   public final MigratedPostgres database;
   public final MutableClock clock = new MutableClock(START, ZoneOffset.UTC);

@@ -186,7 +186,10 @@ class ArchitectureTest {
           "porta do repositório de signer_key_tombstone, sem tenant",
           "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
           "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
-              + " por resto de partição, sem chave nem key_ref");
+              + " por resto de partição, sem chave nem key_ref",
+          "io.github.okeimind.audit.internal.DestroyedKeyEventCheck",
+          "lê só a função de bootstrap list_destroyed_key_events, sem tenant: key_ref opaco e"
+              + " quantidade de eventos signer.key_destroyed de todos os tenants");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só

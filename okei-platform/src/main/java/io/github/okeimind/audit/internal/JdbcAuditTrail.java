@@ -4,6 +4,7 @@ import io.github.okeimind.audit.ActorContext;
 import io.github.okeimind.audit.ActorType;
 import io.github.okeimind.audit.AppendedEvent;
 import io.github.okeimind.audit.AuditActor;
+import io.github.okeimind.audit.AuditCatalog;
 import io.github.okeimind.audit.AuditOutsideTransactionException;
 import io.github.okeimind.audit.AuditRejectedException;
 import io.github.okeimind.audit.AuditRejectedException.Reason;
@@ -21,8 +22,9 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * {@link AuditTrail} sobre o {@link ChainWriter}. Confere o evento e o ator antes de qualquer SQL e
- * traduz a recusa do proxy {@code MANDATORY} para {@link AuditOutsideTransactionException}.
+ * {@link AuditTrail} sobre o {@link ChainWriter}. Confere o evento contra o {@link AuditCatalog} e
+ * o ator antes de qualquer SQL e traduz a recusa do proxy {@code MANDATORY} para {@link
+ * AuditOutsideTransactionException}.
  *
  * <p>Toda recusa vai ao log com no máximo o motivo, o tipo do evento (só quando está no formato) e
  * o escopo opaco. Nunca o payload, o ator nem o texto do banco.
@@ -36,9 +38,15 @@ public final class JdbcAuditTrail implements AuditTrail {
       Pattern.compile("[a-z][a-z0-9_]{0,31}(\\.[a-z][a-z0-9_]{0,31}){1,3}");
 
   private final ChainWriter writer;
+  private final AuditEventCatalog catalog;
 
   public JdbcAuditTrail(ChainWriter writer) {
+    this(writer, AuditEventCatalog.STANDARD);
+  }
+
+  public JdbcAuditTrail(ChainWriter writer, AuditEventCatalog catalog) {
     this.writer = Objects.requireNonNull(writer, "writer");
+    this.catalog = Objects.requireNonNull(catalog, "catalog");
   }
 
   @Override
@@ -57,30 +65,24 @@ public final class JdbcAuditTrail implements AuditTrail {
   public AppendedEvent append(
       AuditScope scope, String type, Map<String, ? extends @Nullable Object> data) {
     Objects.requireNonNull(scope, "scope");
-    if (type == null || !EVENT_TYPE.matcher(type).matches() || data == null || !canonical(data)) {
-      throw refused(
-          "append",
-          Reason.INVALID_EVENT.name(),
-          type,
-          scope,
-          new AuditRejectedException(Reason.INVALID_EVENT));
+    if (type == null || !EVENT_TYPE.matcher(type).matches() || data == null) {
+      throw rejected(type, scope, Reason.INVALID_EVENT);
+    }
+    if (!catalog.known(type)) {
+      throw rejected(type, scope, Reason.UNKNOWN_TYPE);
+    }
+    if (!canonical(data)) {
+      throw rejected(type, scope, Reason.INVALID_EVENT);
     }
     AuditActor actor =
-        ActorContext.current()
-            .orElseThrow(() ->
-                refused(
-                    "append",
-                    Reason.NO_ACTOR.name(),
-                    type,
-                    scope,
-                    new AuditRejectedException(Reason.NO_ACTOR)));
-    if (actor.type() == ActorType.PLATFORM && !AutomaticEventTypes.contains(type)) {
-      throw refused(
-          "append",
-          Reason.PLATFORM_NOT_AUTOMATIC.name(),
-          type,
-          scope,
-          new AuditRejectedException(Reason.PLATFORM_NOT_AUTOMATIC));
+        ActorContext.current().orElseThrow(() -> rejected(type, scope, Reason.NO_ACTOR));
+    if (actor.type() == ActorType.PLATFORM && !catalog.automatic(type)) {
+      throw rejected(type, scope, Reason.PLATFORM_NOT_AUTOMATIC);
+    }
+    try {
+      catalog.check(type, data);
+    } catch (AuditRejectedException e) {
+      throw refused("append", e.reason().name(), type, scope, e);
     }
     try {
       return writer.append(scope, type, data, actor);
@@ -89,6 +91,11 @@ public final class JdbcAuditTrail implements AuditTrail {
     } catch (AuditRejectedException e) {
       throw refused("append", e.reason().name(), type, scope, e);
     }
+  }
+
+  private static AuditRejectedException rejected(
+      @Nullable String type, AuditScope scope, Reason reason) {
+    return refused("append", reason.name(), type, scope, new AuditRejectedException(reason));
   }
 
   /**
@@ -109,14 +116,15 @@ public final class JdbcAuditTrail implements AuditTrail {
   }
 
   /**
-   * Os dados que a JCS aceita, que o {@code Jcs.parse} lê de volta (os limites de {@code Jcs}) e o
-   * {@code jsonb} grava: sem o caractere nulo em texto ou nome.
+   * Os dados que o {@code Jcs.parse} lê de volta (os limites de {@code Jcs}), que a JCS aceita e
+   * que o {@code jsonb} grava: sem o caractere nulo em texto ou nome. A conferência dos limites vem
+   * antes da canonicalização, que percorre o mapa sem limite de profundidade.
    */
   private static boolean canonical(Map<String, ? extends @Nullable Object> data) {
     try {
-      Jcs.canonicalString(data);
       // O verificador relê o payload pelo Jcs.parse: o que ele não lê não é gravado
       Jcs.requireReadable(data);
+      Jcs.canonicalString(data);
     } catch (IllegalArgumentException | ClassCastException e) {
       return false;
     }

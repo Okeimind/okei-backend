@@ -81,7 +81,7 @@ class AuditChainHeadIT {
     tenant = AuditFixtures.account(database, organization, PRODUCTION);
     sibling = AuditFixtures.account(database, organization, PRODUCTION);
     actor = AuditActor.credential(UUID.randomUUID(), tenant.accountId());
-    app = AuditApp.start(POSTGRES, database, "app_api", 2);
+    app = AuditApp.start(POSTGRES, database, "app_api", 2, AuditApp.FreePayloadApplication.class);
   }
 
   @AfterAll

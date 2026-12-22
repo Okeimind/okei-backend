@@ -32,6 +32,19 @@ record AuditApp(
   @EnableAutoConfiguration
   static class AuditApplication {}
 
+  /**
+   * Aplicação real com o {@link FreePayloadCatalog}, para os testes da mecânica da cadeia, que
+   * gravam payloads fora do catálogo.
+   */
+  @EnableAutoConfiguration
+  static class FreePayloadApplication {
+
+    @org.springframework.context.annotation.Bean
+    FreePayloadCatalog freePayloadCatalog() {
+      return new FreePayloadCatalog();
+    }
+  }
+
   static AuditApp start(
       PostgreSQLContainer postgres, MigratedPostgres database, String role, int poolSize)
       throws SQLException {
