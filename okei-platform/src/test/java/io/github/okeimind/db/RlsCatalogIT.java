@@ -137,6 +137,28 @@ class RlsCatalogIT {
           "app_worker public.idempotency_record DELETE",
           "app_worker public.idempotency_record SELECT");
 
+  /**
+   * Privilégios esperados dos papéis de runtime nas tabelas da âncora, sem dado de tenant: o
+   * app_worker, papel do job de checkpoint, lê e insere checkpoints, folhas e paradas e só lê os
+   * reconhecimentos. Nenhum papel de runtime altera, apaga, esvazia nem reconhece uma parada.
+   */
+  private static final List<String> ANCHOR_GRANTS =
+      List.of(
+          "app_worker public.audit_anchor_halt INSERT",
+          "app_worker public.audit_anchor_halt SELECT",
+          "app_worker public.audit_anchor_halt_ack SELECT",
+          "app_worker public.audit_checkpoint INSERT",
+          "app_worker public.audit_checkpoint SELECT",
+          "app_worker public.audit_checkpoint_leaf INSERT",
+          "app_worker public.audit_checkpoint_leaf SELECT");
+
+  private static final String[] ANCHOR_TABLES = {
+    "public.audit_checkpoint",
+    "public.audit_checkpoint_leaf",
+    "public.audit_anchor_halt",
+    "public.audit_anchor_halt_ack"
+  };
+
   private static final List<String> TABLE_PRIVILEGES =
       List.of("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER");
 
@@ -536,6 +558,7 @@ class RlsCatalogIT {
               "12 true",
               "13 true",
               "14 true",
+              "15 true",
               "1000 true");
       assertThat(
               strings(
@@ -1074,6 +1097,41 @@ class RlsCatalogIT {
     }
   }
 
+  @Test
+  void runtimeRolesHaveExactlyTheAnchorGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, ANCHOR_TABLES))
+          .containsExactlyInAnyOrderElementsOf(ANCHOR_GRANTS);
+    }
+  }
+
+  /**
+   * O INSERT do reconhecimento pelo worker, um UPDATE por coluna e um DELETE em checkpoint aparecem
+   * na matriz.
+   */
+  @Test
+  void anchorGrantCheckPointsToTheAcknowledgementAndToWrites() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT INSERT ON public.audit_anchor_halt_ack TO app_worker");
+        statement.execute("GRANT UPDATE (tsa_token) ON public.audit_checkpoint TO app_worker");
+        statement.execute("GRANT DELETE ON public.audit_checkpoint_leaf TO app_api");
+
+        List<String> expected = new ArrayList<>(ANCHOR_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_worker public.audit_anchor_halt_ack INSERT",
+                "app_worker public.audit_checkpoint UPDATE",
+                "app_api public.audit_checkpoint_leaf DELETE"));
+        assertThat(runtimeGrantsOn(admin, ANCHOR_TABLES))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
   /** Um UPDATE por coluna, um TRUNCATE ou o acesso do selo aparecem na matriz. */
   @Test
   void idempotencyRecordGrantCheckPointsToAnUpdateOfTheResource() throws SQLException {
@@ -1334,7 +1392,9 @@ class RlsCatalogIT {
             .containsExactly(
                 "claim_jobs(text,integer,interval) app_bootstrap",
                 "complete_job(uuid,uuid,timestamp with time zone) app_queue",
+                "event_hash_at(text,text[],uuid[],bigint[]) app_bootstrap",
                 "fail_job(uuid,uuid,timestamp with time zone,text) app_queue",
+                "list_advanced_heads(text) app_bootstrap",
                 "reschedule_job(uuid,uuid,interval,text) app_queue",
                 "resolve_credential(text) app_bootstrap");
         assertThat(tenantTablesWithoutForcedRls(second)).isEmpty();

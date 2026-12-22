@@ -17,7 +17,7 @@ A cabeça de escopo `envelope` referencia o envelope com o mesmo tenant. Uma con
 
 `audit_chain` e `audit_event` são tabelas de tenant, com RLS forçada e a política padrão `tenant_isolation` de `docs/dev/tenant-isolation.md`, inclusive a condição de `app.xact_id`. As duas referenciam `account (id, organization_id, environment)` pela chave composta e `organization (id)` por `organization_id`, como `api_credential`, porque `account_id` aceita nulo.
 
-As tabelas de checkpoint não têm dado de tenant: o ambiente separa a âncora de produção da do sandbox e não identifica tenant. Cada ambiente tem a própria sequência de checkpoints, e a folha que aponta o checkpoint do outro ambiente é recusada pela chave estrangeira. As duas nascem sem nenhum grant para os papéis de runtime e ficam fora da lista de tabelas de tenant do `RlsCatalogIT`. Quem grava checkpoint, com o grant mínimo, é o job de checkpoint; os repositórios dele entram na lista de exceções da regra 3 do `ArchitectureTest` quando forem criados.
+As tabelas de checkpoint não têm dado de tenant: o ambiente separa a âncora de produção da do sandbox e não identifica tenant. Cada ambiente tem a própria sequência de checkpoints, e a folha que aponta o checkpoint do outro ambiente é recusada pela chave estrangeira. As duas nasceram sem nenhum grant para os papéis de runtime e ficam fora da lista de tabelas de tenant do `RlsCatalogIT`. A `V15__anchor_checkpoint_job.sql` dá `SELECT` e `INSERT` só ao `app_worker`, o papel do job de checkpoint, e acrescenta o gatilho `audit_checkpoint_immutable`, que recusa `UPDATE`, `DELETE` e `TRUNCATE` nas duas para todo papel, inclusive o dono e o administrador.
 
 ## Escopos e cadeias
 
