@@ -7,6 +7,7 @@ import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.RawHttp.Body;
 import io.github.okeimind.api.RawHttp.Response;
 import io.github.okeimind.api.contract.OpenApiContract;
+import io.github.okeimind.api.json.StrictJson;
 import io.github.okeimind.shared.TestEnvironments;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -311,6 +312,63 @@ class RequestBodyLimitTest {
       assertThat(response.json().get("error").get("code").asString())
           .as(response.body())
           .isEqualTo("bad_request");
+    }
+  }
+
+  /**
+   * Fronteira do teto de aninhamento pelo servidor real: no teto o corpo é lido, e um nível acima
+   * sai 400. Com o teto padrão do Jackson 3 (500), o corpo de 450 níveis saía 500 no Linux x86_64.
+   */
+  @Test
+  void nestingAtTheCeilingIsReadAndOneLevelMoreIsABadRequest() {
+    int ceiling = StrictJson.MAX_NESTING_DEPTH;
+    for (int depth : List.of(ceiling, ceiling + 1)) {
+      ApiProbe.reset();
+      byte[] bytes =
+          ("{\"a\":".repeat(depth) + "1" + "}".repeat(depth)).getBytes(StandardCharsets.UTF_8);
+
+      Response response =
+          http.exchange(post("/v1/test/probe/map", ApiProbe.VALID, bytes.length), Body.of(bytes));
+
+      if (depth == ceiling) {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(200);
+        assertThat(ApiProbe.RECEIVED.get()).isNotNull();
+      } else {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(400);
+        assertThat(response.json().get("error").get("code").asString()).isEqualTo("bad_request");
+        assertThat(ApiProbe.RECEIVED.get()).isNull();
+      }
+    }
+  }
+
+  /**
+   * O mesmo teto quando o charset não é Unicode: o conversor decodifica o corpo em texto e o {@code
+   * StrictJson} lê por um {@link java.io.Reader}, com outro parser. No teto o corpo é lido, e um
+   * nível acima sai 400.
+   */
+  @Test
+  void nestingCeilingAlsoHoldsWhenTheBodyIsReadAsText() {
+    int ceiling = StrictJson.MAX_NESTING_DEPTH;
+    for (int depth : List.of(ceiling, ceiling + 1)) {
+      ApiProbe.reset();
+      byte[] bytes =
+          ("{\"a\":".repeat(depth) + "1" + "}".repeat(depth)).getBytes(StandardCharsets.ISO_8859_1);
+      String head =
+          post("/v1/test/probe/map", ApiProbe.VALID, bytes.length)
+              .replace(
+                  "Content-Type: application/json",
+                  "Content-Type: application/json; charset=ISO-8859-1");
+
+      Response response = http.exchange(head, Body.of(bytes));
+
+      if (depth == ceiling) {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(200);
+        assertThat(ApiProbe.RECEIVED.get()).isNotNull();
+      } else {
+        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(400);
+        assertThat(response.json().get("error").get("code").asString()).isEqualTo("bad_request");
+        assertThat(ApiProbe.RECEIVED.get()).isNull();
+      }
     }
   }
 
