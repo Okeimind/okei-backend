@@ -13,7 +13,7 @@ import java.util.TreeMap;
  * Duplo de teste da {@link WormPort}, em memória, que também acrescenta versões a uma chave que já
  * existe, como uma gravação sem a condição num bucket versionado. Existe só nos testes.
  */
-final class VersionAppendingWorm implements WormPort {
+public final class VersionAppendingWorm implements WormPort {
 
   private final Map<String, List<byte[]>> objects = new TreeMap<>();
 
@@ -28,7 +28,7 @@ final class VersionAppendingWorm implements WormPort {
   }
 
   /** Gravação sem a condição: cria a versão seguinte e devolve o identificador dela. */
-  synchronized String appendVersion(String key, byte[] content) {
+  public synchronized String appendVersion(String key, byte[] content) {
     WormPort.requireValidKey(key);
     List<byte[]> versions = objects.get(key);
     if (versions == null) {
