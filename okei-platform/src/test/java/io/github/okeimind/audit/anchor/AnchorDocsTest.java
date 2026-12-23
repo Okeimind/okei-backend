@@ -6,6 +6,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -21,6 +23,18 @@ class AnchorDocsTest {
   private static String guide;
   private static String readme;
   private static String audit;
+
+  /** Provedores de armazenamento S3 conhecidos, em ordem alfabética. */
+  private static final Pattern NAMED_PROVIDER =
+      Pattern.compile(
+          "\\b(akamai|alibaba|amazon|aws|azure|backblaze|b2|cloudflare|r2|digitalocean|exoscale"
+              + "|google|hetzner|ibm|idrive|impossible cloud|ionos|linode|magalu|oracle|ovh"
+              + "|scaleway|storj|tigris|vultr|wasabi)\\b",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern NAMED_REGION =
+      Pattern.compile(
+          "\\b(af|ap|ca|eu|il|me|mx|sa|us)-[a-z]{2,}-[0-9]+\\b", Pattern.CASE_INSENSITIVE);
 
   @BeforeAll
   static void readGuides() throws IOException {
@@ -113,6 +127,13 @@ class AnchorDocsTest {
         .contains("não é repetida automaticamente", "`anchor_restored_from_worm`", "sem ataque")
         .contains("marcador de exclusão", "sem a chave", "compliance")
         .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
+  }
+
+  /** O guia vale para qualquer provedor S3: nem nome de provedor nem de região. */
+  @Test
+  void theGuideNamesNoProviderAndNoRegion() {
+    assertThat(NAMED_PROVIDER.matcher(guide).results().map(MatchResult::group)).isEmpty();
+    assertThat(NAMED_REGION.matcher(guide).results().map(MatchResult::group)).isEmpty();
   }
 
   /** O resultado da sonda com a versão da imagem, e o provedor sem afirmação de que funciona. */
