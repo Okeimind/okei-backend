@@ -58,6 +58,10 @@ import org.slf4j.LoggerFactory;
  * partição, a idade da última reescrita bem-sucedida (ou da subida da instância, se nunca houve) e,
  * com 24 h ou mais, emite o alerta {@value #OVERDUE_ALERT} com o rótulo da partição. Os rótulos das
  * métricas são só {@code partition}, com o resto (0 a 15) ou {@code other}.
+ *
+ * <p>Depois das partições, a rodada faz o ciclo de WAL ({@link KeystoreWalCycle}) quando a
+ * transação do sucesso da última partição pendente do dia o pediu, ou quando um ciclo anterior
+ * ficou pendente; ela também confere o atraso dele.
  */
 public final class KeystoreRewrite {
 
@@ -128,7 +132,8 @@ public final class KeystoreRewrite {
       List<PartitionResult> partitions,
       boolean verified,
       List<Finding> findings,
-      Set<String> overdue) {
+      Set<String> overdue,
+      Optional<KeystoreWalCycle.Result> walCycle) {
 
     /** Resultado da partição da migração com esse resto, se o catálogo a listou. */
     public Optional<Outcome> outcome(int remainder) {
@@ -162,6 +167,7 @@ public final class KeystoreRewrite {
   private final Duration durationCeiling;
   private final SignerKeyRewriteRepository states;
   private final KeystorePartitionVerifier verifier;
+  private final @Nullable KeystoreWalCycle walCycle;
   private final Instant started;
   private final Map<String, AtomicLong> lastSuccessGauges = new ConcurrentHashMap<>();
   private final Map<String, AtomicLong> overdueGauges = new ConcurrentHashMap<>();
@@ -179,7 +185,30 @@ public final class KeystoreRewrite {
       Duration lockTimeout,
       Duration retryInterval,
       Duration durationCeiling) {
+    this(
+        maintainer,
+        clock,
+        registry,
+        lockTimeout,
+        retryInterval,
+        durationCeiling,
+        new KeystoreWalCycle(maintainer, clock, registry, lockTimeout, retryInterval));
+  }
+
+  /**
+   * Com o ciclo de WAL dado. Sem ciclo ({@code null}), a rodada só reescreve: é o controle do teste
+   * que prova que o anel do WAL guarda a chave; a configuração do {@code worker} sempre passa um.
+   */
+  public KeystoreRewrite(
+      DataSource maintainer,
+      Clock clock,
+      MeterRegistry registry,
+      Duration lockTimeout,
+      Duration retryInterval,
+      Duration durationCeiling,
+      @Nullable KeystoreWalCycle walCycle) {
     this.maintainer = maintainer;
+    this.walCycle = walCycle;
     this.clock = clock;
     this.registry = registry;
     this.lockTimeout = lockTimeout;
@@ -218,7 +247,8 @@ public final class KeystoreRewrite {
       LOG.atWarn()
           .addKeyValue("sql_state", state(e))
           .log("keystore signer_key rewrite could not read its partitions: SQLSTATE {}", state(e));
-      return new Round(List.of(), verified, findings, overdue(List.of(), unreachable()));
+      return new Round(
+          List.of(), verified, findings, overdue(List.of(), unreachable()), walCycle());
     }
     List<PartitionResult> results = new ArrayList<>();
     for (SignerKeyPartition partition : partitions) {
@@ -235,7 +265,13 @@ public final class KeystoreRewrite {
       }
     }
     lastKnown = Map.copyOf(known);
-    return new Round(List.copyOf(results), verified, findings, overdue(partitions, known));
+    Set<String> overdue = overdue(partitions, known);
+    return new Round(List.copyOf(results), verified, findings, overdue, walCycle());
+  }
+
+  /** Ciclo de WAL depois das partições, se esta rodada tem um. */
+  private Optional<KeystoreWalCycle.Result> walCycle() {
+    return walCycle == null ? Optional.empty() : Optional.of(walCycle.run());
   }
 
   /**
