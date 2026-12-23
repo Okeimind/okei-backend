@@ -9,6 +9,7 @@ import io.github.bucket4j.distributed.remote.MutableBucketEntry;
 import io.github.bucket4j.distributed.remote.Request;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -17,17 +18,22 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Coalescedor por chave: um comando em voo por chave; as requisições que chegam com ele em voo
  * esperam juntas, sem vaga do executor, e o comando seguinte decide o grupo inteiro de uma vez,
  * aprovando as primeiras na ordem de chegada; a que seria a capacidade mais um do grupo recebe a
  * recusa na hora, sem SQL; chaves diferentes não esperam uma pela outra; as threads do executor não
- * passam das vagas. O teste segura o comando no gerenciador, sem {@code sleep}.
+ * passam das vagas; a vaga volta entre um grupo e outro; quem venceu o prazo sai do grupo, e um
+ * erro no comando não prende a chave. O teste segura o comando no gerenciador, sem {@code sleep}.
  */
 class KeyCoalescerTest {
 
@@ -138,6 +144,121 @@ class KeyCoalescerTest {
     store.open.countDown();
   }
 
+  /** A vaga volta entre um grupo e outro da mesma chave: quem já esperava por ela passa antes. */
+  @Test
+  void aHotKeyGivesItsSlotBackBetweenGroups() throws Exception {
+    GateStore store = new GateStore();
+    KeyCoalescer coalescer = coalescer(store, 1);
+    byte[] hot = key(5);
+    byte[] other = key(6);
+    Future<StoreResult> leader = call(coalescer, hot, 100);
+    assertThat(store.entered.await(10, TimeUnit.SECONDS)).isTrue();
+    List<Future<StoreResult>> group = new ArrayList<>();
+    for (int i = 0; i < 5; i++) {
+      group.add(call(coalescer, hot, 100));
+    }
+    awaitWaiting(coalescer, 5);
+    Future<StoreResult> victim = call(coalescer, other, 100);
+    awaitTrue(() -> slots(coalescer).hasQueuedThreads());
+
+    store.open.countDown();
+
+    assertThat(victim.get(10, TimeUnit.SECONDS)).isInstanceOf(StoreResult.Measured.class);
+    leader.get(10, TimeUnit.SECONDS);
+    for (Future<StoreResult> member : group) {
+      StoreResult.Measured measured = (StoreResult.Measured) member.get(10, TimeUnit.SECONDS);
+      assertThat(measured.approved()).isTrue();
+      assertThat(measured.batch().requested()).isEqualTo(5);
+    }
+    assertThat(store.order).containsExactly(id(hot), id(other), id(hot));
+    assertIdle(coalescer, 1);
+  }
+
+  /** Quem lidera e não consegue vaga no prazo passa a vez a quem ainda tem prazo. */
+  @Test
+  void aLeaderWithoutASlotHandsTheGroupToTheNextOne() throws Exception {
+    GateStore store = new GateStore();
+    KeyCoalescer coalescer = coalescer(store, 1);
+    call(coalescer, key(7), 100);
+    assertThat(store.entered.await(10, TimeUnit.SECONDS)).isTrue();
+    byte[] key = key(8);
+    Future<StoreResult> leader =
+        callers.submit(() ->
+            coalescer.decide(key, 100, 600, System.nanoTime() + Duration.ofMillis(500).toNanos()));
+    awaitTrue(() -> slots(coalescer).hasQueuedThreads());
+    Future<StoreResult> follower = call(coalescer, key, 100);
+
+    assertThat(leader.get(10, TimeUnit.SECONDS))
+        .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.SATURATED));
+    store.open.countDown();
+
+    assertThat(follower.get(10, TimeUnit.SECONDS)).isInstanceOf(StoreResult.Measured.class);
+    assertIdle(coalescer, 1);
+  }
+
+  /** Quem venceu o prazo sai do grupo: não ocupa lugar nele nem gasta ficha no comando seguinte. */
+  @Test
+  void requestsPastTheirDeadlineLeaveTheGroup() throws Exception {
+    GateStore store = new GateStore();
+    KeyCoalescer coalescer = coalescer(store, 1);
+    byte[] key = key(9);
+    Future<StoreResult> leader = call(coalescer, key, 3);
+    assertThat(store.entered.await(10, TimeUnit.SECONDS)).isTrue();
+    for (int i = 0; i < 6; i++) {
+      assertThat(coalescer.decide(key, 3, 600, System.nanoTime() + Duration.ofMillis(5).toNanos()))
+          .as("request %d past its deadline", i + 1)
+          .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.UNAVAILABLE));
+    }
+    assertThat(coalescer.waiting()).isZero();
+
+    List<Future<StoreResult>> group = List.of(call(coalescer, key, 3), call(coalescer, key, 3));
+    awaitWaiting(coalescer, 2);
+    store.open.countDown();
+
+    leader.get(10, TimeUnit.SECONDS);
+    for (Future<StoreResult> member : group) {
+      StoreResult.Measured measured = (StoreResult.Measured) member.get(10, TimeUnit.SECONDS);
+      assertThat(measured.batch().requested()).isEqualTo(2);
+      assertThat(measured.approved()).isTrue();
+    }
+    assertIdle(coalescer, 1);
+  }
+
+  /** Um {@code Error} no comando responde ao grupo e não prende a chave nem a vaga. */
+  @Test
+  void anErrorInTheCommandDoesNotHoldTheKey() throws Exception {
+    GateStore store = new GateStore();
+    store.error = new StackOverflowError("test");
+    KeyCoalescer coalescer = coalescer(store, 1);
+    byte[] key = key(11);
+    Future<StoreResult> leader = call(coalescer, key, 100);
+    assertThat(store.entered.await(10, TimeUnit.SECONDS)).isTrue();
+    Future<StoreResult> follower = call(coalescer, key, 100);
+    awaitWaiting(coalescer, 1);
+
+    store.open.countDown();
+
+    assertThat(leader.get(5, TimeUnit.SECONDS))
+        .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.UNAVAILABLE));
+    assertThat(follower.get(5, TimeUnit.SECONDS)).isInstanceOf(StoreResult.Measured.class);
+    assertThat(coalescer.decide(key, 100, 600, System.nanoTime() + FAR))
+        .isInstanceOf(StoreResult.Measured.class);
+    assertIdle(coalescer, 1);
+  }
+
+  /** Executor encerrado: a requisição sai como falta de vaga, sem exceção e sem prender a chave. */
+  @Test
+  void aClosedExecutorIsSaturated() {
+    KeyCoalescer coalescer = coalescer(new GateStore(), 1);
+    coalescer.close();
+
+    for (int i = 0; i < 2; i++) {
+      assertThat(coalescer.decide(key(12), 100, 600, System.nanoTime() + FAR))
+          .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.SATURATED));
+    }
+    assertIdle(coalescer, 1);
+  }
+
   @Test
   void lockTimeoutIsContentionAndAnyOtherErrorIsUnavailable() {
     java.sql.SQLException contended = new java.sql.SQLException("lock timeout", "55P03");
@@ -168,6 +289,30 @@ class KeyCoalescerTest {
     assertThat(coalescer.waiting()).isEqualTo(count);
   }
 
+  /** Sem comando em voo: nenhuma chave no mapa e todas as vagas de volta. */
+  private static void assertIdle(KeyCoalescer coalescer, int slots) {
+    Map<?, ?> lanes = (Map<?, ?>) ReflectionTestUtils.getField(coalescer, "lanes");
+    awaitTrue(() -> lanes.isEmpty() && slots(coalescer).availablePermits() == slots);
+    assertThat(lanes).isEmpty();
+    assertThat(slots(coalescer).availablePermits()).isEqualTo(slots);
+  }
+
+  private static Semaphore slots(KeyCoalescer coalescer) {
+    return (Semaphore) ReflectionTestUtils.getField(coalescer, "slots");
+  }
+
+  private static void awaitTrue(BooleanSupplier condition) {
+    long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+    while (!condition.getAsBoolean() && System.nanoTime() < until) {
+      Thread.onSpinWait();
+    }
+    assertThat(condition.getAsBoolean()).isTrue();
+  }
+
+  private static String id(byte[] key) {
+    return java.util.HexFormat.of().formatHex(key);
+  }
+
   private static byte[] key(int value) {
     byte[] key = new byte[32];
     key[0] = (byte) value;
@@ -185,7 +330,14 @@ class KeyCoalescerTest {
     final CountDownLatch open = new CountDownLatch(1);
     final AtomicInteger commands = new AtomicInteger();
     private final Map<String, byte[]> states = new HashMap<>();
+
+    /** Chave de cada comando, na ordem em que chegou ao gerenciador. */
+    final List<String> order = Collections.synchronizedList(new ArrayList<>());
+
     volatile boolean holdAll;
+
+    /** Erro do primeiro comando, depois de {@link #open}. */
+    volatile @Nullable Error error;
 
     GateStore() {
       this(1);
@@ -199,6 +351,9 @@ class KeyCoalescerTest {
     @Override
     protected <T> CommandResult<T> execute(byte[] key, Request<T> request) {
       int command = commands.incrementAndGet();
+      if (order.isEmpty() || !order.getLast().equals(id(key))) {
+        order.add(id(key));
+      }
       if (command == 1 || holdAll) {
         entered.countDown();
         try {
@@ -206,9 +361,13 @@ class KeyCoalescerTest {
         } catch (InterruptedException interrupted) {
           Thread.currentThread().interrupt();
         }
+        Error thrown = error;
+        if (thrown != null) {
+          throw thrown;
+        }
       }
       synchronized (this) {
-        String id = java.util.HexFormat.of().formatHex(key);
+        String id = id(key);
         MutableBucketEntry entry = new MutableBucketEntry(states.get(id));
         CommandResult<T> result = request.getCommand().execute(entry, 0L);
         if (entry.isStateModified()) {

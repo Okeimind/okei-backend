@@ -8,14 +8,12 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Um comando ao banco em voo por chave de balde nesta instância. A primeira requisição de uma chave
@@ -30,8 +28,11 @@ import java.util.concurrent.TimeoutException;
  * prazo, {@link FailureClass#UNAVAILABLE}; trava não obtida pelo {@code lock_timeout}, {@link
  * FailureClass#CONTENDED}.
  *
- * <p>A thread que terminou um comando roda o grupo seguinte da mesma chave com a mesma vaga, e a
- * entrada da chave sai do mapa quando não há mais grupo. O mapa tem teto: sem lugar para uma chave
+ * <p>Cada comando devolve a vaga ao terminar. Se a chave tem um grupo à espera, a primeira
+ * requisição dele passa a liderar e disputa uma vaga na própria thread, atrás de quem já esperava,
+ * de modo que uma chave quente não segura a vaga entre um grupo e outro. Quem lidera e não consegue
+ * vaga no prazo passa a vez à seguinte. A entrada da chave sai do mapa quando não há mais grupo,
+ * também quando o comando termina com um {@link Error}. O mapa tem teto: sem lugar para uma chave
  * nova, a requisição sai em {@link FailureClass#SATURATED}.
  */
 public final class KeyCoalescer implements AutoCloseable {
@@ -52,7 +53,7 @@ public final class KeyCoalescer implements AutoCloseable {
       throw new IllegalArgumentException("rate limit key map needs room for one key");
     }
     this.store = Objects.requireNonNull(store, "store");
-    this.slots = new Semaphore(slots);
+    this.slots = new Semaphore(slots, true);
     this.maxKeys = maxKeys;
     this.executor =
         new ThreadPoolExecutor(
@@ -72,105 +73,105 @@ public final class KeyCoalescer implements AutoCloseable {
     KeyRef ref = new KeyRef(key);
     Waiter me = new Waiter();
     Lane lane;
-    boolean leads;
     while (true) {
       if (!lanes.containsKey(ref) && lanes.size() >= maxKeys) {
         return new StoreResult.Failed(FailureClass.SATURATED);
       }
-      lane = lanes.computeIfAbsent(ref, any -> new Lane(key, capacity, perMinute));
+      lane = lanes.computeIfAbsent(ref, any -> new Lane(ref, key, capacity, perMinute));
       synchronized (lane) {
         if (lane.closed) {
           continue;
         }
-        if (!lane.inFlight) {
-          lane.inFlight = true;
-          leads = true;
-        } else if (lane.next.size() >= capacity) {
+        if (lane.next.size() >= capacity) {
           return new StoreResult.QueueFull();
-        } else {
-          lane.next.add(me);
-          leads = false;
+        }
+        lane.next.add(me);
+        if (!lane.led) {
+          lane.led = true;
+          me.lead();
         }
       }
       break;
     }
-    if (leads && !launch(ref, lane, me, deadlineNanos)) {
-      return new StoreResult.Failed(FailureClass.SATURATED);
-    }
-    return await(lane, me, deadlineNanos);
-  }
-
-  /** Pega uma vaga dentro do prazo e entrega o grupo ao executor. */
-  private boolean launch(KeyRef ref, Lane lane, Waiter leader, long deadlineNanos) {
-    boolean slot;
     try {
-      slot = slots.tryAcquire(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
+      if (me.awaitTurn(deadlineNanos)) {
+        launch(lane, deadlineNanos);
+        me.awaitResult(deadlineNanos);
+      }
     } catch (InterruptedException interrupted) {
       Thread.currentThread().interrupt();
-      slot = false;
     }
-    if (!slot) {
-      List<Waiter> stranded;
-      synchronized (lane) {
-        stranded = new ArrayList<>(lane.next);
-        lane.next.clear();
-        lane.inFlight = false;
-        lane.closed = true;
-        lanes.remove(ref, lane);
-      }
-      stranded.forEach(waiter -> waiter.complete(new StoreResult.Failed(FailureClass.SATURATED)));
-      return false;
-    }
-    try {
-      executor.execute(() -> run(ref, lane, List.of(leader)));
-    } catch (RuntimeException rejected) {
-      slots.release();
-      throw rejected;
-    }
-    return true;
+    return settle(lane, me);
   }
 
-  private StoreResult await(Lane lane, Waiter me, long deadlineNanos) {
+  /** Pega uma vaga dentro do prazo e entrega ao executor o grupo que espera, com quem lidera. */
+  private void launch(Lane lane, long deadlineNanos) throws InterruptedException {
+    if (!slots.tryAcquire(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS)) {
+      return;
+    }
+    List<Waiter> group;
+    synchronized (lane) {
+      group = new ArrayList<>(lane.next);
+      lane.next.clear();
+      lane.inFlight = true;
+    }
     try {
-      return me.result.get(Math.max(0, deadlineNanos - System.nanoTime()), TimeUnit.NANOSECONDS);
-    } catch (TimeoutException late) {
-      synchronized (lane) {
-        lane.next.remove(me);
-      }
-      StoreResult timedOut = new StoreResult.Failed(FailureClass.UNAVAILABLE);
-      return me.result.complete(timedOut) ? timedOut : me.result.join();
-    } catch (InterruptedException interrupted) {
-      Thread.currentThread().interrupt();
-      StoreResult cut = new StoreResult.Failed(FailureClass.UNAVAILABLE);
-      return me.result.complete(cut) ? cut : me.result.join();
-    } catch (ExecutionException impossible) {
-      return new StoreResult.Failed(FailureClass.UNAVAILABLE);
+      executor.execute(() -> run(lane, group));
+    } catch (RuntimeException | Error rejected) {
+      finish(lane);
+      group.forEach(waiter -> waiter.complete(new StoreResult.Failed(FailureClass.SATURATED)));
     }
   }
 
-  /** Roda os grupos da chave, um comando por vez, enquanto houver grupo. */
-  private void run(KeyRef ref, Lane lane, List<Waiter> first) {
+  /**
+   * O resultado da requisição. Sem resultado no prazo, ela sai do grupo e, se liderava sem ter
+   * conseguido vaga, passa a vez.
+   */
+  private StoreResult settle(Lane lane, Waiter me) {
+    synchronized (lane) {
+      boolean waiting = lane.next.remove(me);
+      StoreResult result =
+          me.complete(
+              new StoreResult.Failed(
+                  lane.inFlight || !waiting ? FailureClass.UNAVAILABLE : FailureClass.SATURATED));
+      if (waiting && me.leads()) {
+        handOver(lane);
+      }
+      return result;
+    }
+  }
+
+  /** Roda um comando para o grupo e devolve a vaga. */
+  private void run(Lane lane, List<Waiter> group) {
     try {
-      List<Waiter> group = first;
-      while (true) {
-        List<Waiter> live = group.stream().filter(waiter -> !waiter.result.isDone()).toList();
-        if (!live.isEmpty()) {
-          decideGroup(lane, live);
-        }
-        synchronized (lane) {
-          if (lane.next.isEmpty()) {
-            lane.inFlight = false;
-            lane.closed = true;
-            lanes.remove(ref, lane);
-            return;
-          }
-          group = new ArrayList<>(lane.next);
-          lane.next.clear();
-        }
+      List<Waiter> live = group.stream().filter(waiter -> !waiter.isDone()).toList();
+      if (!live.isEmpty()) {
+        decideGroup(lane, live);
       }
     } finally {
-      slots.release();
+      finish(lane);
     }
+  }
+
+  /** Fim do comando em voo, qualquer que tenha sido o desfecho. */
+  private void finish(Lane lane) {
+    slots.release();
+    synchronized (lane) {
+      lane.inFlight = false;
+      handOver(lane);
+    }
+  }
+
+  /** Passa a vez à primeira requisição do grupo; sem grupo, tira a chave do mapa. */
+  private void handOver(Lane lane) {
+    Waiter heir = lane.next.peek();
+    if (heir != null) {
+      heir.lead();
+      return;
+    }
+    lane.led = false;
+    lane.closed = true;
+    lanes.remove(lane.ref, lane);
   }
 
   private void decideGroup(Lane lane, List<Waiter> group) {
@@ -179,7 +180,9 @@ public final class KeyCoalescer implements AutoCloseable {
       for (int i = 0; i < group.size(); i++) {
         group.get(i).complete(new StoreResult.Measured(i, batch));
       }
-    } catch (RuntimeException failure) {
+    } catch (RuntimeException | Error failure) {
+      // O Error também responde ao grupo; ele não vai ao log, porque a mensagem pode trazer a
+      // chave.
       StoreResult failed = new StoreResult.Failed(classify(failure));
       group.forEach(waiter -> waiter.complete(failed));
     }
@@ -216,28 +219,75 @@ public final class KeyCoalescer implements AutoCloseable {
     executor.shutdownNow();
   }
 
-  /** Estado de uma chave: comando em voo e o grupo que espera o próximo. */
+  /** Estado de uma chave: o grupo que espera, quem lidera e o comando em voo. */
   private static final class Lane {
+    final KeyRef ref;
     final byte[] key;
     final long capacity;
     final long perMinute;
+
+    /** O grupo do próximo comando, na ordem de chegada, com quem lidera em primeiro. */
     final ArrayDeque<Waiter> next = new ArrayDeque<>();
+
+    /** Alguém disputa a vaga ou há comando em voo: quem chega só espera. */
+    boolean led;
+
     boolean inFlight;
     boolean closed;
 
-    Lane(byte[] key, long capacity, long perMinute) {
+    Lane(KeyRef ref, byte[] key, long capacity, long perMinute) {
+      this.ref = ref;
       this.key = key;
       this.capacity = capacity;
       this.perMinute = perMinute;
     }
   }
 
-  /** Uma requisição à espera do resultado. */
+  /** Uma requisição à espera da vez de liderar ou do resultado. */
   private static final class Waiter {
-    final CompletableFuture<StoreResult> result = new CompletableFuture<>();
+    private @Nullable StoreResult result;
+    private boolean leads;
 
-    void complete(StoreResult value) {
-      result.complete(value);
+    /** Guarda o resultado, se ainda não há um, e devolve o que vale. */
+    synchronized StoreResult complete(StoreResult value) {
+      StoreResult settled = result;
+      if (settled == null) {
+        settled = value;
+        result = value;
+        notifyAll();
+      }
+      return settled;
+    }
+
+    synchronized boolean isDone() {
+      return result != null;
+    }
+
+    synchronized void lead() {
+      leads = true;
+      notifyAll();
+    }
+
+    synchronized boolean leads() {
+      return leads;
+    }
+
+    /** Espera a vez ou o resultado; {@code true} se é a vez desta requisição e não há resultado. */
+    synchronized boolean awaitTurn(long deadlineNanos) throws InterruptedException {
+      while (result == null && !leads && remaining(deadlineNanos) > 0) {
+        TimeUnit.NANOSECONDS.timedWait(this, remaining(deadlineNanos));
+      }
+      return result == null && leads;
+    }
+
+    synchronized void awaitResult(long deadlineNanos) throws InterruptedException {
+      while (result == null && remaining(deadlineNanos) > 0) {
+        TimeUnit.NANOSECONDS.timedWait(this, remaining(deadlineNanos));
+      }
+    }
+
+    private static long remaining(long deadlineNanos) {
+      return deadlineNanos - System.nanoTime();
     }
   }
 
