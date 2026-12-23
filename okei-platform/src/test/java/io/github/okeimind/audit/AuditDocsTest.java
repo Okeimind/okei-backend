@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -149,6 +150,39 @@ class AuditDocsTest {
         .contains("surrogate isolado")
         .contains("2^53 - 1")
         .contains("antes da canonicalização");
+  }
+
+  @Test
+  void proofScenariosAndTheirLimitsAreDeclaredWithTheTestThatShowsEach() {
+    assertThat(section(audit, "Prova de ponta a ponta"))
+        .contains("carimbo novo", "cauda ancorada de novo", "Segunda versão", "outro ambiente")
+        .contains("Campo pessoal em claro", "Força bruta sem a chave", "não é computável")
+        .contains("docs/runbooks/restauracao-pos-expurgo.md")
+        .contains("só como o escopo da folha");
+    String limits = section(audit, "Limites da prova");
+    assertThat(limits)
+        .contains("Evento inventado", "Âncora parada", "WORM local", "Conferência diária")
+        .contains("por até 8 dias")
+        .contains("A união das lápides não protege de quem lê essas cópias");
+    for (String shown :
+        List.of(
+            "audit.AuditProofLimitsIT.anInventedEventAfterTheLastCheckpointIsAnchoredByTheNext",
+            "audit.AuditProofLimitsIT.aStoppedWorkerLeavesAGapAndAnAlertAndIsNotPrevented",
+            "privacy.KeystoreWalCycleIT"
+                + ".withoutTheCycleARecycledSegmentKeepsTheKeyAndTheCycleRemovesIt",
+            "privacy.DestructionRestoreIT"
+                + ".combinedRestoreBringsTheKeyBackAndOnlyTheWormTombstoneRemovesItAgain")) {
+      assertThat(limits).contains("`" + shown.substring(shown.indexOf('.') + 1) + "`");
+      int method = shown.lastIndexOf('.');
+      assertThat(
+              ProofCoverageTest.problem(
+                  shown.substring(0, method) + "#" + shown.substring(method + 1)))
+          .as(shown)
+          .isNull();
+    }
+    assertThat(limits)
+        .contains("`AuditProofIT.lastCheckpointDeletedWithItsEventAlteredIsMissingInTheDatabase`");
+    assertThat(readme).contains("docs/runbooks/restauracao-pos-expurgo.md", "RunbookRestoreIT");
   }
 
   @Test
