@@ -4,6 +4,9 @@ import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorStatus;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Size;
 import java.util.Map;
 import java.util.TreeMap;
 import org.slf4j.Logger;
@@ -119,6 +122,16 @@ class LogScanTestController {
   @ResponseStatus(HttpStatus.ACCEPTED)
   void strict(@RequestBody Note note) {
     LOG.info("Note received with {} characters", note.text().length());
+  }
+
+  /** Corpo com restrições de Bean Validation, recebido por {@code @Valid}. */
+  record Checked(@NotBlank String label, @Size(max = 8) String note) {}
+
+  /** Corpo recusado pela validação antes do método, com o valor carregado de segredo. */
+  @PostMapping("/test/log-scan/validated")
+  @ResponseStatus(HttpStatus.ACCEPTED)
+  void validated(@Valid @RequestBody Checked checked) {
+    LOG.info("Checked note received with {} characters", checked.note().length());
   }
 
   /** Telefones e e-mails em formatos raros, cada um numa linha. */
