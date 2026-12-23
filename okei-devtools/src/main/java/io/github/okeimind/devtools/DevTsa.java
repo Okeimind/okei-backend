@@ -71,8 +71,14 @@ public final class DevTsa {
     }
   }
 
-  /** Carimba o pedido. Nunca lança exceção por pedido inválido: devolve uma rejeição. */
-  public byte[] respond(byte[] requestDer) {
+  /**
+   * Carimba o pedido. Nunca lança exceção por pedido inválido: devolve uma rejeição.
+   *
+   * <p>Um pedido por vez: o gerador do Bouncy Castle guarda o assinador e não é seguro entre
+   * threads, e o {@code DevPkiHttpServer} atende cada pedido numa thread. Sem a trava, respostas
+   * simultâneas saíam com a assinatura corrompida.
+   */
+  public synchronized byte[] respond(byte[] requestDer) {
     try {
       TimeStampRequest request;
       try {

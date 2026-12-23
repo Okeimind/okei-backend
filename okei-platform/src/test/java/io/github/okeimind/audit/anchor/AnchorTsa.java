@@ -103,10 +103,10 @@ final class AnchorTsa implements AutoCloseable {
       byte[] body = exchange.getRequestBody().readAllBytes();
       requests.incrementAndGet();
       switch (mode) {
-        case NORMAL -> send(exchange, 200, respond(tsa, body));
+        case NORMAL -> send(exchange, 200, tsa.respond(body));
         case UNAVAILABLE -> send(exchange, 503, new byte[0]);
         case REJECTED -> send(exchange, 400, new byte[0]);
-        case FOREIGN -> send(exchange, 200, respond(foreign, body));
+        case FOREIGN -> send(exchange, 200, foreign.respond(body));
         case SLOW -> {
           CountDownLatch waiting = release;
           arrived.countDown();
@@ -115,19 +115,10 @@ final class AnchorTsa implements AutoCloseable {
           } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
           }
-          send(exchange, 200, respond(tsa, body));
+          send(exchange, 200, tsa.respond(body));
         }
       }
     }
-  }
-
-  /**
-   * Uma resposta por vez: o gerador de carimbo do Bouncy Castle dentro da {@code DevTsa} guarda o
-   * assinador e não é seguro para uso concorrente; dois pedidos liberados juntos saíam com a
-   * assinatura corrompida.
-   */
-  private synchronized byte[] respond(DevTsa signer, byte[] body) {
-    return signer.respond(body);
   }
 
   private static void send(HttpExchange exchange, int status, byte[] body) throws IOException {
