@@ -94,7 +94,8 @@ class RlsCatalogIT {
           Map.entry("public.signing_session", PolicyVariant.STANDARD),
           Map.entry("public.audit_chain", PolicyVariant.STANDARD),
           Map.entry("public.audit_event", PolicyVariant.STANDARD),
-          Map.entry("public.idempotency_record", PolicyVariant.STANDARD));
+          Map.entry("public.idempotency_record", PolicyVariant.STANDARD),
+          Map.entry("public.outbox_event", PolicyVariant.STANDARD));
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
   private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
@@ -107,6 +108,7 @@ class RlsCatalogIT {
           "public.file",
           "public.idempotency_record",
           "public.job",
+          "public.outbox_event",
           "public.signature_field",
           "public.signer",
           "public.signing_link",
@@ -147,6 +149,19 @@ class RlsCatalogIT {
           "app_api public.idempotency_record SELECT",
           "app_worker public.idempotency_record DELETE",
           "app_worker public.idempotency_record SELECT");
+
+  /**
+   * Privilégios esperados dos papéis de runtime em outbox_event: os três papéis que gravam trilha
+   * leem e inserem, sem UPDATE, DELETE nem TRUNCATE; o app_validator fica sem acesso.
+   */
+  private static final List<String> OUTBOX_EVENT_GRANTS =
+      List.of(
+          "app_api public.outbox_event INSERT",
+          "app_api public.outbox_event SELECT",
+          "app_seal public.outbox_event INSERT",
+          "app_seal public.outbox_event SELECT",
+          "app_worker public.outbox_event INSERT",
+          "app_worker public.outbox_event SELECT");
 
   /**
    * Privilégios esperados dos papéis de runtime nas tabelas da âncora, sem dado de tenant: o
@@ -571,6 +586,7 @@ class RlsCatalogIT {
               "14 true",
               "15 true",
               "16 true",
+              "19 true",
               "20 true",
               "1000 true");
       assertThat(
@@ -1107,6 +1123,38 @@ class RlsCatalogIT {
     try (Connection admin = database.admin()) {
       assertThat(runtimeGrantsOn(admin, "public.idempotency_record"))
           .containsExactlyInAnyOrderElementsOf(IDEMPOTENCY_RECORD_GRANTS);
+    }
+  }
+
+  @Test
+  void runtimeRolesHaveExactlyTheOutboxEventGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, "public.outbox_event"))
+          .containsExactlyInAnyOrderElementsOf(OUTBOX_EVENT_GRANTS);
+    }
+  }
+
+  /** Um UPDATE por coluna, um DELETE ou o acesso do validador aparecem na matriz. */
+  @Test
+  void outboxEventGrantCheckPointsToAnUpdateADeleteAndTheValidator() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT UPDATE (dispatched_at) ON public.outbox_event TO app_worker");
+        statement.execute("GRANT DELETE ON public.outbox_event TO app_api");
+        statement.execute("GRANT SELECT ON public.outbox_event TO app_validator");
+
+        List<String> expected = new ArrayList<>(OUTBOX_EVENT_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_worker public.outbox_event UPDATE",
+                "app_api public.outbox_event DELETE",
+                "app_validator public.outbox_event SELECT"));
+        assertThat(runtimeGrantsOn(admin, "public.outbox_event"))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
     }
   }
 

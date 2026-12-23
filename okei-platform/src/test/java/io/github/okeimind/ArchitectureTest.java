@@ -441,6 +441,192 @@ class ArchitectureTest {
   }
 
   /**
+   * Regra do outbox, inscrição: o escritor do outbox (os tipos {@code Outbox*} da raiz de {@code
+   * webhooks} e o pacote {@code webhooks.internal.outbox}) não alcança, direto ou por outras
+   * classes, nenhum tipo de endpoint ou de inscrição de webhook. O escritor grava todo tipo marcado
+   * pelo catálogo, haja ou não endpoint.
+   */
+  static ArchRule outboxWriterDoesNotReachEndpointsOrSubscriptions(String root) {
+    String webhooks = root + ".webhooks";
+    DescribedPredicate<JavaClass> forbidden =
+        describe(
+            "are webhook endpoint or subscription types",
+            (JavaClass type) ->
+                isUnder(webhooks, type.getPackageName())
+                    && (type.getSimpleName().contains("Endpoint")
+                        || type.getSimpleName().contains("Subscription")
+                        || Arrays.asList(type.getPackageName().split("\\.")).stream()
+                            .anyMatch(
+                                part -> part.equals("endpoints") || part.equals("subscriptions"))));
+    return outboxOriginsDoNotReach(
+        root,
+        forbidden,
+        "not reach, directly or through other classes, webhook endpoints or " + "subscriptions");
+  }
+
+  /**
+   * Regra do outbox, payload: o montador do payload e o escritor só recebem ids e valores já
+   * mascarados. Eles não alcançam, direto ou por outras classes, nenhum tipo dos módulos que têm a
+   * entidade do envelope, o signatário ou dado pessoal ({@code envelopes}, {@code signing}, {@code
+   * notifications}, {@code privacy}, {@code iam} e {@code files}).
+   */
+  static ArchRule outboxPayloadIsBuiltOnlyFromIdsAndMaskedValues(String root) {
+    DescribedPredicate<JavaClass> forbidden =
+        resideInAnyPackage(
+            root + ".envelopes..",
+            root + ".signing..",
+            root + ".notifications..",
+            root + ".privacy..",
+            root + ".iam..",
+            root + ".files..");
+    return outboxOriginsDoNotReach(
+        root,
+        forbidden,
+        "not reach, directly or through other classes, envelope entities, signers or personal "
+            + "data");
+  }
+
+  private static ArchRule outboxOriginsDoNotReach(
+      String root, DescribedPredicate<JavaClass> forbidden, String description) {
+    String webhooks = root + ".webhooks";
+    return classes()
+        .that(
+            describe(
+                "are the outbox writer",
+                (JavaClass type) ->
+                    isUnder(webhooks + ".internal.outbox", type.getPackageName())
+                        || type.getPackageName().equals(webhooks)
+                            && type.getSimpleName().startsWith("Outbox")))
+        .should(
+            new ArchCondition<JavaClass>(description) {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (forbidden.test(target)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Regra do outbox, repositório: só o escritor ({@code OutboxRows}) e a configuração que o monta
+   * usam o repositório do outbox. Nenhuma outra classe chega a ele, direto ou por outras classes; o
+   * caminho que passa pelo escritor é o permitido.
+   */
+  static ArchRule onlyTheOutboxWriterUsesTheOutboxRepository(String root) {
+    String outbox = root + ".webhooks.internal.outbox";
+    String repository = outbox + ".OutboxRepository";
+    Set<String> allowed =
+        Set.of(repository, outbox + ".OutboxRows", outbox + ".OutboxAutoConfiguration");
+    return classes()
+        .that(
+            describe(
+                "are not the outbox writer",
+                (JavaClass type) ->
+                    !allowed.contains(type.getName())
+                        && !type.getName().startsWith(repository + "$")))
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach the outbox repository, directly or through other classes, except "
+                    + "through the outbox writer") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (target.getName().equals(repository)) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !allowed.contains(target.getName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Varredura de SQL do outbox: as classes cujo arquivo compilado tem o nome da tabela {@code
+   * outbox_event} em alguma constante de texto. A constante de outra classe entra no arquivo de
+   * quem a usa, porque o compilador a copia. Nome de tabela montado em tempo de execução escapa da
+   * varredura; quem tenta gravar assim ainda passa pelos grants do banco.
+   */
+  static List<String> classesNamingTheOutboxTable(JavaClasses classes) {
+    byte[] table = "outbox_event".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+    List<String> found = new ArrayList<>();
+    for (JavaClass type : classes) {
+      Optional<com.tngtech.archunit.core.domain.Source> source = type.getSource();
+      if (source.isEmpty()) {
+        continue;
+      }
+      try (var in = source.get().getUri().toURL().openStream()) {
+        byte[] bytes = in.readAllBytes();
+        if (indexOf(lowercase(bytes), table) >= 0) {
+          found.add(type.getName());
+        }
+      } catch (java.io.IOException e) {
+        throw new IllegalStateException("class file not readable: " + type.getName(), e);
+      }
+    }
+    return found.stream().sorted().toList();
+  }
+
+  private static byte[] lowercase(byte[] bytes) {
+    byte[] lower = bytes.clone();
+    for (int i = 0; i < lower.length; i++) {
+      if (lower[i] >= 'A' && lower[i] <= 'Z') {
+        lower[i] = (byte) (lower[i] + 32);
+      }
+    }
+    return lower;
+  }
+
+  private static int indexOf(byte[] haystack, byte[] needle) {
+    outer:
+    for (int i = 0; i + needle.length <= haystack.length; i++) {
+      for (int j = 0; j < needle.length; j++) {
+        if (haystack[i + j] != needle[j]) {
+          continue outer;
+        }
+      }
+      return i;
+    }
+    return -1;
+  }
+
+  /**
    * Regra 6, lista branca: o validator depende só de si, de {@code shared}, do JDK, do DSS, do
    * Spring web e do Thymeleaf, e do JDBC para ler a própria projeção mascarada.
    */
@@ -1762,6 +1948,10 @@ class ArchitectureTest {
             "tenant repositories",
             repositoriesAreTenantScoped(ROOT, NON_TENANT_REPOSITORIES.keySet())),
         Named.of("transactions", auditAndOutboxRunInsideATransaction(ROOT)),
+        Named.of(
+            "outbox without endpoints", outboxWriterDoesNotReachEndpointsOrSubscriptions(ROOT)),
+        Named.of("outbox payload", outboxPayloadIsBuiltOnlyFromIdsAndMaskedValues(ROOT)),
+        Named.of("outbox repository", onlyTheOutboxWriterUsesTheOutboxRepository(ROOT)),
         Named.of("validator allowlist", validatorDependsOnlyOnAllowedClasses(ROOT)),
         Named.of("validator transitive", validatorDoesNotReachSecretsStorageOrNetwork(ROOT)),
         Named.of("audit verifier transitive", auditVerifierDoesNotReachStampWormOrNetwork(ROOT)),
@@ -1949,6 +2139,69 @@ class ArchitectureTest {
             base + "TwoLevelSelfInvokingCaller.prepare(java.lang.String)",
             base + "TransactionalMiddleSelfInvokingCaller.send()"),
         List.of(base + "TransactionalMethodCaller", base + "TransactionalClassCaller"));
+  }
+
+  @Test
+  void outboxWriterReachingAnEndpointOrASubscriptionIsRejected() {
+    String base = FIXTURES + ".outboxdeps.webhooks.internal.outbox.";
+    assertViolations(
+        outboxWriterDoesNotReachEndpointsOrSubscriptions(FIXTURES + ".outboxdeps"),
+        fixtures("outboxdeps"),
+        List.of(
+            base + "DirectOutboxRows",
+            base + "FilteringOutboxRows> via <" + base + "TypeFilter",
+            base + "TypeFilter"),
+        List.of(base + "PlainOutboxRows"));
+  }
+
+  @Test
+  void outboxPayloadBuiltFromAnEntityOrASignerIsRejected() {
+    String base = FIXTURES + ".outboxpayload.webhooks.";
+    assertViolations(
+        outboxPayloadIsBuiltOnlyFromIdsAndMaskedValues(FIXTURES + ".outboxpayload"),
+        fixtures("outboxpayload"),
+        List.of(
+            base + "OutboxPayloadAssembler",
+            base
+                + "internal.outbox.SignerPayloadRows> via <"
+                + base
+                + "internal.outbox.SignerNames",
+            base + "internal.outbox.SignerNames",
+            base
+                + "internal.outbox.SignerReferenceRows> via <"
+                + base
+                + "internal.outbox.ReferenceLookup",
+            base + "internal.outbox.ReferenceLookup"),
+        List.of(
+            base + "internal.outbox.IdPayloadRows", base + "internal.outbox.ReferenceTextRows"));
+  }
+
+  @Test
+  void outboxRepositoryReachedOutsideTheWriterIsRejected() {
+    String base = FIXTURES + ".outboxrepo.";
+    assertViolations(
+        onlyTheOutboxWriterUsesTheOutboxRepository(FIXTURES + ".outboxrepo"),
+        fixtures("outboxrepo"),
+        List.of(
+            base + "webhooks.OutboxShortcut",
+            base + "envelopes.EnvelopeCloser> via <" + base + "webhooks.OutboxShortcut"),
+        List.of(
+            base + "envelopes.EnvelopeService",
+            base + "webhooks.OutboxWriter",
+            base + "webhooks.internal.outbox.OutboxRows"));
+  }
+
+  @Test
+  void onlyTheOutboxRepositoryNamesTheOutboxTable() {
+    assertThat(classesNamingTheOutboxTable(production))
+        .containsExactly("io.github.okeimind.webhooks.internal.outbox.OutboxRepository");
+    String base = FIXTURES + ".outboxsql.";
+    assertThat(classesNamingTheOutboxTable(fixtures("outboxsql")))
+        .containsExactly(
+            base + "envelopes.DirectOutboxInsert",
+            base + "envelopes.OutboxSqlHolder",
+            base + "envelopes.TwoHopInsert",
+            base + "webhooks.internal.outbox.OutboxRepository");
   }
 
   @Test
