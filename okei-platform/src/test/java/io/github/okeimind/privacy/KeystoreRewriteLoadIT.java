@@ -38,6 +38,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * própria partição espera a trava e leituras das outras 15 medem a latência. O resultado vai para
  * {@code target/keystore-rewrite-load.txt}. Os tempos são registro, nunca critério do teste; o teto
  * ({@value #CEILING_TEXT}) é conferido contra o registro na revisão.
+ *
+ * <p>O servidor roda com o {@code max_wal_size} de {@value #MAX_WAL_SIZE}, o do keystore
+ * gerenciado, e o teste confere isso: com ele, a rodada de 10 milhões tem checkpoints dentro, e o
+ * registro traz quantos.
  */
 @Testcontainers
 class KeystoreRewriteLoadIT {
@@ -54,6 +58,9 @@ class KeystoreRewriteLoadIT {
   @Container
   private static final PostgreSQLContainer KEYSTORE =
       KeystorePostgres.newContainer().withCommand("postgres");
+
+  /** O {@code max_wal_size} do keystore gerenciado, como o {@code SHOW} o escreve. */
+  static final String MAX_WAL_SIZE = "256MB";
 
   private static final Path REPORT = Path.of("target", "keystore-rewrite-load.txt");
   private static final int REPETITIONS = 3;
@@ -107,6 +114,7 @@ class KeystoreRewriteLoadIT {
     long roundWal = 0;
     for (int repetition = 1; repetition <= REPETITIONS; repetition++) {
       line("repetição %d; carga da máquina: %s", repetition, hostLoad());
+      long roundCheckpoints = 0;
       for (int remainder = 0; remainder < 16; remainder++) {
         Measurement measured = rewrite(keystore, remainder, keys, otherLatencies);
         lockMillis.computeIfAbsent(remainder, r -> new ArrayList<>()).add(measured.lockMillis());
@@ -114,6 +122,7 @@ class KeystoreRewriteLoadIT {
         if (repetition == 1) {
           roundWal += measured.walBytes();
         }
+        roundCheckpoints += measured.checkpoints();
         line(
             "  partição %02d: VACUUM FULL %d ms, trava vista em pg_locks %d ms, espera da leitura"
                 + " da própria partição %d ms, WAL %d kB, checkpoints durante %d, antes %s, depois %s",
@@ -127,6 +136,9 @@ class KeystoreRewriteLoadIT {
             measured.after());
         assertThat(measured.rewritten()).as("partição " + remainder).isTrue();
       }
+      line(
+          "repetição %d: %d checkpoints durante a rodada; carga da máquina no fim: %s",
+          repetition, roundCheckpoints, hostLoad());
     }
     List<Long> all = new ArrayList<>();
     lockMillis.values().forEach(all::addAll);
@@ -140,6 +152,7 @@ class KeystoreRewriteLoadIT {
     line("outras 15 partições durante a reescrita: %s", latencies(otherLatencies));
     line("WAL da rodada inteira (repetição 1): %d MB", roundWal / (1024 * 1024));
     line("tabela depois: %s", sizes(keystore, "signer_key"));
+    line("disco do PGDATA no fim: %s", disk(keystore));
     line(
         "teto declarado: %s (%d s no código)",
         CEILING_TEXT, KeystoreRewrite.DURATION_CEILING.toSeconds());
@@ -394,10 +407,31 @@ class KeystoreRewriteLoadIT {
           result.getString(4),
           result.getString(5),
           result.getString(6));
+      assertThat(result.getString(3))
+          .as("medição com o max_wal_size do keystore gerenciado")
+          .isEqualTo(MAX_WAL_SIZE);
       assertThat(result.getString(4)).as("medição com fsync ligado").isEqualTo("on");
       assertThat(result.getString(5)).isEqualTo("on");
       assertThat(result.getString(6)).isEqualTo("on");
     }
+  }
+
+  /** Uso do disco do PGDATA e tamanho do {@code pg_wal}, de dentro do contêiner. */
+  private static String disk(KeystorePostgres keystore) throws Exception {
+    var container = keystore.container();
+    return container
+            .execInContainer("sh", "-c", "df -h /var/lib/postgresql | tail -1")
+            .getStdout()
+            .strip()
+        + "; pg_wal "
+        + container
+            .execInContainer(
+                "sh",
+                "-c",
+                "du -sh $(find /var/lib/postgresql -maxdepth 4 -name pg_wal -type d | head -1)"
+                    + " | cut -f1")
+            .getStdout()
+            .strip();
   }
 
   private static String sizes(KeystorePostgres keystore, String relation) throws SQLException {
