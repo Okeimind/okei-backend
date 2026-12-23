@@ -10,13 +10,30 @@ O método do controller recebe `@Idempotent(resource = "<tipo>")`, devolve `Resp
 @PostMapping("/envelopes")
 @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
 @Idempotent(resource = "envelope")
-ResponseEntity<?> create(@AuthenticationPrincipal RequestActor actor, @RequestBody NewEnvelope body) {
+ResponseEntity<?> create(@AuthenticationPrincipal RequestActor actor, @Valid @RequestBody NewEnvelope body) {
   EnvelopeCreated created = tenants.call(actor.scope(), status -> envelopes.create(body));
   return ResponseEntity.status(HttpStatus.CREATED).body(created);
 }
 ```
 
 O interceptor é um `Advisor` com a menor precedência. Ele roda depois da autenticação, da conferência do escopo de API (`@PreAuthorize`) e da leitura do corpo, imediatamente antes do método. Uma credencial sem o escopo da rota recebe 403 antes de qualquer consulta ao registro, e por isso não consegue ler um recurso pela repetição.
+
+## Regra do POST
+
+Todo método de controller que aceita `POST` sob `/v1/**` declara se aceita a chave. A rota que cria recurso ou tem efeito colateral leva `@Idempotent`. A chave continua opcional em cada requisição: a anotação declara que a rota a aceita, e a regra prende essa declaração, sem exigir o cabeçalho.
+
+O `POST` sem efeito colateral, que não grava nada que a repetição possa duplicar, leva `@IdempotencyExempt` com o motivo em texto, e o método entra na lista `EXEMPT_POSTS` do `IdempotentPostRuleTest`, com o mesmo motivo, no mesmo commit. Na rota isenta o cabeçalho é ignorado.
+
+```java
+@PostMapping("/envelopes/preview")
+@PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+@IdempotencyExempt(reason = "Calcula a prévia e não grava nada.")
+Preview preview(@Valid @RequestBody NewEnvelope body) { ... }
+```
+
+O `IdempotentPostRuleTest` recusa o build quando o método aceita `POST` sob `/v1/**` sem nenhuma das duas anotações, com as duas juntas, com a isenção sem motivo (vazio ou só espaços), com a isenção fora da lista ou com motivo diferente do da lista. O mapeamento é lido como o Spring o lê, pela anotação mesclada: aceita `POST` o método com `@PostMapping` ou `@PostExchange`, com `@RequestMapping` ou `@HttpExchange` que declara `POST` no método ou na classe (os métodos da classe e os do método se somam, e `GET` no método com `POST` na classe aceita os dois) e com `@RequestMapping` ou `@HttpExchange` sem método nenhum, que o Spring liga a todos os métodos. Vale também pela anotação composta em qualquer profundidade, com o caminho num atributo de outro nome, e pelo estereótipo de classe com o `@RequestMapping("/v1/...")` embutido. O caminho é o da classe somado ao do método. A regra roda sobre o código de produção e sobre as iscas de `archfixtures.idempotentpost`, e o endpoint de teste desta página passa por ela.
+
+O `IdempotentPostRoutesTest` é a segunda barreira: sobe a aplicação no papel `api`, o único que registra a `/v1`, e percorre as rotas que o Spring MVC registrou, com os métodos e os caminhos já combinados, e cobra a mesma declaração de toda rota que aceita `POST` sob `/v1/**`. Num segundo contexto, com as iscas registradas como controllers, ele precisa achar exatamente as mesmas violações que a regra acha. Rota registrada por `RouterFunction` não tem método anotado e fica fora das duas. Uma rota de controle, `GET` e só do papel `api`, precisa aparecer na lista: sem o papel, a lista de rotas da `/v1` viria vazia e a checagem passaria sem conferir nada.
 
 ## Fluxo
 
@@ -85,6 +102,8 @@ As rotas que usarem a anotação tratam o segredo assim:
 |---|---|
 | `IdempotencyKeyParsingTest` | Formato do cabeçalho, valores repetidos e o valor fora da mensagem, do campo e do `toString()`. |
 | `RequestFingerprintTest` | Forma canônica do corpo, partes do hash do pedido e partes da chave da trava. |
+| `IdempotentPostRuleTest` | A regra do `POST` com as iscas, a lista de isentos contra o código de produção e o endpoint de teste. |
+| `IdempotentPostRoutesTest` | As rotas registradas pela aplicação no papel `api`, e as iscas registradas como controllers, contra a mesma declaração; a rota de controle do papel `api` na lista. |
 | `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos com a primeira requisição retida por uma trava de teste, 20 rodadas de 16 requisições, a mesma chave em outro tenant, rota e método, a colisão da trava e o caminho sem trava, em que o índice responde. |
 | `IdempotencyAttackIT` | Pool de uma conexão: corpo, caminho e consulta diferentes, segredo de exibição única e dado pessoal fora do registro, recurso apagado ou invisível, falha depois da gravação e no commit, validade, cabeçalho malformado antes do banco, métodos sem idempotência, dono vindo só do ator, pedido sem ator, escopo de API antes da repetição, `POST` sem chave sem registro e sem trava, travas que sobram na conexão, varredura do log e ataques por SQL direto como `app_api`. |
 | `SchemaConstraintsIT`, `RlsCatalogIT` | Colunas, índices, `CHECK`, estatística, política e grants da tabela. |
