@@ -10,6 +10,7 @@ import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import io.github.okeimind.db.CredentialFixtures.Credential;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.TestEnvironments;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.http.HttpResponse;
@@ -64,6 +65,10 @@ import org.springframework.test.util.ReflectionTestUtils;
  *       a métrica.
  *   <li>Com o comando da chave segurado pelo teste, a requisição que seria a 101ª do grupo recebe
  *       429 na hora, sem esperar o comando ({@link HeldCommand}).
+ *   <li>Cinco travas da linha com uma requisição decidida pelo balde global entre elas não devolvem
+ *       ao balde local as fichas que ele já gastou.
+ *   <li>Com o teto de chaves locais ocupado por credenciais que já voltaram a encher, a credencial
+ *       nova tem o seu balde local quando a tabela some ({@link SmallLocalMap}).
  * </ol>
  *
  * Os valores medidos saem na saída padrão, com o prefixo {@code RATE_LIMIT_CONCURRENCY}.
@@ -92,6 +97,8 @@ class RateLimitConcurrencyIT {
 
   @Autowired CredentialRateLimiter limiter;
 
+  @Autowired MutableClock clock;
+
   ApiHttp http;
   ApiTestDatabase db;
   ApiFixtures f;
@@ -108,6 +115,8 @@ class RateLimitConcurrencyIT {
     db = ApiTestDatabase.get();
     f = db.fixtures();
     db.clearRateLimitBuckets();
+    // Os baldes locais que outro teste gastou voltam cheios.
+    clock.advance(Duration.ofMinutes(1));
     callers = Executors.newFixedThreadPool(CONCURRENT + 20);
   }
 
@@ -262,6 +271,43 @@ class RateLimitConcurrencyIT {
         f.z2SandboxKey,
         "REVOKE ALL ON public.rate_limit_bucket FROM app_api",
         "GRANT SELECT, INSERT, UPDATE, DELETE ON public.rate_limit_bucket TO app_api");
+  }
+
+  /** (6) Travas alternadas com {@code ok}: o balde local gasta a rajada uma vez só. */
+  @Test
+  void repeatedLocksDoNotRefillTheLocalBucket() throws Exception {
+    List<Integer> global = new ArrayList<>();
+    List<Integer> local = new ArrayList<>();
+    try (Connection lock = db.admin();
+        Connection watch = db.admin();
+        Statement statement = lock.createStatement()) {
+      lock.setAutoCommit(false);
+      for (int cycle = 0; cycle < 5; cycle++) {
+        double[] before = failures();
+        global.add(http.get(BAITS, bearer(f.y1Key)).statusCode());
+        assertThat(failures()).as("cycle %d decided by the store", cycle).containsExactly(before);
+        try {
+          statement.executeQuery("SELECT * FROM public.rate_limit_bucket FOR UPDATE").close();
+          List<HttpResponse<String>> responses = burst(bearer(f.y1Key), CONCURRENT);
+          Counts counts = Counts.of(responses);
+          local.add(counts.approved);
+          assertThat(counts.other).as("cycle %d", cycle).isZero();
+          assertEvery429HasRetryAfter(responses);
+          // O último comando sai pelo lock_timeout antes de a trava cair, sem gastar ficha.
+          long until = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+          while (!lockWaits(watch).isEmpty() && System.nanoTime() < until) {
+            Thread.onSpinWait();
+          }
+          assertThat(lockWaits(watch)).isEmpty();
+        } finally {
+          lock.rollback();
+        }
+      }
+    }
+
+    System.out.printf("RATE_LIMIT_CONCURRENCY repeated_locks global=%s local=%s%n", global, local);
+    assertThat(global).containsOnly(200);
+    assertThat(local).containsExactly(BURST - 1, 0, 0, 0, 0);
   }
 
   private void storeDownBurst(Credential credential, String breakIt, String fixIt)
@@ -509,6 +555,68 @@ class RateLimitConcurrencyIT {
           .stream()
           .mapToDouble(counter -> counter.count())
           .sum();
+    }
+  }
+
+  /**
+   * (7) Teto local de 5 chaves, ocupado por cinco credenciais que o balde global decidiu. Uma hora
+   * depois a tabela some, e a sexta credencial precisa de um balde local.
+   */
+  @Nested
+  @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @ApiRole
+  @SpringBootTest(
+      webEnvironment = WebEnvironment.RANDOM_PORT,
+      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.rate-limit.local-max-keys=5"})
+  @Import(ApiTestConfiguration.class)
+  class SmallLocalMap {
+
+    @LocalServerPort int smallPort;
+
+    @Autowired MutableClock smallClock;
+
+    @DynamicPropertySource
+    static void properties(DynamicPropertyRegistry registry) {
+      ApiTestDatabase.register(registry, 10, 200);
+    }
+
+    @Test
+    void refilledCredentialsMakeRoomForANewOneWhenTheStoreIsDown() throws Exception {
+      ApiHttp client = new ApiHttp(smallPort);
+      ApiTestDatabase database = ApiTestDatabase.get();
+      ApiFixtures fixtures = database.fixtures();
+      database.clearRateLimitBuckets();
+      for (Credential each :
+          List.of(
+              fixtures.x1Key,
+              fixtures.x2Key,
+              fixtures.z1Key,
+              fixtures.x3SandboxKey,
+              fixtures.z2SandboxKey)) {
+        assertThat(client.get(BAITS, bearer(each)).statusCode()).isEqualTo(200);
+      }
+      smallClock.advance(Duration.ofHours(1));
+
+      List<HttpResponse<String>> responses = new ArrayList<>();
+      try (Connection admin = database.admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute("ALTER TABLE public.rate_limit_bucket RENAME TO rate_limit_bucket_away");
+        try {
+          for (int i = 0; i < 150; i++) {
+            responses.add(client.get(BAITS, bearer(fixtures.y1Key)));
+          }
+        } finally {
+          statement.execute(
+              "ALTER TABLE public.rate_limit_bucket_away RENAME TO rate_limit_bucket");
+        }
+      }
+
+      Counts counts = Counts.of(responses);
+      assertThat(counts.approved).isEqualTo(BURST);
+      assertThat(counts.limited).isEqualTo(50);
+      assertThat(responses)
+          .allSatisfy(response ->
+              assertThat(response.headers().firstValue(RateLimitHeaders.REMAINING)).isPresent());
     }
   }
 }

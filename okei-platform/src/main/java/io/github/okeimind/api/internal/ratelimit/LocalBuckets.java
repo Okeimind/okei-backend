@@ -3,8 +3,11 @@ package io.github.okeimind.api.internal.ratelimit;
 import io.github.bucket4j.TimeMeter;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Objects;
+import java.util.PriorityQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Baldes locais da instância, para quando o balde global não decide: na disputa da linha, com o
@@ -13,18 +16,26 @@ import java.util.concurrent.ConcurrentHashMap;
  * balde global ({@link #recordSeen}), ou cheio se ela não viu nenhum, e fica em memória até encher
  * de novo. O mapa tem teto de chaves: sem lugar para uma chave nova, {@link Decision.Full}.
  *
+ * <p>As fichas gastas no balde local não chegam ao banco. Por isso o saldo visto depois delas não
+ * substitui o local: o balde local fica com o saldo visto menos o que foi gasto só aqui e que o
+ * tempo ainda não repôs. O saldo pode ficar negativo, até uma capacidade, quando o banco aprova
+ * fichas que o local já tinha dado.
+ *
  * <p>O saldo é guardado como o instante em que o balde estaria vazio, com reposição contínua de uma
- * ficha a cada {@code 60 s / perMinute}, sem frações acumuladas.
+ * ficha a cada {@code 60 s / perMinute}, sem frações acumuladas. Esse instante só anda para a
+ * frente, e com ele o instante em que o balde enche. A fila de vencimentos usa isso: a chave é
+ * conferida no vencimento que tinha ao entrar e, se gastou depois, volta à fila com o novo.
  */
 public final class LocalBuckets {
 
   private static final long NANOS_PER_MINUTE = Duration.ofMinutes(1).toNanos();
-  private static final long SWEEP_EVERY = Duration.ofSeconds(1).toNanos();
 
   private final int maxKeys;
   private final TimeMeter clock;
   private final ConcurrentHashMap<Key, Entry> entries = new ConcurrentHashMap<>();
-  private volatile long lastSweep = Long.MIN_VALUE;
+
+  /** Vencimentos das chaves do mapa; também é a trava de quem põe e tira chave. */
+  private final PriorityQueue<Due> dues = new PriorityQueue<>(Comparator.comparingLong(Due::at));
 
   public LocalBuckets(int maxKeys, TimeMeter clock) {
     if (maxKeys < 1) {
@@ -34,18 +45,25 @@ public final class LocalBuckets {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
-  /** Guarda o saldo visto no balde global. Sem lugar para a chave, não guarda. */
+  /**
+   * Guarda o saldo visto no balde global, descontado do que foi gasto só no local. Sem lugar para a
+   * chave, não guarda.
+   */
   public void recordSeen(byte[] key, long capacity, long perMinute, long available, long atNanos) {
     Key ref = new Key(key);
-    Entry entry = entries.get(ref);
-    if (entry == null) {
-      if (!roomFor(clock.currentTimeNanos())) {
+    long perToken = NANOS_PER_MINUTE / perMinute;
+    long seenZeroAt = atNanos - Math.min(capacity, Math.max(0, available)) * perToken;
+    while (true) {
+      Entry entry = entryFor(ref, capacity, perToken, seenZeroAt, clock.currentTimeNanos());
+      if (entry == null) {
         return;
       }
-      entry = entries.computeIfAbsent(ref, any -> new Entry(capacity, perMinute));
-    }
-    synchronized (entry) {
-      entry.zeroAt = atNanos - Math.min(capacity, Math.max(0, available)) * entry.perToken;
+      synchronized (entry) {
+        if (!entry.removed) {
+          entry.see(seenZeroAt, atNanos);
+          return;
+        }
+      }
     }
   }
 
@@ -53,15 +71,17 @@ public final class LocalBuckets {
   public Decision decide(byte[] key, long capacity, long perMinute) {
     long now = clock.currentTimeNanos();
     Key ref = new Key(key);
-    Entry entry = entries.get(ref);
-    if (entry == null) {
-      if (!roomFor(now)) {
+    long perToken = NANOS_PER_MINUTE / perMinute;
+    while (true) {
+      Entry entry = entryFor(ref, capacity, perToken, now - capacity * perToken, now);
+      if (entry == null) {
         return new Decision.Full();
       }
-      entry = entries.computeIfAbsent(ref, any -> new Entry(capacity, perMinute).fullAt(now));
-    }
-    synchronized (entry) {
-      return entry.consume(now);
+      synchronized (entry) {
+        if (!entry.removed) {
+          return entry.consume(now);
+        }
+      }
     }
   }
 
@@ -70,16 +90,46 @@ public final class LocalBuckets {
     return entries.size();
   }
 
-  /** Há lugar para uma chave nova, depois de tirar as que já encheram (no máximo uma vez por s). */
-  private boolean roomFor(long now) {
-    if (entries.size() < maxKeys) {
-      return true;
+  /**
+   * O balde da chave, criado com o vazio em {@code zeroAt} se ela não tem um; {@code null} sem
+   * lugar. As chaves que já encheram saem antes de a nova entrar.
+   */
+  private @Nullable Entry entryFor(Key ref, long capacity, long perToken, long zeroAt, long now) {
+    Entry known = entries.get(ref);
+    if (known != null) {
+      return known;
     }
-    if (now - lastSweep >= SWEEP_EVERY) {
-      lastSweep = now;
-      entries.entrySet().removeIf(each -> each.getValue().isFull(now));
+    synchronized (dues) {
+      known = entries.get(ref);
+      if (known != null) {
+        return known;
+      }
+      removeRefilled(now);
+      if (entries.size() >= maxKeys) {
+        return null;
+      }
+      Entry created = new Entry(capacity, perToken, zeroAt);
+      entries.put(ref, created);
+      dues.add(new Due(created.fullAt(), ref, created));
+      return created;
     }
-    return entries.size() < maxKeys;
+  }
+
+  private void removeRefilled(long now) {
+    Due due = dues.peek();
+    while (due != null && due.at <= now) {
+      dues.poll();
+      Entry entry = due.entry;
+      synchronized (entry) {
+        if (entry.fullAt() <= now) {
+          entry.removed = true;
+          entries.remove(due.key);
+        } else {
+          dues.add(new Due(entry.fullAt(), due.key, entry));
+        }
+      }
+      due = dues.peek();
+    }
   }
 
   /** Resultado do balde local. */
@@ -95,25 +145,47 @@ public final class LocalBuckets {
     record Full() implements Decision {}
   }
 
+  /** Vencimento de uma chave: o instante em que o balde enchia quando ela entrou na fila. */
+  private record Due(long at, Key key, Entry entry) {}
+
+  /** Um balde; os campos mudam sob a trava do próprio objeto. */
   private static final class Entry {
     final long capacity;
     final long perToken;
+
+    /** Instante em que o balde estaria vazio; depois de agora, o saldo é negativo. */
     long zeroAt;
 
-    Entry(long capacity, long perMinute) {
+    /** O mesmo instante no balde global, pelo último saldo visto. */
+    long seenZeroAt;
+
+    /** A chave saiu do mapa: quem ainda tem este objeto procura o balde de novo. */
+    boolean removed;
+
+    Entry(long capacity, long perToken, long zeroAt) {
       this.capacity = capacity;
-      this.perToken = NANOS_PER_MINUTE / perMinute;
+      this.perToken = perToken;
+      this.zeroAt = zeroAt;
+      this.seenZeroAt = zeroAt;
     }
 
-    Entry fullAt(long now) {
-      zeroAt = now - capacity * perToken;
-      return this;
+    long fullAt() {
+      return zeroAt + capacity * perToken;
     }
 
-    boolean isFull(long now) {
-      synchronized (this) {
-        return now - zeroAt >= capacity * perToken;
+    /**
+     * O saldo visto no global, com a diferença entre os dois baldes mantida. Ela diminui no tempo
+     * em que o global ficou cheio, sem ter o que repor. Um saldo maior do que o tempo explica é de
+     * um comando anterior, gravado com atraso, e não muda nada.
+     */
+    void see(long globalZeroAt, long at) {
+      if (globalZeroAt < seenZeroAt) {
+        return;
       }
+      long globalBefore = Math.max(seenZeroAt, at - capacity * perToken);
+      long spentOnlyHere = Math.max(0, zeroAt - globalBefore);
+      zeroAt = globalZeroAt + spentOnlyHere;
+      seenZeroAt = globalZeroAt;
     }
 
     Decision consume(long now) {
