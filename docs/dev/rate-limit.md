@@ -75,7 +75,7 @@ Uma requisição que venceu o prazo à espera de um comando já enviado ao banco
 
 ## Estado e chave do balde
 
-A `V17__rate_limit_bucket.sql` cria `public.rate_limit_bucket`:
+A `V21__rate_limit_bucket.sql` cria `public.rate_limit_bucket`:
 
 | Coluna | Conteúdo |
 |---|---|

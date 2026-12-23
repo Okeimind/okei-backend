@@ -16,3 +16,4 @@ io.github.okeimind.idempotency.internal.IdempotencyAutoConfiguration
 io.github.okeimind.privacy.internal.crypto.CryptoAutoConfiguration
 io.github.okeimind.audit.anchor.AnchorAutoConfiguration
 io.github.okeimind.audit.internal.AuditPrivacyAutoConfiguration
+io.github.okeimind.webhooks.internal.outbox.OutboxAutoConfiguration

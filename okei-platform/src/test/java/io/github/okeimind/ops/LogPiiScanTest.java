@@ -777,6 +777,35 @@ class LogPiiScanTest {
     }
   }
 
+  /**
+   * Falhas do {@code INSERT} no outbox (chave duplicada, política e restrição) com canário no
+   * destino mascarado: a mensagem do driver traz a linha, e nem o log nem a exceção a trazem. O
+   * escritor registra só o motivo, o tipo e o {@code event_id}.
+   */
+  @Test
+  void outboxWriteFailuresLeaveOnlyTheReasonTheTypeAndTheEventIdInLogs() {
+    OutboxWriteLogScan scan = OutboxWriteLogScan.run();
+
+    assertThat(scan.exceptionTexts).hasSize(OutboxWriteLogScan.STATES.size());
+    assertThat(String.join("", scan.driverMessages))
+        .as("controle: o canário chega à mensagem do driver")
+        .contains(scan.canary)
+        .contains("Failing row contains");
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    assertThat(output).doesNotContain(scan.canary).doesNotContain("Failing row contains");
+    assertThat(scan.lines)
+        .filteredOn(
+            line -> JSON.readTree(line).get("logger").asString().endsWith(".CheckedOutboxWriter"))
+        .extracting(line -> JSON.readTree(line).get("message").asString())
+        .containsExactlyElementsOf(
+            scan.eventIds.stream()
+                .map(id -> "outbox write refused: reason=WRITE_FAILED type=otp.sent event_id=" + id)
+                .toList());
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
   private static String scopeOf(AuditLogScan scan) {
     return scan.lines.stream()
         .filter(line -> line.contains("scope=envelope:"))
