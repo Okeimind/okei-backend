@@ -1,6 +1,7 @@
 package archfixtures.idempotentpost.api;
 
 import io.github.okeimind.idempotency.IdempotencyExempt;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestMethod;
@@ -23,6 +24,12 @@ public class RootController {
   /** Isca: o caminho vem da classe. */
   @PostMapping
   public String create() {
+    return "";
+  }
+
+  /** Isca: {@code GET} no método e {@code POST} na classe; o Spring liga os dois. */
+  @GetMapping("/stats")
+  public String stats() {
     return "";
   }
 

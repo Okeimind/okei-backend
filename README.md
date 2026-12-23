@@ -58,7 +58,7 @@ Duas regras sobre os métodos de controller ficam em testes próprios, com iscas
 | Teste | O que o teste recusa |
 |---|---|
 | `ValidRequestBodyRuleTest` | Parâmetro `@RequestBody` de método de controller, em qualquer caminho, sem `@Valid` ou `@Validated`. Sem uma das duas, o Spring lê o corpo e não aplica as restrições do DTO. |
-| `IdempotentPostRuleTest` | Método de controller que aceita `POST` sob `/v1/**` (`@PostMapping`, `@RequestMapping` com `POST` no método ou na classe, ou `@RequestMapping` sem método) sem `@Idempotent`; `@IdempotencyExempt` com motivo em branco, fora da lista fixa do teste ou com motivo diferente do da lista; as duas anotações juntas. |
+| `IdempotentPostRuleTest` | Método de controller que aceita `POST` sob `/v1/**`, lido pela anotação mesclada como o Spring o lê (`@PostMapping`, `@PostExchange`, `@RequestMapping` ou `@HttpExchange` com `POST` ou sem método, no método ou na classe, anotação composta em qualquer profundidade e estereótipo de classe com o caminho), sem `@Idempotent`; `@IdempotencyExempt` com motivo em branco, fora da lista fixa do teste ou com motivo diferente do da lista; as duas anotações juntas. O `IdempotentPostRoutesTest` cobra o mesmo das rotas que a aplicação registrou. |
 
 O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
 
@@ -119,6 +119,7 @@ O módulo `idempotency` faz o `POST` anotado com `@Idempotent` produzir no máxi
 | `IdempotencyKeyParsingTest` | Formato do cabeçalho: de 1 a 255 caracteres imprimíveis do ASCII, sem espaço na borda, um valor só, e o valor fora da mensagem e do `toString()`. |
 | `RequestFingerprintTest` | Hash do pedido em forma canônica e chave da trava. |
 | `IdempotentPostRuleTest` | Todo `POST` sob `/v1/**` declara `@Idempotent` ou `@IdempotencyExempt` com motivo e entrada na lista fixa do teste, com iscas. |
+| `IdempotentPostRoutesTest` | As rotas registradas pela aplicação que aceitam `POST` sob `/v1/**` declaram a idempotência; as iscas registradas como controllers dão as mesmas violações da regra. |
 | `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos e 20 rodadas de 16 criam um recurso por chave; a mesma chave em outra conta, organização, ambiente, rota ou método não espera nem colide; a colisão da trava só dá 409; sem a trava, o índice único responde 409 ou 422 e não deixa um segundo recurso. |
 | `IdempotencyAttackIT` | Corpo, caminho e consulta diferentes; segredo de exibição única e dado pessoal fora do registro; recurso apagado ou invisível; falha depois da gravação e no commit; validade de 24 horas; cabeçalho malformado antes do banco; `GET`, `PUT` e `DELETE` sem registro; dono só do ator; escopo de API antes da repetição; `POST` sem chave sem registro e sem trava; nenhuma trava na conexão do pool de uma conexão; chave e corpo fora do log; ataques por SQL direto. |
 

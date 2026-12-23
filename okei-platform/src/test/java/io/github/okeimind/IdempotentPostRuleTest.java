@@ -16,8 +16,11 @@ import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
 import io.github.okeimind.idempotency.IdempotencyExempt;
 import io.github.okeimind.idempotency.Idempotent;
+import java.lang.reflect.Method;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.StringJoiner;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -28,9 +31,11 @@ import org.junit.jupiter.api.Test;
  * colateral passa só com {@link IdempotencyExempt}, com o motivo em texto, e com uma entrada em
  * {@link #EXEMPT_POSTS} com o mesmo motivo.
  *
- * <p>Aceita {@code POST} o método com {@code PostMapping}, com {@code RequestMapping} que declara
- * {@code POST} (no método ou na classe) e com {@code RequestMapping} sem método nenhum, que o
- * Spring MVC liga a todos.
+ * <p>O mapeamento é lido pelo {@link ControllerMappings}, como o Spring MVC o lê: aceita {@code
+ * POST} o método com {@code PostMapping} ou {@code PostExchange}, com {@code RequestMapping} ou
+ * {@code HttpExchange} que declara {@code POST} (no método ou na classe) e com um deles sem método
+ * nenhum, que o Spring MVC liga a todos, também por anotação composta e por estereótipo de classe.
+ * O {@link IdempotentPostRoutesTest} cobra o mesmo das rotas que a aplicação registrou.
  */
 class IdempotentPostRuleTest {
 
@@ -73,7 +78,7 @@ class IdempotentPostRuleTest {
                       || !ControllerMappings.underV1(controller, method)) {
                     continue;
                   }
-                  violation(method, exempt)
+                  violation(method.reflect(), exempt)
                       .ifPresent(text ->
                           events.add(
                               SimpleConditionEvent.violated(
@@ -83,32 +88,42 @@ class IdempotentPostRuleTest {
             });
   }
 
-  private static Optional<String> violation(JavaMethod method, Map<String, String> exempt) {
-    boolean idempotent = method.isAnnotatedWith(Idempotent.class);
-    Optional<String> reason =
-        method.isAnnotatedWith(IdempotencyExempt.class)
-            ? Optional.of(method.getAnnotationOfType(IdempotencyExempt.class).reason())
-            : Optional.empty();
-    if (idempotent && reason.isPresent()) {
+  /**
+   * Problema da declaração de idempotência do método de rota, ou vazio quando ele cumpre a regra.
+   * As anotações são lidas no próprio método, como o interceptor da idempotência as lê.
+   */
+  static Optional<String> violation(Method method, Map<String, String> exempt) {
+    boolean idempotent = method.getAnnotation(Idempotent.class) != null;
+    IdempotencyExempt exemption = method.getAnnotation(IdempotencyExempt.class);
+    if (idempotent && exemption != null) {
       return Optional.of("declares both @Idempotent and @IdempotencyExempt");
     }
     if (idempotent) {
       return Optional.empty();
     }
-    if (reason.isEmpty()) {
+    if (exemption == null) {
       return Optional.of("accepts POST under /v1 without @Idempotent or @IdempotencyExempt");
     }
-    if (reason.get().isBlank()) {
+    if (exemption.reason().isBlank()) {
       return Optional.of("is @IdempotencyExempt without a reason");
     }
-    String listed = exempt.get(method.getFullName());
+    String listed = exempt.get(fullName(method));
     if (listed == null) {
       return Optional.of("is @IdempotencyExempt but missing from the list of exempt POSTs");
     }
-    if (!listed.equals(reason.get())) {
+    if (!listed.equals(exemption.reason())) {
       return Optional.of("is @IdempotencyExempt with a reason that differs from the list");
     }
     return Optional.empty();
+  }
+
+  /** Nome completo do método no formato do ArchUnit: classe, nome e tipos dos parâmetros. */
+  static String fullName(Method method) {
+    StringJoiner parameters = new StringJoiner(", ", "(", ")");
+    for (Class<?> type : method.getParameterTypes()) {
+      parameters.add(type.getName());
+    }
+    return method.getDeclaringClass().getName() + "." + method.getName() + parameters;
   }
 
   @Test
@@ -135,38 +150,77 @@ class IdempotentPostRuleTest {
     }
   }
 
+  /** Isentos listados para as iscas: um com o motivo igual e um com motivo diferente. */
+  static final Map<String, String> LISTED_BAIT_EXEMPTIONS =
+      Map.of(
+          FIXTURES + ".api.EnvelopeController.preview()",
+          "Calcula a prévia do envelope e não grava nada.",
+          FIXTURES + ".api.RootController.verify()",
+          "Confere a assinatura do webhook, sem gravar.");
+
+  private static final String NO_DECLARATION =
+      " accepts POST under /v1 without @Idempotent or @IdempotencyExempt";
+
+  /** Violações esperadas nas iscas, no formato do texto da regra. */
+  static final List<String> BAIT_VIOLATIONS =
+      List.of(
+          bait("EnvelopeController.cancel()", NO_DECLARATION),
+          bait("EnvelopeController.resend()", NO_DECLARATION),
+          bait("EnvelopeController.remind()", NO_DECLARATION),
+          bait("EnvelopeController.check()", " is @IdempotencyExempt without a reason"),
+          bait(
+              "EnvelopeController.estimate()",
+              " is @IdempotencyExempt but missing from the list of exempt POSTs"),
+          bait("EnvelopeController.copy()", " declares both @Idempotent and @IdempotencyExempt"),
+          bait("RootController.test()", NO_DECLARATION),
+          bait("RootController.create()", NO_DECLARATION),
+          bait("RootController.stats()", NO_DECLARATION),
+          bait(
+              "RootController.verify()",
+              " is @IdempotencyExempt with a reason that differs from the list"),
+          bait("BareController.aliased()", NO_DECLARATION),
+          bait("BareController.deep()", NO_DECLARATION),
+          bait("ThingController.importThings()", NO_DECLARATION),
+          bait("ExchangeController.run()", NO_DECLARATION),
+          bait("ExchangeController.any()", NO_DECLARATION));
+
+  /** Métodos das iscas que cumprem a regra ou ficam fora dela. */
+  static final List<String> BAIT_COMPLIANT =
+      List.of(
+          "EnvelopeController.create()",
+          "EnvelopeController.preview()",
+          "EnvelopeController.list()",
+          "EnvelopeController.replace()",
+          "BareController.declared()",
+          "BareController.outside()",
+          "ThingController.create()",
+          "ThingController.list()",
+          "ExchangeController.create()",
+          "ExchangeController.read()",
+          "SigningPageController");
+
+  private static String bait(String method, String text) {
+    return FIXTURES + ".api." + method + text;
+  }
+
   @Test
   void postWithoutTheIdempotencyDeclarationIsRejected() {
-    String envelopes = FIXTURES + ".api.EnvelopeController.";
-    String webhooks = FIXTURES + ".api.RootController.";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
-    Map<String, String> listed =
-        Map.of(
-            envelopes + "preview()", "Calcula a prévia do envelope e não grava nada.",
-            webhooks + "verify()", "Confere a assinatura do webhook, sem gravar.");
 
-    assertThatThrownBy(() -> postsUnderV1DeclareIdempotency(FIXTURES, listed).check(fixtures))
+    assertThatThrownBy(
+            () -> postsUnderV1DeclareIdempotency(FIXTURES, LISTED_BAIT_EXEMPTIONS).check(fixtures))
         .isInstanceOf(AssertionError.class)
         .satisfies(error -> {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (9 times)")
               .contains(
-                  envelopes + "cancel() accepts POST under /v1 without",
-                  envelopes + "resend() accepts POST under /v1 without",
-                  envelopes + "remind() accepts POST under /v1 without",
-                  envelopes + "check() is @IdempotencyExempt without a reason",
-                  envelopes + "estimate() is @IdempotencyExempt but missing from the list",
-                  envelopes + "copy() declares both",
-                  webhooks + "test() accepts POST under /v1 without",
-                  webhooks + "create() accepts POST under /v1 without",
-                  webhooks + "verify() is @IdempotencyExempt with a reason that differs")
-              .doesNotContain(envelopes + "create()")
-              .doesNotContain(envelopes + "preview()")
-              .doesNotContain(envelopes + "list()")
-              .doesNotContain(envelopes + "replace()")
-              .doesNotContain("SigningPageController");
+                  "should " + DESCRIPTION + "' was violated (" + BAIT_VIOLATIONS.size() + " times)")
+              .contains(BAIT_VIOLATIONS);
+          for (String compliant : BAIT_COMPLIANT) {
+            assertThat(message).doesNotContain("." + compliant + " ");
+          }
+          assertThat(message).doesNotContain("SigningPageController");
         });
   }
 

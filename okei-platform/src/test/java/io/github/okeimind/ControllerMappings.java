@@ -1,23 +1,30 @@
 package io.github.okeimind;
 
-import com.tngtech.archunit.core.domain.JavaAnnotation;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaMethod;
+import java.lang.reflect.AnnotatedElement;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import org.jspecify.annotations.Nullable;
+import org.springframework.core.annotation.AnnotatedElementUtils;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.service.annotation.HttpExchange;
 
 /**
  * Leitura dos mapeamentos do Spring MVC nas classes importadas pelo ArchUnit, para as regras de
- * build sobre métodos de controller: se o método é de rota, os caminhos e os métodos HTTP dele,
- * inclusive pelas anotações compostas ({@code PostMapping} e as outras).
+ * build sobre métodos de controller. O mapeamento é lido como o Spring MVC o lê: pela anotação
+ * mesclada de {@code RequestMapping} ou de {@code HttpExchange}, em qualquer profundidade de
+ * anotação composta, com os aliases resolvidos ({@code PostMapping}, {@code PostExchange}, uma
+ * composta com o caminho num atributo de outro nome, um estereótipo de classe com o caminho
+ * embutido).
  */
 final class ControllerMappings {
 
   static final String CONTROLLER = "org.springframework.stereotype.Controller";
-  static final String REQUEST_MAPPING = "org.springframework.web.bind.annotation.RequestMapping";
 
   private ControllerMappings() {}
 
@@ -26,43 +33,9 @@ final class ControllerMappings {
     return type.isAnnotatedWith(CONTROLLER) || type.isMetaAnnotatedWith(CONTROLLER);
   }
 
-  /** Método com {@code RequestMapping}, direto ou por anotação composta. */
+  /** Método com mapeamento de rota, direto ou por anotação composta. */
   static boolean isHandler(JavaMethod method) {
-    return method.getAnnotations().stream().anyMatch(ControllerMappings::isMapping);
-  }
-
-  /** Caminhos dos mapeamentos entre as anotações; sem caminho declarado, "". */
-  static List<String> paths(Iterable<? extends JavaAnnotation<?>> annotations) {
-    List<String> paths = new ArrayList<>();
-    for (JavaAnnotation<?> annotation : annotations) {
-      if (!isMapping(annotation)) {
-        continue;
-      }
-      for (String attribute : List.of("value", "path")) {
-        annotation.get(attribute).ifPresent(value -> paths.addAll(texts(value)));
-      }
-    }
-    return paths.isEmpty() ? List.of("") : paths;
-  }
-
-  /**
-   * Métodos HTTP declarados nos mapeamentos, pelo atributo {@code method} do {@code RequestMapping}
-   * ou pelo {@code RequestMapping} que anota a anotação composta. Vazio quando nenhum declara: o
-   * Spring então aceita qualquer método.
-   */
-  static Set<String> httpMethods(Iterable<? extends JavaAnnotation<?>> annotations) {
-    Set<String> methods = new LinkedHashSet<>();
-    for (JavaAnnotation<?> annotation : annotations) {
-      if (!isMapping(annotation)) {
-        continue;
-      }
-      JavaAnnotation<?> mapping =
-          annotation.getRawType().getName().equals(REQUEST_MAPPING)
-              ? annotation
-              : annotation.getRawType().getAnnotationOfType(REQUEST_MAPPING);
-      mapping.get("method").ifPresent(value -> methods.addAll(texts(value)));
-    }
-    return methods;
+    return mapping(method.reflect()) != null;
   }
 
   /**
@@ -70,17 +43,27 @@ final class ControllerMappings {
    * método. Os métodos da classe e os do método se somam, como no Spring MVC.
    */
   static boolean acceptsPost(JavaClass controller, JavaMethod method) {
-    Set<String> methods = new LinkedHashSet<>(httpMethods(controller.getAnnotations()));
-    methods.addAll(httpMethods(method.getAnnotations()));
+    Set<String> methods = new LinkedHashSet<>();
+    Mapping type = mapping(controller.reflect());
+    if (type != null) {
+      methods.addAll(type.methods());
+    }
+    Mapping handler = mapping(method.reflect());
+    if (handler != null) {
+      methods.addAll(handler.methods());
+    }
     return methods.isEmpty() || methods.contains("POST");
   }
 
   /** Algum caminho da classe somado a algum do método fica em {@code /v1} ou abaixo. */
   static boolean underV1(JavaClass controller, JavaMethod method) {
-    for (String classPath : paths(controller.getAnnotations())) {
-      for (String methodPath : paths(method.getAnnotations())) {
-        String path = ("/" + classPath + "/" + methodPath).replaceAll("/+", "/");
-        if (path.equals("/v1") || path.equals("/v1/") || path.startsWith("/v1/")) {
+    Mapping type = mapping(controller.reflect());
+    Mapping handler = mapping(method.reflect());
+    List<String> classPaths = type == null ? List.of("") : type.paths();
+    List<String> methodPaths = handler == null ? List.of("") : handler.paths();
+    for (String classPath : classPaths) {
+      for (String methodPath : methodPaths) {
+        if (isUnderV1(classPath + "/" + methodPath)) {
           return true;
         }
       }
@@ -88,23 +71,40 @@ final class ControllerMappings {
     return false;
   }
 
-  private static boolean isMapping(JavaAnnotation<?> annotation) {
-    JavaClass type = annotation.getRawType();
-    return type.getName().equals(REQUEST_MAPPING) || type.isAnnotatedWith(REQUEST_MAPPING);
+  /** Caminho em {@code /v1} ou abaixo, com as barras normalizadas. */
+  static boolean isUnderV1(String path) {
+    String normalized = ("/" + path).replaceAll("/+", "/");
+    return normalized.equals("/v1") || normalized.equals("/v1/") || normalized.startsWith("/v1/");
   }
 
-  private static List<String> texts(Object value) {
-    if (value instanceof Object[] values) {
-      return Arrays.stream(values).map(ControllerMappings::name).toList();
+  /** Caminhos e métodos HTTP de um mapeamento; listas vazias quando não declarados. */
+  record Mapping(List<String> paths, Set<String> methods) {}
+
+  /**
+   * Mapeamento mesclado do elemento: o {@code RequestMapping}, ou, sem ele, o {@code HttpExchange},
+   * como o {@code RequestMappingHandlerMapping} faz. Nulo quando não há nenhum.
+   */
+  static @Nullable Mapping mapping(AnnotatedElement element) {
+    RequestMapping request =
+        AnnotatedElementUtils.findMergedAnnotation(element, RequestMapping.class);
+    if (request != null) {
+      Set<String> methods = new LinkedHashSet<>();
+      for (RequestMethod method : request.method()) {
+        methods.add(method.name());
+      }
+      return new Mapping(orEmpty(request.path()), methods);
     }
-    return List.of(name(value));
+    HttpExchange exchange = AnnotatedElementUtils.findMergedAnnotation(element, HttpExchange.class);
+    if (exchange != null) {
+      Set<String> methods =
+          exchange.method().isEmpty() ? Set.of() : Set.of(exchange.method().toUpperCase());
+      return new Mapping(orEmpty(new String[] {exchange.url()}), methods);
+    }
+    return null;
   }
 
-  /** Texto do valor; o valor de enum ({@code RequestMethod.POST}) sai pelo nome da constante. */
-  private static String name(Object value) {
-    if (value instanceof com.tngtech.archunit.core.domain.JavaEnumConstant constant) {
-      return constant.name();
-    }
-    return String.valueOf(value);
+  private static List<String> orEmpty(String[] paths) {
+    List<String> list = new ArrayList<>(Arrays.stream(paths).filter(p -> !p.isEmpty()).toList());
+    return list.isEmpty() ? List.of("") : list;
   }
 }
