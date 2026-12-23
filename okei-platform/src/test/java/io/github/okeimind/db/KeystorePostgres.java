@@ -17,11 +17,18 @@ import org.testcontainers.utility.DockerImageName;
  * Keystore de teste: uma instância {@code postgres:18} separada da do banco principal, com as
  * migrações de {@code db/keystore} aplicadas pelo administrador. As senhas, do administrador e dos
  * papéis {@code ks_migrator} e {@code ks_app}, são geradas por código a cada execução.
+ *
+ * <p>Depois das migrações, o servidor fica com {@code max_wal_size} de {@value #MAX_WAL_SIZE}, o
+ * teto da configuração do keystore, por {@code ALTER SYSTEM}: o ciclo de WAL depois de cada rodada
+ * da reescrita dá uma volta no anel, e o padrão do PostgreSQL (1 GB) faria cada ciclo de teste
+ * escrever 66 segmentos. Pelo {@code ALTER SYSTEM}, e não pela linha de comando, o teste do ciclo
+ * consegue trocar o valor.
  */
 public final class KeystorePostgres {
 
   public static final String DATABASE = "okei_keystore";
   public static final String ADMIN = "okei_keystore_admin";
+  public static final String MAX_WAL_SIZE = "256MB";
 
   private static final SecureRandom RANDOM = new SecureRandom();
 
@@ -44,7 +51,10 @@ public final class KeystorePostgres {
   /** Aplica as migrações de {@code db/keystore} com o administrador e devolve o acesso. */
   public static KeystorePostgres migrate(PostgreSQLContainer container) {
     flyway(container.getJdbcUrl(), container.getUsername(), container.getPassword()).migrate();
-    return new KeystorePostgres(container);
+    KeystorePostgres keystore = new KeystorePostgres(container);
+    keystore.executeAsAdmin("ALTER SYSTEM SET max_wal_size = '" + MAX_WAL_SIZE + "'");
+    keystore.executeAsAdmin("SELECT pg_reload_conf()");
+    return keystore;
   }
 
   static Flyway flyway(String url, String user, String password) {

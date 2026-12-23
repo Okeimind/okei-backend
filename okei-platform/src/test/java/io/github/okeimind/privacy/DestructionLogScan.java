@@ -7,6 +7,7 @@ import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.privacy.internal.keys.Aead;
 import io.github.okeimind.privacy.internal.keys.KeyWrapping;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
+import io.github.okeimind.privacy.internal.keys.KeystoreWalCycle;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
 import io.github.okeimind.shared.MutableClock;
@@ -55,6 +56,9 @@ public final class DestructionLogScan {
   public final List<String> exceptionTexts = new ArrayList<>();
   public final List<String> meterTexts = new ArrayList<>();
   public final Map<String, Set<String>> canaries = new LinkedHashMap<>();
+
+  /** Nomes de segmento do {@code pg_wal} que o keystore falso do ciclo de WAL devolveu. */
+  public final Set<String> walSegmentNames = new LinkedHashSet<>();
 
   public static DestructionLogScan run(Path directory) throws Exception {
     DestructionLogScan scan = new DestructionLogScan();
@@ -228,6 +232,26 @@ public final class DestructionLogScan {
             registry,
             KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
     CALLER.info("partitioned rewrite {}", partitioned.run());
+
+    // Ciclo de WAL pendente há 25 h: erro do servidor com os canários e o nome do segmento na
+    // mensagem, e segmento retido. O alerta de atraso sai nos dois.
+    String keyCanaries =
+        canaries.get("master key").iterator().next()
+            + canaries.get("signer key").iterator().next()
+            + wrappedCanary;
+    for (FakeWalCycleKeystore.Mode mode : FakeWalCycleKeystore.Mode.values()) {
+      FakeWalCycleKeystore fake =
+          new FakeWalCycleKeystore(keyCanaries, mode, clock.instant().minus(Duration.ofHours(25)));
+      KeystoreWalCycle cycle =
+          new KeystoreWalCycle(
+              fake.dataSource(),
+              clock,
+              registry,
+              KeystoreRewrite.DEFAULT_LOCK_TIMEOUT,
+              KeystoreRewrite.DEFAULT_RETRY_INTERVAL);
+      CALLER.info("wal cycle {}", cycle.run());
+      walSegmentNames.addAll(fake.segmentNames);
+    }
 
     // Recusa da conversão para a tabela particionada: a mensagem fica na migração
     String migration =

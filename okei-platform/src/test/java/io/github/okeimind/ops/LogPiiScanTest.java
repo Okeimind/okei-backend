@@ -361,9 +361,10 @@ class LogPiiScanTest {
    * hexadecimal, Base64 ou como lista de bytes.
    */
   /**
-   * Caminhos de falha da destruição de chave, da união, do verificador e da reescrita: nenhuma
-   * linha de log, texto de exceção nem rótulo de métrica traz a chave do signatário, a {@code
-   * wrapped_key} nem a chave mestra de teste.
+   * Caminhos de falha da destruição de chave, da união, do verificador, da reescrita e do ciclo de
+   * WAL: nenhuma linha de log, texto de exceção nem rótulo de métrica traz a chave do signatário, a
+   * {@code wrapped_key} nem a chave mestra de teste, e a falha do ciclo não traz nome de segmento
+   * do {@code pg_wal}.
    */
   @Test
   void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
@@ -389,7 +390,23 @@ class LogPiiScanTest {
         .contains("keystore_partition_unprotected")
         .contains("keystore_app_plan_unprotected")
         .contains("keystore_secret_statistics")
-        .contains("dead row versions");
+        .contains("dead row versions")
+        .contains("keystore_wal_cycle_overdue")
+        .contains("keystore WAL cycle did not finish: FAILED")
+        .contains("keystore WAL cycle did not finish: RETAINED");
+    // A falha do ciclo de WAL não traz nome de segmento nem de arquivo do pg_wal, e as métricas
+    // dele não têm rótulo.
+    assertThat(scan.walSegmentNames).isNotEmpty();
+    for (String segment : scan.walSegmentNames) {
+      assertThat(output).as("segmento do pg_wal").doesNotContain(segment);
+    }
+    assertThat(output).doesNotContain("pg_wal/");
+    List<String> walCycleMeters =
+        scan.meterTexts.stream().filter(text -> text.contains("okei.keystore.wal.")).toList();
+    assertThat(walCycleMeters).hasSizeGreaterThanOrEqualTo(5);
+    for (String text : walCycleMeters) {
+      assertThat(text).as(text).doesNotContain("tag(");
+    }
     assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
     // O único rótulo das métricas do keystore é partition, com o resto (0 a 15) ou other.
     java.util.regex.Pattern tag = java.util.regex.Pattern.compile("tag\\(([^=]+)=([^)]*)\\)");
