@@ -87,7 +87,7 @@ Toda rota em `/v1/**` exige `Authorization: Bearer <chave>`, e só esse cabeçal
 | Conta-alvo que a credencial não enxerga; recurso de outra conta ou do outro ambiente | 404 |
 | Requisição recusada pelo firewall | 400 |
 
-A ordem das checagens é: formato, comparação do hash (sempre uma, contra um resumo fixo quando o `key_id` não existe), prefixo, expiração pelo `Clock`, organização, conta, conta-alvo e escopo da rota. A linha da `resolve_credential` fica em cache por 15 segundos, sem o segredo nem o resultado da comparação: revogação e desativação valem em até 15 segundos, e a expiração vale na hora. A autenticação não escreve em `api_credential`. A conta-alvo vem só do parâmetro de consulta `account_id`: repetido, vazio ou fora do formato de identificador, ele recebe 422 `validation_failed` nomeando `account_id`, depois do 401. Método de controller marcado com `@RequiresTargetAccount` é de negócio, e a credencial de organização sem `account_id` recebe ali 422 com o motivo `required`, antes de qualquer acesso a dado; as rotas da organização (contas, credenciais e uso) não têm a marca. O limite de tentativas e as rotas de credencial com o último uso chegam em outras stories; até o limite chegar, tentativas inválidas repetidas não são limitadas.
+A ordem das checagens é: formato, comparação do hash (sempre uma, contra um resumo fixo quando o `key_id` não existe), prefixo, expiração pelo `Clock`, limite de requisições da credencial (429 com o balde esgotado), organização, conta, conta-alvo e escopo da rota. A linha da `resolve_credential` fica em cache por 15 segundos, sem o segredo nem o resultado da comparação: revogação e desativação valem em até 15 segundos, e a expiração vale na hora. A autenticação não escreve em `api_credential`. A conta-alvo vem só do parâmetro de consulta `account_id`: repetido, vazio ou fora do formato de identificador, ele recebe 422 `validation_failed` nomeando `account_id`, depois do 401. Método de controller marcado com `@RequiresTargetAccount` é de negócio, e a credencial de organização sem `account_id` recebe ali 422 com o motivo `required`, antes de qualquer acesso a dado; as rotas da organização (contas, credenciais e uso) não têm a marca. O limite de tentativas de autenticação inválidas e as rotas de credencial com o último uso ainda não existem; até esse limite chegar, tentativas inválidas repetidas não são limitadas.
 
 O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
@@ -123,13 +123,13 @@ O módulo `idempotency` faz o `POST` anotado com `@Idempotent` produzir no máxi
 | `IdempotencyKeyParsingTest` | Formato do cabeçalho: de 1 a 255 caracteres imprimíveis do ASCII, sem espaço na borda, um valor só, e o valor fora da mensagem e do `toString()`. |
 | `RequestFingerprintTest` | Hash do pedido em forma canônica e chave da trava. |
 | `IdempotentPostRuleTest` | Todo `POST` sob `/v1/**` declara `@Idempotent` ou `@IdempotencyExempt` com motivo e entrada na lista fixa do teste, com iscas. |
-| `IdempotentPostRoutesTest` | As rotas registradas pela aplicação que aceitam `POST` sob `/v1/**` declaram a idempotência; as iscas registradas como controllers dão as mesmas violações da regra. |
+| `IdempotentPostRoutesTest` | No papel `api`, as rotas registradas pela aplicação que aceitam `POST` sob `/v1/**` declaram a idempotência, e a rota de controle do papel está na lista; as iscas registradas como controllers dão as mesmas violações da regra. |
 | `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos e 20 rodadas de 16 criam um recurso por chave; a mesma chave em outra conta, organização, ambiente, rota ou método não espera nem colide; a colisão da trava só dá 409; sem a trava, o índice único responde 409 ou 422 e não deixa um segundo recurso. |
 | `IdempotencyAttackIT` | Corpo, caminho e consulta diferentes; segredo de exibição única e dado pessoal fora do registro; recurso apagado ou invisível; falha depois da gravação e no commit; validade de 24 horas; cabeçalho malformado antes do banco; `GET`, `PUT` e `DELETE` sem registro; dono só do ator; escopo de API antes da repetição; `POST` sem chave sem registro e sem trava; nenhuma trava na conexão do pool de uma conexão; chave e corpo fora do log; ataques por SQL direto. |
 
 ## Paginação
 
-O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(created_at, id)`, com `limit` de 1 a 100 (padrão 20) e a página seguinte pela comparação de linha no banco, sem `OFFSET`. O cursor é opaco, assinado por HMAC-SHA256 com a chave de `okei.api.paging.cursor-key` (obrigatória no perfil `api` fora do modo local, com pelo menos 32 bytes) e ligado ao ambiente, ao dono, à listagem, aos filtros, à direção e às variáveis de caminho; todo cursor inválido recebe o mesmo 400 `invalid_cursor`, e duas listagens com o mesmo recurso não sobem. Cada listagem declara com `@Listing` os parâmetros que aceita: nome desconhecido recebe 400 `unknown_parameter`, parâmetro de valor único repetido recebe 400 com o motivo `duplicate_parameter`, e o filtro de texto é igualdade exata com o valor ligado. O guia está em `docs/dev/paginacao.md`.
+O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(created_at, id)`, com `limit` de 1 a 100 (padrão 20) e a página seguinte pela comparação de linha no banco, sem `OFFSET`. O cursor é opaco, assinado por HMAC-SHA256 com a chave de `okei.api.paging.cursor-key` (obrigatória fora do modo local, com pelo menos 32 bytes; só o papel `api` a lê) e ligado ao ambiente, ao dono, à listagem, aos filtros, à direção e às variáveis de caminho; todo cursor inválido recebe o mesmo 400 `invalid_cursor`, e duas listagens com o mesmo recurso não sobem. Cada listagem declara com `@Listing` os parâmetros que aceita: nome desconhecido recebe 400 `unknown_parameter`, parâmetro de valor único repetido recebe 400 com o motivo `duplicate_parameter`, e o filtro de texto é igualdade exata com o valor ligado. O guia está em `docs/dev/paginacao.md`.
 
 | Teste | O que confere |
 |---|---|
@@ -139,8 +139,37 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 | `PagingNoOffsetTest` | Sem `OFFSET` nem `skip` na paginação e nos repositórios que a usam, no fonte, nas classes e nas chamadas, com isca. |
 | `ListingResourcesTest` | Duas listagens com o mesmo recurso recusam a subida; recursos distintos passam. |
 | `CursorKeyConfigTest` | A subida sem a chave do cursor, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; duas chaves iguais são recusadas. |
+| `HmacKeysTest` | `HmacKeys.PROPERTIES` igual à lista literal do teste (cursor e balde); propriedade fora da lista recusada; sem a chave fora do modo local, recusa em qualquer perfil. |
 | `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: microssegundo, ordem do banco para `uuid` nas fronteiras de sinal, filtro exato com curingas e injeção, tabela de tenant e o plano de uma página funda. |
 | `PagingTenantIT` | Pelas credenciais reais, a conta e a organização percorrem só o que a RLS mostra; cursor de outro dono ou ambiente recebe o 400 do cursor adulterado; cursor válido na posição de outra conta não mostra linha dela. |
+
+## Limite de requisições
+
+O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e nunca por IP; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; sem limite nenhum, só com o teto de chaves locais cheio. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. O guia está em `docs/dev/rate-limit.md`.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.api.rate-limit.bucket-key` | | Chave do HMAC do balde, texto com pelo menos 32 bytes em UTF-8; obrigatória no papel `api` fora do modo local, gerada a cada subida no modo local |
+| `okei.api.rate-limit.store-timeout` | `200ms` | Prazo de cada requisição no limitador, contado da chegada; vencido, decide o balde local |
+| `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
+| `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
+| `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
+| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves dos baldes locais da instância |
+
+| Teste | O que confere |
+|---|---|
+| `RateLimitPolicyTest` | Padrão, piso de 60 e limites da rajada; fonte-isca com valor inválido vira o padrão e conta. |
+| `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
+| `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
+| `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
+| `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; teto local cheio segue sem limite. |
+| `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
+| `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
+| `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
+| `RateLimitStoreIT` | Conteúdo da tabela, acesso dos papéis, linha travada e tabela ausente pelo balde local, 50 requisições com uma conexão no pool do negócio. |
+| `RateLimitConcurrencyIT` | 200 simultâneas da mesma credencial dão no máximo 100 aprovadas; linha travada, vítima, armazenamento fora e grupo cheio, no prazo de produção. |
+| `RateLimitIdempotencyIT` | O `POST` limitado não grava idempotência nem abre transação de negócio. |
+| `RateLimitLogScanIT` | Credencial, segredo e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
 
 ## Kernel compartilhado
 
@@ -334,7 +363,7 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 
 | Perfil | Papel |
 |---|---|
-| `api` | API HTTP |
+| `api` | API HTTP; o único papel que registra a `/v1`. Nos outros papéis, a `/v1` responde 404 |
 | `worker` | Processamento de filas, como entrega de webhooks e notificações |
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
@@ -524,6 +553,9 @@ docker compose --env-file .okei-local/ports.env up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
+# com a API em /v1, no papel api:
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,api
 docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 

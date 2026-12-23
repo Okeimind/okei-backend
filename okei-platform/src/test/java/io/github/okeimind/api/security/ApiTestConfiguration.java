@@ -2,6 +2,7 @@ package io.github.okeimind.api.security;
 
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
+import io.github.okeimind.iam.CredentialCheckpoint;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.tenancy.internal.DeclaredScope;
 import jakarta.servlet.Filter;
@@ -109,6 +110,19 @@ public class ApiTestConfiguration {
             "target lookup failed for " + targetAccount + " with " + authorizationValues);
       }
       return delegate.authenticate(authorizationValues, targetAccount);
+    }
+
+    @Override
+    public AuthenticationResult authenticate(
+        List<@Nullable String> authorizationValues,
+        @Nullable String targetAccount,
+        CredentialCheckpoint checkpoint) {
+      calls.incrementAndGet();
+      if (EXPLODE.equals(targetAccount)) {
+        throw new IllegalStateException(
+            "target lookup failed for " + targetAccount + " with " + authorizationValues);
+      }
+      return delegate.authenticate(authorizationValues, targetAccount, checkpoint);
     }
 
     public int calls() {

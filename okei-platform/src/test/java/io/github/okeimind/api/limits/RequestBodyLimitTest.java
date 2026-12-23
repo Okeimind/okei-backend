@@ -3,6 +3,7 @@ package io.github.okeimind.api.limits;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.ApiProbe;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.RawHttp.Body;
 import io.github.okeimind.api.RawHttp.Response;
@@ -41,6 +42,7 @@ import tools.jackson.databind.JsonNode;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(ApiProbe.class)
+@ApiRole
 class RequestBodyLimitTest {
 
   /** Teto padrão: 256 KiB. */
