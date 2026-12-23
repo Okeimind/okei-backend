@@ -99,7 +99,8 @@ class OpenApiConformanceTest {
   /**
    * Os valores da paginação no contrato são os do código: {@code limit} de 1 a 100 com padrão 20,
    * os códigos {@code invalid_cursor} e {@code unknown_parameter} no catálogo com o status 400, sem
-   * reserva, e o motivo {@code duplicate_parameter} do 400 no parâmetro {@code Limit}.
+   * reserva, o motivo {@code duplicate_parameter} do 400 no parâmetro {@code Limit} e os motivos
+   * {@code out_of_range}, {@code invalid_format} e {@code too_long} do 422.
    */
   @Test
   void pagingValuesOfTheContractAreTheConstantsOfTheCode() {
@@ -120,7 +121,19 @@ class OpenApiConformanceTest {
         .extracting(ErrorCatalog.Entry::reserved)
         .containsOnly("");
     assertThat(limit.path("description").asString().replaceAll("\\s+", " "))
-        .contains("`" + Paging.DUPLICATE_PARAMETER + "`", "400 `bad_request`");
+        .contains(
+            "`" + Paging.DUPLICATE_PARAMETER + "`",
+            "400 `bad_request`",
+            "`" + Paging.OUT_OF_RANGE + "`",
+            "`" + Paging.INVALID_FORMAT + "`");
+    assertThat(
+            contract
+                .root()
+                .at("/components/responses/ValidationFailed/description")
+                .asString()
+                .replaceAll("\\s+", " "))
+        .contains(
+            "`" + Paging.OUT_OF_RANGE + "` para `limit`", "`" + Paging.TOO_LONG + "` para filtro");
   }
 
   // Iscas do contrato quebrado
