@@ -1,0 +1,179 @@
+package io.github.okeimind.audit.anchor;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.tngtech.archunit.core.domain.JavaClass;
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import io.github.okeimind.shared.TimestampPort;
+import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/**
+ * O job e a escrita em {@code checkpoints/} existem só no perfil {@code worker}. O pacote da âncora
+ * fala com a WORM só pela {@link CheckpointWorm}, que monta só chaves de {@code
+ * checkpoints/{ambiente}/}, e usa a {@link TimestampPort} e a {@link WormPort} só pelas interfaces
+ * da raiz de {@code shared}, sem nenhum adaptador.
+ */
+class AnchorProfilesTest {
+
+  private static final String PACKAGE = "io.github.okeimind.audit.anchor";
+
+  @Test
+  void workerHasTheJobAndTheCheckpointWriter() {
+    AnchorScheduleTest.runner()
+        .run(context ->
+            assertThat(context)
+                .hasNotFailed()
+                .hasSingleBean(AnchorJob.class)
+                .hasSingleBean(Checkpointer.class)
+                .hasSingleBean(AnchorMetrics.class));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "seal", "validator"})
+  void otherProfilesHaveNeitherTheJobNorTheCheckpointWriter(String profile) {
+    AnchorScheduleTest.runner()
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile))
+        .run(context ->
+            assertThat(context)
+                .hasNotFailed()
+                .doesNotHaveBean(AnchorJob.class)
+                .doesNotHaveBean(Checkpointer.class)
+                .doesNotHaveBean(AnchorMetrics.class));
+  }
+
+  @Test
+  void keysAreOnlyUnderTheCheckpointPrefixOfTheEnvironment() {
+    assertThat(CheckpointWorm.key("production", 1))
+        .isEqualTo("checkpoints/production/00000000000000000001");
+    assertThat(CheckpointWorm.key("sandbox", 288L * 365 * 100))
+        .isEqualTo("checkpoints/sandbox/00000000000010512000");
+    assertThat(CheckpointWorm.prefix("sandbox")).isEqualTo("checkpoints/sandbox/");
+    for (String environment : List.of("local", "test", "", "PRODUCTION", "production/..")) {
+      assertThatThrownBy(() -> CheckpointWorm.prefix(environment))
+          .as(environment)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    assertThatThrownBy(() -> CheckpointWorm.key("production", 0))
+        .isInstanceOf(IllegalArgumentException.class);
+  }
+
+  /**
+   * Numa rodada que grava, regrava e para, toda chave e prefixo pedidos à porta são do ambiente.
+   */
+  @Test
+  void everyKeyTheJobAsksTheWormForIsUnderTheCheckpointPrefixOfTheEnvironment() {
+    UnitRig rig = new UnitRig(Instant.parse("2026-12-19T10:00:00Z"));
+    RecordingWorm recording = new RecordingWorm(rig.worm);
+    Checkpointer checkpointer =
+        new Checkpointer(
+            rig.store, recording, rig.timestamps, rig.clock, rig.metrics, Checkpointer.Hooks.NONE);
+    for (String environment : List.of("production", "sandbox")) {
+      rig.store.heads(environment, List.of(UnitRig.head(environment, 1)));
+      checkpointer.run(environment);
+      rig.clock.advance(java.time.Duration.ofHours(1));
+      checkpointer.run(environment);
+      rig.store.checkpoints.get(environment).remove(2L);
+      rig.clock.advance(java.time.Duration.ofHours(1));
+      checkpointer.run(environment);
+    }
+    assertThat(recording.keys).isNotEmpty();
+    assertThat(recording.keys)
+        .allSatisfy(
+            key -> assertThat(key).matches("checkpoints/(production|sandbox)/([0-9]{20})?"));
+    assertThat(recording.keys).anyMatch(key -> key.startsWith("checkpoints/sandbox/"));
+  }
+
+  @Test
+  void onlyCheckpointWormUsesTheWormPortAndNoAnchorClassUsesAnAdapter() {
+    JavaClasses classes =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .importPackages(PACKAGE);
+    assertThat(classes.contain(PACKAGE + ".Checkpointer")).isTrue();
+    assertThat(dependents(classes, WormPort.class.getName()))
+        .containsExactlyInAnyOrder(
+            PACKAGE + ".CheckpointWorm",
+            PACKAGE + ".Checkpointer",
+            PACKAGE + ".AnchorAutoConfiguration");
+    assertThat(accessors(classes, WormPort.class.getName()))
+        .containsExactly(PACKAGE + ".CheckpointWorm");
+    assertThat(dependents(classes, TimestampPort.class.getName()))
+        .containsExactlyInAnyOrder(PACKAGE + ".Checkpointer", PACKAGE + ".AnchorAutoConfiguration");
+    for (JavaClass type : classes) {
+      assertThat(
+              type.getDirectDependenciesFromSelf().stream()
+                  .map(d -> d.getTargetClass().getPackageName())
+                  .filter(p -> p.startsWith("io.github.okeimind.shared.adapters"))
+                  .toList())
+          .as(type.getName())
+          .isEmpty();
+    }
+  }
+
+  private static Set<String> dependents(JavaClasses classes, String target) {
+    return classes.stream()
+        .filter(type ->
+            type.getDirectDependenciesFromSelf().stream()
+                .anyMatch(d -> d.getTargetClass().getName().equals(target)))
+        .map(JavaClass::getName)
+        .collect(Collectors.toSet());
+  }
+
+  /** Classes que chamam um método da porta. */
+  private static Set<String> accessors(JavaClasses classes, String target) {
+    return classes.stream()
+        .filter(type ->
+            type.getMethodCallsFromSelf().stream()
+                .anyMatch(call -> call.getTargetOwner().getName().equals(target)))
+        .map(JavaClass::getName)
+        .collect(Collectors.toSet());
+  }
+
+  /** WORM que guarda toda chave e prefixo pedidos. */
+  private static final class RecordingWorm implements WormPort {
+
+    final List<String> keys = new ArrayList<>();
+    private final VersionAppendingWorm delegate;
+
+    RecordingWorm(VersionAppendingWorm delegate) {
+      this.delegate = delegate;
+    }
+
+    @Override
+    public String putIfAbsent(String key, byte[] content) {
+      keys.add(key);
+      return delegate.putIfAbsent(key, content);
+    }
+
+    @Override
+    public Optional<byte[]> read(String key, String versionId) {
+      keys.add(key);
+      return delegate.read(key, versionId);
+    }
+
+    @Override
+    public List<String> list(String prefix) {
+      keys.add(prefix);
+      return delegate.list(prefix);
+    }
+
+    @Override
+    public List<String> versions(String key) {
+      keys.add(key);
+      return delegate.versions(key);
+    }
+  }
+}

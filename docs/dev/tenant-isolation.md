@@ -238,7 +238,7 @@ A `V11__audit_trail.sql` cria as tabelas da trilha. O guia completo, com os gati
 | `audit_checkpoint` | não | `environment` sem dado de tenant; chave primária `(environment, id)` |
 | `audit_checkpoint_leaf` | não | `environment` sem dado de tenant; chave estrangeira `(environment, checkpoint_id)` |
 
-Como em `api_credential`, `account_id` nulo marca a linha da organização: a chave composta para `account` não a confere, e `organization_id` também referencia `organization (id)`. Com a política padrão, essa linha só aparece no escopo `org` da própria organização e do mesmo ambiente. As tabelas de checkpoint nascem sem grant para os papéis de runtime.
+Como em `api_credential`, `account_id` nulo marca a linha da organização: a chave composta para `account` não a confere, e `organization_id` também referencia `organization (id)`. Com a política padrão, essa linha só aparece no escopo `org` da própria organização e do mesmo ambiente. As tabelas de checkpoint nasceram sem grant para os papéis de runtime; a `V15__anchor_checkpoint_job.sql` dá `SELECT` e `INSERT` só ao `app_worker`, papel do job de checkpoint (`docs/dev/anchor.md`).
 
 `app_api`, `app_worker` e `app_seal` têm `SELECT` e `INSERT` em `audit_chain` e em `audit_event`, e `UPDATE` só em `last_seq` e `last_hash` de `audit_chain`. Nenhum `UPDATE`, `DELETE` nem `TRUNCATE` em `audit_event`; um gatilho recusa os três para todo papel, inclusive o dono e o administrador.
 
@@ -301,9 +301,13 @@ O `app_migrator` não é membro do `app_bootstrap` e não pode lhe passar uma fu
 |---|---|---|---|
 | `claim_jobs(text, integer, interval)` | `V2__jobs.sql`, recriada na `V6__bootstrap_and_queue_functions.sql` | id do job, organização, conta, ambiente, número da tentativa e token de lease | `app_worker`, `app_seal` |
 | `resolve_credential(text)` | `V7__api_credential.sql` | id da credencial, organização, conta (nula na credencial da organização), ambiente, `secret_sha256`, escopos, `expires_at`, estado da conta (nulo na credencial da organização) e estado da organização | `app_api` |
+| `list_advanced_heads(text)` | `V15__anchor_checkpoint_job.sql` | tipo e id do escopo, `seq` e hash das cabeças do ambiente pedido que nenhum checkpoint do mesmo ambiente ancorou | `app_worker` |
+| `event_hash_at(text, text[], uuid[], bigint[])` | `V15__anchor_checkpoint_job.sql` | `(ord, hash)` por posição pedida, com o hash gravado do evento do ambiente pedido ou nulo; até 10.000 posições por chamada | `app_worker` |
 | `list_destroyed_key_events(uuid, integer)` | `V16__list_destroyed_key_events.sql` | `key_ref` e a quantidade de eventos `signer.key_destroyed`, de todos os tenants e dos dois ambientes, em ordem de `key_ref`; sem tenant, signatário, instante nem motivo | `app_worker` |
 
 A `resolve_credential` recebe o `key_id` e devolve só as colunas da tabela acima, sem nome, último uso, revogação, `key_id` nem segredo. Credencial revogada não devolve linha, como `key_id` desconhecido ou malformado: zero linhas, sem erro, com as mesmas colunas. Credencial expirada volta com o `expires_at`: a função não filtra pela hora do banco, e a aplicação confere a expiração com o `Clock`. O estado da conta e o da organização voltam como estão (`active` ou `deactivated`), para a aplicação decidir. O `app_bootstrap` lê só as colunas que o corpo usa: as de `api_credential`, menos nome e instantes que não a expiração e a revogação, e `id` e `status` de `account` e de `organization`.
+
+As duas funções da âncora servem ao job de checkpoint, que lê a trilha sem contexto de tenant. Elas não devolvem tenant, conteúdo, tipo de evento, ator nem payload, e filtram pelo ambiente pedido: cabeças e eventos de `production` nunca aparecem na chamada de `sandbox`, nem o inverso. O `app_bootstrap` lê só as colunas que os corpos usam em `audit_chain`, `audit_event` e `audit_checkpoint_leaf`. O job está em `docs/dev/anchor.md`.
 
 A `list_destroyed_key_events(p_after, p_limit)` devolve menos do que as outras: nem a identificação do tenant. Ela serve ao item 3 do verificador de destruição, que compara os eventos de destruição com as lápides do principal sem abrir contexto de tenant. Devolve os `key_ref` depois de `p_after` (nulo = do início), em ordem, até `p_limit`, de 1 a 10.000; fora disso, `AT005`. O `app_bootstrap` lê só `event_type` e `payload` de `audit_event`. O corpo usa operadores qualificados (`OPERATOR(pg_catalog.=)`), e o `BootstrapCatalogIT` confere que um operador-isca de igualdade de texto não faz entrar evento de outro tipo.
 

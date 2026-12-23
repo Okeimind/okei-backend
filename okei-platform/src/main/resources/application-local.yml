@@ -57,11 +57,13 @@ okei:
   kms:
     local:
       master-key-file: .okei-local/kms/master.key,../.okei-local/kms/master.key
-  # WORM local (lápides e checkpoints): um diretório relativo ao diretório de trabalho, criado na
-  # primeira gravação. Fica fora do Compose; o bucket anchors do SeaweedFS não é usado como WORM.
+  # WORM local (lápides e checkpoints), criada na primeira gravação. Os dois caminhos cobrem a raiz
+  # do repositório e o diretório do módulo; vale o primeiro cujo .okei-local tem o ports.env, e
+  # assim a aplicação e os testes usam a mesma WORM, a da raiz. Fica fora do Compose; o bucket
+  # anchors do SeaweedFS não é usado como WORM.
   worm:
     local:
-      directory: .okei-local/worm
+      directory: .okei-local/worm,../.okei-local/worm
   # Endpoint, região e bucket de cada rota ficam em storage_location (db/local/afterMigrate.sql).
   storage:
     s3:
