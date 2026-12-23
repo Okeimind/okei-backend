@@ -700,8 +700,9 @@ class LogPiiScanTest {
   /**
    * Caminhos de falha do job da âncora: TSA fora do ar e recusada, WORM fora do ar na leitura e na
    * escrita, queda entre a WORM e o banco, checkpoint regravado da WORM que não confere e as
-   * rodadas paradas seguintes, versão extra, cauda apagada e banco à frente da WORM, com canários
-   * no carimbo, no escopo e na chave da WORM. Nenhuma linha traz um canário, nem codificado.
+   * rodadas paradas seguintes, versão extra, cauda apagada e banco à frente da WORM, e a mesma
+   * divergência em duas conferências diárias, com canários no carimbo, no escopo e na chave da
+   * WORM. Nenhuma linha traz um canário, nem codificado.
    */
   @Test
   void anchorFailurePathsLeaveNoTokenScopeOrWormKeyInLogs() {
@@ -731,6 +732,8 @@ class LogPiiScanTest {
                 + " reason=checkpoint_differs")
         .contains("reason=worm_not_compliant")
         .contains("alert=anchor_extra_version")
+        .containsPattern(
+            "(?s)(checkpoint_id=2 reason=checkpoint_differs.*conferred_through=1 alerts=1.*){2}")
         .contains("anchor conference: environment=production outcome=WORM_UNAVAILABLE")
         .contains("worker refused");
     assertThat(String.join("", scan.exceptionTexts))

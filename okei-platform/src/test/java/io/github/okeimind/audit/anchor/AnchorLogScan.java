@@ -31,9 +31,10 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
  * com o carimbo, o escopo ou a chave trocados por um canário, versão extra, cauda apagada, banco à
  * frente da WORM, checkpoint regravado que não confere e as rodadas paradas seguintes, todas pelo
  * {@link AnchorJob}, que registra a falha da rodada. Também a conferência diária (linha com o
- * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar)
- * e a subida do {@code worker} recusada sem {@code WormPort} e com um bucket fora do modo
- * compliance. Os canários são gerados por código, só com letras.
+ * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar;
+ * e a mesma divergência em duas conferências, com o carimbo e a chave da linha trocados) e a subida
+ * do {@code worker} recusada sem {@code WormPort} e com um bucket fora do modo compliance. Os
+ * canários são gerados por código, só com letras.
  */
 public final class AnchorLogScan {
 
@@ -206,6 +207,37 @@ public final class AnchorLogScan {
         daily,
         new AnchorConference(
             daily.store, down, compliance, Duration.ofMinutes(75), daily.clock, daily.metrics));
+
+    // Divergência repetida: a linha 2 com o carimbo e a chave trocados por canários, conferida duas
+    // vezes pela mesma instância, com a marca no 1. No log também se procura o prefixo da chave
+    // real, porque a máscara cobre os 20 dígitos do id
+    UnitRig repeated = new UnitRig(start);
+    repeated.store.heads("production", List.of(head));
+    job(repeated, repeated.checkpointer());
+    repeated.clock.advance(Duration.ofHours(1));
+    job(repeated, repeated.checkpointer());
+    repeated
+        .store
+        .checkpoints
+        .get("production")
+        .computeIfPresent(
+            2L,
+            (id, row) ->
+                withToken(row, canaries.get("token").getBytes(StandardCharsets.UTF_8))
+                    .withWorm("checkpoints/production/" + canaries.get("key"), "1"));
+    canaries.put("key prefix", CheckpointWorm.prefix("production"));
+    AnchorConference held =
+        new AnchorConference(
+            repeated.store,
+            repeated.worm,
+            compliance,
+            Duration.ofMinutes(75),
+            repeated.clock,
+            repeated.metrics);
+    for (int day = 0; day < 2; day++) {
+      conference(repeated, held);
+      repeated.clock.advance(Duration.ofDays(1));
+    }
 
     // Subida do worker recusada: sem WormPort, com o bucket configurado com um canário, e com o
     // bucket de um ambiente fora do modo compliance
