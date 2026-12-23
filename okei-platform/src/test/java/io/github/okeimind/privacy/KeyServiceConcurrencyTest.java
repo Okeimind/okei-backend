@@ -52,13 +52,20 @@ class KeyServiceConcurrencyTest {
   static final int HOT_KEYS = 8;
   static final long MIN_CLOCK_JUMPS = 200;
   static final long MIN_EVICTS_DURING_READ = 500;
-  static final long MIN_HOT_READS = 20_000;
+
+  /**
+   * Leituras quentes mínimas. Com a cópia do cache fora da trava da entrada, a leitura quente com
+   * subchave errada apareceu perto de uma vez a cada 30 mil numa máquina carregada, e a taxa cai
+   * quando a carga cai; com 1 milhão de leituras quentes, a média medida por execução foi de 31, e
+   * a chance de uma execução passar verde fica abaixo de uma em um milhão.
+   */
+  static final long MIN_HOT_READS = 1_000_000;
 
   /** Leituras entre dois saltos de relógio: o número de saltos segue as leituras, não o tempo. */
   static final long READS_PER_JUMP = 200;
 
   /** Múltiplo do volume de leituras depois do qual a falta de cobertura reprova. */
-  static final long COVERAGE_BUDGET = 20;
+  static final long COVERAGE_BUDGET = 50;
 
   /** Só contra travamento: a corrida padrão leva segundos numa máquina livre. */
   static final Duration HANG_CEILING = Duration.ofMinutes(10);
