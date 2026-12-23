@@ -98,6 +98,8 @@ class AuditImmutabilityIT {
   /** Índices únicos das tabelas da trilha, com as colunas na ordem. */
   private static final List<String> UNIQUE_INDEXES =
       List.of(
+          "audit_anchor_halt audit_anchor_halt_pkey (environment, id) primary",
+          "audit_anchor_halt_ack audit_anchor_halt_ack_pkey (environment, halt_id) primary",
           "audit_chain audit_chain_pkey (environment, scope_type, scope_id) primary",
           "audit_checkpoint audit_checkpoint_pkey (environment, id) primary",
           "audit_checkpoint_leaf audit_checkpoint_leaf_pkey (environment, checkpoint_id,"
@@ -113,6 +115,10 @@ class AuditImmutabilityIT {
           "app_api audit_event SELECT",
           "app_seal audit_event INSERT",
           "app_seal audit_event SELECT",
+          "app_worker audit_checkpoint INSERT",
+          "app_worker audit_checkpoint SELECT",
+          "app_worker audit_checkpoint_leaf INSERT",
+          "app_worker audit_checkpoint_leaf SELECT",
           "app_worker audit_event INSERT",
           "app_worker audit_event SELECT");
 
@@ -287,10 +293,11 @@ class AuditImmutabilityIT {
   }
 
   @Test
-  void runtimeRolesOnlyInsertAndReadEventsAndHaveNothingOnCheckpoints() throws SQLException {
+  void runtimeRolesOnlyInsertAndReadEventsAndOnlyTheWorkerInsertsAndReadsCheckpoints()
+      throws SQLException {
     try (Connection admin = database.admin()) {
       assertThat(eventAndCheckpointGrants(admin))
-          .containsExactlyElementsOf(EVENT_AND_CHECKPOINT_GRANTS);
+          .containsExactlyInAnyOrderElementsOf(EVENT_AND_CHECKPOINT_GRANTS);
     }
   }
 

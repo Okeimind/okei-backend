@@ -72,6 +72,14 @@ class BootstrapCatalogIT {
       "public.fail_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone,"
           + " p_error text)";
   static final String RESOLVE_CREDENTIAL = "public.resolve_credential(p_key_id text)";
+  static final String LIST_ADVANCED_HEADS = "public.list_advanced_heads(p_environment text)";
+  static final String EVENT_HASH_AT =
+      "public.event_hash_at(p_environment text, p_scope_type text[], p_scope_id uuid[],"
+          + " p_seq bigint[])";
+
+  /** Teto de posições por chamada da event_hash_at, fixo no teste. */
+  static final int EVENT_HASH_AT_LIMIT = 10_000;
+
   static final String LIST_DESTROYED_KEY_EVENTS =
       "public.list_destroyed_key_events(p_after uuid, p_limit integer)";
 
@@ -482,6 +490,110 @@ class BootstrapCatalogIT {
   }
 
   /**
+   * Fixo no teste, sem depender do arquivo: só o app_worker executa as funções da âncora, sem
+   * PUBLIC na ACL, e o app_api, o app_seal, o app_validator e o app_migrator recebem 42501.
+   */
+  @Test
+  void anchorFunctionsAreExecutedOnlyByTheWorkerRole() throws SQLException {
+    Map<String, String> calls =
+        Map.of(
+            LIST_ADVANCED_HEADS,
+            "SELECT * FROM public.list_advanced_heads('production')",
+            EVENT_HASH_AT,
+            "SELECT * FROM public.event_hash_at('production', '{}', '{}', '{}')");
+    try (Connection admin = database.admin()) {
+      for (String function : calls.keySet()) {
+        String procedure = regprocedure(admin, function);
+        assertThat(canExecute(admin, "app_worker", procedure)).as(function).isTrue();
+        for (String role : List.of("app_api", "app_seal", "app_validator", "app_migrator")) {
+          assertThat(canExecute(admin, role, procedure)).as(role + " " + function).isFalse();
+        }
+        try (PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT a.privilege_type FROM pg_catalog.pg_proc p,"
+                    + " pg_catalog.aclexplode(p.proacl) a"
+                    + " WHERE p.oid = ?::regprocedure AND a.grantee = 0")) {
+          statement.setString(1, procedure);
+          assertThat(strings(statement)).as(function).isEmpty();
+        }
+      }
+    }
+    for (String role : List.of("app_api", "app_seal", "app_validator", "app_migrator")) {
+      for (String call : calls.values()) {
+        try (Connection connection = database.connectAs(role);
+            Statement statement = connection.createStatement()) {
+          assertThatThrownBy(() -> statement.executeQuery(call))
+              .as(role + " " + call)
+              .isInstanceOfSatisfying(
+                  SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("42501"));
+        }
+      }
+    }
+  }
+
+  /** As funções da âncora devolvem só o escopo opaco, o seq e o hash, sem tenant nem conteúdo. */
+  @Test
+  void anchorFunctionsReturnOnlyTheScopeTheSeqAndTheHash() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_function_result("
+                      + "'public.list_advanced_heads(text)'::regprocedure)"))
+          .containsExactly("TABLE(scope_type text, scope_id uuid, seq bigint, hash text)");
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_function_result("
+                      + "'public.event_hash_at(text, text[], uuid[], bigint[])'::regprocedure)"))
+          .containsExactly("TABLE(ord integer, hash text)");
+    }
+  }
+
+  /**
+   * Cabeças e eventos de cada ambiente aparecem só na chamada do próprio ambiente, nos dois
+   * sentidos, como o app_worker.
+   */
+  @Test
+  void anchorFunctionsNeverMixTheEnvironments() throws SQLException {
+    UUID organization = anchorOrganization();
+    String production = hashOf("mix-production-" + organization);
+    String sandbox = hashOf("mix-sandbox-" + organization);
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("SET LOCAL session_replication_role = replica");
+      }
+      insertHead(admin, "production", organization, 1, production);
+      insertEvent(admin, "production", organization, 1, production);
+      insertHead(admin, "sandbox", organization, 1, sandbox);
+      insertEvent(admin, "sandbox", organization, 1, sandbox);
+      admin.commit();
+    }
+    try (Connection worker = database.connectAs("app_worker")) {
+      for (String environment : List.of("production", "sandbox")) {
+        String expected = environment.equals("production") ? production : sandbox;
+        try (PreparedStatement statement =
+            worker.prepareStatement(
+                "SELECT hash FROM public.list_advanced_heads(?) WHERE scope_id = ?")) {
+          statement.setString(1, environment);
+          statement.setObject(2, organization);
+          assertThat(strings(statement)).as(environment).containsExactly(expected);
+        }
+        assertThat(
+                eventHashes(
+                    worker,
+                    environment,
+                    List.of("organization"),
+                    List.of(organization),
+                    List.of(1L)))
+            .as(environment)
+            .containsExactly(expected);
+      }
+    }
+  }
+
+  /**
    * Fixo no teste, sem depender do arquivo: só o app_worker executa a list_destroyed_key_events, e
    * o PUBLIC não aparece na ACL. Cada outro papel com login recebe 42501 ao chamar a função.
    */
@@ -550,6 +662,74 @@ class BootstrapCatalogIT {
             "SELECT count(*)::text FROM public.list_destroyed_key_events(NULL, " + limit + ")");
       }
     }
+  }
+
+  /**
+   * A event_hash_at aceita até 10.000 posições e recusa, com AT006, uma a mais, vetores de tamanhos
+   * diferentes e vetor nulo.
+   */
+  @Test
+  void eventHashAtRefusesMoreThanTenThousandPositionsAndVectorsOfDifferentSizes()
+      throws SQLException {
+    UUID organization = UUID.randomUUID();
+    try (Connection worker = database.connectAs("app_worker")) {
+      assertThat(
+              eventHashes(
+                  worker,
+                  "production",
+                  java.util.Collections.nCopies(EVENT_HASH_AT_LIMIT, "organization"),
+                  java.util.Collections.nCopies(EVENT_HASH_AT_LIMIT, organization),
+                  java.util.Collections.nCopies(EVENT_HASH_AT_LIMIT, 1L)))
+          .hasSize(EVENT_HASH_AT_LIMIT)
+          .containsOnlyNulls();
+      int over = EVENT_HASH_AT_LIMIT + 1;
+      List<List<List<?>>> refused =
+          List.of(
+              List.of(
+                  java.util.Collections.nCopies(over, "organization"),
+                  java.util.Collections.nCopies(over, organization),
+                  java.util.Collections.nCopies(over, 1L)),
+              List.of(
+                  List.of("organization", "organization"), List.of(organization), List.of(1L, 2L)),
+              List.of(List.of("organization"), List.of(organization), List.of(1L, 2L)),
+              List.of(List.of("organization"), List.of(organization, organization), List.of(1L)));
+      for (List<List<?>> vectors : refused) {
+        assertThatThrownBy(() ->
+                eventHashes(
+                    worker,
+                    "production",
+                    castStrings(vectors.get(0)),
+                    castUuids(vectors.get(1)),
+                    castLongs(vectors.get(2))))
+            .as(
+                "sizes %d %d %d",
+                vectors.get(0).size(), vectors.get(1).size(), vectors.get(2).size())
+            .isInstanceOfSatisfying(
+                SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("AT006"));
+      }
+      try (Statement statement = worker.createStatement()) {
+        assertThatThrownBy(() ->
+                statement.executeQuery(
+                    "SELECT * FROM public.event_hash_at('production', NULL, '{}', '{}')"))
+            .isInstanceOfSatisfying(
+                SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("AT006"));
+      }
+    }
+  }
+
+  @SuppressWarnings("unchecked")
+  private static List<String> castStrings(List<?> values) {
+    return (List<String>) values;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static List<UUID> castUuids(List<?> values) {
+    return (List<UUID>) values;
+  }
+
+  @SuppressWarnings("unchecked")
+  private static List<Long> castLongs(List<?> values) {
+    return (List<Long>) values;
   }
 
   /** Colunas devolvidas pela claim_jobs, fixas: sem tipo, sem payload e sem estado. */
@@ -796,7 +976,9 @@ class BootstrapCatalogIT {
           "gen_random_uuid",
           "gen_random_uuid() RETURNS uuid LANGUAGE sql AS $$SELECT '" + BAIT_TOKEN + "'::uuid$$",
           "current_setting",
-          "current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$SELECT 'org'$$");
+          "current_setting(text, boolean) RETURNS text LANGUAGE sql AS $$SELECT 'org'$$",
+          "cardinality",
+          "cardinality(anyarray) RETURNS integer LANGUAGE sql AS $$SELECT 1$$");
 
   /**
    * Operador-isca: um {@code =} entre textos que é sempre verdadeiro. No corpo da
@@ -832,6 +1014,8 @@ class BootstrapCatalogIT {
           RESCHEDULE_JOB, "current_setting",
           FAIL_JOB, "current_setting",
           RESOLVE_CREDENTIAL, TEXT_EQUALITY,
+          LIST_ADVANCED_HEADS, TEXT_EQUALITY,
+          EVENT_HASH_AT, "cardinality",
           LIST_DESTROYED_KEY_EVENTS, TEXT_EQUALITY);
 
   /** Papel de runtime que executa cada função listada e roda o ataque dela. */
@@ -842,6 +1026,8 @@ class BootstrapCatalogIT {
           RESCHEDULE_JOB, "app_worker",
           FAIL_JOB, "app_worker",
           RESOLVE_CREDENTIAL, "app_api",
+          LIST_ADVANCED_HEADS, "app_worker",
+          EVENT_HASH_AT, "app_worker",
           LIST_DESTROYED_KEY_EVENTS, "app_worker");
 
   /** Cenário de uma função listada: prepara a linha, chama a função e devolve o que observou. */
@@ -858,6 +1044,8 @@ class BootstrapCatalogIT {
           RESCHEDULE_JOB, "returned=true status=pending runAtAhead=true",
           FAIL_JOB, "returned=true status=failed",
           RESOLVE_CREDENTIAL, "known=1 match=true revoked=0 unknown=0",
+          LIST_ADVANCED_HEADS, "rows=1 seq=2 match=true",
+          EVENT_HASH_AT, "rows=2 first=true second=null refused=true",
           LIST_DESTROYED_KEY_EVENTS, "first=2 second=1 otherType=false paged=second");
 
   static Map<String, Scenario> scenarios() {
@@ -882,6 +1070,8 @@ class BootstrapCatalogIT {
             transitionScenario(
                 worker, "public.fail_job(?, ?, pg_catalog.clock_timestamp(), 'attack')", ""));
     scenarios.put(RESOLVE_CREDENTIAL, BootstrapCatalogIT::resolveScenario);
+    scenarios.put(LIST_ADVANCED_HEADS, BootstrapCatalogIT::advancedHeadsScenario);
+    scenarios.put(EVENT_HASH_AT, BootstrapCatalogIT::eventHashScenario);
     scenarios.put(LIST_DESTROYED_KEY_EVENTS, BootstrapCatalogIT::destroyedKeyEventsScenario);
     return scenarios;
   }
@@ -1106,6 +1296,209 @@ class BootstrapCatalogIT {
         api.prepareStatement("SELECT id::text FROM public.resolve_credential(?)")) {
       statement.setString(1, keyId);
       return strings(statement);
+    }
+  }
+
+  /**
+   * Organização nova com cabeça no escopo da organização em produção ({@code seq} 2) e em sandbox
+   * ({@code seq} 3), e outra organização cuja cabeça de produção já é folha de um checkpoint. A
+   * sessão lista as cabeças de produção e olha só as duas organizações do cenário. Com o
+   * operador-isca no corpo, a cabeça de sandbox e a já ancorada também apareceriam.
+   */
+  private static String advancedHeadsScenario(Connection worker) throws SQLException {
+    UUID advanced = anchorOrganization();
+    UUID anchored = anchorOrganization();
+    String productionHash = hashOf("production-" + advanced);
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("SET LOCAL session_replication_role = replica");
+      }
+      insertHead(admin, "production", advanced, 2, productionHash);
+      insertHead(admin, "sandbox", advanced, 3, hashOf("sandbox-" + advanced));
+      insertHead(admin, "production", anchored, 1, hashOf("production-" + anchored));
+      long checkpoint = 1_000_000L + SEQUENCE.incrementAndGet();
+      insertCheckpointWithLeaf(admin, "production", checkpoint, anchored, 1);
+      admin.commit();
+    }
+    List<String> rows = new ArrayList<>();
+    try (PreparedStatement statement =
+        worker.prepareStatement(
+            "SELECT scope_id, seq, hash FROM public.list_advanced_heads('production')"
+                + " WHERE scope_id = ANY (?)")) {
+      statement.setArray(1, worker.createArrayOf("uuid", new Object[] {advanced, anchored}));
+      try (ResultSet result = statement.executeQuery()) {
+        while (result.next()) {
+          rows.add(
+              "seq="
+                  + result.getLong(2)
+                  + " match="
+                  + (advanced.equals(result.getObject(1, UUID.class))
+                      && productionHash.equals(result.getString(3))));
+        }
+      }
+    }
+    return "rows=" + rows.size() + (rows.size() == 1 ? " " + rows.getFirst() : "");
+  }
+
+  /**
+   * Organização nova com o evento 1 em produção e em sandbox, com hashes diferentes. A sessão pede
+   * o evento 1 e o 2 em produção e, em outra chamada, uma posição a mais que o teto. Com a isca de
+   * {@code cardinality} no corpo, o teto deixaria de valer.
+   */
+  private static String eventHashScenario(Connection worker) throws SQLException {
+    UUID organization = anchorOrganization();
+    String productionHash = hashOf("event-production-" + organization);
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("SET LOCAL session_replication_role = replica");
+      }
+      insertEvent(admin, "production", organization, 1, productionHash);
+      insertEvent(admin, "sandbox", organization, 1, hashOf("event-sandbox-" + organization));
+      admin.commit();
+    }
+    List<String> hashes =
+        eventHashes(
+            worker,
+            "production",
+            List.of("organization", "organization"),
+            List.of(organization, organization),
+            List.of(1L, 2L));
+    String refused;
+    try {
+      int size = EVENT_HASH_AT_LIMIT + 1;
+      eventHashes(
+          worker,
+          "production",
+          java.util.Collections.nCopies(size, "organization"),
+          java.util.Collections.nCopies(size, organization),
+          java.util.Collections.nCopies(size, 1L));
+      refused = "false";
+    } catch (SQLException e) {
+      refused = String.valueOf("AT006".equals(e.getSQLState()));
+    }
+    return "rows="
+        + hashes.size()
+        + " first="
+        + productionHash.equals(hashes.getFirst())
+        + " second="
+        + hashes.get(1)
+        + " refused="
+        + refused;
+  }
+
+  static List<String> eventHashes(
+      Connection connection,
+      String environment,
+      List<String> scopeTypes,
+      List<UUID> scopeIds,
+      List<Long> seqs)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "SELECT ord, hash FROM public.event_hash_at(?, ?, ?, ?) ORDER BY ord")) {
+      statement.setString(1, environment);
+      statement.setArray(2, connection.createArrayOf("text", scopeTypes.toArray()));
+      statement.setArray(3, connection.createArrayOf("uuid", scopeIds.toArray()));
+      statement.setArray(4, connection.createArrayOf("bigint", seqs.toArray()));
+      List<String> hashes = new ArrayList<>();
+      try (ResultSet result = statement.executeQuery()) {
+        int expected = 1;
+        while (result.next()) {
+          assertThat(result.getInt(1)).isEqualTo(expected++);
+          hashes.add(result.getString(2));
+        }
+      }
+      return hashes;
+    }
+  }
+
+  /** Organização criada pelo administrador, só para um cenário da âncora. */
+  private static UUID anchorOrganization() throws SQLException {
+    UUID id = UUID.randomUUID();
+    try (Connection admin = database.admin()) {
+      TenantFixtures.createOrganization(admin, id, "anchor", Instant.parse("2026-03-02T12:00:00Z"));
+    }
+    return id;
+  }
+
+  static String hashOf(String text) {
+    try {
+      return java.util.HexFormat.of()
+          .formatHex(
+              java.security.MessageDigest.getInstance("SHA-256")
+                  .digest(text.getBytes(StandardCharsets.UTF_8)));
+    } catch (java.security.NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  /** Cabeça do escopo da organização gravada direto, com os gatilhos desligados pela sessão. */
+  static void insertHead(
+      Connection admin, String environment, UUID organization, long seq, String hash)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.audit_chain (environment, scope_type, scope_id, organization_id,"
+                + " last_seq, last_hash) VALUES (?, 'organization', ?, ?, ?, ?)")) {
+      statement.setString(1, environment);
+      statement.setObject(2, organization);
+      statement.setObject(3, organization);
+      statement.setLong(4, seq);
+      statement.setString(5, hash);
+      statement.executeUpdate();
+    }
+  }
+
+  /** Evento do escopo da organização gravado direto, com os gatilhos desligados pela sessão. */
+  static void insertEvent(
+      Connection admin, String environment, UUID organization, long seq, String hash)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
+                + " organization_id, prev_hash, hash, event_type, occurred_at, actor_type,"
+                + " actor_id, payload) VALUES (?, 'organization', ?, ?, ?, ?, ?, 'anchor.probe',"
+                + " now(), 'platform', 'anchor', '{}')")) {
+      statement.setString(1, environment);
+      statement.setObject(2, organization);
+      statement.setLong(3, seq);
+      statement.setObject(4, organization);
+      statement.setString(5, seq == 1 ? null : hashOf("previous"));
+      statement.setString(6, hash);
+      statement.executeUpdate();
+    }
+  }
+
+  /** Checkpoint com uma folha que ancora a cabeça da organização no {@code seq}. */
+  static void insertCheckpointWithLeaf(
+      Connection admin, String environment, long id, UUID organization, long seq)
+      throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.audit_checkpoint (environment, id, created_at, leaf_count,"
+                + " merkle_root, prev_checkpoint_hash, checkpoint_hash, tsa_token, tsa_gen_time,"
+                + " worm_key, worm_version_id) VALUES (?, ?, now(), 1, ?, ?, ?, '\\x00', now(),"
+                + " 'checkpoints/probe', '1')")) {
+      statement.setString(1, environment);
+      statement.setLong(2, id);
+      statement.setString(3, hashOf("root"));
+      statement.setString(4, id == 1 ? null : hashOf("previous checkpoint"));
+      statement.setString(5, hashOf("checkpoint " + id));
+      statement.executeUpdate();
+    }
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.audit_checkpoint_leaf (environment, checkpoint_id, leaf_index,"
+                + " scope_type, scope_id, seq, head_hash, proof)"
+                + " VALUES (?, ?, 0, 'organization', ?, ?, ?, '{}')")) {
+      statement.setString(1, environment);
+      statement.setLong(2, id);
+      statement.setObject(3, organization);
+      statement.setLong(4, seq);
+      statement.setString(5, hashOf("leaf"));
+      statement.executeUpdate();
     }
   }
 

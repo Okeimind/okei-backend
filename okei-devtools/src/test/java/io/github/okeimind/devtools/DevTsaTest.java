@@ -11,6 +11,7 @@ import java.util.Date;
 import org.bouncycastle.asn1.cmp.PKIFailureInfo;
 import org.bouncycastle.asn1.cmp.PKIStatus;
 import org.bouncycastle.cert.X509CertificateHolder;
+import org.bouncycastle.cms.jcajce.JcaSimpleSignerInfoVerifierBuilder;
 import org.bouncycastle.tsp.TSPAlgorithms;
 import org.bouncycastle.tsp.TimeStampRequest;
 import org.bouncycastle.tsp.TimeStampRequestGenerator;
@@ -64,6 +65,59 @@ class DevTsaTest {
         .isEqualTo(pki.tsa().certificate().getSerialNumber());
     assertThat(token.getCertificates().getMatches(null))
         .contains(new X509CertificateHolder(pki.tsa().certificate().getEncoded()));
+  }
+
+  /**
+   * Pedidos simultâneos, como os do {@code DevPkiHttpServer}, que atende cada um numa thread: toda
+   * resposta sai com a assinatura válida e o nonce do próprio pedido.
+   */
+  @Test
+  void concurrentRequestsAllGetAValidlySignedResponse() throws Exception {
+    int threads = 16;
+    int perThread = 40;
+    java.util.concurrent.CountDownLatch start = new java.util.concurrent.CountDownLatch(1);
+    java.util.concurrent.atomic.AtomicInteger invalid =
+        new java.util.concurrent.atomic.AtomicInteger();
+    java.util.concurrent.atomic.AtomicInteger checked =
+        new java.util.concurrent.atomic.AtomicInteger();
+    var verifier = new JcaSimpleSignerInfoVerifierBuilder().build(pki.tsa().certificate());
+    try (var executor = java.util.concurrent.Executors.newFixedThreadPool(threads)) {
+      java.util.List<java.util.concurrent.Future<?>> futures = new java.util.ArrayList<>();
+      for (int t = 0; t < threads; t++) {
+        int thread = t;
+        futures.add(
+            executor.submit(() -> {
+              start.await();
+              for (int i = 0; i < perThread; i++) {
+                BigInteger nonce = BigInteger.valueOf(thread * 1_000L + i + 1);
+                TimeStampRequest request = sha256Request(nonce);
+                TimeStampResponse response =
+                    new TimeStampResponse(tsa.respond(request.getEncoded()));
+                TimeStampToken token = response.getTimeStampToken();
+                boolean valid;
+                try {
+                  response.validate(request);
+                  valid =
+                      token.isSignatureValid(verifier)
+                          && nonce.equals(token.getTimeStampInfo().getNonce());
+                } catch (Exception e) {
+                  valid = false;
+                }
+                if (!valid) {
+                  invalid.incrementAndGet();
+                }
+                checked.incrementAndGet();
+              }
+              return null;
+            }));
+      }
+      start.countDown();
+      for (var future : futures) {
+        future.get(120, java.util.concurrent.TimeUnit.SECONDS);
+      }
+    }
+    assertThat(checked.get()).isEqualTo(threads * perThread);
+    assertThat(invalid.get()).isZero();
   }
 
   @Test
