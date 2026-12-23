@@ -43,12 +43,13 @@ info:
       100 (o balde guarda até 100 requisições e repõe uma a cada 100 ms). O
       limite de uma conta pode ser ajustado, nunca abaixo de 60 por minuto.
       Cada ambiente tem o seu limite, e trocar de endereço de origem não muda
-      o limite da credencial. Toda resposta a uma requisição autenticada e
-      autorizada, de sucesso ou de erro, traz `X-RateLimit-Limit`,
-      `X-RateLimit-Remaining` e `X-RateLimit-Reset`. Acima do limite, 429
-      `rate_limited` com `Retry-After` e os mesmos cabeçalhos. O 401, o 413
-      e as recusas da conta-alvo vêm antes do limite e não trazem os
-      cabeçalhos.
+      o limite da credencial. Toda requisição cuja credencial autentica conta
+      no limite, de sucesso ou de erro, inclusive o 403 de organização ou
+      conta desativada e o 404 e o 422 de `account_id`, e a resposta traz
+      `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
+      Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
+      cabeçalhos, no lugar dessas recusas. O 401 e o 413 vêm antes do limite
+      e não trazem os cabeçalhos.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -1995,7 +1996,9 @@ components:
       description: |
         Limite de requisições excedido (`rate_limited`): 600 por minuto com
         rajada de 100 por credencial, salvo ajuste da conta, nunca abaixo de
-        60. A requisição recusada não conta no limite.
+        60. A requisição recusada não conta no limite. Muitas requisições
+        simultâneas da mesma credencial também recebem 429, com
+        `Retry-After: 1`, quando passam da rajada.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'

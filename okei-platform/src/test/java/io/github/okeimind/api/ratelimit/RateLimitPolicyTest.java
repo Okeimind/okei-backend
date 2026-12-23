@@ -3,11 +3,9 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.okeimind.iam.RequestActor;
-import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.iam.CredentialIdentity;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
-import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -20,12 +18,8 @@ import org.junit.jupiter.params.provider.CsvSource;
  */
 class RateLimitPolicyTest {
 
-  private static final RequestActor ACTOR =
-      new RequestActor(
-          UUID.randomUUID(),
-          TenantScope.account("production", UUID.randomUUID(), UUID.randomUUID()),
-          null,
-          Set.of("envelopes:read"));
+  private static final CredentialIdentity ACTOR =
+      new CredentialIdentity(UUID.randomUUID(), "production", UUID.randomUUID(), UUID.randomUUID());
 
   @Test
   void defaultIsSixHundredPerMinuteWithABurstOfOneHundred() {

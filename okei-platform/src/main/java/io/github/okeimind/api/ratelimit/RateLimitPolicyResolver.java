@@ -1,6 +1,6 @@
 package io.github.okeimind.api.ratelimit;
 
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.CredentialIdentity;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.Objects;
@@ -25,8 +25,8 @@ public final class RateLimitPolicyResolver {
   }
 
   /** A política da requisição; o padrão quando a fonte devolve valor inválido. */
-  public RateLimitPolicy resolve(RequestActor actor) {
-    RateLimitPolicySource.Values values = source.valuesFor(actor);
+  public RateLimitPolicy resolve(CredentialIdentity identity) {
+    RateLimitPolicySource.Values values = source.valuesFor(identity);
     try {
       return new RateLimitPolicy(values.perMinute(), values.burst());
     } catch (IllegalArgumentException refused) {

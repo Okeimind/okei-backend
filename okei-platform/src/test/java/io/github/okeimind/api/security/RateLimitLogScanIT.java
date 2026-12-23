@@ -61,6 +61,8 @@ class RateLimitLogScanIT extends ApiTestBase {
       }
       responses.put("429", http.get("/v1/test/baits", key));
       readBucketKeys();
+      // O balde local nasce do último saldo visto (zero); 10 s depois, ele está cheio.
+      clock.advance(java.time.Duration.ofSeconds(10));
       try (Connection admin = db.admin();
           Statement statement = admin.createStatement()) {
         statement.execute("REVOKE ALL ON public.rate_limit_bucket FROM app_api");

@@ -12,19 +12,22 @@ import io.github.bucket4j.distributed.remote.CommandResult;
 import io.github.bucket4j.distributed.remote.MutableBucketEntry;
 import io.github.bucket4j.distributed.remote.Request;
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
-import io.github.okeimind.iam.RequestActor;
-import io.github.okeimind.tenancy.TenantScope;
+import io.github.okeimind.api.internal.ratelimit.BucketStateRepository.ClockTimeMeter;
+import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
+import io.github.okeimind.iam.CredentialIdentity;
+import io.github.okeimind.shared.MutableClock;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import jakarta.servlet.FilterChain;
-import jakarta.servlet.http.HttpServletResponse;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -36,170 +39,245 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
-import org.springframework.mock.web.MockHttpServletRequest;
-import org.springframework.mock.web.MockHttpServletResponse;
-import org.springframework.security.authentication.TestingAuthenticationToken;
-import org.springframework.security.core.context.SecurityContextHolder;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Falha do armazenamento dos baldes, com o gerenciador do Bucket4j trocado por um que lança, por um
- * que demora mais que o tempo máximo e por um que devolve a tabela ausente. Em cada caso o filtro
- * deixa a requisição seguir (o controller responde 200, nunca 500), sem cabeçalhos de limite, e
- * nunca responde 429 por engano, nem depois de muito mais requisições que a rajada. A métrica
- * {@code okei.ratelimit.store_failure} sobe com a classe do balde e o resultado, e o sinal {@code
- * ratelimit_store_unavailable} vai ao log sem identificador de credencial, organização, conta nem
- * IP. O gerenciador lento devolve a conexão que tirou quando a consulta é interrompida.
+ * Falha, disputa e falta de vaga do armazenamento dos baldes, com o gerenciador do Bucket4j trocado
+ * por um que lança, que devolve a tabela ausente, que devolve 55P03 (o {@code lock_timeout}), que
+ * demora mais que o prazo e por um que segura a única vaga do executor. Em cada caso, nenhuma
+ * decisão lança (a requisição não vira 500), e quem decide é o balde local da instância: as 100
+ * primeiras passam e a 101ª recebe 429, com {@code Retry-After}. A métrica sobe com a classe do
+ * balde e o resultado; o sinal {@code ratelimit_store_unavailable} sai para {@code unavailable} e
+ * {@code saturated}, nunca para {@code contended}, e sem identificador nem endereço. Com o teto de
+ * chaves locais cheio, a requisição segue sem limite e sem 429. O relógio dos baldes fica parado.
  */
 class RateLimitStoreFailureTest {
 
-  /** Prazo curto do gerenciador lento. */
-  private static final Duration SHORT_TIMEOUT = Duration.ofMillis(50);
-
-  /** Prazo folgado dos gerenciadores que lançam na hora: a carga da máquina não vira demora. */
+  /** Prazo folgado dos gerenciadores que falham na hora: a carga da máquina não vira demora. */
   private static final Duration LONG_TIMEOUT = Duration.ofSeconds(10);
 
-  private static final int REQUESTS = 150;
-  private static final String REMOTE_ADDRESS = "203.0.113.77";
+  /** Prazo curto dos casos que esperam o prazo vencer. */
+  private static final Duration SHORT_TIMEOUT = Duration.ofMillis(20);
+
+  private static final int BURST = 100;
 
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-  private final RequestActor actor =
-      new RequestActor(
-          UUID.randomUUID(),
-          TenantScope.account("production", UUID.randomUUID(), UUID.randomUUID()),
-          null,
-          Set.of("envelopes:read"));
+  private final MutableClock clock =
+      new MutableClock(Instant.parse("2026-12-23T10:00:00Z"), ZoneOffset.UTC);
   private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
-  private final Logger guardLogger = (Logger) LoggerFactory.getLogger(StoreGuard.class);
+  private final Logger signalLogger = (Logger) LoggerFactory.getLogger(RateLimitSignals.class);
+  private final List<AutoCloseable> opened = new ArrayList<>();
 
   @BeforeEach
   void captureLogs() {
     logs.start();
-    guardLogger.addAppender(logs);
-    SecurityContextHolder.getContext()
-        .setAuthentication(new TestingAuthenticationToken(actor, null, List.of()));
+    signalLogger.addAppender(logs);
   }
 
   @AfterEach
-  void releaseLogs() {
-    guardLogger.detachAppender(logs);
-    SecurityContextHolder.clearContext();
-  }
-
-  @Test
-  void throwingStoreLetsEveryRequestThroughWithoutLimit() throws Exception {
-    FailingStore store =
-        new FailingStore(() -> new BucketExecutionException(new SQLException("store down")));
-
-    assertFailsOpen(store, "error");
-  }
-
-  @Test
-  void missingTableLetsEveryRequestThroughWithoutLimit() throws Exception {
-    FailingStore store =
-        new FailingStore(() ->
-            new BucketExecutionException(
-                new SQLException("relation \"public.rate_limit_bucket\" does not exist", "42P01")));
-
-    assertFailsOpen(store, "error");
-  }
-
-  @Test
-  void slowStoreLetsTheRequestThroughAndReturnsItsConnection() throws Exception {
-    SlowStore store = new SlowStore();
-    try (CredentialRateLimiter limiter = limiter(store, SHORT_TIMEOUT)) {
-      RateLimitFilter filter = new RateLimitFilter(limiter, JsonMapper.builder().build());
-
-      for (int i = 0; i < 3; i++) {
-        MockHttpServletResponse response = run(filter);
-        assertThat(response.getStatus()).isEqualTo(200);
-        assertThat(response.getHeaderNames()).noneMatch(name -> name.startsWith("X-RateLimit"));
-      }
-
-      // A consulta presa recebe a interrupção e devolve a conexão ao pool.
-      assertThat(store.released.await(10, TimeUnit.SECONDS)).isTrue();
-      assertThat(store.connections.get()).isZero();
-      assertThat(failures("timeout")).isEqualTo(3);
-      assertThat(signals()).hasSize(3);
+  void release() throws Exception {
+    signalLogger.detachAppender(logs);
+    for (AutoCloseable each : opened) {
+      each.close();
     }
   }
 
   @Test
-  void failingStoreNeverAnswersTooManyRequestsAcrossAllFailureKinds() throws Exception {
-    for (Supplier<RuntimeException> failure :
-        List.<Supplier<RuntimeException>>of(
-            () -> new BucketExecutionException("unavailable"),
-            () -> new IllegalStateException("unexpected"),
-            () -> new BucketExecutionException(new SQLException("permission denied", "42501")))) {
-      try (CredentialRateLimiter limiter = limiter(new FailingStore(failure))) {
-        RateLimitFilter filter = new RateLimitFilter(limiter, JsonMapper.builder().build());
-        for (int i = 0; i < REQUESTS; i++) {
-          assertThat(run(filter).getStatus()).isEqualTo(200);
-        }
-      }
-    }
-    assertThat(failures("error")).isEqualTo(3.0 * REQUESTS);
+  void throwingStoreIsDecidedByTheLocalBucket() {
+    CredentialRateLimiter limiter =
+        limiter(
+            new FailingStore(() -> new BucketExecutionException(new SQLException("down"))),
+            LONG_TIMEOUT,
+            4,
+            1_000);
+
+    assertLocalBurst(limiter, identity());
+    assertThat(failures("unavailable")).isEqualTo(BURST + 1);
+    assertThat(signals()).hasSize(BURST + 1);
   }
 
-  /** Controle: com o armazenamento de pé, a mesma montagem dá 429 depois da rajada. */
   @Test
-  void workingStoreLimitsAfterTheBurst() throws Exception {
-    try (CredentialRateLimiter limiter = limiter(new MemoryStore())) {
-      RateLimitFilter filter = new RateLimitFilter(limiter, JsonMapper.builder().build());
-      for (int i = 0; i < 100; i++) {
-        assertThat(run(filter).getStatus()).isEqualTo(200);
+  void missingTableIsDecidedByTheLocalBucket() {
+    CredentialRateLimiter limiter =
+        limiter(
+            new FailingStore(() ->
+                new BucketExecutionException(
+                    new SQLException(
+                        "relation \"public.rate_limit_bucket\" does not exist", "42P01"))),
+            LONG_TIMEOUT,
+            4,
+            1_000);
+
+    assertLocalBurst(limiter, identity());
+    assertThat(failures("unavailable")).isEqualTo(BURST + 1);
+  }
+
+  /** A disputa da linha é decidida pelo balde local e conta só na métrica, sem linha de log. */
+  @Test
+  void contendedRowIsDecidedLocallyWithoutLogLines() {
+    CredentialRateLimiter limiter =
+        limiter(
+            new FailingStore(() ->
+                new BucketExecutionException(
+                    new SQLException("canceling statement due to lock timeout", "55P03"))),
+            LONG_TIMEOUT,
+            4,
+            1_000);
+
+    assertLocalBurst(limiter, identity());
+    assertThat(failures("contended")).isEqualTo(BURST + 1);
+    assertThat(failures("unavailable")).isZero();
+    assertThat(signals()).isEmpty();
+  }
+
+  /**
+   * Comando que não volta no prazo: a requisição é decidida pelo balde local no prazo, e o comando
+   * preso fica sozinho no banco (as outras requisições da chave esperam no grupo, sem novo
+   * comando). Depois que o comando preso volta, a vaga se libera: uma requisição nova volta a ser
+   * decidida pelo balde global, sem nenhuma falha a mais.
+   */
+  @Test
+  void slowStoreIsDecidedLocallyWithinTheDeadlineAndFreesItsSlot() throws Exception {
+    HoldingStore store = new HoldingStore();
+    CredentialRateLimiter limiter = limiter(store, SHORT_TIMEOUT, 1, 1_000);
+    CredentialIdentity identity = identity();
+
+    assertLocalBurst(limiter, identity);
+
+    assertThat(failures("unavailable")).isEqualTo(BURST + 1);
+    assertThat(store.calls.get()).isEqualTo(1);
+    store.release.countDown();
+    assertThat(store.returned.await(10, TimeUnit.SECONDS)).isTrue();
+    // A vaga volta quando o comando preso termina; até lá, a requisição nova sai em saturated.
+    boolean global = false;
+    for (int attempt = 0; attempt < 500 && !global; attempt++) {
+      double before = allFailures();
+      RateLimitDecision decision = limiter.consume(identity());
+      global = allFailures() == before;
+      if (global) {
+        assertThat(decision).isInstanceOf(RateLimitDecision.Allowed.class);
       }
-
-      MockHttpServletResponse refused = run(filter);
-
-      assertThat(refused.getStatus()).isEqualTo(429);
-      assertThat(refused.getHeader("Retry-After")).isEqualTo("1");
-      assertThat(refused.getContentAsString()).contains("\"code\":\"rate_limited\"");
     }
+    assertThat(global).as("a request decided by the global bucket after the release").isTrue();
   }
 
-  private void assertFailsOpen(AbstractProxyManager<byte[]> store, String result) throws Exception {
-    try (CredentialRateLimiter limiter = limiter(store)) {
-      RateLimitFilter filter = new RateLimitFilter(limiter, JsonMapper.builder().build());
-      for (int i = 0; i < REQUESTS; i++) {
-        MockHttpServletResponse response = run(filter);
-        assertThat(response.getStatus()).isEqualTo(200);
-        assertThat(response.getHeader("Retry-After")).isNull();
-        assertThat(response.getHeaderNames()).noneMatch(name -> name.startsWith("X-RateLimit"));
-      }
+  /** Sem vaga no executor dentro do prazo: {@code saturated}, decidido pelo balde local. */
+  @Test
+  void executorWithoutASlotIsSaturatedAndDecidedLocally() throws Exception {
+    HoldingStore store = new HoldingStore();
+    CredentialRateLimiter limiter = limiter(store, SHORT_TIMEOUT, 1, 1_000);
+    CompletableFuture<RateLimitDecision> holder =
+        CompletableFuture.supplyAsync(() -> limiter.consume(identity()));
+    assertThat(store.entered.await(10, TimeUnit.SECONDS)).isTrue();
+
+    assertLocalBurst(limiter, identity());
+
+    assertThat(failures("saturated")).isEqualTo(BURST + 1);
+    assertThat(signals()).filteredOn(line -> line.endsWith("result=saturated")).hasSize(BURST + 1);
+    store.release.countDown();
+    assertThat(holder.get(10, TimeUnit.SECONDS)).isNotNull();
+  }
+
+  /** Teto de chaves locais cheio: a chave nova segue sem limite, sem 429, e a métrica conta. */
+  @Test
+  void fullLocalBucketsLetTheNewKeyThroughWithoutLimit() {
+    CredentialRateLimiter limiter =
+        limiter(new FailingStore(() -> new BucketExecutionException("down")), LONG_TIMEOUT, 4, 1);
+    assertThat(limiter.consume(identity())).isInstanceOf(RateLimitDecision.Allowed.class);
+
+    CredentialIdentity other = identity();
+    for (int i = 0; i < BURST * 2; i++) {
+      assertThat(limiter.consume(other)).isEqualTo(new RateLimitDecision.Unlimited());
     }
-    assertThat(failures(result)).isEqualTo(REQUESTS);
-    assertThat(signals()).hasSize(REQUESTS);
+    assertThat(
+            registry
+                .get(RateLimitSignals.DECISION_METRIC)
+                .tags("bucket", "credential", "result", "local_full")
+                .counter()
+                .count())
+        .isEqualTo(BURST * 2);
   }
 
-  private CredentialRateLimiter limiter(AbstractProxyManager<byte[]> store) {
-    return limiter(store, LONG_TIMEOUT);
+  /** Controle: com o armazenamento de pé, a mesma montagem decide pelo balde global. */
+  @Test
+  void workingStoreDecidesWithTheGlobalBucket() {
+    CredentialRateLimiter limiter = limiter(new MemoryStore(), LONG_TIMEOUT, 4, 1_000);
+    CredentialIdentity identity = identity();
+
+    for (int i = 0; i < BURST; i++) {
+      assertThat(limiter.consume(identity)).isInstanceOf(RateLimitDecision.Allowed.class);
+    }
+    RateLimitDecision refused = limiter.consume(identity);
+
+    assertThat(refused).isInstanceOf(RateLimitDecision.Limited.class);
+    assertThat(registry.find(RateLimitSignals.STORE_FAILURE_METRIC).counters()).isEmpty();
   }
 
-  private CredentialRateLimiter limiter(AbstractProxyManager<byte[]> store, Duration timeout) {
+  /**
+   * O balde local nasce com o último saldo que a instância viu no balde global: depois de 98 fichas
+   * gastas no global, a falha deixa passar só mais 2.
+   */
+  @Test
+  void localBucketStartsFromTheLastBalanceSeen() {
+    FlippingStore store = new FlippingStore();
+    CredentialRateLimiter limiter = limiter(store, LONG_TIMEOUT, 4, 1_000);
+    CredentialIdentity identity = identity();
+    for (int i = 0; i < 98; i++) {
+      assertThat(limiter.consume(identity)).isInstanceOf(RateLimitDecision.Allowed.class);
+    }
+
+    store.failing = true;
+
+    assertThat(limiter.consume(identity))
+        .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 1, 0)));
+    assertThat(limiter.consume(identity))
+        .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 0, 1)));
+    assertThat(limiter.consume(identity)).isInstanceOf(RateLimitDecision.Limited.class);
+  }
+
+  /** As 100 primeiras passam pelo balde local, a 101ª recebe 429 com espera positiva. */
+  private void assertLocalBurst(CredentialRateLimiter limiter, CredentialIdentity identity) {
+    for (int i = 0; i < BURST; i++) {
+      RateLimitDecision decision = limiter.consume(identity);
+      assertThat(decision).as("request %d", i + 1).isInstanceOf(RateLimitDecision.Allowed.class);
+      assertThat(((RateLimitDecision.Allowed) decision).quota().remaining())
+          .isEqualTo(BURST - 1 - i);
+    }
+    RateLimitDecision refused = limiter.consume(identity);
+    assertThat(refused).isInstanceOf(RateLimitDecision.Limited.class);
+    assertThat(((RateLimitDecision.Limited) refused).retryAfter()).isPositive();
+  }
+
+  private CredentialRateLimiter limiter(
+      AbstractProxyManager<byte[]> store, Duration timeout, int slots, int localMaxKeys) {
     byte[] key = new byte[32];
     new SecureRandom().nextBytes(key);
-    return new CredentialRateLimiter(
-        new BucketKeys(key),
-        new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, registry),
-        new BucketStateRepository(store),
-        new StoreGuard(timeout, registry));
+    KeyCoalescer coalescer = new KeyCoalescer(new BucketStateRepository(store), slots, 1_000);
+    CredentialRateLimiter limiter =
+        new CredentialRateLimiter(
+            new BucketKeys(key),
+            new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, registry),
+            coalescer,
+            new LocalBuckets(localMaxKeys, new ClockTimeMeter(clock)),
+            new RateLimitSignals(registry),
+            timeout,
+            coalescer::close);
+    opened.add(limiter);
+    return limiter;
   }
 
-  /** Uma requisição pelo filtro; o controller de mentira responde 200. */
-  private MockHttpServletResponse run(RateLimitFilter filter) throws Exception {
-    MockHttpServletRequest request = new MockHttpServletRequest("GET", "/v1/test/baits");
-    request.setRemoteAddr(REMOTE_ADDRESS);
-    MockHttpServletResponse response = new MockHttpServletResponse();
-    FilterChain controller =
-        (req, res) -> ((HttpServletResponse) res).setStatus(HttpServletResponse.SC_OK);
-    filter.doFilter(request, response, controller);
-    return response;
+  private static CredentialIdentity identity() {
+    return new CredentialIdentity(UUID.randomUUID(), "production", UUID.randomUUID(), null);
+  }
+
+  private double allFailures() {
+    return registry.find(RateLimitSignals.STORE_FAILURE_METRIC).counters().stream()
+        .mapToDouble(counter -> counter.count())
+        .sum();
   }
 
   private double failures(String result) {
     return registry
-        .find(StoreGuard.STORE_FAILURE_METRIC)
+        .find(RateLimitSignals.STORE_FAILURE_METRIC)
         .tags("bucket", "credential", "result", result)
         .counters()
         .stream()
@@ -207,21 +285,15 @@ class RateLimitStoreFailureTest {
         .sum();
   }
 
-  /** As linhas do sinal, conferidas contra os identificadores do ator e o IP. */
+  /** As linhas do sinal, conferidas contra o formato e os rótulos das métricas. */
   private List<String> signals() {
     List<String> lines =
         logs.list.stream()
             .map(ILoggingEvent::getFormattedMessage)
-            .filter(line -> line.startsWith(StoreGuard.SIGNAL))
+            .filter(line -> line.startsWith(RateLimitSignals.SIGNAL))
             .toList();
-    TenantScope scope = actor.scope();
     for (String line : lines) {
-      assertThat(line)
-          .doesNotContain(actor.credentialId().toString())
-          .doesNotContain(scope.organizationId().toString())
-          .doesNotContain(String.valueOf(scope.accountId()))
-          .doesNotContain(REMOTE_ADDRESS)
-          .matches(StoreGuard.SIGNAL + " bucket=credential result=[a-z]+");
+      assertThat(line).matches(RateLimitSignals.SIGNAL + " bucket=credential result=[a-z]+");
     }
     for (Meter meter : registry.getMeters()) {
       assertThat(meter.getId().getTags())
@@ -231,12 +303,12 @@ class RateLimitStoreFailureTest {
   }
 
   /** Gerenciador que só lança. */
-  private static class FailingStore extends AbstractProxyManager<byte[]> {
+  private class FailingStore extends AbstractProxyManager<byte[]> {
 
     private final Supplier<RuntimeException> failure;
 
     FailingStore(Supplier<RuntimeException> failure) {
-      super(ClientSideConfig.getDefault());
+      super(ClientSideConfig.getDefault().withClientClock(new ClockTimeMeter(clock)));
       this.failure = failure;
     }
 
@@ -264,41 +336,8 @@ class RateLimitStoreFailureTest {
     }
   }
 
-  /**
-   * Gerenciador que tira uma "conexão" e fica preso até ser interrompido, como uma consulta que
-   * espera a trava; no fim devolve a conexão.
-   */
-  private static final class SlowStore extends FailingStore {
-
-    final AtomicInteger connections = new AtomicInteger();
-    final CountDownLatch released = new CountDownLatch(3);
-    private final CountDownLatch never = new CountDownLatch(1);
-
-    SlowStore() {
-      super(() -> new IllegalStateException("not used"));
-    }
-
-    @Override
-    protected <T> CommandResult<T> execute(byte[] key, Request<T> request) {
-      connections.incrementAndGet();
-      try {
-        never.await(1, TimeUnit.MINUTES);
-        throw new IllegalStateException("the slow store was not interrupted");
-      } catch (InterruptedException interrupted) {
-        Thread.currentThread().interrupt();
-        throw new BucketExecutionException(interrupted);
-      } finally {
-        connections.decrementAndGet();
-        released.countDown();
-      }
-    }
-  }
-
-  /**
-   * Controle em memória: o mesmo comando do Bucket4j sobre um estado guardado num mapa, sem banco,
-   * com o tempo de um relógio parado.
-   */
-  private static final class MemoryStore extends FailingStore {
+  /** Gerenciador em memória: o mesmo comando do Bucket4j sobre um mapa, com o tempo parado. */
+  private class MemoryStore extends FailingStore {
 
     private final Map<String, byte[]> states = new ConcurrentHashMap<>();
 
@@ -309,13 +348,54 @@ class RateLimitStoreFailureTest {
     @Override
     protected synchronized <T> CommandResult<T> execute(byte[] key, Request<T> request) {
       String id = HexFormat.of().formatHex(key);
-      byte[] state = states.get(id);
-      MutableBucketEntry entry = new MutableBucketEntry(state);
-      CommandResult<T> result = request.getCommand().execute(entry, 0L);
+      MutableBucketEntry entry = new MutableBucketEntry(states.get(id));
+      Long now = request.getClientSideTime();
+      CommandResult<T> result = request.getCommand().execute(entry, now == null ? 0L : now);
       if (entry.isStateModified()) {
         states.put(id, entry.getStateBytes(request.getBackwardCompatibilityVersion()));
       }
       return result;
+    }
+  }
+
+  /** Em memória até {@link #failing}; depois disso, lança. */
+  private final class FlippingStore extends MemoryStore {
+
+    volatile boolean failing;
+
+    @Override
+    protected synchronized <T> CommandResult<T> execute(byte[] key, Request<T> request) {
+      if (failing) {
+        throw new BucketExecutionException(new SQLException("down"));
+      }
+      return super.execute(key, request);
+    }
+  }
+
+  /**
+   * Gerenciador que segura o primeiro comando até {@link #release}, como uma consulta presa no
+   * banco; os seguintes respondem em memória.
+   */
+  private final class HoldingStore extends MemoryStore {
+
+    final AtomicInteger calls = new AtomicInteger();
+    final CountDownLatch entered = new CountDownLatch(1);
+    final CountDownLatch release = new CountDownLatch(1);
+    final CountDownLatch returned = new CountDownLatch(1);
+
+    @Override
+    protected <T> CommandResult<T> execute(byte[] key, Request<T> request) {
+      if (calls.incrementAndGet() == 1) {
+        entered.countDown();
+        try {
+          release.await(1, TimeUnit.MINUTES);
+        } catch (InterruptedException interrupted) {
+          Thread.currentThread().interrupt();
+        } finally {
+          returned.countDown();
+        }
+      }
+      return super.execute(key, request);
     }
   }
 }

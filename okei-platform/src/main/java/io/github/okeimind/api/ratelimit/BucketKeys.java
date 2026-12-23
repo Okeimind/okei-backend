@@ -1,6 +1,6 @@
 package io.github.okeimind.api.ratelimit;
 
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.CredentialIdentity;
 import java.nio.charset.StandardCharsets;
 import java.security.InvalidKeyException;
 import java.security.NoSuchAlgorithmException;
@@ -24,13 +24,13 @@ final class BucketKeys {
     this.key = new SecretKeySpec(Arrays.copyOf(key, key.length), ALGORITHM);
   }
 
-  /** Chave do balde da credencial do ator, separada por ambiente e por política. */
-  byte[] credential(RequestActor actor, RateLimitPolicy policy) {
+  /** Chave do balde da credencial, separada por ambiente e por política. */
+  byte[] credential(CredentialIdentity identity, RateLimitPolicy policy) {
     return digest(
         "credential\n"
-            + actor.scope().environment()
+            + identity.environment()
             + "\n"
-            + actor.credentialId()
+            + identity.credentialId()
             + "\n"
             + policy.perMinute()
             + "/"

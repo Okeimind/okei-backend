@@ -1,7 +1,6 @@
 package io.github.okeimind.api.security;
 
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
-import io.github.okeimind.api.ratelimit.RateLimitFilter;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import jakarta.servlet.DispatcherType;
 import org.apache.tomcat.util.buf.EncodedSolidusHandling;
@@ -32,8 +31,8 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <ul>
  *   <li>Cadeia da API, {@code /v1/**}, só no perfil {@code api}: o filtro de chave antes do {@code
- *       AuthorizationFilter}, toda rota autenticada, o limite por credencial ({@link
- *       RateLimitFilter}) depois do {@code AuthorizationFilter}, contexto de segurança só no
+ *       AuthorizationFilter}, com o limite por credencial ({@link CredentialRateLimiter})
+ *       consultado dentro da autenticação, toda rota autenticada, contexto de segurança só no
  *       atributo da requisição. 401 pelo ponto de entrada e 403 pelo tratador de acesso negado, no
  *       modelo de erro. Nos outros papéis a {@code /v1} cai na cadeia padrão e responde 404.
  *   <li>Cadeia padrão: libera só o {@code GET} da saúde do actuator e o despacho de erro do
@@ -68,15 +67,14 @@ public class ApiSecurityConfiguration {
     var forbidden = AccessErrorWriters.forbidden(json);
     ApiKeyAuthenticationFilter filter =
         new ApiKeyAuthenticationFilter(
-            authenticator.getIfAvailable(), unauthorized, forbidden, contexts, json);
+            authenticator.getIfAvailable(), limiter, unauthorized, forbidden, contexts, json);
     minimal(http)
         .securityMatcher(API_PATHS)
         .securityContext(context -> context.securityContextRepository(contexts))
         .authorizeHttpRequests(requests -> requests.anyRequest().authenticated())
         .exceptionHandling(exceptions ->
             exceptions.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
-        .addFilterBefore(filter, AuthorizationFilter.class)
-        .addFilterAfter(new RateLimitFilter(limiter, json), AuthorizationFilter.class);
+        .addFilterBefore(filter, AuthorizationFilter.class);
     return http.build();
   }
 

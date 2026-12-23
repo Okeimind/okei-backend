@@ -1,6 +1,6 @@
 package io.github.okeimind.api.ratelimit;
 
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.CredentialIdentity;
 
 /**
  * Fonte dos valores da política de limite de uma requisição. Devolve os números crus; quem os
@@ -13,10 +13,10 @@ public interface RateLimitPolicySource {
 
   /** A fonte que devolve a política padrão para toda requisição. */
   RateLimitPolicySource DEFAULT =
-      actor -> new Values(RateLimitPolicy.DEFAULT.perMinute(), RateLimitPolicy.DEFAULT.burst());
+      identity -> new Values(RateLimitPolicy.DEFAULT.perMinute(), RateLimitPolicy.DEFAULT.burst());
 
-  /** Valores da política para o ator da requisição. */
-  Values valuesFor(RequestActor actor);
+  /** Valores da política para a credencial da requisição. */
+  Values valuesFor(CredentialIdentity identity);
 
   /**
    * Números crus de uma política, ainda sem conferência.

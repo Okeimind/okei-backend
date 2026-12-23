@@ -13,9 +13,9 @@ import org.springframework.test.context.DynamicPropertySource;
 /**
  * O limite por credencial roda antes de qualquer trabalho de negócio, com o filtro de idempotência
  * presente: o {@code POST} com {@code Idempotency-Key} que recebe 429 não chama o serviço, não
- * grava registro de idempotência, não pega trava consultiva e não abre contexto de tenant; os
- * únicos comandos SQL da requisição são os do balde. Depois do reabastecimento, a mesma chave cria
- * o recurso uma vez.
+ * grava registro de idempotência, não pega trava consultiva e não abre contexto de tenant; o pool
+ * do negócio não recebe nenhum comando da requisição, porque o balde vai pelo pool do limitador.
+ * Depois do reabastecimento, a mesma chave cria o recurso uma vez.
  */
 class RateLimitIdempotencyIT extends IdempotencyTestBase {
 
@@ -47,9 +47,9 @@ class RateLimitIdempotencyIT extends IdempotencyTestBase {
     assertThat(IdempotencyTestController.BUSINESS_CALLS.get()).isEqualTo(calls);
     assertThat(db.recordCount()).isZero();
     assertThat(db.widgetsLabeled("limited")).isEmpty();
+    // O limitador usa o pool dele: no pool do negócio, nada além da credencial, se o cache expirou.
     assertThat(recording().statements())
-        .isNotEmpty()
-        .allMatch(sql -> sql.contains("rate_limit_bucket"))
+        .allMatch(sql -> sql.contains("resolve_credential"))
         .noneMatch(sql -> sql.contains("idempotency_record"))
         .noneMatch(sql -> sql.contains("advisory"))
         .noneMatch(sql -> sql.contains("open_tenant_context"))

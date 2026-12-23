@@ -1,11 +1,11 @@
 package io.github.okeimind.api.ratelimit;
 
-import io.github.bucket4j.ConsumptionProbe;
-import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
+import io.github.okeimind.api.internal.ratelimit.StoreResult;
+import io.github.okeimind.iam.CredentialIdentity;
 import java.time.Duration;
 import java.util.Objects;
-import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -13,8 +13,11 @@ import org.jspecify.annotations.Nullable;
  * reabastecimento contínuo da política ({@link RateLimitPolicyResolver}). Cada requisição consome
  * uma ficha; a recusada não consome outra. Nenhum balde é por IP.
  *
- * <p>Sem armazenamento (aplicação sem banco) ou com falha dele ({@link StoreGuard}), a decisão é
- * {@link RateLimitDecision.Unlimited}: a requisição segue sem limite e nunca recebe 429.
+ * <p>O balde global fica no banco e é consultado pelo {@link KeyCoalescer}: um comando em voo por
+ * chave na instância, com o grupo de espera até a capacidade. Quando o banco não decide (disputa da
+ * linha, armazenamento fora do ar ou lento, executor sem vaga), decide o balde local da instância
+ * ({@link LocalBuckets}), com a mesma política. A requisição só segue sem limite quando o balde
+ * local não tem lugar para a chave, ou quando a aplicação não tem banco.
  *
  * <p>O {@link #toString()} não mostra a chave do HMAC.
  */
@@ -27,62 +30,111 @@ public final class CredentialRateLimiter implements AutoCloseable {
 
   private final BucketKeys keys;
   private final RateLimitPolicyResolver policies;
-  private final @Nullable BucketStateRepository store;
-  private final StoreGuard guard;
+  private final @Nullable KeyCoalescer store;
+  private final LocalBuckets local;
+  private final RateLimitSignals signals;
+  private final Duration timeout;
+  private final AutoCloseable resources;
 
   CredentialRateLimiter(
       BucketKeys keys,
       RateLimitPolicyResolver policies,
-      @Nullable BucketStateRepository store,
-      StoreGuard guard) {
+      @Nullable KeyCoalescer store,
+      LocalBuckets local,
+      RateLimitSignals signals,
+      Duration timeout,
+      AutoCloseable resources) {
     this.keys = Objects.requireNonNull(keys, "keys");
     this.policies = Objects.requireNonNull(policies, "policies");
     this.store = store;
-    this.guard = Objects.requireNonNull(guard, "guard");
+    this.local = Objects.requireNonNull(local, "local");
+    this.signals = Objects.requireNonNull(signals, "signals");
+    this.timeout = Objects.requireNonNull(timeout, "timeout");
+    this.resources = Objects.requireNonNull(resources, "resources");
   }
 
-  /** Consome uma ficha do balde da credencial do ator e diz se a requisição segue. */
-  public RateLimitDecision consume(RequestActor actor) {
-    BucketStateRepository buckets = store;
+  /** Consome uma ficha do balde da credencial e diz se a requisição segue. */
+  public RateLimitDecision consume(CredentialIdentity identity) {
+    long deadline = System.nanoTime() + timeout.toNanos();
+    KeyCoalescer buckets = store;
     if (buckets == null) {
       return new RateLimitDecision.Unlimited();
     }
-    RateLimitPolicy policy = policies.resolve(actor);
-    byte[] key = keys.credential(actor, policy);
-    Optional<ConsumptionProbe> probe =
-        guard.call(BUCKET_CLASS, () -> buckets.tryConsume(key, policy.burst(), policy.perMinute()));
-    return probe
-        .map(consumed -> decide(policy, consumed))
-        .orElseGet(RateLimitDecision.Unlimited::new);
+    RateLimitPolicy policy = policies.resolve(identity);
+    byte[] key = keys.credential(identity, policy);
+    StoreResult result = buckets.decide(key, policy.burst(), policy.perMinute(), deadline);
+    return switch (result) {
+      case StoreResult.Measured measured -> {
+        StoreResult.Batch batch = measured.batch();
+        local.recordSeen(
+            key,
+            policy.burst(),
+            policy.perMinute(),
+            batch.availableAfter(),
+            batch.operationNanos());
+        yield fromBatch(policy, measured.position(), batch);
+      }
+      case StoreResult.QueueFull full -> {
+        signals.queueFull(BUCKET_CLASS);
+        yield queueFull(policy);
+      }
+      case StoreResult.Failed failed -> {
+        signals.storeFailure(BUCKET_CLASS, failed.failure());
+        LocalBuckets.Decision decision = local.decide(key, policy.burst(), policy.perMinute());
+        if (decision instanceof LocalBuckets.Decision.Full) {
+          signals.localFull(BUCKET_CLASS);
+        }
+        yield fromLocal(policy, decision);
+      }
+    };
   }
 
   /**
-   * A decisão e a cota a partir do resultado do balde. O {@code Retry-After} e o {@code
-   * X-RateLimit-Reset} ficam entre 1 segundo e a janela completa do balde, mesmo com valor absurdo
-   * vindo do armazenamento.
+   * A decisão da {@code position}-ésima requisição do grupo. As aprovadas recebem o saldo como se
+   * tivessem consumido uma depois da outra; as outras, 429 com a espera da próxima ficha.
    */
-  static RateLimitDecision decide(RateLimitPolicy policy, ConsumptionProbe probe) {
-    long remaining = Math.max(0, probe.getRemainingTokens());
-    long window = policy.window().toNanos();
-    if (probe.isConsumed()) {
-      long reset = 0;
-      if (remaining == 0) {
-        // Com o reabastecimento contínuo, o balde vazio enche em (capacidade - 1) fichas inteiras
-        // depois da próxima; o que sobra é a espera da próxima ficha.
-        long untilFull = probe.getNanosToWaitForReset();
-        long others = Math.multiplyExact(policy.burst() - 1, policy.perToken().toNanos());
-        reset = clamp(untilFull - others, 1, window);
-      }
+  static RateLimitDecision fromBatch(
+      RateLimitPolicy policy, int position, StoreResult.Batch batch) {
+    if (position < batch.approved()) {
+      long remaining = Math.max(0, batch.availableAfter()) + (batch.approved() - 1 - position);
+      long reset = remaining > 0 ? 0 : clamp(batch.nanosToNextToken(), policy);
       return new RateLimitDecision.Allowed(
           new RateLimitQuota(policy.perMinute(), remaining, seconds(reset)));
     }
-    long wait = clamp(probe.getNanosToWaitForRefill(), 1, window);
-    return new RateLimitDecision.Limited(
-        new RateLimitQuota(policy.perMinute(), remaining, seconds(wait)), Duration.ofNanos(wait));
+    return limited(policy, batch.nanosToNextToken());
   }
 
-  private static long clamp(long nanos, long min, long max) {
-    return Math.min(Math.max(nanos, min), max);
+  /** A decisão do balde local; sem lugar para a chave, sem limite. */
+  static RateLimitDecision fromLocal(RateLimitPolicy policy, LocalBuckets.Decision decision) {
+    return switch (decision) {
+      case LocalBuckets.Decision.Approved approved ->
+          new RateLimitDecision.Allowed(
+              new RateLimitQuota(
+                  policy.perMinute(),
+                  approved.remaining(),
+                  approved.remaining() > 0
+                      ? 0
+                      : seconds(clamp(approved.nanosToNextToken(), policy))));
+      case LocalBuckets.Decision.Rejected rejected -> limited(policy, rejected.nanosToNextToken());
+      case LocalBuckets.Decision.Full full -> new RateLimitDecision.Unlimited();
+    };
+  }
+
+  /** O grupo da chave está cheio: 429 com {@code Retry-After: 1}, sem consumir ficha. */
+  static RateLimitDecision queueFull(RateLimitPolicy policy) {
+    return new RateLimitDecision.Limited(
+        new RateLimitQuota(policy.perMinute(), 0, 1), Duration.ofSeconds(1));
+  }
+
+  private static RateLimitDecision limited(RateLimitPolicy policy, long nanosToNextToken) {
+    long wait = clamp(nanosToNextToken, policy);
+    return new RateLimitDecision.Limited(
+        new RateLimitQuota(policy.perMinute(), 0, seconds(wait)), Duration.ofNanos(wait));
+  }
+
+  /** Entre 1 ns e a janela completa do balde, mesmo com valor absurdo vindo do armazenamento. */
+  private static long clamp(long nanos, RateLimitPolicy policy) {
+    return Math.min(Math.max(nanos, 1), policy.window().toNanos());
   }
 
   /** Segundos arredondados para cima. */
@@ -91,8 +143,8 @@ public final class CredentialRateLimiter implements AutoCloseable {
   }
 
   @Override
-  public void close() {
-    guard.close();
+  public void close() throws Exception {
+    resources.close();
   }
 
   @Override

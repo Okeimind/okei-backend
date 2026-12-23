@@ -43,9 +43,9 @@ import org.springframework.test.context.NestedTestConfiguration.EnclosingConfigu
  * Armazenamento dos baldes no PostgreSQL, pelo papel real {@code app_api}: a linha guarda só o
  * resumo HMAC de 32 bytes, o estado e o vencimento pelo relógio da aplicação, nunca o identificador
  * da credencial; os outros papéis de runtime não leem a tabela; com a linha travada por outra
- * transação ou com a tabela ausente, a requisição segue sem limite dentro do tempo máximo, conta a
- * falha e não deixa conexão presa; e com o pool do negócio reduzido a uma conexão, 50 requisições
- * simultâneas terminam sem impasse, cada uma com a sua ficha.
+ * transação ou com a tabela ausente, quem decide é o balde local, com o último saldo visto, e
+ * nenhuma conexão fica presa; e com o pool do negócio reduzido a uma conexão, 50 requisições
+ * simultâneas terminam sem impasse no prazo de produção.
  */
 class RateLimitStoreIT extends ApiTestBase {
 
@@ -96,64 +96,75 @@ class RateLimitStoreIT extends ApiTestBase {
     }
   }
 
-  /** A trava de outra transação passa do tempo máximo: a requisição segue sem limite. */
+  /**
+   * A trava de outra transação passa do {@code lock_timeout} do pool do limitador: a disputa
+   * ({@code contended}) é decidida pelo balde local, que nasce com o último saldo visto no global.
+   * Solta a trava, o balde global volta a decidir.
+   */
   @Test
-  void rowLockedByAnotherTransactionFailsOpenWithinTheTimeout() throws Exception {
+  void rowLockedByAnotherTransactionIsDecidedByTheLocalBucket() throws Exception {
     String key = bearer(f.x2Key);
     assertThat(http.get("/v1/test/baits", key).headers().firstValue(RateLimitHeaders.REMAINING))
         .contains("99");
-    double before = failures();
+    double before = failures("contended");
 
-    List<HttpResponse<String>> duringTheLock = new ArrayList<>();
+    HttpResponse<String> duringTheLock;
     try (Connection admin = db.admin()) {
       admin.setAutoCommit(false);
       try (Statement statement = admin.createStatement()) {
         statement.executeQuery("SELECT * FROM public.rate_limit_bucket FOR UPDATE").close();
-        duringTheLock.add(http.get("/v1/test/baits", key));
+        duringTheLock = http.get("/v1/test/baits", key);
       } finally {
         admin.rollback();
       }
     }
 
-    assertThat(duringTheLock)
-        .allSatisfy(response -> {
-          assertThat(response.statusCode()).isEqualTo(200);
-          assertThat(response.headers().firstValue(RateLimitHeaders.REMAINING)).isEmpty();
-        });
-    assertThat(failures() - before).isEqualTo(1);
+    assertThat(duringTheLock.statusCode()).isEqualTo(200);
+    assertThat(duringTheLock.headers().firstValue(RateLimitHeaders.REMAINING)).contains("98");
+    assertThat(failures("contended") - before).isEqualTo(1);
     assertThat(db.activeConnectionsOf("app_api", "rate_limit_bucket")).isZero();
     assertThat(http.get("/v1/test/baits", key).headers().firstValue(RateLimitHeaders.REMAINING))
         .contains("98");
   }
 
+  /**
+   * Tabela ausente: {@code unavailable}, decidido pelo balde local, que nasce com o último saldo
+   * visto (99 depois da primeira requisição): passam mais 99, e a seguinte recebe 429.
+   */
   @Test
-  void missingTableFailsOpen() throws Exception {
-    double before = failures();
+  void missingTableIsDecidedByTheLocalBucket() throws Exception {
+    String key = bearer(f.y1Key);
+    assertThat(http.get("/v1/test/baits", key).headers().firstValue(RateLimitHeaders.REMAINING))
+        .contains("99");
+    double before = failures("unavailable");
     List<HttpResponse<String>> responses = new ArrayList<>();
     try (Connection admin = db.admin();
         Statement statement = admin.createStatement()) {
       statement.execute("ALTER TABLE public.rate_limit_bucket RENAME TO rate_limit_bucket_away");
       try {
-        for (int i = 0; i < 120; i++) {
-          responses.add(http.get("/v1/test/baits", bearer(f.y1Key)));
+        for (int i = 0; i < 100; i++) {
+          responses.add(http.get("/v1/test/baits", key));
         }
       } finally {
         statement.execute("ALTER TABLE public.rate_limit_bucket_away RENAME TO rate_limit_bucket");
       }
     }
 
-    assertThat(responses)
-        .allSatisfy(response -> {
-          assertThat(response.statusCode()).isEqualTo(200);
-          assertThat(response.headers().firstValue("Retry-After")).isEmpty();
-        });
-    assertThat(failures() - before).isEqualTo(120);
+    for (int i = 0; i < 99; i++) {
+      assertThat(responses.get(i).statusCode()).as("request %d", i + 1).isEqualTo(200);
+      assertThat(responses.get(i).headers().firstValue(RateLimitHeaders.REMAINING))
+          .contains(Integer.toString(98 - i));
+    }
+    HttpResponse<String> refused = responses.get(99);
+    assertThat(refused.statusCode()).isEqualTo(429);
+    assertThat(refused.headers().firstValue("Retry-After")).contains("1");
+    assertThat(failures("unavailable") - before).isEqualTo(100);
   }
 
-  private double failures() {
+  private double failures(String result) {
     return meters
         .find("okei.ratelimit.store_failure")
-        .tag("bucket", "credential")
+        .tags("bucket", "credential", "result", result)
         .counters()
         .stream()
         .mapToDouble(counter -> counter.count())
@@ -175,9 +186,8 @@ class RateLimitStoreIT extends ApiTestBase {
   }
 
   /**
-   * Pool do negócio com uma conexão e o Tomcat com 64 threads; com o tempo máximo folgado dos
-   * testes de banco, a espera pela conexão não vira falha aberta e cada requisição consome a sua
-   * ficha.
+   * Pool do negócio com uma conexão e o Tomcat com 64 threads, com o prazo de produção (200 ms): o
+   * limitador tem o pool dele e não disputa a única conexão do negócio.
    */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
@@ -225,9 +235,6 @@ class RateLimitStoreIT extends ApiTestBase {
       } finally {
         executor.shutdownNow();
       }
-
-      assertThat(client.get("/v1/test/baits", key).headers().firstValue(RateLimitHeaders.REMAINING))
-          .contains(Integer.toString(100 - REQUESTS - 1));
     }
   }
 }

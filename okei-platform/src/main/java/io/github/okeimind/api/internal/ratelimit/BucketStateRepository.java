@@ -2,8 +2,8 @@ package io.github.okeimind.api.internal.ratelimit;
 
 import io.github.bucket4j.Bandwidth;
 import io.github.bucket4j.BucketConfiguration;
-import io.github.bucket4j.ConsumptionProbe;
 import io.github.bucket4j.TimeMeter;
+import io.github.bucket4j.VerboseResult;
 import io.github.bucket4j.distributed.ExpirationAfterWriteStrategy;
 import io.github.bucket4j.distributed.jdbc.CustomColumnProvider;
 import io.github.bucket4j.distributed.jdbc.PrimaryKeyMapper;
@@ -32,11 +32,12 @@ import org.jspecify.annotations.Nullable;
  * trava a linha com {@code SELECT ... FOR UPDATE}. A tabela não tem tenant: a chave é o resumo HMAC
  * calculado por quem chama, e a linha guarda só o estado e o vencimento.
  *
- * <p>Cada consumo usa conexão e transação próprias, tiradas do {@code DataSource} fora de qualquer
- * transação do negócio. O tempo máximo vale para o consumo inteiro: o Bucket4j confere o prazo
- * entre os comandos e passa o que resta a cada um pelo {@code setQueryTimeout} do JDBC, que conta
- * em segundos inteiros, com no mínimo 1 s. O tempo do balde vem do {@link Clock} injetado, nunca do
- * relógio do banco nem do sistema.
+ * <p>Cada consumo usa conexão e transação próprias, tiradas do pool do limitador ({@link
+ * LimiterDataSource}), fora de qualquer transação do negócio e sem contexto de tenant. O tempo
+ * máximo de cada comando no banco é o {@code lock_timeout} e o {@code statement_timeout} da sessão
+ * desse pool; o {@code requestTimeout} do Bucket4j fica como teto de reserva, conferido entre os
+ * comandos e passado ao {@code setQueryTimeout} do JDBC. O tempo do balde vem do {@link Clock}
+ * injetado, nunca do relógio do banco nem do sistema.
  */
 public final class BucketStateRepository {
 
@@ -81,15 +82,16 @@ public final class BucketStateRepository {
   private static void warmUp() {
     BucketStateRepository memory = new BucketStateRepository(new InMemory());
     byte[] key = new byte[32];
-    memory.tryConsume(key, 2, 60);
-    memory.tryConsume(key, 2, 60);
+    memory.tryConsume(key, 1, 2, 60);
+    memory.tryConsume(key, 3, 2, 60);
   }
 
   /**
-   * Consome uma ficha do balde {@code key}, criado cheio com {@code capacity} fichas e reabastecido
+   * Consome até {@code requested} fichas do balde {@code key}, num comando só, para um grupo de
+   * requisições da mesma chave. O balde é criado cheio com {@code capacity} fichas e reabastecido
    * aos poucos com {@code perMinute} fichas por minuto.
    */
-  public ConsumptionProbe tryConsume(byte[] key, long capacity, long perMinute) {
+  public StoreResult.Batch tryConsume(byte[] key, long requested, long capacity, long perMinute) {
     BucketConfiguration configuration =
         BucketConfiguration.builder()
             .addLimit(
@@ -98,7 +100,22 @@ public final class BucketStateRepository {
                     .refillGreedy(perMinute, Duration.ofMinutes(1))
                     .build())
             .build();
-    return proxies.builder().build(key, () -> configuration).tryConsumeAndReturnRemaining(1);
+    VerboseResult<Long> result =
+        proxies
+            .builder()
+            .build(key, () -> configuration)
+            .asVerbose()
+            .tryConsumeAsMuchAsPossible(requested);
+    long available = result.getDiagnostics().getAvailableTokens();
+    long next =
+        available > 0
+            ? 0
+            : result
+                .getState()
+                .calculateDelayNanosAfterWillBePossibleToConsume(
+                    1, result.getOperationTimeNanos(), false);
+    return new StoreResult.Batch(
+        requested, result.getValue(), available, next, result.getOperationTimeNanos());
   }
 
   /** Gerenciador em memória do aquecimento: um estado só, com o tempo parado. */
@@ -142,11 +159,11 @@ public final class BucketStateRepository {
   }
 
   /** Tempo do Bucket4j sobre o {@link Clock} injetado, em nanossegundos desde a época. */
-  static final class ClockTimeMeter implements TimeMeter {
+  public static final class ClockTimeMeter implements TimeMeter {
 
     private final Clock clock;
 
-    ClockTimeMeter(Clock clock) {
+    public ClockTimeMeter(Clock clock) {
       this.clock = Objects.requireNonNull(clock, "clock");
     }
 

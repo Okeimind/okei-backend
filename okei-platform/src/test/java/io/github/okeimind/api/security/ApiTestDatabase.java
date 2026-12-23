@@ -79,9 +79,6 @@ final class ApiTestDatabase {
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> Integer.toString(poolSize));
     registry.add("server.tomcat.threads.max", () -> Integer.toString(tomcatThreads));
     registry.add("server.tomcat.threads.min-spare", () -> Integer.toString(tomcatThreads));
-    // Tempo máximo do limitador folgado: o teste de banco não depende da carga da máquina. A
-    // falha aberta pelo tempo máximo tem teste próprio, com o tempo curto.
-    registry.add("okei.api.rate-limit.store-timeout", () -> "5s");
     registry.add(HmacKeys.CURSOR_KEY, () -> CURSOR_KEY);
   }
 

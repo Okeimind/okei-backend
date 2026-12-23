@@ -22,9 +22,9 @@ import io.github.okeimind.api.contract.MvcRoutes.Route;
 import io.github.okeimind.api.paging.InvalidCursorException;
 import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.paging.UnknownParameterException;
-import io.github.okeimind.api.ratelimit.RateLimitFilter;
 import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import io.github.okeimind.api.ratelimit.RateLimitPolicy;
+import io.github.okeimind.api.ratelimit.RateLimitResponses;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -157,7 +157,7 @@ class OpenApiConformanceTest {
       assertThat(headers.has(header)).as(header).isTrue();
     }
     assertThat(headers.has("Retry-After")).isTrue();
-    assertThat(ErrorCatalog.has(contract, 429, RateLimitFilter.CODE)).isTrue();
+    assertThat(ErrorCatalog.has(contract, 429, RateLimitResponses.CODE)).isTrue();
     String description = contract.root().at("/info/description").asString().replaceAll("\\s+", " ");
     assertThat(description)
         .contains(

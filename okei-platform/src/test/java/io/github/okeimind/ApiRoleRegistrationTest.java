@@ -3,12 +3,12 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.api.limits.RequestBodyLimitConfiguration;
 import io.github.okeimind.api.paging.PagingConfiguration;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitConfiguration;
-import io.github.okeimind.api.ratelimit.RateLimitFilter;
 import io.github.okeimind.api.security.TargetAccountConfiguration;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.TestEnvironments;
@@ -46,10 +46,11 @@ import tools.jackson.databind.json.JsonMapper;
  * com a configuração que o papel já exige (keystore e KMS no {@code api}, no {@code worker} e no
  * {@code seal}; TSA no {@code worker} e no {@code seal}), com a listagem de teste e um autenticador
  * de teste que aceita a credencial. No {@code api}, a cadeia da {@code /v1/**} tem o filtro de
- * chave e o limitador, e a conta-alvo, a paginação, o limitador e as rotas da {@code /v1} existem.
- * Em {@code worker}, {@code seal} e {@code validator}, nada disso existe, a subida não pede chave
- * de HMAC, e a listagem e outra rota autenticada respondem 404 no modelo de erro, nunca 500, mesmo
- * com a credencial aceita.
+ * chave, e a conta-alvo, a paginação, o limitador, o teto de corpo e as rotas da {@code /v1}
+ * existem. Em {@code worker}, {@code seal} e {@code validator}, nada disso existe, a subida não
+ * pede chave de HMAC, e a listagem e outra rota autenticada respondem 404 no modelo de erro, nunca
+ * 500, mesmo com a credencial aceita; um {@code POST /v1/...} acima de 256 KiB também responde 404,
+ * sem o 413 do teto de corpo.
  */
 class ApiRoleRegistrationTest {
 
@@ -149,7 +150,7 @@ class ApiRoleRegistrationTest {
     }
 
     @Test
-    void v1ChainHasTheKeyFilterAndTheLimiterOnlyInTheApiRole() {
+    void v1ChainHasTheKeyFilterOnlyInTheApiRole() {
       SecurityFilterChain chain = chainFor("/v1/test/paging/items");
       List<String> filters =
           chain.getFilters().stream().map(filter -> filter.getClass().getSimpleName()).toList();
@@ -161,12 +162,11 @@ class ApiRoleRegistrationTest {
               .toList();
 
       if (api()) {
-        assertThat(filters).contains(API_KEY_FILTER, RateLimitFilter.class.getSimpleName());
-        assertThat(filters.indexOf(RateLimitFilter.class.getSimpleName()))
-            .isGreaterThan(filters.indexOf("AuthorizationFilter"));
+        assertThat(filters).contains(API_KEY_FILTER);
+        assertThat(filters.indexOf(API_KEY_FILTER))
+            .isLessThan(filters.indexOf("AuthorizationFilter"));
       } else {
-        assertThat(everyFilter)
-            .doesNotContain(API_KEY_FILTER, RateLimitFilter.class.getSimpleName());
+        assertThat(everyFilter).doesNotContain(API_KEY_FILTER);
       }
     }
 
@@ -181,7 +181,9 @@ class ApiRoleRegistrationTest {
               RateLimitConfiguration.class,
               count(RateLimitConfiguration.class),
               CredentialRateLimiter.class,
-              count(CredentialRateLimiter.class));
+              count(CredentialRateLimiter.class),
+              RequestBodyLimitConfiguration.class,
+              count(RequestBodyLimitConfiguration.class));
 
       found.forEach((type, beans) ->
           assertThat(beans).as(role + " " + type.getSimpleName()).isEqualTo(api() ? 1 : 0));
@@ -225,6 +227,29 @@ class ApiRoleRegistrationTest {
           assertNotFound(path, accepted);
           assertNotFound(path, anonymous);
         }
+      }
+    }
+
+    /** Corpo acima do teto: 413 no {@code api}, pelo filtro; 404 nos outros, pela cadeia padrão. */
+    @Test
+    void largeBodyUnderTheV1MeetsTheBodyLimitOnlyInTheApiRole() throws Exception {
+      String body = "{\"x\": \"" + "a".repeat(300 * 1024) + "\"}";
+      HttpRequest request =
+          HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/v1/test/paging/items"))
+              .timeout(Duration.ofSeconds(20))
+              .header("Content-Type", "application/json")
+              .header("Authorization", PagingTestConfiguration.accountAuthorization())
+              .POST(HttpRequest.BodyPublishers.ofString(body))
+              .build();
+      HttpResponse<String> response;
+      try (HttpClient client = HttpClient.newHttpClient()) {
+        response = client.send(request, HttpResponse.BodyHandlers.ofString());
+      }
+
+      if (api()) {
+        assertThat(response.statusCode()).isEqualTo(413);
+      } else {
+        assertNotFound("POST /v1/test/paging/items", response);
       }
     }
 

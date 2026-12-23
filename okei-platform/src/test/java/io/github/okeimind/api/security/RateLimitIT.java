@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -27,7 +28,8 @@ import org.springframework.core.Ordered;
 /**
  * Limite por credencial pela cadeia real, contra o banco com as migrações, com o relógio simulado e
  * sem espera: 100 fichas de rajada, uma ficha a cada 100 ms e o balde cheio depois de 10 s; toda
- * requisição autenticada e autorizada consome uma ficha, inclusive a que termina em 4xx, em 5xx ou
+ * requisição com credencial resolvida consome uma ficha, inclusive a que termina em 4xx (o 403 de
+ * conta desativada e o 404 e o 422 de conta-alvo, com o balde esgotado no lugar deles), em 5xx ou
  * com a transação desfeita, e a recusada não consome outra; o 429 traz {@code rate_limited}, o
  * {@code request_id} e o {@code Retry-After}; toda resposta que passou pelo limitador traz os
  * cabeçalhos de limite restante, coerentes com o balde; o balde de uma credencial não afeta outra
@@ -164,10 +166,13 @@ class RateLimitIT extends ApiTestBase {
 
   /**
    * Nenhum 429 sem {@code Retry-After}: pela origem por credencial, sempre com o valor; com o
-   * armazenamento fora do ar (privilégio da tabela retirado do {@code app_api}), nenhum 429.
+   * armazenamento fora do ar (privilégio da tabela retirado do {@code app_api}), quem decide é o
+   * balde local, que nasce com o último saldo visto no global (99 depois da primeira requisição):
+   * passam mais 99 com os cabeçalhos dele, e a seguinte recebe 429 com {@code Retry-After}, sem
+   * nenhum 500.
    */
   @Test
-  void every429CarriesRetryAfterAndAStoreFailureNeverAnswers429() throws Exception {
+  void every429CarriesRetryAfterAndAStoreFailureIsDecidedLocally() throws Exception {
     List<HttpResponse<String>> refused = new ArrayList<>();
     for (Credential credential : List.of(f.x1Key, f.x2Key, f.y1Key)) {
       exhaust(credential);
@@ -177,12 +182,13 @@ class RateLimitIT extends ApiTestBase {
     }
     assertThat(refused).allSatisfy(response -> assertRateLimited(response, "1"));
 
+    assertQuota(http.get(BAITS, bearer(f.z1Key)), BURST - 1);
     List<HttpResponse<String>> duringTheFailure = new ArrayList<>();
     try (Connection admin = db.admin();
         Statement statement = admin.createStatement()) {
       statement.execute("REVOKE ALL ON public.rate_limit_bucket FROM app_api");
       try {
-        for (int i = 0; i < BURST + 20; i++) {
+        for (int i = 0; i < BURST; i++) {
           duringTheFailure.add(http.get(BAITS, bearer(f.z1Key)));
         }
       } finally {
@@ -190,12 +196,82 @@ class RateLimitIT extends ApiTestBase {
             "GRANT SELECT, INSERT, UPDATE, DELETE ON public.rate_limit_bucket TO app_api");
       }
     }
-    assertThat(duringTheFailure)
-        .allSatisfy(response -> {
-          assertThat(response.statusCode()).isEqualTo(200);
-          assertThat(response.headers().firstValue("Retry-After")).isEmpty();
-          assertThat(response.headers().firstValue(RateLimitHeaders.REMAINING)).isEmpty();
-        });
+    for (int i = 0; i < BURST - 1; i++) {
+      assertThat(duringTheFailure.get(i).statusCode()).as("request %d", i + 1).isEqualTo(200);
+      assertQuota(duringTheFailure.get(i), BURST - 2 - i);
+    }
+    assertRateLimited(duringTheFailure.get(BURST - 1), "1");
+  }
+
+  // Credencial resolvida: 403 de estado e 404 e 422 de conta-alvo consomem ficha
+
+  /** Credencial de organização, conta-alvo aleatória: 404 com os cabeçalhos, até o 429. */
+  @Test
+  void unknownTargetAccountsConsumeTokensUntilTheLimit() {
+    String key = bearer(f.xOrgKey);
+    for (int i = 0; i < BURST; i++) {
+      HttpResponse<String> response =
+          http.get("/v1/test/organization/baits?account_id=" + UUID.randomUUID(), key);
+      assertThat(response.statusCode()).as("request %d", i + 1).isEqualTo(404);
+      assertQuota(response, BURST - 1 - i);
+    }
+
+    assertRateLimited(
+        http.get("/v1/test/organization/baits?account_id=" + UUID.randomUUID(), key), "1");
+    // O balde é o mesmo da credencial: a requisição válida também recebe 429.
+    assertRateLimited(http.get("/v1/test/organization/baits", key), "1");
+  }
+
+  /** Conta desativada: 403 com os cabeçalhos, e a 101ª recebe 429 no lugar do 403. */
+  @Test
+  void deactivatedAccountConsumesTokensUntilTheLimit() {
+    for (int i = 0; i < BURST; i++) {
+      HttpResponse<String> response = http.get(BAITS, bearer(f.xOffKey));
+      assertThat(response.statusCode()).as("request %d", i + 1).isEqualTo(403);
+      assertQuota(response, BURST - 1 - i);
+    }
+
+    assertRateLimited(http.get(BAITS, bearer(f.xOffKey)), "1");
+  }
+
+  /** O 422 de {@code account_id} fora do formato e o de conta-alvo ausente consomem uma ficha. */
+  @Test
+  void targetAccountValidationErrorsConsumeOneTokenEach() {
+    String key = bearer(f.yOrgKey);
+
+    HttpResponse<String> malformed =
+        http.get("/v1/test/organization/baits?account_id=not-an-id", key);
+    HttpResponse<String> missing = http.get(BAITS, key);
+
+    assertThat(malformed.statusCode()).isEqualTo(422);
+    assertQuota(malformed, BURST - 1);
+    assertThat(missing.statusCode()).isEqualTo(422);
+    assertQuota(missing, BURST - 2);
+  }
+
+  /** Com o balde esgotado, a conta-alvo não é consultada no banco. */
+  @Test
+  void exhaustedBucketDoesNotLookTheTargetAccountUp() {
+    String key = bearer(f.zOrgKey);
+    recording().clear();
+    assertThat(http.get(BAITS + "?account_id=" + f.z1, key).statusCode()).isEqualTo(200);
+    assertThat(recording().statements()).anyMatch(KeyFilterLookups::isTargetLookup);
+    for (int i = 1; i < BURST; i++) {
+      assertThat(http.get("/v1/test/organization/baits", key).statusCode()).isEqualTo(200);
+    }
+    recording().clear();
+
+    HttpResponse<String> refused = http.get(BAITS + "?account_id=" + f.z1, key);
+
+    assertRateLimited(refused, "1");
+    assertThat(recording().statements()).noneMatch(KeyFilterLookups::isTargetLookup);
+  }
+
+  /** A consulta da conta-alvo do filtro de chave. */
+  private static final class KeyFilterLookups {
+    static boolean isTargetLookup(String sql) {
+      return sql.contains("SELECT status FROM public.account WHERE id");
+    }
   }
 
   private void exhaust(Credential credential) {
