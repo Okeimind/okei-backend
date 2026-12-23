@@ -59,12 +59,13 @@ final class OutboxFixtures {
 
   /**
    * Referências do integrador dos payloads de teste, geradas a cada execução, com aspas, barra
-   * invertida, acento e um caractere de 4 bytes, que precisam sair do payload sem mudança.
+   * invertida, acento, um caractere de 4 bytes e espaço e tabulação nas pontas, que precisam sair
+   * do payload sem mudança.
    */
   static final String ENVELOPE_REFERENCE =
-      "ref \"envelope\" \\ ação \uD834\uDD1E " + UUID.randomUUID();
+      " \tref \"envelope\" \\ ação \uD834\uDD1E " + UUID.randomUUID() + "\t ";
 
-  static final String SIGNER_REFERENCE = "ref signatário " + UUID.randomUUID();
+  static final String SIGNER_REFERENCE = " \tref signatário " + UUID.randomUUID() + "\t ";
 
   /** Payload de tipo de envelope sem os campos de tipo, só com a referência do envelope. */
   static OutboxPayload envelopePayload() {

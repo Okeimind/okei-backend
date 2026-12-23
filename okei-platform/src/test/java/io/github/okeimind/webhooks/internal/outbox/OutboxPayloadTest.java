@@ -76,12 +76,13 @@ class OutboxPayloadTest {
 
   /**
    * Referências do integrador, geradas a cada execução, com aspas, barra invertida, acento, um
-   * caractere de 4 bytes e um caractere de controle escapado no JSON.
+   * caractere de 4 bytes, um caractere de controle escapado no JSON e espaço e tabulação nas
+   * pontas.
    */
   private static final String REFERENCE =
-      "ref \"env\" \\ ação \uD834\uDD1E \t " + UUID.randomUUID();
+      " \tref \"env\" \\ ação \uD834\uDD1E \t " + UUID.randomUUID() + "\t ";
 
-  private static final String SIGNER_REFERENCE = "ref signatário " + UUID.randomUUID();
+  private static final String SIGNER_REFERENCE = " \tref signatário " + UUID.randomUUID() + "\t ";
 
   private static OutboxPayload valid(String type) {
     OutboxPayload payload = OutboxPayload.empty();
