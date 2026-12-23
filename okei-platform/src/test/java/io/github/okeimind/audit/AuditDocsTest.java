@@ -134,7 +134,12 @@ class AuditDocsTest {
         .contains("UNKNOWN_TYPE", "UNKNOWN_FIELD", "MISSING_FIELD", "INVALID_FIELD")
         .contains("Normalização antes do HMAC")
         .contains("E.164", "NFC", "ISO-8601")
-        .contains("64 hexadecimais minúsculos");
+        .contains("64 hexadecimais minúsculos")
+        .contains("tipo exato `otp.sent`")
+        .contains("inclusive `otp.attempted`, `otp.blocked` e qualquer outro `otp.*`")
+        .contains("ENUM_LIST")
+        .contains("um por canal mudado")
+        .contains("O catálogo não se troca");
     for (String type : AuditPayloadTest.ALL_TYPES) {
       assertThat(catalog).as(type).contains("`" + type + "`");
     }
@@ -163,7 +168,15 @@ class AuditDocsTest {
         .contains("`app_worker`")
         .contains("BYPASSRLS")
         .contains("sem sinal")
-        .contains("audit_event_destroyed_key_ref_idx");
+        .contains("audit_event_destroyed_key_ref_idx")
+        .contains("toInvestigate")
+        .contains("correctable=false");
+    assertThat(section(audit, "Evento de destruição de chave"))
+        .contains("a lápide da WORM, gravada no passo 1, fica");
+    assertThat(section(audit, "Limites"))
+        .contains("Campo `HMAC` aceita quaisquer 64 hexadecimais minúsculos")
+        .contains("não prova a origem");
+    assertThat(section(audit, "Append")).contains("cópia imutável");
     assertThat(section(tenantIsolation, "Funções de bootstrap"))
         .contains("list_destroyed_key_events(uuid, integer)")
         .contains("V16__list_destroyed_key_events.sql");

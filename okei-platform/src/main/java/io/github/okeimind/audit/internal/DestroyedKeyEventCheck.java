@@ -119,6 +119,15 @@ public final class DestroyedKeyEventCheck implements DestructionVerifier.Check {
     return Map.of(Alert.KEY_DESTRUCTION_INCOMPLETE, incomplete);
   }
 
+  /**
+   * Repetir a destruição não corrige este item: com a lápide já gravada o gancho não é chamado, e o
+   * evento sem lápide ganharia outro evento. Os achados vão para investigação.
+   */
+  @Override
+  public boolean correctable() {
+    return false;
+  }
+
   @Override
   public String toString() {
     return "DestroyedKeyEventCheck";

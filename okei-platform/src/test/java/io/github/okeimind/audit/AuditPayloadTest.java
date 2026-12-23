@@ -42,7 +42,7 @@ class AuditPayloadTest {
           "envelope.created",
           "signer.added",
           "envelope.sent",
-          "envelope.viewed",
+          "signer.viewed",
           "otp.sent",
           "otp.attempted",
           "otp.blocked",
@@ -58,7 +58,7 @@ class AuditPayloadTest {
           "document.downloaded",
           "document.sealed",
           "envelope.expired",
-          "envelope.finalized",
+          "envelope.completed",
           "signer.key_destroyed",
           "subject_request.received",
           "subject_request.decided",
@@ -83,22 +83,20 @@ class AuditPayloadTest {
   static final Set<String> WEBHOOK_TYPES =
       Set.of(
           "envelope.created",
-          "envelope.sent",
-          "envelope.canceled",
-          "envelope.expired",
-          "envelope.finalized",
+          "signer.viewed",
           "signer.signed",
           "signer.refused",
-          "signer.contact_updated",
-          "signer.link_reissued",
-          "document.sealed");
+          "envelope.completed",
+          "envelope.canceled",
+          "envelope.expired",
+          "otp.sent");
 
   /** Tipos automáticos, os únicos do ator plataforma, fixos no teste. */
   static final Set<String> AUTOMATIC_TYPES =
       Set.of(
           "envelope.expired",
           "document.sealed",
-          "envelope.finalized",
+          "envelope.completed",
           "audit.checkpoint_created",
           "retention.purged",
           "signer.key_destroyed",
@@ -188,11 +186,27 @@ class AuditPayloadTest {
         assertThat(AuditCatalog.isWebhook(type)).as(type).isFalse();
       }
     }
-    assertThat(WEBHOOK_TYPES).allMatch(type -> type.matches("(envelope|signer|document)\\..+"));
-    assertThatThrownBy(() -> new EventType("credential.revoked", Map.of(), false, true))
-        .isInstanceOf(IllegalArgumentException.class);
-    assertThatThrownBy(() -> new EventType("otp.sent", Map.of(), false, true))
-        .isInstanceOf(IllegalArgumentException.class);
+    assertThat(WEBHOOK_TYPES)
+        .allMatch(
+            type -> type.matches("(envelope|signer|document)\\..+") || type.equals("otp.sent"));
+    for (String refused :
+        List.of(
+            "credential.revoked",
+            "account.updated",
+            "organization.created",
+            "otp.attempted",
+            "otp.blocked",
+            "otp.sent_again",
+            "otp.sent.copy",
+            "otp.resent",
+            "audit.checkpoint_created")) {
+      assertThatThrownBy(() -> new EventType(refused, Map.of(), false, true))
+          .as(refused)
+          .isInstanceOf(IllegalArgumentException.class);
+    }
+    for (String accepted : List.of("otp.sent", "envelope.anything", "signer.x", "document.y")) {
+      assertThat(new EventType(accepted, Map.of(), false, true).webhook()).as(accepted).isTrue();
+    }
   }
 
   @Test
@@ -254,6 +268,14 @@ class AuditPayloadTest {
           for (Long canary : canaries.numbers.values()) {
             Map<String, Object> withCanary = new LinkedHashMap<>(data);
             withCanary.put(field.name(), canary);
+            assertRejected(operator, type.name(), withCanary, Reason.INVALID_FIELD);
+            refused++;
+          }
+        }
+        if (field.shape() == Shape.ENUM_LIST) {
+          for (List<Object> list : canaryLists(field)) {
+            Map<String, Object> withCanary = new LinkedHashMap<>(data);
+            withCanary.put(field.name(), list);
             assertRejected(operator, type.name(), withCanary, Reason.INVALID_FIELD);
             refused++;
           }
@@ -336,7 +358,7 @@ class AuditPayloadTest {
         valid(AuditCatalog.type(AuditEventTypes.CREDENTIAL_NOT_FOUND_SUMMARY).orElseThrow());
     for (Object wrong : List.of(-1L, 1.5, "7", true)) {
       Map<String, Object> data = new LinkedHashMap<>(summary);
-      data.put("count", wrong);
+      data.put("not_found_count", wrong);
       assertRejected(
           operator, AuditEventTypes.CREDENTIAL_NOT_FOUND_SUMMARY, data, Reason.INVALID_FIELD);
     }
@@ -372,7 +394,7 @@ class AuditPayloadTest {
     Map<String, Object> largest =
         new LinkedHashMap<>(
             valid(AuditCatalog.type(AuditEventTypes.CREDENTIAL_NOT_FOUND_SUMMARY).orElseThrow()));
-    largest.put("count", 9_007_199_254_740_991L);
+    largest.put("not_found_count", 9_007_199_254_740_991L);
     AuditActor platform = AuditActor.platform("credential-summary");
     call(
         platform, () -> trail.append(scope, AuditEventTypes.CREDENTIAL_NOT_FOUND_SUMMARY, largest));
@@ -483,6 +505,122 @@ class AuditPayloadTest {
     }
   }
 
+  /**
+   * Listas que a forma {@code ENUM_LIST} recusa: cada canário como item, sozinho e depois de um
+   * item válido; lista vazia, aninhada, com nulo, com repetição e maior que a lista fixa.
+   */
+  List<List<Object>> canaryLists(Field field) {
+    String first = new java.util.TreeSet<>(field.values()).first();
+    List<List<Object>> lists = new java.util.ArrayList<>();
+    for (String canary : canaries.allText()) {
+      lists.add(List.of(canary));
+      lists.add(List.of(first, canary));
+    }
+    for (Long canary : canaries.numbers.values()) {
+      lists.add(List.of(first, canary));
+    }
+    lists.add(List.of());
+    lists.add(List.of(List.of(first)));
+    lists.add(java.util.Arrays.asList(first, null));
+    lists.add(List.of(first, first));
+    lists.add(List.of(first.toUpperCase()));
+    lists.add(List.of(Map.of(first, first)));
+    List<Object> tooMany = new java.util.ArrayList<>(field.values());
+    tooMany.add(first);
+    lists.add(tooMany);
+    return lists;
+  }
+
+  @Test
+  void listShapesAcceptOnlyDistinctItemsOfTheirClosedList() {
+    Map<String, Object> created =
+        new LinkedHashMap<>(
+            valid(AuditCatalog.type(AuditEventTypes.CREDENTIAL_CREATED).orElseThrow()));
+    created.put("scopes", List.of("envelopes:read", "envelopes:write", "usage:read"));
+    call(operator, () -> trail.append(scope, AuditEventTypes.CREDENTIAL_CREATED, created));
+    Map<String, Object> updated = new LinkedHashMap<>();
+    updated.put(
+        "changed_fields",
+        List.of(
+            "name",
+            "document_retention_years",
+            "image_retention_days",
+            "requires_unique_external_reference",
+            "requires_geolocation",
+            "otp_moment",
+            "rate_limit_per_minute"));
+    call(operator, () -> trail.append(scope, AuditEventTypes.ACCOUNT_UPDATED, updated));
+    for (Object wrong :
+        List.of(
+            "envelopes:read",
+            List.of("envelopes:admin"),
+            List.of("ENVELOPES:READ"),
+            List.of("envelopes:read "),
+            List.of("envelopes:read", "envelopes:read"))) {
+      Map<String, Object> data = new LinkedHashMap<>(created);
+      data.put("scopes", wrong);
+      assertRejected(operator, AuditEventTypes.CREDENTIAL_CREATED, data, Reason.INVALID_FIELD);
+    }
+    assertRejected(operator, AuditEventTypes.ACCOUNT_UPDATED, Map.of(), Reason.MISSING_FIELD);
+    assertRejected(
+        operator,
+        AuditEventTypes.ACCOUNT_UPDATED,
+        Map.of("changed_fields", List.of("email")),
+        Reason.INVALID_FIELD);
+  }
+
+  // Cópia antes da conferência
+
+  @SuppressWarnings("unchecked")
+  private Map<String, Object> written() {
+    return (Map<String, Object>) writer.lastData;
+  }
+
+  /**
+   * Um mapa que muda entre as leituras não atravessa a conferência: o {@code append} confere e
+   * grava a mesma cópia profunda, feita numa leitura só. O escritor recebe o que foi conferido,
+   * imutável, e mudar a lista original depois do {@code append} não muda o que ele recebeu.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  void appendChecksAndWritesOneDeepCopyOfTheData() {
+    String signer = UUID.randomUUID().toString();
+    String email = canaries.text.get("email");
+    Map<String, Object> shifting =
+        new java.util.AbstractMap<>() {
+          private int reads;
+
+          @Override
+          public Set<Map.Entry<String, Object>> entrySet() {
+            reads++;
+            Map<String, Object> view = new LinkedHashMap<>();
+            view.put("signer_id", signer);
+            if (reads > 1) {
+              view.put("email", email);
+            }
+            return view.entrySet();
+          }
+        };
+    call(operator, () -> trail.append(scope, AuditEventTypes.SIGNER_SIGNED, shifting));
+    assertThat(writer.lastData).containsOnlyKeys("signer_id");
+    assertThat(writer.lastData.toString()).doesNotContain(email);
+    assertThatThrownBy(() -> written().put("email", email))
+        .isInstanceOf(UnsupportedOperationException.class);
+
+    List<Object> scopes = new java.util.ArrayList<>(List.of("envelopes:read"));
+    Map<String, Object> created =
+        new LinkedHashMap<>(
+            valid(AuditCatalog.type(AuditEventTypes.CREDENTIAL_CREATED).orElseThrow()));
+    created.put("scopes", scopes);
+    call(operator, () -> trail.append(scope, AuditEventTypes.CREDENTIAL_CREATED, created));
+    scopes.add(email);
+    created.put("email", email);
+    assertThat(writer.lastData.get("scopes")).isEqualTo(List.of("envelopes:read"));
+    assertThat(writer.lastData).doesNotContainKey("email");
+    assertThatThrownBy(() -> ((List<Object>) writer.lastData.get("scopes")).add(email))
+        .isInstanceOf(UnsupportedOperationException.class);
+  }
+
   // Apoio
 
   private static Map<String, Object> valid(EventType type) {
@@ -506,6 +644,7 @@ class AuditPayloadTest {
   static final class RecordingWriter extends ChainWriter {
 
     int calls;
+    Map<String, ? extends @Nullable Object> lastData = Map.of();
 
     RecordingWriter() {
       super(
@@ -521,6 +660,7 @@ class AuditPayloadTest {
         Map<String, ? extends @Nullable Object> data,
         AuditActor actor) {
       calls++;
+      lastData = data;
       return new AppendedEvent("production", scope, calls, "0".repeat(64), type);
     }
   }

@@ -94,6 +94,13 @@ class AuditCatalogIT {
             withCanary.put(field.name(), canary);
             refuse(type, withCanary, AuditRejectedException.Reason.INVALID_FIELD);
           }
+          if (field.shape() == Shape.ENUM_LIST) {
+            for (String canary : CANARIES.allText()) {
+              Map<String, Object> withCanary = new LinkedHashMap<>(data);
+              withCanary.put(field.name(), List.of(canary));
+              refuse(type, withCanary, AuditRejectedException.Reason.INVALID_FIELD);
+            }
+          }
           if (field.shape() != Shape.COUNT) {
             for (Long canary : CANARIES.numbers.values()) {
               Map<String, Object> withCanary = new LinkedHashMap<>(data);

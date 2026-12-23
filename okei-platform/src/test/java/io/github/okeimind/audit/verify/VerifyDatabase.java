@@ -60,8 +60,11 @@ public final class VerifyDatabase implements AutoCloseable {
   static class VerifyApplication {
 
     @org.springframework.context.annotation.Bean
-    io.github.okeimind.audit.FreePayloadCatalog freePayloadCatalog() {
-      return new io.github.okeimind.audit.FreePayloadCatalog();
+    static org.springframework.beans.factory.config.BeanPostProcessor freePayloadTrail(
+        org.springframework.beans.factory.ObjectProvider<
+                io.github.okeimind.audit.internal.ChainWriter>
+            writer) {
+      return io.github.okeimind.audit.internal.FreePayloads.replacingTheTrail(writer);
     }
   }
 
@@ -158,7 +161,7 @@ public final class VerifyDatabase implements AutoCloseable {
     AuditActor actor = AuditActor.operator(UUID.randomUUID());
     return tenants.call(
         tenant.account(),
-        status -> ActorContext.call(actor, () -> trail.append(scope, "envelope.viewed", data)));
+        status -> ActorContext.call(actor, () -> trail.append(scope, "signer.viewed", data)));
   }
 
   public void appendMany(Tenant tenant, AuditScope scope, int count) {

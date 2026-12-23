@@ -10,7 +10,9 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -30,8 +32,9 @@ import org.jspecify.annotations.Nullable;
  * forma fechada: referência opaca (uuid), instante UTC, versão, valor de uma lista fixa, contagem
  * ou booleano.
  *
- * <p>Só tipos {@code envelope.*}, {@code signer.*} e {@code document.*} podem ser de webhook; a
- * construção do catálogo recusa outro.
+ * <p>Só tipos {@code envelope.*}, {@code signer.*} e {@code document.*} e o tipo exato {@code
+ * otp.sent} podem ser de webhook; a construção do catálogo recusa a marca em qualquer outro tipo,
+ * inclusive nos outros {@code otp.*}.
  */
 public final class AuditCatalog {
 
@@ -49,6 +52,11 @@ public final class AuditCatalog {
     VERSION,
     /** Um valor de uma lista fixa do campo. */
     ENUM,
+    /**
+     * Lista não vazia de valores distintos da lista fixa do campo, cada item conferido; sem lista
+     * aninhada, sem nulo e sem texto fora da lista.
+     */
+    ENUM_LIST,
     /** Inteiro de 0 a 2^53 - 1. */
     COUNT,
     /** Booleano. */
@@ -61,6 +69,7 @@ public final class AuditCatalog {
         case INSTANT -> value instanceof String text && isInstant(text);
         case VERSION -> value instanceof String text && VERSION_FORM.matcher(text).matches();
         case ENUM -> value instanceof String text && values.contains(text);
+        case ENUM_LIST -> isEnumList(value, values);
         case COUNT ->
             (value instanceof Long || value instanceof Integer)
                 && ((Number) value).longValue() >= 0
@@ -71,8 +80,8 @@ public final class AuditCatalog {
   }
 
   /**
-   * Campo de um tipo de evento. {@code values} só no {@link Shape#ENUM}; {@code personal} só no
-   * {@link Shape#HMAC}, com a normalização antes do HMAC.
+   * Campo de um tipo de evento. {@code values} só no {@link Shape#ENUM} e no {@link
+   * Shape#ENUM_LIST}; {@code personal} só no {@link Shape#HMAC}, com a normalização antes do HMAC.
    */
   public record Field(
       String name,
@@ -85,8 +94,8 @@ public final class AuditCatalog {
       Objects.requireNonNull(name, "name");
       Objects.requireNonNull(shape, "shape");
       values = Set.copyOf(values);
-      if ((shape == Shape.ENUM) == values.isEmpty()
-          || (shape == Shape.HMAC) != (personal != null)) {
+      boolean listed = shape == Shape.ENUM || shape == Shape.ENUM_LIST;
+      if (listed == values.isEmpty() || (shape == Shape.HMAC) != (personal != null)) {
         throw new IllegalArgumentException("invalid catalog field " + name);
       }
     }
@@ -104,8 +113,9 @@ public final class AuditCatalog {
     public EventType {
       Objects.requireNonNull(name, "name");
       fields = Collections.unmodifiableMap(new LinkedHashMap<>(fields));
-      if (webhook && !WEBHOOK_AREAS.matcher(name).matches()) {
-        throw new IllegalArgumentException("only envelope, signer and document types are webhooks");
+      if (webhook && !mayBeWebhook(name)) {
+        throw new IllegalArgumentException(
+            "only envelope, signer and document types and otp.sent are webhooks");
       }
     }
   }
@@ -117,11 +127,37 @@ public final class AuditCatalog {
       Pattern.compile("[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{3}Z");
   private static final Pattern WEBHOOK_AREAS = Pattern.compile("(envelope|signer|document)\\..+");
 
+  /** Única exceção às áreas de webhook: o tipo exato, sem a área {@code otp.*}. */
+  private static final String WEBHOOK_OTP_TYPE = "otp.sent";
+
   /** Formato dos campos {@link Shape#INSTANT}. */
   private static final DateTimeFormatter INSTANT_FORMAT =
       DateTimeFormatter.ofPattern("uuuu-MM-dd'T'HH:mm:ss.SSS'Z'").withZone(ZoneOffset.UTC);
 
   private static final Set<String> CHANNELS = Set.of("email", "sms");
+
+  /** Escopos de API, a lista fechada do contrato. */
+  private static final Set<String> API_SCOPES =
+      Set.of(
+          "envelopes:read",
+          "envelopes:write",
+          "files:write",
+          "webhooks:manage",
+          "credentials:manage",
+          "accounts:manage",
+          "usage:read");
+
+  /** Campos que o PATCH da conta muda, a lista fechada da rota. */
+  private static final Set<String> ACCOUNT_FIELDS =
+      Set.of(
+          "name",
+          "document_retention_years",
+          "image_retention_days",
+          "requires_unique_external_reference",
+          "requires_geolocation",
+          "otp_moment",
+          "rate_limit_per_minute");
+
   private static final Set<String> DESTRUCTION_REASONS =
       Set.of("retention", "data_subject", "controller");
 
@@ -184,6 +220,24 @@ public final class AuditCatalog {
     }
   }
 
+  /** Se o tipo pode levar a marca de webhook: as três áreas e o tipo exato {@code otp.sent}. */
+  static boolean mayBeWebhook(String type) {
+    return WEBHOOK_AREAS.matcher(type).matches() || WEBHOOK_OTP_TYPE.equals(type);
+  }
+
+  private static boolean isEnumList(@Nullable Object value, Set<String> values) {
+    if (!(value instanceof List<?> list) || list.isEmpty() || list.size() > values.size()) {
+      return false;
+    }
+    Set<Object> seen = new HashSet<>();
+    for (Object item : list) {
+      if (!(item instanceof String text) || !values.contains(text) || !seen.add(text)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   private static boolean isLowercaseUuid(String text) {
     if (text.length() != 36) {
       return false;
@@ -219,13 +273,15 @@ public final class AuditCatalog {
         .hmac("email_hmac", PersonalField.EMAIL)
         .hmac("phone_hmac", PersonalField.PHONE)
         .add();
-    b.type(ENVELOPE_SENT).webhook().add();
-    b.type(ENVELOPE_VIEWED)
-        .ref("signer_id", false)
+    b.type(ENVELOPE_SENT).add();
+    b.type(SIGNER_VIEWED)
+        .webhook()
+        .ref("signer_id", true)
         .hmac("ip_hmac", PersonalField.IP)
         .hmac("ua_hmac", PersonalField.USER_AGENT)
         .add();
     b.type(OTP_SENT)
+        .webhook()
         .ref("signer_id", true)
         .oneOf("channel", true, CHANNELS)
         .hmac("destination_hmac", PersonalField.CONTACT)
@@ -271,17 +327,17 @@ public final class AuditCatalog {
         .add();
     b.type(ENVELOPE_CANCELED)
         .webhook()
+        .ref("signer_id", false)
         .ref("reason_ref", false)
         .hmac("reason_hmac", PersonalField.FREE_TEXT)
         .add();
     b.type(SIGNER_CONTACT_UPDATED)
-        .webhook()
         .ref("signer_id", true)
         .oneOf("channel", true, CHANNELS)
-        .hmac("old_contact_hmac", PersonalField.CONTACT, true)
-        .hmac("new_contact_hmac", PersonalField.CONTACT, true)
+        .hmac("old_contact_hmac", PersonalField.CONTACT)
+        .hmac("new_contact_hmac", PersonalField.CONTACT)
         .add();
-    b.type(SIGNER_LINK_REISSUED).webhook().ref("signer_id", true).add();
+    b.type(SIGNER_LINK_REISSUED).ref("signer_id", true).add();
     b.type(SIGNER_REMINDED).ref("signer_id", true).oneOf("channel", false, CHANNELS).add();
     b.type(DOCUMENT_DOWNLOADED)
         .ref("signer_id", false)
@@ -289,9 +345,9 @@ public final class AuditCatalog {
         .hmac("ip_hmac", PersonalField.IP)
         .hmac("ua_hmac", PersonalField.USER_AGENT)
         .add();
-    b.type(DOCUMENT_SEALED).automatic().webhook().ref("document_id", true).add();
+    b.type(DOCUMENT_SEALED).automatic().ref("document_id", true).add();
     b.type(ENVELOPE_EXPIRED).automatic().webhook().add();
-    b.type(ENVELOPE_FINALIZED).automatic().webhook().add();
+    b.type(ENVELOPE_COMPLETED).automatic().webhook().add();
     b.type(SIGNER_KEY_DESTROYED)
         .automatic()
         .ref("signer_id", true)
@@ -308,24 +364,31 @@ public final class AuditCatalog {
     b.type(RETENTION_PURGED).automatic().add();
     b.type(AUDIT_CHECKPOINT_CREATED).automatic().field("checkpoint_id", Shape.COUNT, true).add();
 
-    b.type(CREDENTIAL_CREATED).ref("credential_id", true).add();
-    b.type(CREDENTIAL_ROTATED).ref("credential_id", true).add();
-    b.type(CREDENTIAL_REVOKED).ref("credential_id", true).add();
+    for (String credential : List.of(CREDENTIAL_CREATED, CREDENTIAL_ROTATED, CREDENTIAL_REVOKED)) {
+      b.type(credential)
+          .ref("credential_id", true)
+          .oneOfMany("scopes", true, API_SCOPES)
+          .field("expires_at", Shape.INSTANT, false)
+          .add();
+    }
     b.type(CREDENTIAL_NOT_FOUND_SUMMARY)
         .automatic()
-        .field("count", Shape.COUNT, true)
+        .ref("credential_id", true)
+        .field("not_found_count", Shape.COUNT, true)
         .field("period_start", Shape.INSTANT, true)
         .field("period_end", Shape.INSTANT, true)
         .add();
     b.type(CREDENTIAL_USAGE_SUMMARY)
         .automatic()
         .ref("credential_id", true)
-        .field("count", Shape.COUNT, true)
+        .field("request_count", Shape.COUNT, true)
+        .field("not_found_count", Shape.COUNT, true)
+        .field("last_used_at", Shape.INSTANT, true)
         .field("period_start", Shape.INSTANT, true)
         .field("period_end", Shape.INSTANT, true)
         .add();
-    b.type(ACCOUNT_CREATED).add();
-    b.type(ACCOUNT_UPDATED).add();
+    b.type(ACCOUNT_CREATED).ref("credential_id", true).add();
+    b.type(ACCOUNT_UPDATED).oneOfMany("changed_fields", true, ACCOUNT_FIELDS).add();
     b.type(ACCOUNT_DEACTIVATED).add();
     b.type(ORGANIZATION_CREATED).add();
     b.type(ORGANIZATION_DEACTIVATED).add();
@@ -384,6 +447,10 @@ public final class AuditCatalog {
 
     Builder oneOf(String field, boolean required, Set<String> values) {
       return put(new Field(field, Shape.ENUM, required, values, null));
+    }
+
+    Builder oneOfMany(String field, boolean required, Set<String> values) {
+      return put(new Field(field, Shape.ENUM_LIST, required, values, null));
     }
 
     Builder field(String field, Shape shape, boolean required) {

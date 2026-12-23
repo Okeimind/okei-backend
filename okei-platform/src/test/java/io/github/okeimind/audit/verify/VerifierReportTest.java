@@ -147,7 +147,7 @@ class VerifierReportTest {
           .doesNotContain(anchor.organization.toString())
           .doesNotContain(anchor.account.toString())
           .doesNotContain("op-1")
-          .doesNotContain("envelope.viewed")
+          .doesNotContain("signer.viewed")
           .contains(scope.id().toString());
     }
   }

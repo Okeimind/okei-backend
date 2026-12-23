@@ -11,6 +11,9 @@ import io.github.okeimind.audit.AuditRejectedException.Reason;
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.AuditTrail;
 import io.github.okeimind.shared.Jcs;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -40,11 +43,13 @@ public final class JdbcAuditTrail implements AuditTrail {
   private final ChainWriter writer;
   private final AuditEventCatalog catalog;
 
+  /** A trilha com o catálogo da aplicação; não há como trocá-lo por bean nem por parâmetro. */
   public JdbcAuditTrail(ChainWriter writer) {
-    this(writer, AuditEventCatalog.STANDARD);
+    this(writer, StandardEventCatalog.INSTANCE);
   }
 
-  public JdbcAuditTrail(ChainWriter writer, AuditEventCatalog catalog) {
+  /** Só para os testes da mecânica da cadeia, no mesmo pacote. */
+  JdbcAuditTrail(ChainWriter writer, AuditEventCatalog catalog) {
     this.writer = Objects.requireNonNull(writer, "writer");
     this.catalog = Objects.requireNonNull(catalog, "catalog");
   }
@@ -63,9 +68,16 @@ public final class JdbcAuditTrail implements AuditTrail {
 
   @Override
   public AppendedEvent append(
-      AuditScope scope, String type, Map<String, ? extends @Nullable Object> data) {
+      AuditScope scope, String type, Map<String, ? extends @Nullable Object> given) {
     Objects.requireNonNull(scope, "scope");
-    if (type == null || !EVENT_TYPE.matcher(type).matches() || data == null) {
+    if (type == null || !EVENT_TYPE.matcher(type).matches() || given == null) {
+      throw rejected(type, scope, Reason.INVALID_EVENT);
+    }
+    // Uma leitura só do que veio: a conferência e a gravação usam a mesma cópia imutável.
+    Map<String, @Nullable Object> data;
+    try {
+      data = copyOf(given);
+    } catch (IllegalArgumentException | ClassCastException e) {
       throw rejected(type, scope, Reason.INVALID_EVENT);
     }
     if (!catalog.known(type)) {
@@ -91,6 +103,41 @@ public final class JdbcAuditTrail implements AuditTrail {
     } catch (AuditRejectedException e) {
       throw refused("append", e.reason().name(), type, scope, e);
     }
+  }
+
+  /**
+   * Teto da cópia, acima do teto de leitura do {@code Jcs}: quem decide a profundidade aceita é a
+   * conferência dos limites; a cópia só não desce sem fim.
+   */
+  private static final int COPY_DEPTH = Jcs.MAX_NESTING_DEPTH + 2;
+
+  /** Cópia profunda e imutável do mapa, lido uma vez, com listas e mapas aninhados copiados. */
+  @SuppressWarnings("unchecked")
+  static Map<String, @Nullable Object> copyOf(Map<String, ? extends @Nullable Object> data) {
+    return (Map<String, @Nullable Object>) copy(data, 1);
+  }
+
+  private static @Nullable Object copy(@Nullable Object value, int depth) {
+    if (depth > COPY_DEPTH) {
+      throw new IllegalArgumentException("nesting deeper than the copy limit");
+    }
+    return switch (value) {
+      case Map<?, ?> map -> {
+        Map<@Nullable Object, @Nullable Object> copied = new LinkedHashMap<>();
+        for (Map.Entry<?, ?> entry : map.entrySet()) {
+          copied.put(entry.getKey(), copy(entry.getValue(), depth + 1));
+        }
+        yield Collections.unmodifiableMap(copied);
+      }
+      case List<?> list -> {
+        List<@Nullable Object> copied = new ArrayList<>(list.size());
+        for (Object item : list) {
+          copied.add(copy(item, depth + 1));
+        }
+        yield Collections.unmodifiableList(copied);
+      }
+      case null, default -> value;
+    };
   }
 
   private static AuditRejectedException rejected(

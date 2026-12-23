@@ -646,7 +646,7 @@ class AuditChainHeadIT {
   /** Depois dos ataques, o append seguinte recebe o próximo seq e a cadeia segue íntegra. */
   private static void assertNextAppendLeavesNoGap(AuditScope scope) throws SQLException {
     int before = events(scope).size();
-    AppendedEvent next = app.append(tenant.account(), actor, scope, "envelope.viewed", Map.of());
+    AppendedEvent next = app.append(tenant.account(), actor, scope, "signer.viewed", Map.of());
     assertThat(next.seq()).isEqualTo(before + 1);
     AuditAppendConcurrencyIT.assertChain(events(scope), before + 1);
   }

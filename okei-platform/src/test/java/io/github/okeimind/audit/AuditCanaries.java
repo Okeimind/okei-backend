@@ -105,6 +105,7 @@ final class AuditCanaries {
       case INSTANT -> AuditCatalog.instant(Instant.parse("2026-12-12T10:00:00.250Z"));
       case VERSION -> "v3";
       case ENUM -> new TreeSet<>(field.values()).first();
+      case ENUM_LIST -> List.of(new TreeSet<>(field.values()).first());
       case COUNT -> 7L;
       case FLAG -> true;
     };

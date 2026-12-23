@@ -12,7 +12,7 @@ public final class AuditEventTypes {
   public static final String ENVELOPE_CREATED = "envelope.created";
   public static final String SIGNER_ADDED = "signer.added";
   public static final String ENVELOPE_SENT = "envelope.sent";
-  public static final String ENVELOPE_VIEWED = "envelope.viewed";
+  public static final String SIGNER_VIEWED = "signer.viewed";
   public static final String OTP_SENT = "otp.sent";
   public static final String OTP_ATTEMPTED = "otp.attempted";
   public static final String OTP_BLOCKED = "otp.blocked";
@@ -28,7 +28,7 @@ public final class AuditEventTypes {
   public static final String DOCUMENT_DOWNLOADED = "document.downloaded";
   public static final String DOCUMENT_SEALED = "document.sealed";
   public static final String ENVELOPE_EXPIRED = "envelope.expired";
-  public static final String ENVELOPE_FINALIZED = "envelope.finalized";
+  public static final String ENVELOPE_COMPLETED = "envelope.completed";
   public static final String SIGNER_KEY_DESTROYED = "signer.key_destroyed";
 
   // Titular, expurgo e checkpoint

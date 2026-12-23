@@ -270,10 +270,12 @@ class KeyDestroyedEventIT {
 
   /**
    * Sem ator declarado, o {@code append} recusa, a lápide do principal é desfeita e a destruição
-   * para antes do keystore.
+   * para antes do keystore. A lápide da WORM, gravada no passo 1, fica: a repetição com ator, ou a
+   * união do runbook, completa as outras fontes.
    */
   @Test
-  void destructionWithoutAnActorStopsBeforeTheKeystoreAndLeavesNoTombstone() throws Exception {
+  void destructionWithoutAnActorStopsBeforeTheKeystoreAndLeavesOnlyTheWormTombstone()
+      throws Exception {
     Signer signer = signer();
 
     assertThatThrownBy(() ->
@@ -287,6 +289,9 @@ class KeyDestroyedEventIT {
         .isInstanceOfSatisfying(
             AuditRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(AuditRejectedException.Reason.NO_ACTOR));
+    assertThat(fixture.wormObject(KeyEnvironment.PRODUCTION, signer.keyRef()))
+        .as("a lápide do passo 1 fica na WORM")
+        .isPresent();
     assertThat(fixture.mainTombstone(signer.keyRef())).isEmpty();
     assertThat(destroyedEvents(signer.envelope())).isEmpty();
     assertThat(fixture.keyPresent(signer.keyRef())).isTrue();

@@ -341,6 +341,20 @@ class ArchitectureTest {
   }
 
   /**
+   * O catálogo da trilha não se troca: no código de produção, a única implementação de {@code
+   * audit.internal.AuditEventCatalog} é o {@code StandardEventCatalog}. O catálogo livre dos testes
+   * da cadeia existe só nos fontes de teste.
+   */
+  static ArchRule auditCatalogHasOnlyTheStandardImplementation(String root) {
+    return classes()
+        .that()
+        .implement(root + ".audit.internal.AuditEventCatalog")
+        .should()
+        .haveFullyQualifiedName(root + ".audit.internal.StandardEventCatalog")
+        .allowEmptyShould(true);
+  }
+
+  /**
    * A {@code privacy} não depende da {@code audit}: a dependência vai da {@code audit} para a
    * {@code privacy}, pelo gancho da destruição de chave.
    */
@@ -1348,6 +1362,8 @@ class ArchitectureTest {
         Named.of("injected clock", timeComesOnlyFromTheInjectedClock(ROOT)),
         Named.of("keystore only in privacy", onlyPrivacyAccessesTheKeystore(ROOT)),
         Named.of("privacy without audit", privacyDoesNotDependOnAudit(ROOT)),
+        Named.of(
+            "audit catalog not replaceable", auditCatalogHasOnlyTheStandardImplementation(ROOT)),
         Named.of("key material only in privacy", keyMaterialStaysInPrivacy(ROOT)),
         Named.of("WORM and JCS in shared", wormPortAndJcsLiveInShared(ROOT)),
         Named.of("holdable cursors", dataAccessOpensNoCursorThatSurvivesTheCommit(ROOT)),
@@ -1985,5 +2001,15 @@ class ArchitectureTest {
         fixtures("privacyaudit"),
         List.of(base + "privacy.DestructionEvents"),
         List.of(base + "audit.DestructionEventHook"));
+  }
+
+  @Test
+  void auditCatalogRulePointsToAnotherImplementation() {
+    String base = FIXTURES + ".catalogswap.";
+    assertViolations(
+        auditCatalogHasOnlyTheStandardImplementation(FIXTURES + ".catalogswap"),
+        fixtures("catalogswap"),
+        List.of(base + "audit.internal.PermissiveCatalog"),
+        List.of(base + "audit.internal.StandardEventCatalog"));
   }
 }

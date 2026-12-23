@@ -214,6 +214,73 @@ class DestructionVerifierEventIT {
     assertThat(withoutItemThree().of(Alert.KEY_DESTRUCTION_INCOMPLETE)).doesNotContain(doubled);
   }
 
+  // Correção
+
+  /**
+   * Repetir a destruição não corrige o item 3: a lápide sem evento continua sem evento, e o evento
+   * sem lápide ganha um segundo evento. Os achados do item 3 vão para investigação; o do item 2 (a
+   * queda depois do principal, que a repetição corrige) não vai.
+   */
+  @Test
+  void repeatingTheDestructionDoesNotCorrectItemThreeWhichGoesToInvestigation() throws Exception {
+    UUID missing = signerKey(tenant);
+    destroy(missing, tenant, KeyDestructionHook.NONE);
+    UUID orphan = signerKey(tenant);
+    extraEvent(orphan, tenant);
+    UUID crashed = signerKey(tenant);
+    try {
+      ActorContext.run(
+          AuditActor.platform("retention-purge"),
+          () ->
+              fixture
+                  .destruction(
+                      keys,
+                      worker,
+                      app.tenants(),
+                      RESOLVER,
+                      new KeyDestroyedEventHook(app.trail()),
+                      "MAIN_COMMITTED")
+                  .destroy(
+                      crashed,
+                      KeyEnvironment.PRODUCTION,
+                      DestructionReason.RETENTION,
+                      Instant.parse("2026-12-12T15:00:00Z"),
+                      null));
+    } catch (IllegalStateException expected) {
+      // queda injetada depois do principal
+    }
+
+    DestructionVerifier.Report before = withItemThree();
+    assertThat(before.of(Alert.KEY_DESTRUCTION_INCOMPLETE)).contains(missing, orphan, crashed);
+    assertThat(before.toInvestigate(Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .contains(missing, orphan)
+        .doesNotContain(crashed);
+
+    destroy(missing, tenant, new KeyDestroyedEventHook(app.trail()));
+    destroyWithEvent(orphan, tenant);
+    destroyWithEvent(crashed, tenant);
+
+    DestructionVerifier.Report after = withItemThree();
+    assertThat(after.of(Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .contains(missing, orphan)
+        .doesNotContain(crashed);
+    assertThat(after.toInvestigate(Alert.KEY_DESTRUCTION_INCOMPLETE)).contains(missing, orphan);
+    assertThat(countOf(orphan)).isEqualTo(2);
+    assertThat(countOf(missing)).isZero();
+    assertThat(Alert.KEY_DESTRUCTION_INCOMPLETE.correctable()).isTrue();
+    assertThat(new DestroyedKeyEventCheck(worker).correctable()).isFalse();
+  }
+
+  private static long countOf(UUID keyRef) {
+    return DestroyedKeyEventCheck.database(worker)
+        .page(null, DestroyedKeyEventCheck.MAX_PAGE)
+        .stream()
+        .filter(row -> row.keyRef().equals(keyRef))
+        .mapToLong(EventCount::count)
+        .findFirst()
+        .orElse(0);
+  }
+
   // Paginação
 
   /**

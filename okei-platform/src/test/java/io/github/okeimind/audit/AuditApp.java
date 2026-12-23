@@ -33,15 +33,18 @@ record AuditApp(
   static class AuditApplication {}
 
   /**
-   * Aplicação real com o {@link FreePayloadCatalog}, para os testes da mecânica da cadeia, que
-   * gravam payloads fora do catálogo.
+   * Aplicação real com a trilha do catálogo livre ({@code FreePayloads}), para os testes da
+   * mecânica da cadeia, que gravam payloads fora do catálogo.
    */
   @EnableAutoConfiguration
   static class FreePayloadApplication {
 
     @org.springframework.context.annotation.Bean
-    FreePayloadCatalog freePayloadCatalog() {
-      return new FreePayloadCatalog();
+    static org.springframework.beans.factory.config.BeanPostProcessor freePayloadTrail(
+        org.springframework.beans.factory.ObjectProvider<
+                io.github.okeimind.audit.internal.ChainWriter>
+            writer) {
+      return io.github.okeimind.audit.internal.FreePayloads.replacingTheTrail(writer);
     }
   }
 

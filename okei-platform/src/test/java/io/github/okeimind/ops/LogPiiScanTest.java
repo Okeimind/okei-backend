@@ -564,6 +564,13 @@ class LogPiiScanTest {
             scan.verifierReport.of(
                 io.github.okeimind.privacy.DestructionVerifier.Alert.KEY_DESTRUCTION_INCOMPLETE))
         .containsExactlyInAnyOrderElementsOf(scan.verifierKeyRefs);
+    assertThat(
+            scan.verifierReport.toInvestigate(
+                io.github.okeimind.privacy.DestructionVerifier.Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .containsExactlyInAnyOrderElementsOf(scan.verifierKeyRefs);
+    assertThat(verifierLines)
+        .anySatisfy(
+            line -> assertThat(line).contains("key_destruction_incomplete count=3 to investigate"));
   }
 
   /**
