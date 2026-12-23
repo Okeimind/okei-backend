@@ -287,6 +287,9 @@ class PagingKeysetIT {
   // Apoio
 
   private List<Row> traverse(int limit, @Nullable String reference) throws SQLException {
+    // Trava proporcional à tabela: uma travessia que repete item para logo, em vez de andar até
+    // milhares de páginas de uma linha.
+    int ceiling = 2 * databaseOrder().size() + 2;
     List<Row> seen = new ArrayList<>();
     String cursor = null;
     do {
@@ -299,7 +302,7 @@ class PagingKeysetIT {
       Page<Row> page = request.page(query(request), Row::position);
       seen.addAll(page.data());
       cursor = page.nextCursor();
-      assertThat(seen).as("travessia sem fim").hasSizeLessThan(20_000);
+      assertThat(seen).as("travessia sem fim").hasSizeLessThanOrEqualTo(ceiling);
     } while (cursor != null);
     return seen;
   }
