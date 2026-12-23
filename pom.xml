@@ -505,6 +505,12 @@
                   <cloneProjectsTo>${project.build.directory}/license-check-it</cloneProjectsTo>
                   <localRepositoryPath>${project.build.directory}/license-check-it-repo</localRepositoryPath>
                   <settingsFile>${project.basedir}/build/license-check-it/settings.xml</settingsFile>
+                  <!-- O verify não roda o install, então este plugin nunca chega ao repositório
+                       local do build principal e o build interno o buscava no Maven Central a
+                       cada execução. Resolvido aqui, ele vai para o cache do CI. -->
+                  <extraArtifacts>
+                    <extraArtifact>org.apache.maven.plugins:maven-install-plugin:${maven-install-plugin.version}:maven-plugin</extraArtifact>
+                  </extraArtifacts>
                   <setupIncludes>
                     <setupInclude>setup-fake-artifacts/pom.xml</setupInclude>
                   </setupIncludes>
