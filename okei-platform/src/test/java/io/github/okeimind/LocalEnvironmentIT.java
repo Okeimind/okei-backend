@@ -327,6 +327,134 @@ class LocalEnvironmentIT {
     }
   }
 
+  /**
+   * Com o perfil {@code worker} junto do {@code local}, um ciclo de checkpoint no {@code sandbox}:
+   * um evento novo pelo {@code append} real, a rodada com a TSA do Compose e a WORM local, e a
+   * linha do banco, lida pelo {@code app_worker}, apontando a chave da WORM com uma versão só. Se o
+   * último checkpoint do {@code sandbox} tem menos de 5 minutos (outra execução recente), a rodada
+   * espera o agrupamento e o teste confere o último gravado.
+   */
+  @Nested
+  @ActiveProfiles("worker")
+  @org.springframework.test.context.TestPropertySource(
+      properties = {
+        "spring.datasource.username=app_worker",
+        "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
+        "okei.jobs.poll-interval=1h"
+      })
+  class AnchorWithTheWorkerRole {
+
+    @Autowired private io.github.okeimind.audit.anchor.Checkpointer checkpointer;
+    @Autowired private io.github.okeimind.tenancy.TenantContext tenants;
+    @Autowired private io.github.okeimind.audit.AuditTrail trail;
+    @Autowired private io.github.okeimind.shared.WormPort worm;
+    @Autowired private DataSource workerDataSource;
+    @Autowired private Environment roleEnvironment;
+    @Autowired private Clock roleClock;
+
+    @Test
+    void writesASandboxCheckpointWithTheComposeTsaAndTheLocalWorm() throws Exception {
+      assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "worker");
+      Path wormDirectory =
+          io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration.directory(
+              roleEnvironment.getRequiredProperty(
+                  io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration.PROPERTY));
+      assertThat(wormDirectory).isEqualTo(LOCAL_DIR.resolve("worm"));
+      forgetCheckpointsOfAnOlderDatabase(wormDirectory);
+      UUID organization = UUID.randomUUID();
+      UUID account = UUID.randomUUID();
+      try (Connection admin =
+          java.sql.DriverManager.getConnection(
+              roleEnvironment.getRequiredProperty("spring.datasource.url"),
+              roleEnvironment.getRequiredProperty("spring.flyway.user"),
+              roleEnvironment.getRequiredProperty("spring.flyway.password"))) {
+        io.github.okeimind.db.TenantFixtures.createOrganization(
+            admin, organization, "anchor", roleClock.instant());
+        io.github.okeimind.db.TenantFixtures.createAccount(
+            admin, account, organization, "sandbox", "anchor", roleClock.instant());
+      }
+      io.github.okeimind.tenancy.TenantScope scope =
+          io.github.okeimind.tenancy.TenantScope.account("sandbox", organization, account);
+      io.github.okeimind.audit.AuditScope chain =
+          io.github.okeimind.audit.AuditScope.account(account);
+      tenants.run(scope, status -> trail.startChain(chain));
+      tenants.call(
+          scope,
+          status ->
+              io.github.okeimind.audit.ActorContext.call(
+                  io.github.okeimind.audit.AuditActor.operator(UUID.randomUUID()),
+                  () ->
+                      trail.append(
+                          chain,
+                          "account.updated",
+                          java.util.Map.of("changed_fields", java.util.List.of("name")))));
+
+      io.github.okeimind.audit.anchor.Checkpointer.Round round = checkpointer.run("sandbox");
+
+      assertThat(round.outcome())
+          .isIn(
+              io.github.okeimind.audit.anchor.Checkpointer.Outcome.WRITTEN,
+              io.github.okeimind.audit.anchor.Checkpointer.Outcome.IDLE);
+      long id;
+      String key;
+      String version;
+      java.time.Instant createdAt;
+      try (Connection connection = workerDataSource.getConnection();
+          Statement statement = connection.createStatement();
+          ResultSet row =
+              statement.executeQuery(
+                  "SELECT id, worm_key, worm_version_id, created_at FROM public.audit_checkpoint"
+                      + " WHERE environment = 'sandbox' ORDER BY id DESC LIMIT 1")) {
+        assertThat(row.next()).as("último checkpoint do sandbox").isTrue();
+        id = row.getLong(1);
+        key = row.getString(2);
+        version = row.getString(3);
+        createdAt = row.getTimestamp(4).toInstant();
+      }
+      if (round.outcome() == io.github.okeimind.audit.anchor.Checkpointer.Outcome.WRITTEN) {
+        assertThat(round.written().id()).isEqualTo(id);
+        assertThat(round.written().leaves())
+            .extracting(leaf -> leaf.leaf().scope())
+            .contains(chain);
+      } else {
+        assertThat(java.time.Duration.between(createdAt, roleClock.instant()))
+            .isLessThan(io.github.okeimind.audit.anchor.Checkpointer.BATCH_INTERVAL);
+      }
+      assertThat(key).isEqualTo(String.format("checkpoints/sandbox/%020d", id));
+      assertThat(worm.versions(key)).containsExactly(version);
+      assertThat(worm.read(key, version)).isPresent();
+    }
+
+    /**
+     * A WORM local fica fora do Compose e sobrevive ao {@code down -v}. Com o banco novo (nenhum
+     * checkpoint nem parada), os checkpoints que a WORM ainda tem são de um banco anterior: o teste
+     * os apaga, para a rodada não parar com {@code checkpoints_missing}. Com o banco que já tem
+     * checkpoint, a WORM fica como está.
+     */
+    private void forgetCheckpointsOfAnOlderDatabase(Path wormDirectory) throws Exception {
+      try (Connection connection = workerDataSource.getConnection();
+          Statement statement = connection.createStatement();
+          ResultSet row =
+              statement.executeQuery(
+                  "SELECT (SELECT count(*) FROM public.audit_checkpoint)"
+                      + " + (SELECT count(*) FROM public.audit_anchor_halt)")) {
+        row.next();
+        if (row.getLong(1) > 0) {
+          return;
+        }
+      }
+      Path checkpoints = wormDirectory.resolve("checkpoints");
+      if (!Files.exists(checkpoints)) {
+        return;
+      }
+      try (java.util.stream.Stream<Path> files = Files.walk(checkpoints)) {
+        for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+          Files.delete(file);
+        }
+      }
+    }
+  }
+
   /** Cliente S3 com o endpoint e a região da rota de documentos de produção do perfil local. */
   private S3Client s3() throws SQLException {
     String endpoint;

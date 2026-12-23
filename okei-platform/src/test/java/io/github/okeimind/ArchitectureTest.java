@@ -457,9 +457,10 @@ class ArchitectureTest {
 
   /**
    * Regra 6, transitiva: nenhuma classe que o validator alcança, direto ou por outras classes da
-   * raiz, depende de privacy, files, sealing, webhooks, KMS, keystore, storage, da porta do carimbo
-   * do tempo e do adaptador da TSA, da porta da WORM e do adaptador dela, de socket ou cliente
-   * HTTP, nem chama {@code URL.openStream} ou {@code URL.openConnection}.
+   * raiz, depende de privacy, files, sealing, webhooks, do job da âncora ({@code audit.anchor}),
+   * KMS, keystore, storage, da porta do carimbo do tempo e do adaptador da TSA, da porta da WORM e
+   * do adaptador dela, de socket ou cliente HTTP, nem chama {@code URL.openStream} ou {@code
+   * URL.openConnection}.
    */
   static ArchRule validatorDoesNotReachSecretsStorageOrNetwork(String root) {
     return doesNotReachSecretsStorageOrNetwork(root, root + ".validator..");
@@ -1047,6 +1048,7 @@ class ArchitectureTest {
             root + ".files..",
             root + ".sealing..",
             root + ".webhooks..",
+            root + ".audit.anchor..",
             "..keystore..",
             root + ".shared.adapters.tsa..",
             root + ".shared.adapters.worm..",
@@ -1603,7 +1605,11 @@ class ArchitectureTest {
                 + "StampedDocumentsValidator> via <"
                 + FIXTURES
                 + ".validatordeps.shared.StampedDocuments",
-            base + "FieldReadingValidator> via <" + FIXTURES + ".validatordeps.shared.FieldReader"),
+            base + "FieldReadingValidator> via <" + FIXTURES + ".validatordeps.shared.FieldReader",
+            base
+                + "AnchorStatusValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.AnchorStatus"),
         List.of(
             base + "DocumentValidator",
             base + "web.ValidationPageController",
