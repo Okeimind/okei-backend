@@ -224,6 +224,75 @@ class AnchorWormRestoreIT {
     assertThat(rig.worm.list("checkpoints/production/")).hasSize(2);
   }
 
+  /**
+   * Falta no banco só o último da WORM, mas o anterior do banco foi refeito: o atacante reescreve
+   * de forma consistente o escopo {@code b}, coberto só pelo 1, refaz o 1 e o 2 com carimbo novo,
+   * aponta a chave e a versão originais da WORM e apaga o 2. A verificação só com o banco passa; o
+   * job compara o 1 do banco com o objeto dele, não regrava o 2 e para com {@code
+   * checkpoint_differs}.
+   */
+  @Test
+  void previousRedoneInTheDatabaseWithTheLastDeletedHaltsWithoutRestoring() throws SQLException {
+    rewriteLastEvent(b);
+    Instant first = rig.row(PRODUCTION, 1).orElseThrow().header().createdAt();
+    Instant second = rig.row(PRODUCTION, 2).orElseThrow().header().createdAt();
+    rig.db.forgeCheckpoints(
+        PRODUCTION,
+        1,
+        id -> id == 1 ? first : second,
+        id -> (id == 1 ? first : second).plus(Duration.ofMinutes(4)));
+    rig.db.attack(admin ->
+        VerifyDatabase.exec(
+            admin,
+            "UPDATE public.audit_checkpoint SET worm_version_id = '1', worm_key ="
+                + " 'checkpoints/production/' || lpad(id::text, 20, '0') WHERE environment = ?",
+            PRODUCTION));
+    rig.deleteCheckpoint(PRODUCTION, 2);
+    assertThat(rig.db.verify(PRODUCTION).passed())
+        .as("o anterior refeito passa na verificação só com o banco")
+        .isTrue();
+    rig.append(a, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+
+    Round round = rig.checkpointer().run(PRODUCTION);
+
+    assertThat(round.outcome()).isEqualTo(Outcome.HALTED);
+    assertThat(round.haltReason()).isEqualTo(HaltReason.CHECKPOINT_DIFFERS);
+    assertThat(round.steps())
+        .containsExactly(new Alerted(AnchorAlert.DIVERGENCE, 2, HaltReason.CHECKPOINT_DIFFERS));
+    assertThat(round.restored()).isNull();
+    assertThat(rig.ids(PRODUCTION)).containsExactly(1L);
+    assertThat(rig.halts(PRODUCTION)).containsExactly("checkpoint_differs 2");
+  }
+
+  /**
+   * Falta no banco só o último da WORM, e a chave do anterior tem uma segunda versão: o job não
+   * regrava e para com {@code anchor_extra_version} no anterior.
+   */
+  @Test
+  void previousKeyWithASecondVersionHaltsWithoutRestoring() throws SQLException {
+    VersionAppendingWorm versioned = new VersionAppendingWorm();
+    rig.reset();
+    rig.worm = versioned;
+    AuditScope scope = rig.envelopeWithEvents(PRODUCTION, 1);
+    assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(1);
+    rig.append(scope, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(2);
+    versioned.appendVersion(CheckpointWorm.key(PRODUCTION, 1), new byte[] {'{', '}'});
+    rig.deleteCheckpoint(PRODUCTION, 2);
+    rig.append(scope, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+
+    Round round = rig.checkpointer().run(PRODUCTION);
+
+    assertThat(round.outcome()).isEqualTo(Outcome.HALTED);
+    assertThat(round.steps())
+        .containsExactly(new Alerted(AnchorAlert.EXTRA_VERSION, 1, HaltReason.EXTRA_VERSION));
+    assertThat(round.restored()).isNull();
+    assertThat(rig.ids(PRODUCTION)).containsExactly(1L);
+  }
+
   /** (f) Chave da WORM com mais de uma versão: {@code anchor_extra_version} e parada. */
   @Test
   void keyWithMoreThanOneVersionHaltsWithExtraVersion() throws SQLException {
