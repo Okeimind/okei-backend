@@ -123,7 +123,7 @@ Esses pontos são conferidos no provedor real.
 
 A `KeyDestruction` (`privacy`, só no perfil `worker`, com o banco principal, o keystore e uma `WormPort`) destrói a chave do signatário em quatro passos, nesta ordem, cada um idempotente:
 
-1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir;
+1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir: a destruição lista as versões antes de gravar, e com uma já lá não grava nada (o que sobra no provedor sem escrita condicional está em `docs/dev/anchor.md`);
 2. no banco principal, numa transação própria, a linha de `signer_key_tombstone` com `ON CONFLICT (key_ref) DO NOTHING` e a chamada do `KeyDestructionHook`, com `COMMIT` antes do passo 3;
 3. no keystore, numa transação, a função `destroy_signer_key`, que grava a lápide no `tombstone_log` e apaga a linha de `signer_key` juntas;
 4. depois do `COMMIT` do keystore, a chave sai do cache da instância.

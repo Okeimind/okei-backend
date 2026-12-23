@@ -31,7 +31,7 @@ public final class SimulatedWorm implements AutoCloseable {
   private final List<S3WormClients> clients = new ArrayList<>();
 
   /** Prazo de leitura e tentativas dos adaptadores criados depois de mudar. */
-  Duration readTimeout = Duration.ofSeconds(10);
+  public Duration readTimeout = Duration.ofSeconds(10);
 
   int readAttempts = 3;
 

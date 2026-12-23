@@ -1,6 +1,12 @@
 package io.github.okeimind.privacy;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.SoftAssertions.assertSoftly;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.mock;
 
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
@@ -12,6 +18,7 @@ import io.github.okeimind.privacy.internal.keys.TombstoneWormKeys;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.adapters.worm.SimulatedWorm;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -34,6 +41,9 @@ import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.mockito.AdditionalAnswers;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 import org.testcontainers.junit.jupiter.Container;
@@ -43,7 +53,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Verificador de destruição: cada cobrança reprova numa fixture própria, e uma chave destruída
  * pelos quatro passos é o controle que passa em todas. As fixtures gravam as lápides direto em cada
- * fonte, pelo papel de runtime de cada banco.
+ * fonte, pelo papel de runtime de cada banco. A repetição da destruição roda no adaptador do
+ * provedor, sobre o servidor simulado, nos dois modos de escrita.
  */
 @Testcontainers
 class DestructionVerifierIT {
@@ -254,6 +265,112 @@ class DestructionVerifierIT {
     assertOnlyIn(report, keyRef, Alert.ANCHOR_EXTRA_VERSION);
     assertPasses(report, control);
     assertThat(Alert.ANCHOR_EXTRA_VERSION.correctable()).isFalse();
+  }
+
+  // Repetição da destruição no adaptador do provedor
+
+  private static UUID newKey() {
+    return fixture.keyService(CLOCK).create(UUID.randomUUID(), KeyEnvironment.PRODUCTION);
+  }
+
+  private static DestructionReport destroy(WormPort worm, UUID keyRef, DestructionReason reason) {
+    CLOCK.advance(Duration.ofSeconds(1));
+    return fixture
+        .destruction(
+            fixture.keyService(CLOCK),
+            worm,
+            DestructionScopeResolver.NONE,
+            KeyDestructionHook.NONE,
+            KeyDestruction.Probe.NONE)
+        .destroy(keyRef, KeyEnvironment.PRODUCTION, reason, CLOCK.instant(), null);
+  }
+
+  private static void assertOneWriteAndNoAlert(SimulatedWorm simulated, WormPort worm, UUID keyRef)
+      throws Exception {
+    DestructionVerifier.Report report = verifier(worm, new SimpleMeterRegistry()).verify();
+    assertSoftly(softly -> {
+      softly.assertThat(simulated.server.count("PutObject")).as("write requests").isEqualTo(1);
+      softly
+          .assertThat(
+              simulated.server.stored(
+                  simulated.production, TombstoneWormKeys.of(KeyEnvironment.PRODUCTION, keyRef)))
+          .as("versions")
+          .hasSize(1);
+      for (Alert alert : Alert.values()) {
+        softly.assertThat(report.of(alert)).as(alert.value()).doesNotContain(keyRef);
+      }
+    });
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void destroyingTheSameKeyTwiceWritesOneTombstoneVersion(boolean conditional) throws Exception {
+    try (SimulatedWorm simulated = SimulatedWorm.start(CLOCK)) {
+      WormPort worm = conditional ? simulated.conditional() : simulated.unconditional();
+      UUID keyRef = newKey();
+
+      DestructionReport first = destroy(worm, keyRef, DestructionReason.RETENTION);
+      DestructionReport second = destroy(worm, keyRef, DestructionReason.DATA_SUBJECT);
+
+      assertThat(second.tombstone()).isEqualTo(first.tombstone());
+      assertOneWriteAndNoAlert(simulated, worm, keyRef);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void retryingADestructionWhoseWriteTimedOutAfterBeingAppliedWritesOneVersion(boolean conditional)
+      throws Exception {
+    try (SimulatedWorm simulated = SimulatedWorm.start(CLOCK)) {
+      simulated.readTimeout = Duration.ofSeconds(1);
+      WormPort worm = conditional ? simulated.conditional() : simulated.unconditional();
+      UUID keyRef = newKey();
+      simulated.server.delaying("PutObject", Duration.ofSeconds(20), true);
+
+      assertThatThrownBy(() -> destroy(worm, keyRef, DestructionReason.RETENTION))
+          .isInstanceOf(KeyDestructionPendingException.class);
+      assertThat(fixture.keyPresent(keyRef)).isTrue();
+      Instant applied = CLOCK.instant();
+      simulated.server.healthy();
+
+      DestructionReport retried = destroy(worm, keyRef, DestructionReason.CONTROLLER);
+
+      assertThat(retried.tombstone())
+          .isEqualTo(new Tombstone(keyRef, applied, DestructionReason.RETENTION));
+      assertThat(fixture.keyPresent(keyRef)).isFalse();
+      assertOneWriteAndNoAlert(simulated, worm, keyRef);
+    }
+  }
+
+  /** Duas destruições ao mesmo tempo: a outra grava entre a leitura e a gravação desta. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void aConcurrentDestructionKeepsTheFirstTombstoneAndOnlyTheConditionAvoidsTheSecondVersion(
+      boolean conditional) throws Exception {
+    try (SimulatedWorm simulated = SimulatedWorm.start(CLOCK)) {
+      WormPort worm = conditional ? simulated.conditional() : simulated.unconditional();
+      UUID keyRef = newKey();
+      Tombstone rival = tombstone(keyRef);
+      String key = TombstoneWormKeys.of(KeyEnvironment.PRODUCTION, keyRef);
+      WormPort raced = mock(WormPort.class, AdditionalAnswers.delegatesTo(worm));
+      doAnswer(
+              call -> {
+                simulated.server.write(simulated.production, key, WormTombstones.content(rival));
+                return worm.putIfAbsent(call.getArgument(0), call.getArgument(1));
+              })
+          .when(raced)
+          .putIfAbsent(eq(key), any());
+
+      DestructionReport report = destroy(raced, keyRef, DestructionReason.RETENTION);
+
+      assertThat(report.tombstone()).isEqualTo(rival);
+      DestructionVerifier.Report verified = verifier(worm, new SimpleMeterRegistry()).verify();
+      if (conditional) {
+        assertPasses(verified, keyRef);
+      } else {
+        assertOnlyIn(verified, keyRef, Alert.ANCHOR_EXTRA_VERSION);
+      }
+    }
   }
 
   // Saída e extensão

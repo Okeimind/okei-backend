@@ -112,7 +112,7 @@ class AnchorDocsTest {
         .contains("Nos dois modos, depois de gravar, o adaptador lista as versões")
         .contains("não é repetida automaticamente", "`anchor_restored_from_worm`", "sem ataque")
         .contains("marcador de exclusão", "sem a chave", "compliance")
-        .contains("grava a lápide sem ler antes");
+        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
   }
 
   /** O resultado da sonda com a versão da imagem, e o provedor sem afirmação de que funciona. */

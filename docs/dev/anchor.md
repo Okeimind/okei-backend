@@ -247,7 +247,9 @@ Nos dois modos, depois de gravar, o adaptador lista as versões da chave. Só de
 
 A gravação não é repetida automaticamente, nem quando a conexão cai sem resposta. Tempo esgotado, queda da conexão, 5xx e 403 saem como `WormException`, nunca como sucesso nem como chave existente. Quando o provedor aplicou a gravação e a resposta não chegou, o objeto fica na WORM sem a linha no banco; a rodada seguinte lê a WORM primeiro, regrava a linha e emite `anchor_restored_from_worm`. Esse alerta logo depois de uma `WORM_UNAVAILABLE` pode vir só disso, sem ataque.
 
-No modo `unconditional`, repetir uma gravação cria uma versão que fica até o fim da retenção. O job da âncora lê a WORM antes de gravar e não repete. A destruição de chave (`docs/dev/keystore.md`) grava a lápide sem ler antes: repetir uma destruição que parou depois da WORM cria a segunda versão da lápide, que o verificador de destruição aponta todo dia.
+No modo `unconditional`, repetir uma gravação cria uma versão que fica até o fim da retenção. Por isso nenhum chamador repete uma gravação sem ler antes: o job da âncora lê a última chave da WORM no começo da rodada, e a destruição de chave (`docs/dev/keystore.md`) lista as versões da lápide e só grava se não houver nenhuma. Repetir uma destruição, inclusive depois de um tempo esgotado em que o provedor já tinha gravado, usa a lápide que está lá.
+
+A leitura não fecha a corrida: no modo `unconditional`, duas destruições da mesma chave ao mesmo tempo leem vazio e gravam as duas. As duas terminam certas, com a lápide mais antiga, mas a segunda versão fica até o fim da retenção, e o verificador de destruição emite `anchor_extra_version` em toda rodada. Hoje nenhum código de produção chama a destruição. Quem passar a chamar usa a fila de jobs, com no máximo um job pendente por chave. Uma chamada fora da fila durante o job ainda pode causar esse alerta, que se investiga como qualquer segunda versão. O modo `conditional` fecha a corrida no provedor.
 
 ### Leitura e marcador de exclusão
 
