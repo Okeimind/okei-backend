@@ -1,6 +1,7 @@
 package io.github.okeimind.idempotency;
 
 import io.github.okeimind.api.ApiRole;
+import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import io.github.okeimind.idempotency.IdempotencyTestConfiguration.RecordingDataSource;
 import io.github.okeimind.idempotency.internal.LockKeyDerivation;
 import io.github.okeimind.shared.MutableClock;
@@ -142,13 +143,16 @@ abstract class IdempotencyTestBase {
     return response.body().replace(requestId, "<request-id>");
   }
 
-  /** Cabeçalhos sem o request id e sem a data. */
+  /** Cabeçalhos sem o request id, sem a data e sem as fichas restantes do limite. */
   static Map<String, java.util.List<String>> headersWithoutRequestId(
       HttpResponse<String> response) {
     Map<String, java.util.List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     headers.putAll(response.headers().map());
     headers.remove("X-Request-Id");
     headers.remove("Date");
+    // Fichas restantes e espera dependem só do que a credencial já consumiu, não do recurso.
+    headers.remove(RateLimitHeaders.REMAINING);
+    headers.remove(RateLimitHeaders.RESET);
     return headers;
   }
 }

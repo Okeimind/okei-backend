@@ -69,6 +69,11 @@
       <groupId>net.javacrumbs.shedlock</groupId>
       <artifactId>shedlock-provider-jdbc-template</artifactId>
     </dependency>
+    <!-- Limite de requisições com estado no PostgreSQL. Versão no pom pai. -->
+    <dependency>
+      <groupId>com.bucket4j</groupId>
+      <artifactId>bucket4j_jdk17-postgresql</artifactId>
+    </dependency>
     <!-- Storage S3-compatível. O cliente HTTP é o do JDK (URLConnection); os clientes
          Netty e Apache ficam de fora. -->
     <dependency>

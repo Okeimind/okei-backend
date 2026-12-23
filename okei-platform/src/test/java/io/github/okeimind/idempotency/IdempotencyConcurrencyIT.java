@@ -96,6 +96,8 @@ class IdempotencyConcurrencyIT extends IdempotencyTestBase {
     ExecutorService executor = Executors.newFixedThreadPool(REQUESTS_PER_ROUND);
     try {
       for (int round = 0; round < ROUNDS; round++) {
+        // Cada rodada gasta 17 fichas da mesma credencial, sem o relógio andar.
+        db.clearRateLimitBuckets();
         String key = "round-" + round + "-" + UUID.randomUUID();
         String label = "round-" + round;
         CyclicBarrier start = new CyclicBarrier(REQUESTS_PER_ROUND);

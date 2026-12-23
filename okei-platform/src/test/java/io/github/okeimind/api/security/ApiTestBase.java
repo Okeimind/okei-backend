@@ -54,6 +54,7 @@ abstract class ApiTestBase {
     http = new ApiHttp(port);
     db = ApiTestDatabase.get();
     f = db.fixtures();
+    db.clearRateLimitBuckets();
   }
 
   CountingAuthenticator counting() {

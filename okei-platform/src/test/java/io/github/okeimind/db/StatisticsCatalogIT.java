@@ -54,6 +54,7 @@ class StatisticsCatalogIT {
           "idempotency_record.idempotency_key_sha256",
           "idempotency_record.request_sha256",
           "job.lease_token",
+          "rate_limit_bucket.key_hmac",
           "signer.email_enc",
           "signer.email_masked",
           "signer.external_reference",

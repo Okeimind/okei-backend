@@ -1,5 +1,7 @@
 package io.github.okeimind.api.security;
 
+import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
+import io.github.okeimind.api.ratelimit.RateLimitFilter;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import jakarta.servlet.DispatcherType;
 import org.apache.tomcat.util.buf.EncodedSolidusHandling;
@@ -30,9 +32,10 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <ul>
  *   <li>Cadeia da API, {@code /v1/**}, só no perfil {@code api}: o filtro de chave antes do {@code
- *       AuthorizationFilter}, toda rota autenticada, contexto de segurança só no atributo da
- *       requisição. 401 pelo ponto de entrada e 403 pelo tratador de acesso negado, no modelo de
- *       erro. Nos outros papéis a {@code /v1} cai na cadeia padrão e responde 404.
+ *       AuthorizationFilter}, toda rota autenticada, o limite por credencial ({@link
+ *       RateLimitFilter}) depois do {@code AuthorizationFilter}, contexto de segurança só no
+ *       atributo da requisição. 401 pelo ponto de entrada e 403 pelo tratador de acesso negado, no
+ *       modelo de erro. Nos outros papéis a {@code /v1} cai na cadeia padrão e responde 404.
  *   <li>Cadeia padrão: libera só o {@code GET} da saúde do actuator e o despacho de erro do
  *       contêiner, e responde 404 no modelo de erro a todo o resto. Área nova do site declara a sua
  *       cadeia.
@@ -55,7 +58,10 @@ public class ApiSecurityConfiguration {
   @Order(1)
   @Profile("api")
   SecurityFilterChain apiSecurityFilterChain(
-      HttpSecurity http, ObjectProvider<ApiKeyAuthenticator> authenticator, JsonMapper json)
+      HttpSecurity http,
+      ObjectProvider<ApiKeyAuthenticator> authenticator,
+      CredentialRateLimiter limiter,
+      JsonMapper json)
       throws Exception {
     SecurityContextRepository contexts = new RequestAttributeSecurityContextRepository();
     var unauthorized = AccessErrorWriters.unauthorized(json);
@@ -69,7 +75,8 @@ public class ApiSecurityConfiguration {
         .authorizeHttpRequests(requests -> requests.anyRequest().authenticated())
         .exceptionHandling(exceptions ->
             exceptions.authenticationEntryPoint(unauthorized).accessDeniedHandler(forbidden))
-        .addFilterBefore(filter, AuthorizationFilter.class);
+        .addFilterBefore(filter, AuthorizationFilter.class)
+        .addFilterAfter(new RateLimitFilter(limiter, json), AuthorizationFilter.class);
     return http.build();
   }
 

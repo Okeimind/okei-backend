@@ -6,6 +6,9 @@ import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.PagingConfiguration;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
+import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
+import io.github.okeimind.api.ratelimit.RateLimitConfiguration;
+import io.github.okeimind.api.ratelimit.RateLimitFilter;
 import io.github.okeimind.api.security.TargetAccountConfiguration;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.TestEnvironments;
@@ -43,9 +46,10 @@ import tools.jackson.databind.json.JsonMapper;
  * com a configuração que o papel já exige (keystore e KMS no {@code api}, no {@code worker} e no
  * {@code seal}; TSA no {@code worker} e no {@code seal}), com a listagem de teste e um autenticador
  * de teste que aceita a credencial. No {@code api}, a cadeia da {@code /v1/**} tem o filtro de
- * chave, e a conta-alvo, a paginação e as rotas da {@code /v1} existem. Em {@code worker}, {@code
- * seal} e {@code validator}, nada disso existe, a subida não pede chave de HMAC, e a listagem e
- * outra rota autenticada respondem 404 no modelo de erro, nunca 500, mesmo com a credencial aceita.
+ * chave e o limitador, e a conta-alvo, a paginação, o limitador e as rotas da {@code /v1} existem.
+ * Em {@code worker}, {@code seal} e {@code validator}, nada disso existe, a subida não pede chave
+ * de HMAC, e a listagem e outra rota autenticada respondem 404 no modelo de erro, nunca 500, mesmo
+ * com a credencial aceita.
  */
 class ApiRoleRegistrationTest {
 
@@ -67,6 +71,7 @@ class ApiRoleRegistrationTest {
     static void keystoreAndKeys(DynamicPropertyRegistry registry) {
       ProfilesHealthTest.registerKeystore(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+      registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
   }
 
@@ -144,7 +149,7 @@ class ApiRoleRegistrationTest {
     }
 
     @Test
-    void v1ChainHasTheKeyFilterOnlyInTheApiRole() {
+    void v1ChainHasTheKeyFilterAndTheLimiterOnlyInTheApiRole() {
       SecurityFilterChain chain = chainFor("/v1/test/paging/items");
       List<String> filters =
           chain.getFilters().stream().map(filter -> filter.getClass().getSimpleName()).toList();
@@ -156,9 +161,12 @@ class ApiRoleRegistrationTest {
               .toList();
 
       if (api()) {
-        assertThat(filters).contains(API_KEY_FILTER);
+        assertThat(filters).contains(API_KEY_FILTER, RateLimitFilter.class.getSimpleName());
+        assertThat(filters.indexOf(RateLimitFilter.class.getSimpleName()))
+            .isGreaterThan(filters.indexOf("AuthorizationFilter"));
       } else {
-        assertThat(everyFilter).doesNotContain(API_KEY_FILTER);
+        assertThat(everyFilter)
+            .doesNotContain(API_KEY_FILTER, RateLimitFilter.class.getSimpleName());
       }
     }
 
@@ -169,7 +177,11 @@ class ApiRoleRegistrationTest {
               TargetAccountConfiguration.class,
               count(TargetAccountConfiguration.class),
               PagingConfiguration.class,
-              count(PagingConfiguration.class));
+              count(PagingConfiguration.class),
+              RateLimitConfiguration.class,
+              count(RateLimitConfiguration.class),
+              CredentialRateLimiter.class,
+              count(CredentialRateLimiter.class));
 
       found.forEach((type, beans) ->
           assertThat(beans).as(role + " " + type.getSimpleName()).isEqualTo(api() ? 1 : 0));
@@ -223,6 +235,8 @@ class ApiRoleRegistrationTest {
       JsonNode error = JSON.readTree(response.body()).path("error");
       assertThat(error.path("code").asString()).as(path).isEqualTo("not_found");
       assertThat(JSON.readTree(response.body()).path("request_id").asString()).isNotBlank();
+      assertThat(response.headers().map().keySet())
+          .noneMatch(name -> name.toLowerCase().startsWith("x-ratelimit"));
     }
 
     private int count(Class<?> type) {

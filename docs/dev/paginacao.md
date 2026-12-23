@@ -83,7 +83,7 @@ A chave vem da propriedade `okei.api.paging.cursor-key` (variável `OKEI_API_PAG
 | Ausente, no modo local (perfil `local` ou `test` com `okei.environment` igual) | Sobe com uma chave nova de `SecureRandom`, gerada a cada subida |
 | Igual à chave do balde do limite de requisições | Recusada, nomeando as duas propriedades |
 
-A paginação, como toda a `/v1`, existe só no papel `api` (`PagingConfiguration` com `@Profile("api")`), e só ele lê a chave; nos papéis `worker`, `seal` e `validator` a `/v1` responde 404 pela cadeia padrão. A mensagem de recusa nomeia a propriedade e nunca traz o valor. A regra fica em `HmacKeys`, na raiz do módulo `api`. A lista `HmacKeys.PROPERTIES` é fechada, com a chave do cursor e a do balde do limite de requisições (`okei.api.rate-limit.bucket-key`): o `resolve` recusa a propriedade que não estiver nela, e duas propriedades da lista com a mesma chave recusam a subida.
+A paginação, como toda a `/v1`, existe só no papel `api` (`PagingConfiguration` com `@Profile("api")`), e só ele lê a chave; nos papéis `worker`, `seal` e `validator` a `/v1` responde 404 pela cadeia padrão. A mensagem de recusa nomeia a propriedade e nunca traz o valor. A regra fica em `HmacKeys`, na raiz do módulo `api`. A lista `HmacKeys.PROPERTIES` é fechada, com a chave do cursor e a do balde (`docs/dev/rate-limit.md`): o `resolve` recusa a propriedade que não estiver nela, e duas propriedades da lista com a mesma chave recusam a subida.
 
 ## Parâmetros de consulta estritos
 

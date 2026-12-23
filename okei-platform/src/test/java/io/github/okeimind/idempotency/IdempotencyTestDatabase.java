@@ -112,6 +112,9 @@ final class IdempotencyTestDatabase {
     registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
     registry.add("server.tomcat.threads.max", () -> Integer.toString(tomcatThreads));
     registry.add("server.tomcat.threads.min-spare", () -> "1");
+    // Tempo máximo do limitador folgado: o teste de banco não depende da carga da máquina. A
+    // falha aberta pelo tempo máximo tem teste próprio, com o tempo curto.
+    registry.add("okei.api.rate-limit.store-timeout", () -> "5s");
   }
 
   static Spec account(UUID organization, UUID account, String environment) {
@@ -214,6 +217,12 @@ final class IdempotencyTestDatabase {
     update("DELETE FROM public.idempotency_record");
     update("DELETE FROM idem_test.commit_bomb");
     update("DELETE FROM idem_test.widget");
+    clearRateLimitBuckets();
+  }
+
+  /** Apaga o estado de todos os baldes do limite: os baldes voltam cheios. */
+  void clearRateLimitBuckets() {
+    update("DELETE FROM public.rate_limit_bucket");
   }
 
   private static String resource(String path) throws IOException {

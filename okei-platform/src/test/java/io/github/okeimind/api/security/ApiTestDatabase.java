@@ -12,6 +12,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
@@ -64,15 +65,23 @@ final class ApiTestDatabase {
 
   /** Propriedades da aplicação de teste: banco como {@code app_api} e Tomcat de uma thread. */
   static void register(DynamicPropertyRegistry registry) {
+    register(registry, 4, 1);
+  }
+
+  /** As mesmas propriedades, com o tamanho do pool do banco e o número de threads do Tomcat. */
+  static void register(DynamicPropertyRegistry registry, int poolSize, int tomcatThreads) {
     ApiTestDatabase db = get();
     registry.add("spring.autoconfigure.exclude", () -> "");
     registry.add("spring.flyway.enabled", () -> "false");
     registry.add("spring.datasource.url", db.container::getJdbcUrl);
     registry.add("spring.datasource.username", () -> "app_api");
     registry.add("spring.datasource.password", () -> db.passwordOf("app_api"));
-    registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
-    registry.add("server.tomcat.threads.max", () -> "1");
-    registry.add("server.tomcat.threads.min-spare", () -> "1");
+    registry.add("spring.datasource.hikari.maximum-pool-size", () -> Integer.toString(poolSize));
+    registry.add("server.tomcat.threads.max", () -> Integer.toString(tomcatThreads));
+    registry.add("server.tomcat.threads.min-spare", () -> Integer.toString(tomcatThreads));
+    // Tempo máximo do limitador folgado: o teste de banco não depende da carga da máquina. A
+    // falha aberta pelo tempo máximo tem teste próprio, com o tempo curto.
+    registry.add("okei.api.rate-limit.store-timeout", () -> "5s");
     registry.add(HmacKeys.CURSOR_KEY, () -> CURSOR_KEY);
   }
 
@@ -82,6 +91,25 @@ final class ApiTestDatabase {
 
   Connection admin() throws SQLException {
     return database.admin();
+  }
+
+  /**
+   * Conexões do papel que não estão ociosas e cuja consulta, em curso ou presa numa transação
+   * aberta, cita o texto dado.
+   */
+  int activeConnectionsOf(String role, String queryText) throws SQLException {
+    try (Connection admin = admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT count(*) FROM pg_stat_activity WHERE usename = ? AND state <> 'idle'"
+                    + " AND position(? in query) > 0")) {
+      statement.setString(1, role);
+      statement.setString(2, queryText);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getInt(1);
+      }
+    }
   }
 
   /** URL JDBC do banco, para uma segunda aplicação de teste no mesmo contêiner. */
@@ -205,6 +233,16 @@ final class ApiTestDatabase {
         }
         return labels;
       }
+    }
+  }
+
+  /** Apaga o estado de todos os baldes do limite: cada teste começa com os baldes cheios. */
+  void clearRateLimitBuckets() {
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      statement.executeUpdate("DELETE FROM public.rate_limit_bucket");
+    } catch (SQLException error) {
+      throw new IllegalStateException("rate limit buckets were not cleared", error);
     }
   }
 

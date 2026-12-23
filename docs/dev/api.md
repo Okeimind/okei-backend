@@ -36,12 +36,12 @@ O início do contrato descreve as convenções, e cada uma tem um componente reu
 | Filtros | descrição de `responses/BadRequest` | só os parâmetros declarados; 400 `unknown_parameter`, com o nome em `fields` |
 | Idempotência | `parameters/IdempotencyKey`, `responses/Conflict` | opcional; vale 24 h; 409 `idempotency_key_in_use` com `Retry-After`; 422 `idempotency_key_reused` |
 | Autenticação | `securitySchemes/bearer`, `responses/Unauthorized` | `Authorization: Bearer`; 401 com `WWW-Authenticate: Bearer` |
-| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto; 429 `rate_limited` com `Retry-After`, `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` |
+| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto com rajada de 100, piso de 60; 429 `rate_limited` com `Retry-After`; `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` em toda resposta, salvo o 401 e o 413 |
 | Conta-alvo | `parameters/AccountId`, `x-target-account` | parâmetro de consulta `account_id` |
 | Teto de corpo | `responses/PayloadTooLarge` | 256 KiB; 413 `payload_too_large` antes da autenticação |
 | Erros | `schemas/Error`, `x-error-codes` | `fields` com até 20 itens e `fields_truncated` |
 
-O contrato declara esses comportamentos; a idempotência e o limite de requisições ainda não estão implementados, e os códigos deles ficam reservados no catálogo. A paginação e os parâmetros estritos estão em `docs/dev/paginacao.md`.
+O contrato declara esses comportamentos. O limite de requisições está em `docs/dev/rate-limit.md`; o `OpenApiLintTest` confere os três cabeçalhos em toda resposta de operação, salvo o 401 e o 413, e o `OpenApiConformanceTest`, que os nomes, o código `rate_limited` e os valores do contrato são os do código. A paginação e os parâmetros estritos estão em `docs/dev/paginacao.md`.
 
 ## Modelo de erro e catálogo de códigos
 

@@ -126,9 +126,29 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 | `ListingResourcesTest` | Duas listagens com o mesmo recurso recusam a subida; recursos distintos passam. |
 | `CursorKeyConfigTest` | A subida sem a chave do cursor, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; duas chaves iguais são recusadas. |
 | `HmacKeysTest` | `HmacKeys.PROPERTIES` igual à lista literal do teste (cursor e balde); propriedade fora da lista recusada; sem a chave fora do modo local, recusa em qualquer perfil. |
-| `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: microssegundo, ordem do banco para `uuid` nas fronteiras de sinal, filtro exato com curingas e injeção, tabela de tenant e o plano de uma página funda. |
 | `PagingTenantIT` | Pelas credenciais reais, a conta e a organização percorrem só o que a RLS mostra; cursor de outro dono ou ambiente recebe o 400 do cursor adulterado; cursor válido na posição de outra conta não mostra linha dela. |
+
+## Limite de requisições
+
+O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V17), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e nunca por IP; o limite de uma conta nunca fica abaixo de 60 por minuto. Toda requisição autenticada e autorizada consome uma ficha, e toda resposta dela traz `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After` de 1 até a janela completa do balde. O limitador roda depois do `AuthorizationFilter` e antes do controller, com conexão e transação próprias e tempo máximo por consulta; com o armazenamento fora do ar ou lento, a requisição segue sem limite, com a métrica `okei.ratelimit.store_failure` e o sinal `ratelimit_store_unavailable`. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. O guia está em `docs/dev/rate-limit.md`.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.api.rate-limit.bucket-key` | | Chave do HMAC do balde, texto com pelo menos 32 bytes em UTF-8; obrigatória no papel `api` fora do modo local, gerada a cada subida no modo local |
+| `okei.api.rate-limit.store-timeout` | `200ms` | Tempo máximo de cada consulta do limitador; acima dele, a requisição segue sem limite |
+
+| Teste | O que confere |
+|---|---|
+| `RateLimitPolicyTest` | Padrão, piso de 60 e limites da rajada; fonte-isca com valor inválido vira o padrão e conta. |
+| `RateLimitDecisionTest` | Cabeçalhos e `Retry-After` arredondados para cima, com mínimo 1 e teto na janela completa. |
+| `RateLimitStoreFailureTest` | Armazenamento que lança, demora ou perde a tabela: sem 500, sem 429, métrica e sinal sem identificador, conexão devolvida. |
+| `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
+| `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela existem só no papel `api`; nos outros, 404 no modelo de erro. |
+| `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho, isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
+| `RateLimitStoreIT` | Conteúdo da tabela, acesso dos papéis, falha aberta com linha travada e tabela ausente, 50 requisições com uma conexão no pool. |
+| `RateLimitIdempotencyIT` | O `POST` limitado não grava idempotência nem abre transação de negócio. |
+| `RateLimitLogScanIT` | Credencial, segredo e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
 
 ## Kernel compartilhado
 
