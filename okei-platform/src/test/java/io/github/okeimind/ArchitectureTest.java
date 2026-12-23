@@ -1566,6 +1566,7 @@ class ArchitectureTest {
             base + "StoredDocumentsValidator",
             base + "RemoteDocumentsValidator",
             base + "StampedDocumentsValidator",
+            base + "ArchivedDocumentsValidator",
             base + "KeyHoldingValidator",
             base + "FieldReadingValidator"));
   }
@@ -1601,6 +1602,10 @@ class ArchitectureTest {
                 + "KeyHoldingValidator> via <"
                 + FIXTURES
                 + ".validatordeps.shared.SignerKeyLookup",
+            base
+                + "ArchivedDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.ArchivedDocuments",
             base
                 + "StampedDocumentsValidator> via <"
                 + FIXTURES
