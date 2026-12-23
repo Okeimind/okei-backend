@@ -369,6 +369,73 @@ public final class EnvelopeFixtures {
     return HexFormat.of().formatHex(bytes);
   }
 
+  // Trilha e outbox
+
+  /**
+   * Cabeça da trilha do envelope e um evento por tipo dado, com {@code seq} de 1 em diante, pelo
+   * administrador e pelos gatilhos da trilha. Roda na transação corrente da conexão; a cobertura da
+   * cabeça é conferida no {@code COMMIT}. O outbox só aceita linha com o evento de trilha do mesmo
+   * {@code seq} e tipo.
+   */
+  static void envelopeTrail(Connection admin, Tenant tenant, UUID envelope, String... types)
+      throws SQLException {
+    update(
+        admin,
+        "INSERT INTO public.audit_chain (environment, scope_type, scope_id, organization_id,"
+            + " account_id) VALUES (?, 'envelope', ?, ?, ?)",
+        tenant.environment(),
+        envelope,
+        tenant.organizationId(),
+        tenant.accountId());
+    @Nullable String previous = null;
+    long seq = 0;
+    for (String type : types) {
+      seq++;
+      String hash = hex(randomBytes(32));
+      try (PreparedStatement event =
+          admin.prepareStatement(
+              "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
+                  + " organization_id, account_id, prev_hash, hash, event_type, occurred_at,"
+                  + " actor_type, actor_id, payload) VALUES (?, 'envelope', ?, ?, ?, ?, ?, ?,"
+                  + " ?, now(), 'platform', 'test', '{}'::jsonb)")) {
+        bind(event, 1, tenant.environment());
+        bind(event, 2, envelope);
+        bind(event, 3, seq);
+        bind(event, 4, tenant.organizationId());
+        bind(event, 5, tenant.accountId());
+        bind(event, 6, previous);
+        bind(event, 7, hash);
+        bind(event, 8, type);
+        event.executeUpdate();
+      }
+      update(
+          admin,
+          "UPDATE public.audit_chain SET last_seq = ?, last_hash = ? WHERE environment = ?"
+              + " AND scope_type = 'envelope' AND scope_id = ?",
+          seq,
+          hash,
+          tenant.environment(),
+          envelope);
+      previous = hash;
+    }
+  }
+
+  /**
+   * Payload de outbox só com os ids, iguais às colunas da linha, como a restrição de coerência do
+   * banco exige.
+   */
+  static String outboxPayload(UUID eventId, String type, UUID envelopeId, UUID accountId) {
+    return "{\"event_id\": \""
+        + eventId
+        + "\", \"type\": \""
+        + type
+        + "\", \"envelope_id\": \""
+        + envelopeId
+        + "\", \"account_id\": \""
+        + accountId
+        + "\"}";
+  }
+
   // Caminho real
 
   /** Aplicação Spring conectada como {@code app_api}, com os repositórios do módulo. */
