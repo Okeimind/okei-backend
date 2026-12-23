@@ -78,13 +78,17 @@ Recusas, todas com `OutboxRejectedException` antes de gravar e sem causa anexada
 | `INVALID_FIELD` | `signer_id` fora do formato de uuid em minúsculas, status diferente do status do tipo, canal fora da lista, destino sem a forma de valor mascarado ou referência que não é texto bem formado (surrogate isolado) |
 | `WRITE_FAILED` | o banco recusou: chave, política ou permissão; a exceção guarda só o SQLSTATE |
 
+### O que o escritor confere e o que o banco confere
+
+Só o escritor confere a lista dos oito tipos de webhook e a lista de campos de cada tipo. O banco confere o evento de trilha correspondente, os ids do `payload` iguais às colunas e o trio de tenant do envelope. Um `INSERT` por SQL direto, com um papel de runtime, passa com um tipo que a trilha tem e que não é de webhook, e com campo fora da lista no `payload`. Nesta versão nada lê a tabela para entregar.
+
 ## O que o payload carrega
 
 O payload tem só ids, status, canal, destino mascarado e as referências do integrador. O montador, `OutboxPayload`, recebe só `UUID` e texto: o id do signatário, o status, o canal, o destino já mascarado, o mesmo valor que a API mostra, e as referências. Ele não recebe entidade do envelope nem do signatário, não mascara nada e não muda a referência.
 
 As referências do integrador são o `external_reference` do envelope, em todo tipo, e o do signatário, como `signer_external_reference`, nos tipos que levam `signer_id`. O valor é o que está gravado no envelope e no signatário na mesma transação do evento, ou nulo quando não há referência. Quem chama o escritor lê o valor pela interface do módulo `envelopes` e o passa como texto; o módulo `webhooks` não lê `envelope` nem `signer`. A referência é o único texto do integrador no payload e sai dele sem mudança, com aspas, barra invertida e qualquer caractere. O tamanho máximo dela vem do contrato do envelope, e o payload inteiro continua sob o teto de 4096 bytes da tabela.
 
-O payload fica congelado no momento do evento: a linha é gravada uma vez e nenhum papel de runtime a altera. A entrega, que ainda não existe nesta versão, monta o corpo só com o payload e as colunas da linha, sem ler o envelope. O payload nunca leva nome de signatário, contato em claro, HMAC da trilha, código de OTP, `signing_url`, token, hash de token nem chave de API.
+O payload fica congelado no momento do evento: a linha é gravada uma vez e nenhum papel de runtime a altera. A entrega, que ainda não existe nesta versão, monta o corpo só com o payload e as colunas da linha, sem ler o envelope. O payload que o escritor grava nunca leva nome de signatário, contato em claro, HMAC da trilha, código de OTP, `signing_url`, token, hash de token nem chave de API.
 
 A forma aceita para `masked_destination` é a de um valor mascarado: de 3 a 320 caracteres ASCII visíveis ou espaço, sem espaço nas pontas e com pelo menos três asteriscos seguidos. A conferência recusa o contato em claro, que não tem asteriscos, e não confere a máscara em si: um texto com três asteriscos e dado pessoal ao redor passa. Quem chama copia o valor mascarado que a API já mostra.
 
@@ -99,7 +103,7 @@ A limpeza ainda não existe nesta versão, e até ela chegar nenhuma linha sai d
 
 ## Conferência entre trilha e outbox
 
-Para cada envelope, todo evento de trilha de tipo de webhook tem exatamente uma linha de outbox com o mesmo `seq` e o mesmo tipo, toda linha de outbox tem o evento de trilha correspondente, e nenhum outro tipo aparece no outbox. A consulta que confere, rodada pelo administrador:
+Para cada envelope, todo evento de trilha de tipo de webhook tem exatamente uma linha de outbox com o mesmo `seq` e o mesmo tipo, toda linha de outbox tem o evento de trilha correspondente, e o escritor não grava nenhum outro tipo. A consulta que confere, rodada pelo administrador:
 
 ```sql
 SELECT e.scope_id, e.seq

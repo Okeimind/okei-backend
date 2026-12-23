@@ -101,12 +101,21 @@ class OutboxDocsTest {
   }
 
   @Test
+  void theGuideSeparatesWhatTheWriterChecksFromWhatTheDatabaseChecks() {
+    assertThat(section(outbox, "Escritor"))
+        .contains("Só o escritor confere a lista dos oito tipos de webhook e a lista de campos")
+        .contains("O banco confere o evento de trilha correspondente, os ids do `payload` iguais")
+        .contains("o trio de tenant do envelope")
+        .contains("não é de webhook, e com campo fora da lista");
+  }
+
+  @Test
   void payloadSequenceRetentionAndConferenceAreDescribed() {
     assertThat(section(outbox, "O que o payload carrega"))
         .contains("só ids, status, canal, destino mascarado e as referências do integrador")
         .contains("`external_reference`", "`signer_external_reference`")
         .contains("congelado no momento do evento")
-        .contains("nunca leva nome de signatário");
+        .contains("O payload que o escritor grava nunca leva nome de signatário");
     assertThat(section(outbox, "`sequence` e `event_id`"))
         .contains("lacunas")
         .contains("deduplicação")
