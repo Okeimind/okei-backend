@@ -383,12 +383,18 @@ public final class VerifyDatabase implements AutoCloseable {
 
   public TrailSource.Checkpoint checkpoint(String environment, List<AnchorLeaf> heads)
       throws SQLException {
+    return checkpoint(environment, heads, stamps);
+  }
+
+  /** Como o anterior, com o carimbo da TSA dada. */
+  public TrailSource.Checkpoint checkpoint(
+      String environment, List<AnchorLeaf> heads, TestStamps with) throws SQLException {
     List<TrailSource.Checkpoint> existing = checkpoints(environment);
     long id = existing.isEmpty() ? 1 : existing.getLast().id() + 1;
     String prev = existing.isEmpty() ? null : existing.getLast().checkpointHash();
     CheckpointBuilder.Built built =
         CheckpointBuilder.build(
-            stamps, environment, id, clock.instant(), clock.instant().plus(tsaOffset), prev, heads);
+            with, environment, id, clock.instant(), clock.instant().plus(tsaOffset), prev, heads);
     try (Connection admin = database.admin()) {
       admin.setAutoCommit(false);
       write(admin, environment, built);
