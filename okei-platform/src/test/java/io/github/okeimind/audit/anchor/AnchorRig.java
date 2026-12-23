@@ -2,8 +2,13 @@ package io.github.okeimind.audit.anchor;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.audit.AuditScope;
+import io.github.okeimind.audit.verify.ScopeSelection;
+import io.github.okeimind.audit.verify.VerificationReport;
+import io.github.okeimind.audit.verify.VerifierOptions;
 import io.github.okeimind.audit.verify.VerifyDatabase;
+import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.adapters.tsa.StoredTimestampVerifier;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
 import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
@@ -51,6 +56,15 @@ final class AnchorRig implements AutoCloseable {
   WormPort worm;
   Path wormDirectory;
 
+  /** Conferência do carimbo guardado com as âncoras de cada ambiente da porta. */
+  final StoredTimestampVerifier stamps;
+
+  /**
+   * Regra do modo compliance da verificação completa e da conferência diária: dez anos de prazo, e
+   * o modo simulado da WORM local aceito, como no modo local.
+   */
+  WormCompliance compliance = new WormCompliance(Duration.ofDays(3650), true);
+
   private AnchorRig(PostgreSQLContainer postgres) throws SQLException {
     db = VerifyDatabase.start(postgres);
     AnchorTestPki pki = AnchorTestPki.get();
@@ -71,6 +85,7 @@ final class AnchorRig implements AutoCloseable {
             true);
     worker = workerPool(4);
     worm = newLocalWorm();
+    stamps = StoredTimestampVerifier.of(timestamps);
   }
 
   static AnchorRig start(PostgreSQLContainer postgres) throws SQLException {
@@ -122,6 +137,38 @@ final class AnchorRig implements AutoCloseable {
     productionTsa.reset();
     sandboxTsa.reset();
     worm = newLocalWorm();
+    compliance = new WormCompliance(Duration.ofDays(3650), true);
+  }
+
+  /** Verificação completa do ambiente contra a WORM da montagem, pelo administrador. */
+  VerificationReport verifyWithWorm(String environment) throws SQLException {
+    return verifyWithWorm(environment, WormVerifier.Controls.ALL);
+  }
+
+  /** Verificação completa com controles desligados (controle negativo dos testes). */
+  VerificationReport verifyWithWorm(String environment, WormVerifier.Controls controls)
+      throws SQLException {
+    return db.readOnly(connection ->
+        WormVerifier.over(
+                connection,
+                worm,
+                stamps,
+                compliance,
+                VerifierOptions.defaults(),
+                db.clock,
+                controls)
+            .verify(environment, ScopeSelection.all()));
+  }
+
+  /** Conferência diária sobre a WORM da montagem, com o papel do job. */
+  AnchorConference conference() {
+    return new AnchorConference(
+        new JdbcAnchorStore(worker),
+        worm,
+        compliance,
+        VerifierOptions.defaults().gapLimit(),
+        db.clock,
+        metrics);
   }
 
   Checkpointer checkpointer() {

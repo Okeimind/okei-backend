@@ -1,6 +1,8 @@
 package io.github.okeimind.audit.anchor;
 
+import io.github.okeimind.audit.verify.VerifierOptions;
 import io.github.okeimind.shared.TimestampPort;
+import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormPort;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -20,9 +22,11 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 
 /**
- * Liga o job de checkpoint só no perfil {@code worker}, com o banco principal, o laço de tarefas
- * recorrentes (ShedLock), a {@link WormPort} e a {@link TimestampPort}. Nos perfis {@code api},
- * {@code seal} e {@code validator} não há bean do job nem da escrita em {@code checkpoints/}.
+ * Liga o job de checkpoint e a conferência diária contra a WORM só no perfil {@code worker}, com o
+ * banco principal, o laço de tarefas recorrentes (ShedLock), a {@link WormPort} e a {@link
+ * TimestampPort}. Nos perfis {@code api}, {@code seal} e {@code validator} não há bean do job, da
+ * conferência nem da escrita em {@code checkpoints/}. Fora do modo local, o {@code worker} não sobe
+ * sem a {@code WormPort} nem sem a TSA, e por isso o job sempre existe nele.
  *
  * <p>A subida é recusada quando {@code okei.audit.anchor.lock-at-most-for} não passa da soma dos
  * prazos da TSA ({@code okei.tsa.connect-timeout} e {@code okei.tsa.read-timeout}) e da WORM nos
@@ -73,5 +77,26 @@ public class AnchorAutoConfiguration {
   @Bean
   AnchorJob anchorJob(Checkpointer checkpointer) {
     return new AnchorJob(checkpointer);
+  }
+
+  @Bean
+  AnchorConference anchorConference(
+      DataSource dataSource,
+      WormPort worm,
+      Clock clock,
+      AnchorMetrics metrics,
+      Environment environment) {
+    return new AnchorConference(
+        new JdbcAnchorStore(dataSource),
+        worm,
+        WormCompliance.from(environment),
+        VerifierOptions.from(environment).gapLimit(),
+        clock,
+        metrics);
+  }
+
+  @Bean
+  AnchorConferenceJob anchorConferenceJob(AnchorConference conference) {
+    return new AnchorConferenceJob(conference);
   }
 }

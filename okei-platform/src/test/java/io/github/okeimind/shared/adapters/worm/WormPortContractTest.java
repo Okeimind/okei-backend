@@ -7,8 +7,12 @@ import io.github.okeimind.shared.InvalidWormKeyException;
 import io.github.okeimind.shared.LocalAdapter;
 import io.github.okeimind.shared.SharedConfiguration;
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.shared.WormBucketLock;
+import io.github.okeimind.shared.WormEnvironment;
+import io.github.okeimind.shared.WormLockMode;
 import io.github.okeimind.shared.WormObjectExistsException;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.WormRetention;
 import java.lang.reflect.Method;
 import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
@@ -16,6 +20,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
@@ -42,7 +48,16 @@ class WormPortContractTest {
 
   /** Métodos que a porta e o adaptador podem ter, além dos de {@link Object}. Lista fixa. */
   private static final Set<String> PUBLIC_METHODS =
-      Set.of("putIfAbsent", "read", "list", "versions", "requireValidKey");
+      Set.of(
+          "putIfAbsent", "read", "list", "versions", "retention", "bucketLock", "requireValidKey");
+
+  /**
+   * As duas consultas só de leitura: a retenção de uma versão e o bloqueio do bucket de um
+   * ambiente. Os nomes casam com o padrão proibido e ficam fora da varredura dele; o tipo de
+   * retorno de cada uma é fixo aqui.
+   */
+  private static final Map<String, Class<?>> QUERY_METHODS =
+      Map.of("retention", Optional.class, "bucketLock", WormBucketLock.class);
 
   /** Nome de método que apagaria, sobrescreveria, mudaria retenção ou configuraria o bucket. */
   private static final Pattern FORBIDDEN_METHOD =
@@ -149,6 +164,26 @@ class WormPortContractTest {
     void invalidPrefixesAreRefused(String prefix) {
       assertThatThrownBy(() -> worm().list(prefix)).isInstanceOf(InvalidWormKeyException.class);
     }
+
+    @Test
+    void retentionIsReportedForAnExistingVersionOnly() {
+      String version = worm().putIfAbsent("checkpoints/production/00000000000000000001", FIRST);
+
+      assertThat(worm().retention("checkpoints/production/00000000000000000001", version))
+          .isPresent();
+      assertThat(worm().retention("checkpoints/production/00000000000000000001", "99")).isEmpty();
+      assertThat(worm().retention("checkpoints/production/00000000000000000002", version))
+          .isEmpty();
+      assertThatThrownBy(() -> worm().retention("Checkpoints/x", version))
+          .isInstanceOf(InvalidWormKeyException.class);
+    }
+
+    @Test
+    void theBucketLockIsReportedForEachEnvironment() {
+      for (WormEnvironment environment : WormEnvironment.values()) {
+        assertThat(worm().bucketLock(environment)).as(environment.value()).isNotNull();
+      }
+    }
   }
 
   @Nested
@@ -247,6 +282,19 @@ class WormPortContractTest {
     }
 
     @Test
+    void theLocalAdapterReportsTheSimulatedModeWithoutADate() {
+      LocalWormAdapter worm = new LocalWormAdapter(directory);
+      worm.putIfAbsent("tombstones/sandbox/a", FIRST);
+
+      assertThat(worm.retention("tombstones/sandbox/a", "1"))
+          .hasValue(new WormRetention(WormLockMode.SIMULATED, null));
+      for (WormEnvironment environment : WormEnvironment.values()) {
+        assertThat(worm.bucketLock(environment))
+            .isEqualTo(new WormBucketLock(WormLockMode.SIMULATED, null));
+      }
+    }
+
+    @Test
     void theLocalAdapterHasOneVersionPerKey() {
       LocalWormAdapter worm = new LocalWormAdapter(directory);
       worm.putIfAbsent("tombstones/sandbox/a", FIRST);
@@ -261,12 +309,27 @@ class WormPortContractTest {
   void portAndLocalAdapterHaveNoMethodToDeleteChangeRetentionOrConfigure() {
     assertThat(publicMethods(WormPort.class)).isEqualTo(PUBLIC_METHODS);
     assertThat(publicMethods(LocalWormAdapter.class))
-        .isEqualTo(new TreeSet<>(Set.of("putIfAbsent", "read", "list", "versions")));
+        .isEqualTo(
+            new TreeSet<>(
+                Set.of("putIfAbsent", "read", "list", "versions", "retention", "bucketLock")));
     for (Class<?> type : List.of(WormPort.class, LocalWormAdapter.class)) {
       assertThat(publicMethods(type))
           .as(type.getSimpleName())
+          .filteredOn(name -> !QUERY_METHODS.containsKey(name))
           .noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
     }
+  }
+
+  /** As duas consultas devolvem só o que o provedor reporta e não recebem nada para mudar. */
+  @Test
+  void theTwoQueriesOnlyRead() throws Exception {
+    Method retention = WormPort.class.getMethod("retention", String.class, String.class);
+    Method bucketLock = WormPort.class.getMethod("bucketLock", WormEnvironment.class);
+    assertThat(retention.getReturnType()).isEqualTo(QUERY_METHODS.get("retention"));
+    assertThat(bucketLock.getReturnType()).isEqualTo(QUERY_METHODS.get("bucketLock"));
+    assertThat(QUERY_METHODS.keySet()).allMatch(PUBLIC_METHODS::contains);
+    assertThat(WormBucketLock.class.isRecord()).isTrue();
+    assertThat(WormRetention.class.isRecord()).isTrue();
   }
 
   @Test
@@ -282,7 +345,51 @@ class WormPortContractTest {
                 "overwrite",
                 "configureBucket"))
         .allMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
-    assertThat(PUBLIC_METHODS).noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+    assertThat(PUBLIC_METHODS)
+        .filteredOn(name -> !QUERY_METHODS.containsKey(name))
+        .noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+    assertThat(List.of("setRetention", "putObjectRetention", "putObjectLockConfiguration"))
+        .allMatch(name -> !QUERY_METHODS.containsKey(name))
+        .allMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
+  }
+
+  /**
+   * Assinaturas públicas da porta, com os tipos dos parâmetros. Lista fixa: um método {@code
+   * default} com o nome de uma consulta e outros parâmetros (como um {@code bucketLock(ambiente,
+   * prazo)}) muda a lista.
+   */
+  private static final Set<String> PORT_SIGNATURES =
+      Set.of(
+          "putIfAbsent(String,byte[])",
+          "read(String,String)",
+          "list(String)",
+          "versions(String)",
+          "retention(String,String)",
+          "bucketLock(WormEnvironment)",
+          "requireValidKey(String)");
+
+  @Test
+  void portAndLocalAdapterSignaturesAreTheFixedList() {
+    assertThat(publicSignatures(WormPort.class)).isEqualTo(new TreeSet<>(PORT_SIGNATURES));
+    assertThat(publicSignatures(LocalWormAdapter.class))
+        .isEqualTo(
+            new TreeSet<>(
+                PORT_SIGNATURES.stream()
+                    .filter(signature -> !signature.startsWith("requireValidKey"))
+                    .collect(Collectors.toSet())));
+  }
+
+  private static Set<String> publicSignatures(Class<?> type) {
+    return Arrays.stream(type.getDeclaredMethods())
+        .filter(method -> Modifier.isPublic(method.getModifiers()))
+        .filter(method -> !method.isSynthetic() && !method.isBridge())
+        .filter(method -> !Set.of("toString", "equals", "hashCode").contains(method.getName()))
+        .map(method ->
+            method.getName()
+                + Arrays.stream(method.getParameterTypes())
+                    .map(Class::getSimpleName)
+                    .collect(Collectors.joining(",", "(", ")")))
+        .collect(Collectors.toCollection(TreeSet::new));
   }
 
   private static Set<String> publicMethods(Class<?> type) {

@@ -226,6 +226,18 @@ class DestructionVerifierIT {
       }
       return versions;
     }
+
+    @Override
+    public Optional<io.github.okeimind.shared.WormRetention> retention(
+        String key, String versionId) {
+      return delegate.retention(key, versionId);
+    }
+
+    @Override
+    public io.github.okeimind.shared.WormBucketLock bucketLock(
+        io.github.okeimind.shared.WormEnvironment environment) {
+      return delegate.bucketLock(environment);
+    }
   }
 
   @Test

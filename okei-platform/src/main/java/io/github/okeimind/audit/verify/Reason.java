@@ -41,6 +41,33 @@ public enum Reason {
   /** {@code genTime} anterior ao do checkpoint de id menor. */
   GEN_TIME_OUT_OF_ORDER(Kind.CHECKPOINT),
 
+  // Checkpoint conferido contra a WORM e contra as âncoras do ambiente (verificação completa)
+
+  /** Falta a chave deste id na listagem da WORM, entre 1 e a última chave do ambiente. */
+  WORM_KEY_MISSING(Kind.CHECKPOINT),
+  /** A WORM tem a chave deste id e o banco do ambiente não tem a linha. */
+  CHECKPOINT_MISSING_IN_DATABASE(Kind.CHECKPOINT),
+  /** A linha do banco difere da versão mais antiga da chave na WORM. */
+  CHECKPOINT_DIFFERS_FROM_WORM(Kind.CHECKPOINT),
+  /** O banco tem a linha e a WORM não tem a chave. */
+  CHECKPOINT_MISSING_IN_WORM(Kind.CHECKPOINT),
+  /** A chave tem mais de uma versão na WORM. */
+  WORM_EXTRA_VERSION(Kind.CHECKPOINT),
+  /**
+   * Alguma versão da chave fora do modo compliance, ou com retenção que acaba antes do prazo
+   * configurado.
+   */
+  WORM_NOT_COMPLIANT(Kind.CHECKPOINT),
+  /** A assinatura do carimbo guardado não confere. */
+  STAMP_INVALID_SIGNATURE(Kind.CHECKPOINT),
+  /**
+   * O certificado da TSA do carimbo guardado não tem só o uso {@code timeStamping} crítico, está
+   * fora da validade no {@code genTime} ou não é o referido nos atributos assinados.
+   */
+  STAMP_INVALID_TSA_CERTIFICATE(Kind.CHECKPOINT),
+  /** O certificado que assinou o carimbo não encadeia às âncoras de confiança do ambiente. */
+  STAMP_UNTRUSTED_TSA(Kind.CHECKPOINT),
+
   // Folha de um escopo, conferida contra a cadeia recalculada
 
   /** A prova de inclusão da folha não leva à raiz gravada. */

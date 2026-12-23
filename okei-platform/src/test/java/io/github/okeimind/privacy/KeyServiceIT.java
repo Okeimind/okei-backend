@@ -745,6 +745,19 @@ class KeyServiceIT {
     public List<String> versions(String key) {
       return List.of();
     }
+
+    @Override
+    public java.util.Optional<io.github.okeimind.shared.WormRetention> retention(
+        String key, String versionId) {
+      return java.util.Optional.empty();
+    }
+
+    @Override
+    public io.github.okeimind.shared.WormBucketLock bucketLock(
+        io.github.okeimind.shared.WormEnvironment environment) {
+      return new io.github.okeimind.shared.WormBucketLock(
+          io.github.okeimind.shared.WormLockMode.NONE, null);
+    }
   }
 
   @Test

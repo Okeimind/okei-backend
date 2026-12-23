@@ -178,6 +178,7 @@ class AnchorScheduleTest {
     return new ApplicationContextRunner()
         .withConfiguration(AutoConfigurations.of(AnchorAutoConfiguration.class))
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+        .withPropertyValues("okei.worm.minimum-retention=P3650D")
         .withBean(DataSource.class, () -> Mockito.mock(DataSource.class))
         .withBean(LockProvider.class, () -> Mockito.mock(LockProvider.class))
         .withBean(WormPort.class, io.github.okeimind.shared.adapters.worm.VersionAppendingWorm::new)

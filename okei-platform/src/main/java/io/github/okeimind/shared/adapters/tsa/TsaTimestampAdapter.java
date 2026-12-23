@@ -23,12 +23,14 @@ import java.math.BigInteger;
 import java.net.InetAddress;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
+import java.security.cert.TrustAnchor;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.Predicate;
 import javax.net.ssl.SSLContext;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
@@ -296,6 +298,13 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
   @Override
   public TSPSource tspSource(TimestampEnvironment environment) {
     return new DssTspSource(this, Objects.requireNonNull(environment, "environment"));
+  }
+
+  /** Âncoras de confiança de cada ambiente configurado, para a conferência do token guardado. */
+  Map<TimestampEnvironment, Set<TrustAnchor>> trustAnchors() {
+    Map<TimestampEnvironment, Set<TrustAnchor>> anchors = new EnumMap<>(TimestampEnvironment.class);
+    endpoints.forEach((environment, endpoint) -> anchors.put(environment, endpoint.trustAnchors()));
+    return anchors;
   }
 
   /** Ambientes com TSA configurada. */

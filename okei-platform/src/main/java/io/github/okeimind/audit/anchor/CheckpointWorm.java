@@ -1,6 +1,7 @@
 package io.github.okeimind.audit.anchor;
 
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.WormRetention;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
@@ -64,6 +65,35 @@ final class CheckpointWorm {
       last = Math.max(last, id);
     }
     return new Listing(last == 0 ? OptionalLong.empty() : OptionalLong.of(last), invalid);
+  }
+
+  /** Ids das chaves do prefixo do ambiente, em ordem; inválida quando alguma chave não é id. */
+  record Keys(List<Long> ids, boolean invalidKey) {
+
+    Keys {
+      ids = List.copyOf(ids);
+    }
+  }
+
+  /** Lista o prefixo do ambiente inteiro. */
+  Keys keys(String environment) {
+    String prefix = prefix(environment);
+    java.util.TreeSet<Long> ids = new java.util.TreeSet<>();
+    boolean invalid = false;
+    for (String key : worm.list(prefix)) {
+      String rest = key.substring(Math.min(prefix.length(), key.length()));
+      if (!key.startsWith(prefix) || !ID.matcher(rest).matches() || Long.parseLong(rest) < 1) {
+        invalid = true;
+        continue;
+      }
+      ids.add(Long.parseLong(rest));
+    }
+    return new Keys(List.copyOf(ids), invalid);
+  }
+
+  /** Retenção de uma versão do objeto do checkpoint. */
+  Optional<WormRetention> retention(String environment, long id, String versionId) {
+    return worm.retention(key(environment, id), versionId);
   }
 
   /** Versões do objeto do checkpoint, da mais antiga para a mais nova. */

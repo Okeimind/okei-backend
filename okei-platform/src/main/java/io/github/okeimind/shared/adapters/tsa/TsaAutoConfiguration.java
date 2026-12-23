@@ -16,7 +16,8 @@ import org.springframework.core.env.Environment;
  * <p>As guardas de URL e de endereço só ficam desligadas no modo local: perfil {@code local} ou
  * {@code test} ativo e {@code okei.environment} {@code local} ou {@code test}, os dois juntos
  * ({@link LocalEnvironmentGuard#isLocalMode}). Fora dele, a aplicação não sobe sem ao menos um
- * ambiente configurado nem com URL que não seja {@code https} pública.
+ * ambiente configurado nem com URL que não seja {@code https} pública. No {@code worker} há também
+ * a conferência do carimbo guardado ({@link StoredTimestampVerifier}), com as mesmas âncoras.
  */
 @AutoConfiguration
 @Profile({"worker", "seal"})
@@ -28,5 +29,15 @@ public class TsaAutoConfiguration {
       TsaProperties properties, Clock clock, MeterRegistry meterRegistry, Environment environment) {
     boolean localOrTest = LocalEnvironmentGuard.isLocalMode(environment);
     return TsaTimestampAdapter.create(properties, clock, meterRegistry, localOrTest);
+  }
+
+  /**
+   * Conferência do carimbo guardado, sem rede, com as âncoras da porta. Só no {@code worker}, que
+   * roda a conferência diária da âncora.
+   */
+  @Bean
+  @Profile("worker")
+  StoredTimestampVerifier storedTimestampVerifier(TsaTimestampAdapter timestampPort) {
+    return StoredTimestampVerifier.of(timestampPort);
   }
 }
