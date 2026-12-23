@@ -36,10 +36,11 @@ import tools.jackson.databind.JsonNode;
  * Cursor autenticado e ligado. Pelo codec: ida e volta, inversão de cada bit de cada byte da
  * versão, da posição e da marca, truncado, com bytes a mais, base64 inválido, com preenchimento,
  * vazio, de versão desconhecida assinado com a chave certa, maior que 512 caracteres e com outra
- * ligação. Pela regra estrutural: a marca é comparada só por {@code MessageDigest.isEqual}. Pelo
- * servidor real: todo cursor inválido, inclusive o de outro dono, de outra listagem, de outro
- * filtro e de outra direção, recebe a mesma resposta 400 {@code invalid_cursor}, comparada byte a
- * byte menos o request id, sem eco do cursor na resposta nem no log.
+ * ligação, inclusive com outro pai numa listagem aninhada, e o teto de 512 antes do decodificador.
+ * Pela regra estrutural: a marca é comparada só por {@code MessageDigest.isEqual}. Pelo servidor
+ * real: todo cursor inválido, inclusive o de outro dono, de outra listagem, de outro filtro e de
+ * outra direção, recebe a mesma resposta 400 {@code invalid_cursor}, comparada byte a byte menos o
+ * request id, sem eco do cursor na resposta nem no log.
  */
 class CursorCodecTest {
 
@@ -147,6 +148,73 @@ class CursorCodecTest {
     assertRefused("A".repeat(513));
     assertRefused(cursor + "A".repeat(513 - cursor.length()));
     assertRefused("A".repeat(5_000_000));
+  }
+
+  /**
+   * O teto de 512 caracteres vem antes da decodificação: com um decodificador que conta as
+   * chamadas, o texto de 512 caracteres chega a ele, e o de 513 e o de 5 milhões não chegam. Vazio
+   * e fora do alfabeto também param antes.
+   */
+  @Test
+  void cursorLongerThanFiveHundredTwelveCharactersNeverReachesTheDecoder() {
+    java.util.concurrent.atomic.AtomicInteger calls =
+        new java.util.concurrent.atomic.AtomicInteger();
+    CursorCodec counted =
+        new CursorCodec(
+            key,
+            text -> {
+              calls.incrementAndGet();
+              return Base64.getUrlDecoder().decode(text);
+            });
+    String valid = counted.encode(position, binding);
+
+    for (String refused :
+        List.of(
+            "A".repeat(513),
+            valid + "A".repeat(513 - valid.length()),
+            "A".repeat(5_000_000),
+            "",
+            valid + "=")) {
+      assertThatThrownBy(() -> counted.decode(refused, binding))
+          .isInstanceOf(InvalidCursorException.class);
+    }
+    assertThat(calls).as("nenhum texto recusado pelo formato chegou ao decodificador").hasValue(0);
+
+    assertThatThrownBy(() -> counted.decode("A".repeat(512), binding))
+        .isInstanceOf(InvalidCursorException.class);
+    assertThat(calls).as("controle: 512 caracteres chegam ao decodificador").hasValue(1);
+    assertThat(counted.decode(valid, binding)).isEqualTo(position);
+    assertThat(calls).hasValue(2);
+  }
+
+  @Test
+  void cursorOfAnotherParentInANestedListingIsRefused() {
+    ListingDeclaration nested =
+        new ListingDeclaration("test_group_items", Direction.NEWEST_FIRST, List.of(), true);
+    byte[] groupA =
+        CursorBinding.of(
+            Caller.ACCOUNT_A.scope, nested, Direction.NEWEST_FIRST, Map.of(), Map.of("group", "a"));
+    byte[] groupB =
+        CursorBinding.of(
+            Caller.ACCOUNT_A.scope, nested, Direction.NEWEST_FIRST, Map.of(), Map.of("group", "b"));
+    byte[] sameGroup =
+        CursorBinding.of(
+            Caller.ACCOUNT_A.scope, nested, Direction.NEWEST_FIRST, Map.of(), Map.of("group", "a"));
+    String cursor = codec.encode(position, groupA);
+
+    assertThatThrownBy(() -> codec.decode(cursor, groupB))
+        .isInstanceOf(InvalidCursorException.class);
+    assertThatThrownBy(() ->
+            codec.decode(
+                cursor,
+                CursorBinding.of(
+                    Caller.ACCOUNT_A.scope,
+                    nested,
+                    Direction.NEWEST_FIRST,
+                    Map.of(),
+                    Map.of("group", "a", "extra", "x"))))
+        .isInstanceOf(InvalidCursorException.class);
+    assertThat(codec.decode(cursor, sameGroup)).isEqualTo(position);
   }
 
   @Test
@@ -420,7 +488,17 @@ class CursorCodecTest {
               Caller.ACCOUNT_A,
               "/v1/test/paging/oldest?external_reference=r&limit=5&cursor=" + valid));
 
-      assertAllTheSame(responses, List.of(valid, sandboxCursor, productionCursor));
+      String groupCursor = cursorOf(Caller.ACCOUNT_A, "/v1/test/paging/groups/a/items?limit=5");
+      responses.put(
+          "other parent in a nested listing",
+          get(Caller.ACCOUNT_A, "/v1/test/paging/groups/b/items?limit=5&cursor=" + groupCursor));
+
+      assertAllTheSame(responses, List.of(valid, sandboxCursor, productionCursor, groupCursor));
+      assertThat(
+              get(Caller.ACCOUNT_A, "/v1/test/paging/groups/a/items?limit=5&cursor=" + groupCursor)
+                  .status())
+          .as("controle: o mesmo pai")
+          .isEqualTo(200);
       assertThat(
               get(
                       Caller.ORGANIZATION_PRODUCTION,

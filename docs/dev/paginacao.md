@@ -66,9 +66,9 @@ versão (1 byte) | created_at em microssegundos desde a época (8 bytes) | id (1
 
 Ele não leva nenhum outro dado do recurso. A marca é comparada em tempo constante (`MessageDigest.isEqual`), e o `CursorCodecTest` confere por regra estrutural que nenhuma classe do pacote compara bytes por `Arrays` ou `ByteBuffer`.
 
-A ligação é o SHA-256 do ambiente, do tipo e do id do dono (a conta do escopo `account` ou a organização do escopo `org`), do recurso listado, da direção e dos filtros normalizados (por nome; os valores de filtro repetível em ordem). Ela não vai no cursor: o servidor a recalcula a cada página com a requisição corrente. O `limit` fica fora, e pode mudar entre páginas. A credencial de organização que age numa conta-alvo tem o dono da conta, igual ao da credencial da própria conta.
+A ligação é o SHA-256 do ambiente, do tipo e do id do dono (a conta do escopo `account` ou a organização do escopo `org`), do recurso listado, da direção, dos filtros normalizados (por nome; os valores de filtro repetível em ordem) e das variáveis de caminho da rota (por nome). Na listagem aninhada, como `/webhook-endpoints/{id}/deliveries`, o cursor das entregas de um endpoint não vale nas de outro. Ela não vai no cursor: o servidor a recalcula a cada página com a requisição corrente. O `limit` fica fora, e pode mudar entre páginas. A credencial de organização que age numa conta-alvo tem o dono da conta, igual ao da credencial da própria conta.
 
-Toda recusa do cursor sai com o mesmo 400 `invalid_cursor`, o mesmo texto, os mesmos cabeçalhos e nenhum item em `fields`: adulterado, truncado, com bytes a mais, base64 inválido, com preenchimento `=`, vazio, de versão desconhecida, com mais de 512 caracteres (recusado antes de decodificar), repetido na consulta, de outra chave, de outro dono, de outro ambiente, de outra listagem, de outro valor de filtro ou de outra direção. A resposta e o log não trazem o cursor recebido.
+Toda recusa do cursor sai com o mesmo 400 `invalid_cursor`, o mesmo texto, os mesmos cabeçalhos e nenhum item em `fields`: adulterado, truncado, com bytes a mais, base64 inválido, com preenchimento `=`, vazio, de versão desconhecida, com mais de 512 caracteres (recusado antes de decodificar), repetido na consulta, de outra chave, de outro dono, de outro ambiente, de outra listagem, de outro valor de filtro, de outra direção ou de outro pai. A resposta e o log não trazem o cursor recebido.
 
 A ligação e a RLS são controles independentes. A ligação impede que o cliente fabrique posição, teste existência pela diferença de resposta ou reaproveite cursor entre listagens e donos. A RLS impede que uma linha de outro tenant apareça, mesmo com um cursor válido apontando para a posição dela. O `PagingTenantIT` prova os dois em separado.
 
@@ -111,19 +111,20 @@ Valor vazio, com codificação inválida ou com o caractere nulo sai 422 com o m
 
 ## O que cada listagem precisa fazer
 
-1. Declarar a listagem com `@Listing` no parâmetro `PageRequest`, com o recurso, a direção, os filtros e o `acceptsAccountId` da operação, e tirar `x-availability: planned` do contrato. O `OpenApiConformanceTest` compara o conjunto de parâmetros de consulta da operação de listagem com o que o método declara (a anotação e qualquer `@RequestParam`); listagem sem `@Listing` ou com parâmetro fora do contrato falha o build.
+1. Declarar a listagem com `@Listing` no parâmetro `PageRequest`, com o recurso, a direção, os filtros e o `acceptsAccountId` da operação, e tirar `x-availability: planned` do contrato. O recurso é único entre as listagens: a aplicação não sobe com dois `@Listing` do mesmo recurso (`ListingResources`), porque o recurso entra na ligação do cursor. O `OpenApiConformanceTest` compara o conjunto de parâmetros de consulta da operação de listagem com o que o método declara (a anotação e qualquer `@RequestParam`); listagem sem `@Listing` ou com parâmetro fora do contrato falha o build.
 2. Pôr o repositório em `<módulo>.internal`, implementando `TenantScoped`, e montar o SQL só com o `PageSql`. O `PagingNoOffsetTest` varre o pacote da paginação e toda classe de produção que usa `PageSql` ou `PageRequest` atrás de `OFFSET` e de `skip`.
 3. Criar o índice da tabela pelo padrão de `docs/dev/tenant-isolation.md`, `(organization_id, ..., created_at, id)`, e conferir o plano de uma página funda.
-4. Descrever no contrato a ordem e o tamanho máximo de cada filtro.
+4. Descrever no contrato a ordem e o tamanho máximo de cada filtro. Os motivos `out_of_range`, `invalid_format` e `too_long` já estão no parâmetro `Limit` e na resposta `ValidationFailed`.
 
 ## Testes
 
 | Teste | O que confere |
 |---|---|
 | `PagingAndFiltersTest` | `limit` ausente, nas fronteiras 1, 100 e 101, `0100`, fora do intervalo e em todo formato recusado, repetido; filtro no tamanho máximo e acima; travessia de 250 itens em páginas de 100, 100 itens com o mesmo instante em páginas de 1, 7 e 100, ids nas fronteiras de sinal, inserções entre as páginas, última página com `limit` e `limit + 1`, troca de `limit` e ordem crescente, numa fonte em memória com a ordem do banco; o limite conhecido da estabilidade. |
-| `CursorCodecTest` | Cada bit de cada byte invertido, truncado, com bytes a mais, base64 inválido, preenchimento, vazio, versão desconhecida assinada com a chave certa, mais de 512 caracteres, outra chave e outra ligação; comparação só por `MessageDigest.isEqual`; pelo servidor, a mesma resposta byte a byte, sem eco no log, para todo cursor inválido e para o de outra conta, outra organização, outro ambiente, outra listagem, outro filtro e outra direção. |
+| `CursorCodecTest` | Cada bit de cada byte invertido, truncado, com bytes a mais, base64 inválido, preenchimento, vazio, versão desconhecida assinada com a chave certa, mais de 512 caracteres sem chegar ao decodificador, outra chave, outra ligação e outro pai na listagem aninhada; comparação só por `MessageDigest.isEqual`; pelo servidor, a mesma resposta byte a byte, sem eco no log, para todo cursor inválido e para o de outra conta, outra organização, outro ambiente, outra listagem, outro filtro e outra direção. |
 | `StrictQueryParametersTest` | Pelo servidor, com a query string crua: nome desconhecido, outra caixa, sufixo, vazio, sem valor, codificado uma e duas vezes, junto de um conhecido, fora do alfabeto, com 64 e 65 caracteres, os 10 primeiros; repetido; ordem das recusas; nenhum valor na resposta nem no log. |
 | `PagingNoOffsetTest` | Sem `OFFSET` nem `skip` no fonte, nas constantes das classes e nas chamadas, com isca. |
+| `ListingResourcesTest` | Dois `@Listing` com o mesmo recurso recusam a subida da aplicação; recursos distintos passam. |
 | `CursorKeyConfigTest` | A subida sem a chave, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; os outros papéis sobem sem ela; duas chaves iguais são recusadas. |
 | `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: linhas a 1 µs e com o mesmo instante, ids nas fronteiras de sinal e do `UuidV7Generator` em duas travessias, filtro exato com curingas, injeção, caixa, espaço e acento decomposto, e a tabela de tenant; imprime o plano de uma página funda sobre 10.000 linhas. |
 | `PagingTenantIT` | Pelo servidor e pelas credenciais reais: a conta percorre só as próprias linhas, a organização vê as das suas contas e de nenhuma outra; cursor da conta irmã, de outra organização e do outro ambiente recebe o 400 do cursor adulterado; cursor válido com a posição de uma linha da irmã só mostra linhas da conta. |
@@ -132,6 +133,6 @@ A varredura de log do `LogPiiScanTest` manda cursor com cara de token e parâmet
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='PagingAndFiltersTest,CursorCodecTest,CursorKeyConfigTest,StrictQueryParametersTest,PagingNoOffsetTest,OpenApiConformanceTest,ArchitectureTest,LogPiiScanTest'
+  -Dtest='PagingAndFiltersTest,CursorCodecTest,CursorKeyConfigTest,StrictQueryParametersTest,PagingNoOffsetTest,ListingResourcesTest,OpenApiConformanceTest,ArchitectureTest,LogPiiScanTest'
 ./mvnw -B -pl okei-platform -am verify -Dit.test='PagingKeysetIT,PagingTenantIT'
 ```

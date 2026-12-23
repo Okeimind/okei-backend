@@ -14,12 +14,14 @@ import org.springframework.web.bind.support.WebDataBinderFactory;
 import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.method.support.HandlerMethodArgumentResolver;
 import org.springframework.web.method.support.ModelAndViewContainer;
+import org.springframework.web.servlet.HandlerMapping;
 
 /**
  * Resolve o parâmetro {@link PageRequest} do método do controller com a declaração de {@link
- * Listing} e o escopo do ator autenticado. Todo parâmetro desse tipo passa por aqui: sem a
- * anotação, ou sem ator, a chamada falha com erro do servidor, porque é falha de código, e nenhum
- * valor da consulta é lido. A recusa da consulta sai pelo {@code ApiExceptionHandler}.
+ * Listing}, o escopo do ator autenticado e as variáveis de caminho da rota, que entram na ligação
+ * do cursor. Todo parâmetro desse tipo passa por aqui: sem a anotação, ou sem ator, a chamada falha
+ * com erro do servidor, porque é falha de código, e nenhum valor da consulta é lido. A recusa da
+ * consulta sai pelo {@code ApiExceptionHandler}.
  */
 final class PageRequestResolver implements HandlerMethodArgumentResolver {
 
@@ -50,7 +52,18 @@ final class PageRequestResolver implements HandlerMethodArgumentResolver {
     HttpServletRequest request =
         Objects.requireNonNull(
             webRequest.getNativeRequest(HttpServletRequest.class), "servlet request");
-    return reader.read(request.getQueryString(), listing, actor().scope());
+    return reader.read(request.getQueryString(), listing, actor().scope(), pathVariables(request));
+  }
+
+  /** As variáveis de caminho que o Spring MVC extraiu da rota; vazias quando não há. */
+  private static Map<String, String> pathVariables(HttpServletRequest request) {
+    Object variables = request.getAttribute(HandlerMapping.URI_TEMPLATE_VARIABLES_ATTRIBUTE);
+    if (!(variables instanceof Map<?, ?> map)) {
+      return Map.of();
+    }
+    Map<String, String> copy = new java.util.TreeMap<>();
+    map.forEach((name, value) -> copy.put(String.valueOf(name), String.valueOf(value)));
+    return copy;
   }
 
   private static ListingDeclaration declare(MethodParameter parameter) {

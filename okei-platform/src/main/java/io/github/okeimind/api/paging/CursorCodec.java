@@ -8,6 +8,7 @@ import java.time.Instant;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.regex.Pattern;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -40,9 +41,16 @@ final class CursorCodec {
   private static final Pattern BASE64URL = Pattern.compile("[A-Za-z0-9_-]+");
 
   private final SecretKeySpec key;
+  private final Function<String, byte[]> base64;
 
   CursorCodec(byte[] key) {
+    this(key, Base64.getUrlDecoder()::decode);
+  }
+
+  /** Com o decodificador de base64url dado; o teste usa um que conta as chamadas. */
+  CursorCodec(byte[] key, Function<String, byte[]> base64) {
     this.key = new SecretKeySpec(key.clone(), ALGORITHM);
+    this.base64 = base64;
   }
 
   String encode(PagePosition position, byte[] binding) {
@@ -57,7 +65,7 @@ final class CursorCodec {
     }
     byte[] cursor;
     try {
-      cursor = Base64.getUrlDecoder().decode(text);
+      cursor = base64.apply(text);
     } catch (IllegalArgumentException invalid) {
       throw new InvalidCursorException();
     }

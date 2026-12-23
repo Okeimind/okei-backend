@@ -4,12 +4,14 @@ import java.util.Map;
 import org.springframework.boot.test.context.TestComponent;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Listagens só de teste, em {@code /v1/test/paging}, sobre a {@link MemoryRows}: a mesma fonte com
- * duas listagens de recursos diferentes, uma na ordem crescente e uma sem a anotação.
+ * duas listagens de recursos diferentes, uma na ordem crescente, uma aninhada com variável de
+ * caminho e uma sem a anotação.
  */
 @TestComponent
 @RestController
@@ -50,11 +52,19 @@ class PagingTestController {
   @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
   Page<Map<String, Object>> oldest(
       @Listing(
-              resource = "test_items",
+              resource = "test_items_oldest",
               direction = Direction.OLDEST_FIRST,
               acceptsAccountId = true,
               filters = @ListingFilter(name = "external_reference", maxLength = REFERENCE_MAX))
           PageRequest page) {
+    return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
+  }
+
+  @GetMapping("/groups/{group}/items")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  Page<Map<String, Object>> groupItems(
+      @PathVariable String group,
+      @Listing(resource = "test_group_items", acceptsAccountId = true) PageRequest page) {
     return page.page(rows.query(page), MemoryRows.Row::position).map(MemoryRows.Row::view);
   }
 

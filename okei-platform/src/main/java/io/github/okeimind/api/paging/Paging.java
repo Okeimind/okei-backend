@@ -59,8 +59,12 @@ public final class Paging {
   /** Motivo do valor acima do tamanho máximo do filtro. */
   public static final String TOO_LONG = "too_long";
 
-  static final String INVALID_FORMAT = "invalid_format";
-  static final String OUT_OF_RANGE = "out_of_range";
+  /** Motivo do valor fora do formato aceito. */
+  public static final String INVALID_FORMAT = "invalid_format";
+
+  /** Motivo do {@code limit} fora de 1 a 100. */
+  public static final String OUT_OF_RANGE = "out_of_range";
+
   static final String DUPLICATE_MESSAGE = "Parâmetro de consulta repetido.";
   static final String VALIDATION_MESSAGE = "Um ou mais campos são inválidos.";
 
@@ -88,6 +92,21 @@ public final class Paging {
    */
   public PageRequest read(
       @Nullable String rawQuery, ListingDeclaration listing, TenantScope scope) {
+    return read(rawQuery, listing, scope, Map.of());
+  }
+
+  /**
+   * Como {@link #read(String, ListingDeclaration, TenantScope)}, para a rota com variáveis de
+   * caminho: elas entram na ligação do cursor, e o cursor de {@code /pais/A/filhos} não vale em
+   * {@code /pais/B/filhos}.
+   *
+   * @param pathVariables variáveis de caminho da rota, por nome, já decodificadas
+   */
+  public PageRequest read(
+      @Nullable String rawQuery,
+      ListingDeclaration listing,
+      TenantScope scope,
+      Map<String, String> pathVariables) {
     Objects.requireNonNull(listing, "listing");
     Objects.requireNonNull(scope, "scope");
     List<QueryString.Parameter> parameters = QueryString.parse(rawQuery);
@@ -120,7 +139,7 @@ public final class Paging {
           null);
     }
 
-    byte[] binding = CursorBinding.of(scope, listing, listing.direction(), filters);
+    byte[] binding = CursorBinding.of(scope, listing, listing.direction(), filters, pathVariables);
     PagePosition after = null;
     List<@Nullable String> cursor = values.get(CURSOR);
     if (cursor != null) {

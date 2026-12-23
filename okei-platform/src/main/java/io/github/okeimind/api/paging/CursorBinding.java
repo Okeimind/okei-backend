@@ -14,11 +14,12 @@ import java.util.UUID;
 
 /**
  * Ligação do cursor: o SHA-256 do ambiente, do tipo e do id do dono (a conta do escopo {@code
- * account} ou a organização do escopo {@code org}), do recurso listado, da direção e dos filtros
- * normalizados (por nome, e os valores de filtro repetível em ordem). Cada campo entra com o
- * tamanho na frente, para dois conjuntos diferentes nunca darem a mesma sequência de bytes. A
- * ligação não vai no cursor: ela entra no HMAC, e o servidor a recalcula a cada página com a
- * requisição corrente. O {@code limit} fica de fora, e pode mudar entre páginas.
+ * account} ou a organização do escopo {@code org}), do recurso listado, da direção, dos filtros
+ * normalizados (por nome, e os valores de filtro repetível em ordem) e das variáveis de caminho da
+ * rota (por nome), como o id do pai numa listagem aninhada. Cada campo entra com o tamanho na
+ * frente, para dois conjuntos diferentes nunca darem a mesma sequência de bytes. A ligação não vai
+ * no cursor: ela entra no HMAC, e o servidor a recalcula a cada página com a requisição corrente. O
+ * {@code limit} fica de fora, e pode mudar entre páginas.
  */
 final class CursorBinding {
 
@@ -31,6 +32,15 @@ final class CursorBinding {
       ListingDeclaration listing,
       Direction direction,
       Map<String, List<String>> filters) {
+    return of(scope, listing, direction, filters, Map.of());
+  }
+
+  static byte[] of(
+      TenantScope scope,
+      ListingDeclaration listing,
+      Direction direction,
+      Map<String, List<String>> filters,
+      Map<String, String> pathVariables) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     field(out, DOMAIN);
     field(out, scope.environment());
@@ -58,6 +68,12 @@ final class CursorBinding {
       field(out, name);
       field(out, Integer.toString(normalized.size()));
       normalized.forEach(value -> field(out, value));
+    });
+    Map<String, String> path = new TreeMap<>(pathVariables);
+    field(out, Integer.toString(path.size()));
+    path.forEach((name, value) -> {
+      field(out, name);
+      field(out, value);
     });
     return sha256(out.toByteArray());
   }
