@@ -8,6 +8,7 @@ import io.github.okeimind.shared.FieldViolation;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
+import jakarta.validation.Valid;
 import java.security.SecureRandom;
 import java.time.Clock;
 import java.util.HexFormat;
@@ -83,7 +84,7 @@ class IdempotencyTestController {
   @Idempotent(resource = RESOURCE)
   ResponseEntity<?> create(
       @AuthenticationPrincipal RequestActor actor,
-      @RequestBody CreateWidget body,
+      @Valid @RequestBody CreateWidget body,
       @RequestHeader(name = TestHolds.HEADER, required = false) @Nullable String hold,
       @RequestHeader(name = FAIL, required = false) @Nullable String fail) {
     return createIn(actor, body, hold, fail);
@@ -95,7 +96,7 @@ class IdempotencyTestController {
   @Idempotent(resource = RESOURCE)
   ResponseEntity<?> createOther(
       @AuthenticationPrincipal RequestActor actor,
-      @RequestBody CreateWidget body,
+      @Valid @RequestBody CreateWidget body,
       @RequestHeader(name = TestHolds.HEADER, required = false) @Nullable String hold) {
     return createIn(actor, body, hold, null);
   }
