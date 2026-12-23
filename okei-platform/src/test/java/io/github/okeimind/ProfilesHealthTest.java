@@ -83,9 +83,16 @@ class ProfilesHealthTest {
     }
   }
 
+  /**
+   * Fora do modo local, o worker só sobe com uma {@code WormPort} cujos buckets estão em modo
+   * compliance; aqui, o duplo que reporta compliance.
+   */
   @Nested
   @ActiveProfiles("worker")
-  @Import(InMemoryKms.class)
+  @Import({
+    InMemoryKms.class,
+    io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration.class
+  })
   class Worker extends HealthCheck {
     Worker() {
       super("worker");
@@ -95,6 +102,7 @@ class ProfilesHealthTest {
     static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       registerTsa(registry);
       registerKeystore(registry);
+      registry.add("okei.worm.minimum-retention", () -> "P3650D");
     }
   }
 
@@ -351,6 +359,8 @@ class ProfilesHealthTest {
       assertThat(context.getBeanNamesForType(AuditVerifier.class)).isEmpty();
       assertThat(context.getBeanNamesForType(ChainVerifier.class)).isEmpty();
       assertThat(context.getBeanNamesForType(TrailSource.class)).isEmpty();
+      assertThat(context.getBeanNamesForType(io.github.okeimind.audit.anchor.WormVerifier.class))
+          .isEmpty();
     }
 
     @Test

@@ -13,12 +13,18 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     prazos de uma rodada nos dois ambientes ({@link #requireLockCovers})
  * @param wormTimeout prazo reservado às chamadas à WORM de uma rodada de um ambiente; o adaptador
  *     do provedor usa o mesmo valor
+ * @param conferenceInterval intervalo entre conferências diárias contra a WORM, também a espera
+ *     antes da primeira
+ * @param conferenceLockAtMostFor tempo máximo da trava do ShedLock de uma conferência
  */
 @ConfigurationProperties(AnchorProperties.PREFIX)
 public record AnchorProperties(
     @DefaultValue(AnchorProperties.DEFAULT_INTERVAL) Duration interval,
     @DefaultValue(AnchorProperties.DEFAULT_LOCK_AT_MOST_FOR) Duration lockAtMostFor,
-    @DefaultValue("30s") Duration wormTimeout) {
+    @DefaultValue("30s") Duration wormTimeout,
+    @DefaultValue(AnchorProperties.DEFAULT_CONFERENCE_INTERVAL) Duration conferenceInterval,
+    @DefaultValue(AnchorProperties.DEFAULT_CONFERENCE_LOCK_AT_MOST_FOR)
+        Duration conferenceLockAtMostFor) {
 
   public static final String PREFIX = "okei.audit.anchor";
 
@@ -27,10 +33,16 @@ public record AnchorProperties(
 
   static final String DEFAULT_LOCK_AT_MOST_FOR = "PT5M";
 
+  static final String DEFAULT_CONFERENCE_INTERVAL = "P1D";
+
+  static final String DEFAULT_CONFERENCE_LOCK_AT_MOST_FOR = "PT1H";
+
   public AnchorProperties {
     positive(interval, PREFIX + ".interval");
     positive(lockAtMostFor, PREFIX + ".lock-at-most-for");
     positive(wormTimeout, PREFIX + ".worm-timeout");
+    positive(conferenceInterval, PREFIX + ".conference-interval");
+    positive(conferenceLockAtMostFor, PREFIX + ".conference-lock-at-most-for");
   }
 
   /**

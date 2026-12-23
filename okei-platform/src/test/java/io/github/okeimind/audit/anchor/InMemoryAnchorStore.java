@@ -47,6 +47,11 @@ final class InMemoryAnchorStore implements AnchorStore {
   }
 
   @Override
+  public synchronized List<Long> checkpointIdsAfter(String environment, long afterId) {
+    return List.copyOf(of(environment).tailMap(afterId, false).keySet());
+  }
+
+  @Override
   public synchronized Optional<StoredCheckpoint> checkpoint(String environment, long id) {
     return Optional.ofNullable(of(environment).get(id));
   }

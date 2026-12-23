@@ -16,6 +16,10 @@ final class SwitchableWorm implements WormPort {
   private final WormPort delegate;
   volatile boolean failReads;
   volatile boolean failWrites;
+
+  /** A escrita responde como gravada e não grava nada: a linha vai ao banco sem o objeto. */
+  volatile boolean dropWrites;
+
   private volatile CountDownLatch holdWrites = new CountDownLatch(0);
   private volatile CountDownLatch writeArrived = new CountDownLatch(0);
 
@@ -48,6 +52,9 @@ final class SwitchableWorm implements WormPort {
     if (failWrites) {
       throw new WormException("WORM write refused");
     }
+    if (dropWrites) {
+      return "1";
+    }
     return delegate.putIfAbsent(key, content);
   }
 
@@ -73,5 +80,19 @@ final class SwitchableWorm implements WormPort {
       throw new WormException("WORM versions failed");
     }
     return delegate.versions(key);
+  }
+
+  @Override
+  public Optional<io.github.okeimind.shared.WormRetention> retention(String key, String versionId) {
+    if (failReads) {
+      throw new WormException("WORM retention failed");
+    }
+    return delegate.retention(key, versionId);
+  }
+
+  @Override
+  public io.github.okeimind.shared.WormBucketLock bucketLock(
+      io.github.okeimind.shared.WormEnvironment environment) {
+    return delegate.bucketLock(environment);
   }
 }

@@ -96,9 +96,11 @@ A `WormPort` fica na raiz de `shared` e o adaptador local em `shared.adapters.wo
 | `read(chave, versão)` | Conteúdo de uma versão; vazio se a chave ou a versão não existe. |
 | `list(prefixo)` | Chaves que começam pelo prefixo, em ordem, sem temporários. |
 | `versions(chave)` | Versões da chave, da mais antiga para a mais nova. |
+| `retention(chave, versão)` | Só leitura: modo de bloqueio e fim da retenção da versão, como o provedor reporta; vazio se a chave ou a versão não existe. |
+| `bucketLock(ambiente)` | Só leitura: modo e retenção padrão do bloqueio de objeto do bucket do ambiente (`WormEnvironment`, `production` ou `sandbox`). |
 | `requireValidKey(chave)` | Recusa a chave fora da regra com `InvalidWormKeyException`. |
 
-A chave tem segmentos separados por `/`, cada um com letras minúsculas, dígitos, `.`, `_` e `-`, começando por letra ou dígito, até 512 caracteres. Barra no início ou no fim, segmento vazio, `..` e maiúsculas são recusados. A porta não tem método de apagar, de mudar retenção nem de configurar o bucket; o `WormPortContractTest` confere a assinatura pública da interface e do adaptador local contra uma lista fixa.
+A chave tem segmentos separados por `/`, cada um com letras minúsculas, dígitos, `.`, `_` e `-`, começando por letra ou dígito, até 512 caracteres. Barra no início ou no fim, segmento vazio, `..` e maiúsculas são recusados. A porta não tem método de apagar, de mudar retenção nem de configurar o bucket; as duas consultas só leem. O `WormPortContractTest` confere a assinatura pública da interface e do adaptador local contra uma lista fixa. O adaptador local reporta o modo simulado (`SIMULATED`), sem data, nas duas consultas; ele só vale no modo local. O uso das consultas na subida do `worker` e na verificação completa está em `docs/dev/anchor.md`.
 
 Quem lê a WORM para provar algo usa a versão mais antiga de cada chave e trata mais de uma versão como adulteração. Cada módulo monta só as chaves do próprio prefixo: `tombstones/{ambiente}/{key_ref}` na `privacy` e `checkpoints/` na `audit`.
 

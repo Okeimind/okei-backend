@@ -11,7 +11,10 @@ import java.util.Optional;
  * lista as versões de uma chave; quem lê a WORM para provar algo usa a versão mais antiga e trata
  * mais de uma versão como adulteração.
  *
- * <p>A porta não tem método de apagar, de mudar retenção nem de configurar o bucket. Cada módulo
+ * <p>A porta não tem método de apagar, de mudar retenção nem de configurar o bucket. Tem duas
+ * consultas só de leitura: a retenção de uma versão ({@link #retention}) e a configuração de
+ * bloqueio do bucket de um ambiente ({@link #bucketLock}), que a subida do {@code worker} e a
+ * verificação completa conferem contra o modo compliance ({@link WormCompliance}). Cada módulo
  * monta só as chaves do próprio prefixo.
  *
  * <p>Chave: segmentos separados por {@code /}, cada um com letras minúsculas, dígitos, {@code .},
@@ -43,6 +46,20 @@ public interface WormPort {
 
   /** Identificadores das versões da chave, da mais antiga para a mais nova; vazia se não existe. */
   List<String> versions(String key);
+
+  /**
+   * Retenção de uma versão da chave (modo e fim), como o provedor reporta; vazia se a chave ou a
+   * versão não existe. Só leitura.
+   *
+   * @throws InvalidWormKeyException se a chave não é válida
+   */
+  Optional<WormRetention> retention(String key, String versionId);
+
+  /**
+   * Configuração de bloqueio de objeto do bucket do ambiente (modo e retenção padrão), como o
+   * provedor reporta. Só leitura.
+   */
+  WormBucketLock bucketLock(WormEnvironment environment);
 
   /**
    * Confere a chave.

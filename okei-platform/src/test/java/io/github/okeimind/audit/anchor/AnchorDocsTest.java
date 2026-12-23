@@ -49,6 +49,65 @@ class AnchorDocsTest {
         .contains("10.000", "`AT006`", "`42501`");
   }
 
+  /** Fora do modo local, o worker não sobe sem a WORM nem sem a TSA, e nada desliga a âncora. */
+  @Test
+  void outsideTheLocalModeTheWorkerDoesNotStartWithoutBothPorts() {
+    String job = section(guide, "Job por ambiente");
+    assertThat(job)
+        .contains("Fora do modo local, o `worker` não sobe sem as duas portas")
+        .contains("`okei.worm.provider.production.bucket`", "`okei.worm.provider.sandbox.bucket`")
+        .contains("sem trazer valor", "Não há propriedade que desligue a âncora nem as lápides");
+    assertThat(guide).doesNotContain("o `worker` sobe sem o job; até haver o adaptador");
+  }
+
+  @Test
+  void fullVerificationAgainstTheWorm() {
+    assertThat(section(guide, "Verificação completa contra a WORM"))
+        .contains("`checkpoints/{ambiente}/`", "nos dois sentidos", "versão mais antiga")
+        .contains(
+            "`WORM_KEY_MISSING`",
+            "`CHECKPOINT_MISSING_IN_DATABASE`",
+            "`CHECKPOINT_DIFFERS_FROM_WORM`",
+            "`CHECKPOINT_MISSING_IN_WORM`",
+            "`WORM_EXTRA_VERSION`",
+            "`WORM_NOT_COMPLIANT`",
+            "`STAMP_UNTRUSTED_TSA`",
+            "`STAMP_INVALID_SIGNATURE`",
+            "`STAMP_INVALID_TSA_CERTIFICATE`")
+        .contains("`StoredTimestampCheck`", "sem rede", "`WITH_WORM`")
+        .contains(
+            "`stamp_signature_checked: true`", "sem `not_covered`", "`STAMP_FROM_ANOTHER_KEY`")
+        .contains("TSA de teste", "`production`", "revogação");
+  }
+
+  @Test
+  void dailyConference() {
+    assertThat(section(guide, "Conferência diária"))
+        .contains("`audit-anchor-conference`", "`okei.audit.anchor.conference-interval`")
+        .contains(
+            "`anchor_extra_version`",
+            "`anchor_divergence`",
+            "`anchor_gap`",
+            "`worm_not_compliant`",
+            "`checkpoint_differs`",
+            "`database_ahead`")
+        .contains(
+            "desde a conferência anterior", "1 h 15 min", "só no ambiente", "Não chama a TSA");
+  }
+
+  @Test
+  void complianceModeAtStartAndOnRead() {
+    assertThat(section(guide, "Modo compliance"))
+        .contains("`retention(chave, versão)`", "`bucketLock(WormEnvironment)`")
+        .contains("`okei.worm.minimum-retention`", "`WormStartupCheck`")
+        .contains(
+            "`no_object_lock`",
+            "`governance_mode`",
+            "`short_retention`",
+            "`simulated_outside_local_mode`")
+        .contains("`production`", "`sandbox`", "`SIMULATED`", "`LocalEnvironmentGuard`");
+  }
+
   @Test
   void periodicityWithAdvancedHeadsAndTheHeartbeat() {
     assertThat(section(guide, "Periodicidade"))
@@ -121,9 +180,12 @@ class AnchorDocsTest {
   void whatTheSimulationDoesNotProveAndTheAcceptedRisks() {
     assertThat(section(guide, "O que a simulação não prova"))
         .contains("diretório", "quem tem o sistema de arquivos", "escrita condicional do provedor")
-        .contains("modo compliance", "`.okei-local/worm`", "`docker compose down -v`");
+        .contains("modo compliance", "`.okei-local/worm`", "`docker compose down -v`")
+        .contains("a retenção de cada versão", "duplo da `WormPort`", "staging");
     assertThat(section(guide, "Riscos aceitos"))
-        .contains("Janela sem âncora", "5 minutos", "Origem do evento", "Interrupção da âncora");
+        .contains("Janela sem âncora", "5 minutos", "Origem do evento", "Interrupção da âncora")
+        .contains("quem controla o provedor da WORM e a conta");
+    assertThat(guide).doesNotContain("chegam depois");
   }
 
   @Test
