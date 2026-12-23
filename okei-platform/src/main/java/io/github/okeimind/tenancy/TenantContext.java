@@ -57,8 +57,11 @@ public interface TenantContext {
    * <p>A chamada roda dentro de {@link #call} e exige escopo declarado igual ao aberto na
    * transação. Os dois escopos são {@code org} e da mesma organização; outra combinação é recusada
    * com {@link TenantContextException.Reason#SWITCH_REFUSED} antes de qualquer SQL. A abertura no
-   * banco sobrescreve as cinco variáveis e mantém a marca da transação. Se o trabalho falhar, a
-   * transação perde a marca de escopo: nenhum repositório de tenant roda mais nela.
+   * banco sobrescreve as cinco variáveis e mantém a marca da transação. Antes de deixar cada
+   * escopo, as conferências adiadas pendentes rodam nele ({@code SET CONSTRAINTS ALL IMMEDIATE}):
+   * uma conferência que lê tabela de tenant vê o escopo que fez a mudança, e não o que estiver
+   * aberto no {@code COMMIT}. Se o trabalho falhar, a transação perde a marca de escopo: nenhum
+   * repositório de tenant roda mais nela.
    *
    * @throws TenantContextException sem escopo aberto, com escopo declarado diferente do aberto ou
    *     com a combinação recusada

@@ -162,7 +162,7 @@ class OpsProfileIT {
   /** No perfil {@code ops}, o log JSON vai para a saída de erro, a partir de {@code WARN}. */
   @Test
   void opsLogGoesToTheErrorOutputFromWarnUp() {
-    try (ConfigurableApplicationContext context = tool.open()) {
+    try (ConfigurableApplicationContext context = OpsTool.start(tool.customization())) {
       ch.qos.logback.classic.LoggerContext logging =
           (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
       ch.qos.logback.classic.Logger root = logging.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
@@ -175,8 +175,19 @@ class OpsProfileIT {
             }
           });
       assertThat(targets).containsExactly("System.err");
+    } finally {
+      // Volta o Logback do JVM à configuração dos outros perfis, para os testes seguintes.
+      new SpringApplicationBuilder(LoggingReset.class)
+          .web(WebApplicationType.NONE)
+          .bannerMode(org.springframework.boot.Banner.Mode.OFF)
+          .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
+          .run()
+          .close();
     }
   }
+
+  /** Aplicação vazia, só para o Spring reconfigurar o log sem o perfil {@code ops}. */
+  static final class LoggingReset {}
 
   private static String beanType(ConfigurableApplicationContext context, String name) {
     Class<?> type = context.getType(name);

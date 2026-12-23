@@ -866,6 +866,57 @@ class TenantContextIT {
     assertThat(ran).isFalse();
   }
 
+  /**
+   * Uma conferência adiada que lê a tabela de tenant sob a RLS, como a da cabeça da trilha, roda no
+   * escopo que fez a escrita: a troca de escopo a dispara antes de sair dele. No {@code COMMIT}, o
+   * escopo aberto é outro, e a conferência não veria a linha.
+   */
+  @Test
+  void deferredChecksOfEachScopeRunInThatScopeBeforeTheSwitch() throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute(
+          "CREATE FUNCTION rls_test.bait_row_visible() RETURNS trigger LANGUAGE plpgsql"
+              + " SECURITY INVOKER AS $$ BEGIN IF NOT EXISTS (SELECT 1 FROM rls_test.tenant_bait"
+              + " WHERE id = NEW.id) THEN RAISE EXCEPTION USING ERRCODE = 'TB001',"
+              + " MESSAGE = 'row not visible'; END IF; RETURN NULL; END $$");
+      statement.execute(
+          "CREATE CONSTRAINT TRIGGER bait_row_visible AFTER INSERT ON rls_test.tenant_bait"
+              + " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW"
+              + " EXECUTE FUNCTION rls_test.bait_row_visible()");
+      statement.execute("GRANT EXECUTE ON FUNCTION rls_test.bait_row_visible() TO app_api");
+    }
+    try {
+      single
+          .tenants()
+          .run(
+              TenantScope.org(SANDBOX, ORG_X),
+              status -> {
+                single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "deferred-sandbox");
+                single
+                    .tenants()
+                    .switchScope(
+                        TenantScope.org(PRODUCTION, ORG_X),
+                        () -> {
+                          single.bait().insert(ORG_X, X1, PRODUCTION, "deferred-production");
+                          return null;
+                        });
+              });
+
+      assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).contains("deferred-sandbox");
+      assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).contains("deferred-production");
+    } finally {
+      try (Connection admin = database.admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute("DROP TRIGGER bait_row_visible ON rls_test.tenant_bait");
+        statement.execute("DROP FUNCTION rls_test.bait_row_visible()");
+        statement.execute(
+            "DELETE FROM rls_test.tenant_bait WHERE label IN ('deferred-sandbox',"
+                + " 'deferred-production')");
+      }
+    }
+  }
+
   @Test
   void failedWorkInTheSwitchLeavesTheTransactionWithoutTenantContext() {
     int before = BaitRepository.bodyCalls();

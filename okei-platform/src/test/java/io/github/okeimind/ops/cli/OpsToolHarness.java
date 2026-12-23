@@ -28,23 +28,23 @@ import org.springframework.context.annotation.Primary;
  * migrações reais, conectada como {@code app_ops}, fora do modo local, com o relógio simulado. O
  * teste grava e confere como administrador, que ignora a RLS.
  */
-final class OpsToolHarness {
+public final class OpsToolHarness {
 
   /** Instante inicial do relógio simulado, com microssegundos. */
-  static final Instant START = Instant.parse("2026-12-14T09:30:00.123456Z");
+  public static final Instant START = Instant.parse("2026-12-14T09:30:00.123456Z");
 
   /** Relógio simulado compartilhado pelos contextos da ferramenta deste teste. */
-  static final MutableClock CLOCK = new MutableClock(START, ZoneOffset.UTC);
+  public static final MutableClock CLOCK = new MutableClock(START, ZoneOffset.UTC);
 
   /** Saída de uma execução. */
-  record Run(int exit, String out, String err) {
+  public record Run(int exit, String out, String err) {
 
-    List<String> outLines() {
+    public List<String> outLines() {
       return out.isEmpty() ? List.of() : List.of(out.split("\n"));
     }
 
     /** Valor da linha {@code <rótulo>: <valor>} da saída padrão. */
-    String value(String label) {
+    public String value(String label) {
       return outLines().stream()
           .filter(line -> line.startsWith(label + ": "))
           .map(line -> line.substring(label.length() + 2))
@@ -52,7 +52,7 @@ final class OpsToolHarness {
           .orElseThrow(() -> new AssertionError("no line " + label + " in the output"));
     }
 
-    UUID id(String label) {
+    public UUID id(String label) {
       return UUID.fromString(value(label));
     }
   }
@@ -69,16 +69,16 @@ final class OpsToolHarness {
   private final MigratedPostgres database;
   private final Map<String, Object> extraProperties;
 
-  OpsToolHarness(MigratedPostgres database) {
+  public OpsToolHarness(MigratedPostgres database) {
     this(database, Map.of());
   }
 
-  OpsToolHarness(MigratedPostgres database, Map<String, Object> extraProperties) {
+  public OpsToolHarness(MigratedPostgres database, Map<String, Object> extraProperties) {
     this.database = database;
     this.extraProperties = Map.copyOf(extraProperties);
   }
 
-  MigratedPostgres database() {
+  public MigratedPostgres database() {
     return database;
   }
 
@@ -116,25 +116,26 @@ final class OpsToolHarness {
   }
 
   /** Roda a ferramenta inteira, do argumento ao código de saída. */
-  Run run(String... args) {
+  public Run run(String... args) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     int exit;
     try (PrintStream outStream = new PrintStream(out, true, StandardCharsets.UTF_8);
         PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8)) {
-      exit = OpsTool.execute(args, outStream, errStream, customization());
+      exit =
+          withoutLoggingSystem(() -> OpsTool.execute(args, outStream, errStream, customization()));
     }
     return new Run(
         exit, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
   }
 
   /** Um contexto da ferramenta aberto, para rodar vários comandos em paralelo. */
-  ConfigurableApplicationContext open() {
-    return OpsTool.start(customization());
+  public ConfigurableApplicationContext open() {
+    return withoutLoggingSystem(() -> OpsTool.start(customization()));
   }
 
   /** Roda um comando num contexto aberto, como a ferramenta faria depois de subir. */
-  static Run run(ConfigurableApplicationContext context, String... args) {
+  public static Run run(ConfigurableApplicationContext context, String... args) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     ByteArrayOutputStream err = new ByteArrayOutputStream();
     int exit;
@@ -153,17 +154,41 @@ final class OpsToolHarness {
         exit, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
   }
 
+  /** Propriedade do Spring Boot que escolhe o sistema de log; {@code none} não reconfigura. */
+  private static final String LOGGING_SYSTEM = "org.springframework.boot.logging.LoggingSystem";
+
+  /**
+   * Sobe a ferramenta sem o sistema de log do Spring. O perfil {@code ops} reconfiguraria o Logback
+   * do JVM inteiro (saída de erro, a partir de WARN), e os contextos dos outros testes no mesmo
+   * processo herdariam isso. O log continua passando pelo Logback com a configuração que já está de
+   * pé, e a captura de log dos testes o enxerga. O {@code OpsProfileIT} confere a configuração de
+   * log do perfil com o sistema de log real.
+   */
+  static synchronized <T> T withoutLoggingSystem(java.util.function.Supplier<T> start) {
+    String previous = System.getProperty(LOGGING_SYSTEM);
+    System.setProperty(LOGGING_SYSTEM, "none");
+    try {
+      return start.get();
+    } finally {
+      if (previous == null) {
+        System.clearProperty(LOGGING_SYSTEM);
+      } else {
+        System.setProperty(LOGGING_SYSTEM, previous);
+      }
+    }
+  }
+
   // Leitura e gravação como administrador
 
   /** Apaga todos os operadores, para um teste começar com a tabela vazia. */
-  void clearOperators() throws SQLException {
+  public void clearOperators() throws SQLException {
     try (Connection admin = database.admin()) {
       admin.createStatement().execute("TRUNCATE public.operator");
     }
   }
 
   /** Grava um operador como administrador e devolve o id. */
-  UUID insertOperator(String name, String status) throws SQLException {
+  public UUID insertOperator(String name, String status) throws SQLException {
     UUID id = UUID.randomUUID();
     try (Connection admin = database.admin();
         PreparedStatement statement =
@@ -183,7 +208,7 @@ final class OpsToolHarness {
   }
 
   /** Linhas de uma consulta do administrador, uma coluna por valor, separadas por {@code |}. */
-  List<String> rows(String sql, Object... parameters) throws SQLException {
+  public List<String> rows(String sql, Object... parameters) throws SQLException {
     List<String> rows = new ArrayList<>();
     try (Connection admin = database.admin();
         PreparedStatement statement = admin.prepareStatement(sql)) {
@@ -204,12 +229,12 @@ final class OpsToolHarness {
     return rows;
   }
 
-  long count(String sql, Object... parameters) throws SQLException {
+  public long count(String sql, Object... parameters) throws SQLException {
     return Long.parseLong(rows(sql, parameters).getFirst());
   }
 
   /** Conta da organização, com a cabeça da cadeia da conta, gravadas como administrador. */
-  UUID createAccountWithChain(UUID organization, String environment) throws SQLException {
+  public UUID createAccountWithChain(UUID organization, String environment) throws SQLException {
     UUID account = UUID.randomUUID();
     try (Connection admin = database.admin()) {
       io.github.okeimind.db.TenantFixtures.createAccount(
@@ -232,7 +257,7 @@ final class OpsToolHarness {
    * Linhas de uma consulta feita por um papel de runtime real, numa transação com o contexto de
    * tenant aberto pela função do banco.
    */
-  List<String> rowsAs(
+  public List<String> rowsAs(
       String role,
       String scope,
       String environment,
@@ -269,7 +294,7 @@ final class OpsToolHarness {
   }
 
   /** Contagens das tabelas que a ferramenta grava, para conferir que nada mudou. */
-  List<Long> footprint() throws SQLException {
+  public List<Long> footprint() throws SQLException {
     List<Long> counts = new ArrayList<>();
     for (String table :
         List.of("organization", "api_credential", "audit_chain", "audit_event", "operator")) {

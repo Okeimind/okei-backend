@@ -49,6 +49,43 @@ Comando ou opção desconhecidos, opção repetida, ambiente fora de `production
 
 Códigos de saída: 0 no sucesso; 2 para argumento inválido; 3 para identidade recusada; 4 para recusa pelo estado (organização, operador alvo, primeiro operador, trava ocupada); 5 para falha do banco ou da trilha; 6 quando a ferramenta não sobe; 1 para falha inesperada.
 
+## Organização e credencial de organização
+
+`create-organization` gera o id da organização (UUIDv7), abre `open_tenant_context('org', ambiente, id_novo, NULL)` e, numa transação: confere o operador, grava a organização ativa sob a política de `organization` (que a aceita porque `id = app.org_id`), cria as cabeças da cadeia da organização nos dois ambientes, grava `organization.created`, emite a primeira credencial de organização do ambiente pedido e grava `credential.created`. Se qualquer passo falha, nada fica: nem a organização, nem a credencial, nem as cabeças, nem os eventos. Repetir o comando com os mesmos argumentos cria outra organização, porque a organização não tem chave natural; a existente não muda. A organização excedente se desativa com `deactivate-organization`.
+
+`issue-organization-credential` emite mais uma credencial de organização para organização ativa, em qualquer ambiente dela, inclusive naquele em que já existe outra (reemissão depois de perda ou de revogação), e grava `credential.created` na cadeia da organização desse ambiente. Organização inexistente responde `erro: organization_not_found`; desativada, `erro: organization_not_active`; nos dois casos nada é criado.
+
+A credencial de organização não tem conta (`account_id` nulo) nem expiração, tem todos os escopos de API do contrato, inclusive `accounts:manage`, e se chama "Credencial de organização". A chave sai do gerador de `docs/dev/credenciais-de-api.md` (`ak_live_` em `production`, `ak_test_` em `sandbox`), e só o `key_id` e o SHA-256 do segredo vão ao banco. A credencial autentica na API pela cadeia da `/v1`, no escopo `org` do ambiente pedido.
+
+Com oito provisionamentos em paralelo, cada credencial fica com a organização que a gerou, cada cadeia tem `seq` 1 e 2 sem lacuna, e o `app_ops`, no contexto `org` de cada organização nova, lê só a linha dela.
+
+## Saída
+
+A saída padrão só é escrita depois do `COMMIT`, e a chave aparece nela uma vez:
+
+```
+Organização: <id da organização>
+Credencial: <id da credencial>
+Chave: <chave inteira>
+Aviso: a chave aparece só agora. O banco guarda apenas o hash do segredo, e a chave não pode ser mostrada de novo.
+```
+
+`issue-organization-credential` imprime as três últimas linhas. A chave, o segredo e o hash não aparecem no log, na trilha, em tabela nem na saída de erro, e o `key_id` só fica em `api_credential`. Uma falha no próprio `COMMIT` não imprime nada.
+
+Na falha, a saída de erro traz uma linha com o motivo categorizado e, quando o banco recusou, o SQLSTATE, como `erro: database_failure (SQLSTATE 23514)`. A mensagem do driver nunca sai: a do PostgreSQL traz a linha recusada inteira (`Failing row contains`), com nome e hash.
+
+## Cadeia da organização
+
+Os eventos da organização vão para a cadeia `organization` do ambiente (`scope_type = organization`, `scope_id` igual ao id da organização, `account_id` nulo), aberta no contexto `org`. Os eventos são `organization.created`, `credential.created`, `organization.deactivated` e `organization.reactivated`, com `actor_type = operator`, `actor_id` igual ao operador e `on_behalf_of` nulo. A organização nasce com a cabeça da cadeia nos dois ambientes; a do ambiente que não recebeu evento fica com `seq` 0, que a âncora ignora. O cadastro de operadores não grava evento.
+
+## Desativação e reativação
+
+`deactivate-organization` e `reactivate-organization` mudam `organization.status` com `UPDATE (status)` pelo `app_ops`, no escopo `org` da organização, e gravam um evento na cadeia da organização de cada ambiente, `production` e `sandbox`, na mesma transação do `UPDATE`. Uma falha no segundo evento desfaz o `UPDATE` e o primeiro evento. Desativar organização já desativada responde `erro: organization_not_active`; reativar organização ativa, `erro: organization_not_deactivated`.
+
+A transação única usa a troca de escopo do `TenantContext` (`switchScope`), que só `ops.cli` chama: o comando abre o escopo `org` de produção, troca para o do sandbox e volta, na mesma transação. Antes de deixar cada escopo, as conferências adiadas pendentes rodam nele (`SET CONSTRAINTS ALL IMMEDIATE`). Sem isso, a conferência adiada da trilha, que confirma no `COMMIT` que a cabeça alcançou o evento, rodaria com o escopo aberto no fim e não veria a cabeça do outro ambiente.
+
+Na API, o efeito vem pela `resolve_credential`, com o cache de 15 segundos: depois de desativar, a credencial da organização e as credenciais das contas dela recebem 403 em até 16 segundos em cada instância da aplicação, e voltam a 200 no mesmo prazo depois de reativar. As organizações irmãs não mudam. Com o contexto de outra organização, o `UPDATE (status)` da organização-alvo não muda nada, e o `app_api` recebe `42501`.
+
 ## Ferramenta interna nova
 
 Uma ferramenta interna nova fica em `ops.cli` e obtém o ator só pela `OperatorIdentity`: ela recebe o `--operator` do comando, abre a transação pelo `TenantContext` no escopo em que vai agir e chama `identity.call(operador, trabalho)` dentro dela. Nada de declarar ator por conta própria. Quando a ação é numa conta, a ferramenta abre o escopo `account` da conta, e o evento sai com `actor_type = operator`, `actor_id` do operador e `on_behalf_of` igual à conta, que o enxerga com a credencial dela; a conta irmã e outra organização não o veem. O ator e o `on_behalf_of` vêm do contexto, nunca de argumento da ação.

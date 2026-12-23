@@ -55,6 +55,46 @@ final class TenantContextOpener {
     }
   }
 
+  /**
+   * Roda agora, no contexto aberto, as conferências adiadas que estão pendentes na transação. Uma
+   * conferência adiada que lê tabela de tenant (como a da cabeça da trilha) roda com o contexto que
+   * estiver aberto quando ela dispara; sem isto, depois de uma troca de escopo ela rodaria no
+   * {@code COMMIT} com o escopo errado e não veria a própria linha. Depois do comando, as
+   * constraints adiáveis ficam imediatas até o fim da transação, e quem precisa adiar uma de novo
+   * adia, como a escrita da trilha faz a cada evento.
+   */
+  void runPendingDeferredChecks() {
+    if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new TenantContextException(Reason.NO_TRANSACTION);
+    }
+    Connection connection = DataSourceUtils.getConnection(dataSource);
+    try (PreparedStatement statement = connection.prepareStatement(IMMEDIATE)) {
+      statement.execute();
+    } catch (SQLException e) {
+      throw new DeferredCheckFailedException(e.getSQLState());
+    } finally {
+      DataSourceUtils.releaseConnection(connection, dataSource);
+    }
+  }
+
+  private static final String IMMEDIATE = "SET CONSTRAINTS ALL IMMEDIATE";
+
+  /**
+   * Conferência adiada recusada na troca de escopo. Leva só o SQLSTATE: a mensagem do PostgreSQL
+   * pode trazer a linha recusada.
+   */
+  static final class DeferredCheckFailedException
+      extends org.springframework.dao.DataIntegrityViolationException {
+
+    private static final long serialVersionUID = 1L;
+
+    DeferredCheckFailedException(String sqlState) {
+      super(
+          "a deferred check failed before the scope switch",
+          new SQLException("deferred check", sqlState));
+    }
+  }
+
   private static String levelName(TenantScope.Level level) {
     return switch (level) {
       case ORG -> "org";

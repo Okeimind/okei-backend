@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.dao.DataAccessException;
+import org.springframework.transaction.TransactionException;
 
 /**
  * Os seis comandos da ferramenta. Cada comando roda numa transação: o que ele grava, inclusive os
@@ -184,6 +185,11 @@ final class OpsCommands {
       case DataAccessException database -> {
         code = ExitCode.WRITE_FAILED;
         line = withState("database_failure", sqlState(database));
+      }
+      // Falha no próprio COMMIT, como um gatilho adiado que recusa a transação.
+      case TransactionException transaction -> {
+        code = ExitCode.WRITE_FAILED;
+        line = withState("database_failure", sqlState(transaction));
       }
       default -> {
         code = ExitCode.UNEXPECTED;

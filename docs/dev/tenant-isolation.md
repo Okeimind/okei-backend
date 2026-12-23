@@ -212,7 +212,7 @@ Matriz do `app_ops`, com o privilégio de tabela revogado antes do de coluna:
 | `audit_event` | `SELECT`, `INSERT` |
 | `open_tenant_context` | `EXECUTE`; nenhuma outra função da aplicação |
 
-Nenhum `DELETE`, nenhum `TRUNCATE`, nenhuma função de bootstrap nem de transição de fila.
+Nenhum `DELETE`, nenhum `TRUNCATE`, nenhuma função de bootstrap nem de transição de fila. A organização nova entra sob a política de `organization`: a ferramenta gera o id, abre `open_tenant_context('org', ambiente, id_novo, NULL)` e insere a linha, que a política aceita porque `id = app.org_id`. Pelo `app_ops` com SQL direto, sem contexto, nenhum `INSERT` em `organization`, `api_credential` ou `audit_event` passa e nenhum `UPDATE` muda linha; com o contexto de outra organização, o `INSERT` de outro id é recusado pelo `WITH CHECK` e o `UPDATE (status)` muda zero linhas; `SELECT` em `api_credential` e o `UPDATE` do nome da organização recebem `42501` (`OperatorRoleGrantsIT`).
 
 ## Credenciais de API
 
