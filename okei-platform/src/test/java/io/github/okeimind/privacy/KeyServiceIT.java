@@ -432,7 +432,8 @@ class KeyServiceIT {
   private static final UUID SIGNER = UUID.fromString("00000000-0000-4000-8000-0000000000a1");
 
   private static DestructionScope scopeOf(UUID keyRef) {
-    return new DestructionScope(SIGNER, KeyEnvironment.PRODUCTION, "envelope", keyRef);
+    return new DestructionScope(
+        SIGNER, KeyEnvironment.PRODUCTION, "envelope", keyRef, SIGNER, SIGNER);
   }
 
   @org.junit.jupiter.params.ParameterizedTest(name = "destroyed_at {0}")

@@ -44,8 +44,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * teste; o teste nunca a deriva do catálogo nem das migrações.
  *
  * <p>Também confere o {@code search_path} fixo de cada função, o {@code EXECUTE} por papel, o
- * retorno da {@code claim_jobs} e da {@code resolve_credential} e o ataque de sequestro do {@code
- * search_path} pela sessão do papel de runtime que executa cada função.
+ * retorno da {@code claim_jobs}, da {@code resolve_credential} e da {@code
+ * list_destroyed_key_events} e o ataque de sequestro do {@code search_path} pela sessão do papel de
+ * runtime que executa cada função.
  */
 @Testcontainers
 class BootstrapCatalogIT {
@@ -71,6 +72,8 @@ class BootstrapCatalogIT {
       "public.fail_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone,"
           + " p_error text)";
   static final String RESOLVE_CREDENTIAL = "public.resolve_credential(p_key_id text)";
+  static final String LIST_DESTROYED_KEY_EVENTS =
+      "public.list_destroyed_key_events(p_after uuid, p_limit integer)";
 
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
@@ -328,6 +331,7 @@ class BootstrapCatalogIT {
     String claim = "public.claim_jobs(text, integer, interval)";
     String complete = "public.complete_job(uuid, uuid, timestamptz)";
     String resolve = "public.resolve_credential(text)";
+    String destroyed = "public.list_destroyed_key_events(uuid, integer)";
     return Stream.of(
         Arguments.of(
             "sem search_path",
@@ -376,7 +380,23 @@ class BootstrapCatalogIT {
         Arguments.of(
             "resolve_credential com o dono trocado para o migrador",
             "ALTER FUNCTION " + resolve + " OWNER TO app_migrator",
-            "owner " + RESOLVE_CREDENTIAL));
+            "owner " + RESOLVE_CREDENTIAL),
+        Arguments.of(
+            "list_destroyed_key_events sem search_path",
+            "ALTER FUNCTION " + destroyed + " RESET search_path",
+            "search_path " + LIST_DESTROYED_KEY_EVENTS),
+        Arguments.of(
+            "EXECUTE da list_destroyed_key_events para app_api",
+            "GRANT EXECUTE ON FUNCTION " + destroyed + " TO app_api",
+            "execute " + LIST_DESTROYED_KEY_EVENTS),
+        Arguments.of(
+            "EXECUTE da list_destroyed_key_events para PUBLIC",
+            "GRANT EXECUTE ON FUNCTION " + destroyed + " TO PUBLIC",
+            "execute " + LIST_DESTROYED_KEY_EVENTS),
+        Arguments.of(
+            "list_destroyed_key_events com o dono trocado para o migrador",
+            "ALTER FUNCTION " + destroyed + " OWNER TO app_migrator",
+            "owner " + LIST_DESTROYED_KEY_EVENTS));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -458,6 +478,77 @@ class BootstrapCatalogIT {
               "TABLE(id uuid, organization_id uuid, account_id uuid, environment text,"
                   + " secret_sha256 bytea, scopes text[], expires_at timestamp with time zone,"
                   + " account_status text, organization_status text)");
+    }
+  }
+
+  /**
+   * Fixo no teste, sem depender do arquivo: só o app_worker executa a list_destroyed_key_events, e
+   * o PUBLIC não aparece na ACL. Cada outro papel com login recebe 42501 ao chamar a função.
+   */
+  @Test
+  void listDestroyedKeyEventsIsExecutedOnlyByTheWorkerRole() throws SQLException {
+    try (Connection admin = database.admin()) {
+      String procedure = regprocedure(admin, LIST_DESTROYED_KEY_EVENTS);
+      assertThat(canExecute(admin, "app_worker", procedure)).isTrue();
+      for (String role : List.of("app_api", "app_seal", "app_validator", "app_migrator")) {
+        assertThat(canExecute(admin, role, procedure)).as(role).isFalse();
+      }
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.privilege_type FROM pg_catalog.pg_proc p,"
+                      + " pg_catalog.aclexplode(p.proacl) a"
+                      + " WHERE p.oid = 'public.list_destroyed_key_events(uuid, integer)'"
+                      + "::regprocedure AND a.grantee = 0"))
+          .isEmpty();
+    }
+    for (String role : List.of("app_api", "app_seal", "app_validator", "app_migrator")) {
+      try (Connection connection = database.connectAs(role);
+          Statement statement = connection.createStatement()) {
+        assertThatThrownBy(() ->
+                statement.executeQuery("SELECT * FROM public.list_destroyed_key_events(NULL, 10)"))
+            .as(role)
+            .isInstanceOfSatisfying(
+                SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("42501"));
+      }
+    }
+  }
+
+  /**
+   * Colunas devolvidas pela list_destroyed_key_events, fixas: só o key_ref e a quantidade de
+   * eventos. Sem tenant, signatário, instante nem motivo.
+   */
+  @Test
+  void listDestroyedKeyEventsReturnsOnlyTheKeyRefAndTheCount() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_function_result("
+                      + "'public.list_destroyed_key_events(uuid, integer)'::regprocedure)"))
+          .containsExactly("TABLE(key_ref uuid, event_count bigint)");
+    }
+  }
+
+  /** O {@code p_limit} vai de 1 a 10.000; fora disso, AT005, sem linha. */
+  @Test
+  void listDestroyedKeyEventsRefusesALimitOutsideTheRange() throws SQLException {
+    try (Connection worker = database.connectAs("app_worker")) {
+      for (String limit : List.of("0", "-1", "10001", "NULL")) {
+        try (Statement statement = worker.createStatement()) {
+          assertThatThrownBy(() ->
+                  statement.executeQuery(
+                      "SELECT * FROM public.list_destroyed_key_events(NULL, " + limit + ")"))
+              .as(limit)
+              .isInstanceOfSatisfying(
+                  SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo("AT005"));
+        }
+      }
+      for (String limit : List.of("1", "10000")) {
+        strings(
+            worker,
+            "SELECT count(*)::text FROM public.list_destroyed_key_events(NULL, " + limit + ")");
+      }
     }
   }
 
@@ -740,7 +831,8 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "current_setting",
           RESCHEDULE_JOB, "current_setting",
           FAIL_JOB, "current_setting",
-          RESOLVE_CREDENTIAL, TEXT_EQUALITY);
+          RESOLVE_CREDENTIAL, TEXT_EQUALITY,
+          LIST_DESTROYED_KEY_EVENTS, TEXT_EQUALITY);
 
   /** Papel de runtime que executa cada função listada e roda o ataque dela. */
   static final Map<String, String> ATTACKER =
@@ -749,7 +841,8 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "app_worker",
           RESCHEDULE_JOB, "app_worker",
           FAIL_JOB, "app_worker",
-          RESOLVE_CREDENTIAL, "app_api");
+          RESOLVE_CREDENTIAL, "app_api",
+          LIST_DESTROYED_KEY_EVENTS, "app_worker");
 
   /** Cenário de uma função listada: prepara a linha, chama a função e devolve o que observou. */
   @FunctionalInterface
@@ -764,7 +857,8 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "returned=true status=done",
           RESCHEDULE_JOB, "returned=true status=pending runAtAhead=true",
           FAIL_JOB, "returned=true status=failed",
-          RESOLVE_CREDENTIAL, "known=1 match=true revoked=0 unknown=0");
+          RESOLVE_CREDENTIAL, "known=1 match=true revoked=0 unknown=0",
+          LIST_DESTROYED_KEY_EVENTS, "first=2 second=1 otherType=false paged=second");
 
   static Map<String, Scenario> scenarios() {
     Map<String, Scenario> scenarios = new LinkedHashMap<>();
@@ -788,6 +882,7 @@ class BootstrapCatalogIT {
             transitionScenario(
                 worker, "public.fail_job(?, ?, pg_catalog.clock_timestamp(), 'attack')", ""));
     scenarios.put(RESOLVE_CREDENTIAL, BootstrapCatalogIT::resolveScenario);
+    scenarios.put(LIST_DESTROYED_KEY_EVENTS, BootstrapCatalogIT::destroyedKeyEventsScenario);
     return scenarios;
   }
 
@@ -1011,6 +1106,116 @@ class BootstrapCatalogIT {
         api.prepareStatement("SELECT id::text FROM public.resolve_credential(?)")) {
       statement.setString(1, keyId);
       return strings(statement);
+    }
+  }
+
+  /**
+   * Na cadeia de uma organização nova, gravada pelo administrador: dois eventos {@code
+   * signer.key_destroyed} de um key_ref, um de outro e um evento de outro tipo com um terceiro
+   * key_ref no payload. A sessão lê a função do começo e depois da primeira chave. Com o
+   * operador-isca no corpo, o evento de outro tipo também entraria.
+   */
+  private static String destroyedKeyEventsScenario(Connection worker) throws SQLException {
+    UUID first = UUID.randomUUID();
+    UUID second = UUID.randomUUID();
+    UUID other = UUID.randomUUID();
+    insertOrganizationEvents(
+        List.of(
+            "signer.key_destroyed " + first,
+            "signer.key_destroyed " + first,
+            "signer.key_destroyed " + second,
+            "signer.signed " + other));
+    Map<UUID, String> counts = new LinkedHashMap<>();
+    try (PreparedStatement statement =
+        worker.prepareStatement(
+            "SELECT key_ref, event_count FROM public.list_destroyed_key_events(NULL, 10000)")) {
+      try (ResultSet result = statement.executeQuery()) {
+        while (result.next()) {
+          counts.put(result.getObject(1, UUID.class), result.getString(2));
+        }
+      }
+    }
+    String paged;
+    try (PreparedStatement statement =
+        worker.prepareStatement(
+            "SELECT key_ref FROM public.list_destroyed_key_events(?, 10000) WHERE key_ref IN (?, ?)")) {
+      statement.setObject(1, first);
+      statement.setObject(2, first);
+      statement.setObject(3, second);
+      try (ResultSet result = statement.executeQuery()) {
+        List<UUID> rows = new ArrayList<>();
+        while (result.next()) {
+          rows.add(result.getObject(1, UUID.class));
+        }
+        boolean secondAfterFirst = first.toString().compareTo(second.toString()) < 0;
+        paged =
+            rows.equals(secondAfterFirst ? List.of(second) : List.of())
+                ? "second"
+                : "rows=" + rows.size();
+      }
+    }
+    return "first="
+        + counts.get(first)
+        + " second="
+        + counts.get(second)
+        + " otherType="
+        + counts.containsKey(other)
+        + " paged="
+        + paged;
+  }
+
+  /**
+   * Organização nova com a cabeça da cadeia dela e um evento por item ({@code tipo key_ref}),
+   * encadeados, numa transação do administrador. O hash é qualquer: o banco não calcula a JCS.
+   */
+  private static void insertOrganizationEvents(List<String> events) throws SQLException {
+    UUID organization = UUID.randomUUID();
+    try (Connection admin = database.admin()) {
+      TenantFixtures.createOrganization(
+          admin, organization, "organization", Instant.parse("2026-03-02T12:00:00Z"));
+      admin.setAutoCommit(false);
+      try (PreparedStatement head =
+          admin.prepareStatement(
+              "INSERT INTO public.audit_chain (environment, scope_type, scope_id,"
+                  + " organization_id) VALUES ('production', 'organization', ?, ?)")) {
+        head.setObject(1, organization);
+        head.setObject(2, organization);
+        head.executeUpdate();
+      }
+      String previous = null;
+      long seq = 0;
+      for (String event : events) {
+        String[] parts = event.split(" ");
+        String hash = (UUID.randomUUID().toString() + UUID.randomUUID()).replace("-", "");
+        seq++;
+        try (PreparedStatement insert =
+                admin.prepareStatement(
+                    "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
+                        + " organization_id, prev_hash, hash, event_type, occurred_at, actor_type,"
+                        + " actor_id, payload) VALUES ('production', 'organization', ?, ?, ?, ?, ?,"
+                        + " ?, clock_timestamp(), 'platform', 'test-job',"
+                        + " jsonb_build_object('key_ref', ?::text))");
+            PreparedStatement advance =
+                admin.prepareStatement(
+                    "UPDATE public.audit_chain SET last_seq = ?, last_hash = ?"
+                        + " WHERE environment = 'production' AND scope_type = 'organization'"
+                        + " AND scope_id = ?")) {
+          insert.setObject(1, organization);
+          insert.setLong(2, seq);
+          insert.setObject(3, organization);
+          insert.setString(4, previous);
+          insert.setString(5, hash);
+          insert.setString(6, parts[0]);
+          insert.setString(7, parts[1]);
+          insert.executeUpdate();
+          advance.setLong(1, seq);
+          advance.setString(2, hash);
+          advance.setObject(3, organization);
+          advance.executeUpdate();
+        }
+        previous = hash;
+      }
+      admin.commit();
     }
   }
 

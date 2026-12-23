@@ -4,12 +4,15 @@ import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -20,7 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>lápide na WORM, {@code tombstones/{ambiente}/{key_ref}}, só se a chave não existir;
  *   <li>no banco principal, numa transação própria, a linha de {@code signer_key_tombstone} com
  *       {@code ON CONFLICT DO NOTHING} e o {@link KeyDestructionHook}, só quando a lápide entrou
- *       agora e o signatário é conhecido; {@code COMMIT} antes do passo 3;
+ *       agora e o signatário é conhecido; {@code COMMIT} antes do passo 3. Com o signatário
+ *       conhecido e o {@link TenantContext}, a transação é aberta no contexto da conta do escopo da
+ *       trilha, para o gancho gravar em tabela de tenant na mesma transação;
  *   <li>no keystore, numa transação, a lápide no {@code tombstone_log} e o {@code DELETE} da {@code
  *       signer_key}, juntos, pela função {@code destroy_signer_key};
  *   <li>depois do {@code COMMIT} do keystore, a chave sai do cache desta instância.
@@ -63,6 +68,7 @@ public final class KeyDestruction {
   private final DestructionScopeResolver resolver;
   private final KeyDestructionHook hook;
   private final Probe probe;
+  private final @Nullable TenantContext tenants;
 
   public KeyDestruction(
       KeyService keys,
@@ -72,7 +78,24 @@ public final class KeyDestruction {
       DataSource main,
       DestructionScopeResolver resolver,
       KeyDestructionHook hook) {
-    this(keys, keystore, mainTombstones, worm, main, resolver, hook, Probe.NONE);
+    this(keys, keystore, mainTombstones, worm, main, resolver, hook, Probe.NONE, null);
+  }
+
+  /**
+   * Destruição com o {@link TenantContext} do banco principal: com o signatário conhecido, a
+   * transação do passo 2 é aberta no contexto da conta do escopo da trilha. O {@code DataSource}
+   * precisa ser o mesmo do {@code TenantContext}.
+   */
+  public KeyDestruction(
+      KeyService keys,
+      SignerKeyRepository keystore,
+      SignerKeyTombstoneRepository mainTombstones,
+      WormPort worm,
+      DataSource main,
+      TenantContext tenants,
+      DestructionScopeResolver resolver,
+      KeyDestructionHook hook) {
+    this(keys, keystore, mainTombstones, worm, main, resolver, hook, Probe.NONE, tenants);
   }
 
   KeyDestruction(
@@ -84,6 +107,19 @@ public final class KeyDestruction {
       DestructionScopeResolver resolver,
       KeyDestructionHook hook,
       Probe probe) {
+    this(keys, keystore, mainTombstones, worm, main, resolver, hook, probe, null);
+  }
+
+  KeyDestruction(
+      KeyService keys,
+      SignerKeyRepository keystore,
+      SignerKeyTombstoneRepository mainTombstones,
+      WormPort worm,
+      DataSource main,
+      DestructionScopeResolver resolver,
+      KeyDestructionHook hook,
+      Probe probe,
+      @Nullable TenantContext tenants) {
     this.keys = keys;
     this.keystore = keystore;
     this.mainTombstones = mainTombstones;
@@ -93,6 +129,7 @@ public final class KeyDestruction {
     this.resolver = resolver;
     this.hook = hook;
     this.probe = probe;
+    this.tenants = tenants;
   }
 
   /**
@@ -147,21 +184,34 @@ public final class KeyDestruction {
 
   record MainOutcome(boolean inserted, boolean signerKnown) {}
 
-  /** Passo 2, numa transação própria do principal, com o gancho quando a lápide entrou agora. */
+  /**
+   * Passo 2, numa transação própria do principal, com o gancho quando a lápide entrou agora. O
+   * escopo é resolvido antes da transação: com o signatário conhecido e o {@link TenantContext}, a
+   * transação é aberta no contexto da conta do escopo da trilha.
+   */
   MainOutcome writeMain(Tombstone tombstone, @Nullable DestructionActor actor) {
-    MainOutcome outcome =
-        mainTransaction.execute(status -> {
-          Optional<DestructionScope> scope = resolver.resolve(tombstone.keyRef());
+    Optional<DestructionScope> scope = resolver.resolve(tombstone.keyRef());
+    TransactionCallback<MainOutcome> work =
+        status -> {
           boolean inserted = mainTombstones.insertIfAbsent(tombstone);
           if (inserted && scope.isPresent()) {
             hook.tombstoneInserted(tombstone, scope.get(), actor);
           }
           return new MainOutcome(inserted, scope.isPresent());
-        });
+        };
+    MainOutcome outcome =
+        scope.isPresent() && tenants != null
+            ? tenants.call(tenantOf(scope.get()), work)
+            : mainTransaction.execute(work);
     if (outcome == null) {
       throw new IllegalStateException("main transaction returned no outcome");
     }
     return outcome;
+  }
+
+  private static TenantScope tenantOf(DestructionScope scope) {
+    return TenantScope.account(
+        scope.environment().value(), scope.organizationId(), scope.accountId());
   }
 
   KeyService keys() {

@@ -20,8 +20,19 @@ public final class AuditRejectedException extends AuditException {
     ACTOR_CHANGED("the call already has a different actor"),
     /** O ator plataforma só grava os tipos de evento automáticos. */
     PLATFORM_NOT_AUTOMATIC("the platform actor only records automatic event types"),
-    /** Tipo de evento fora do formato ou dados que a JCS não aceita. */
+    /**
+     * Tipo de evento fora do formato ou dados que a JCS não aceita: caractere nulo em texto ou
+     * nome, surrogate isolado, inteiro fora de ±(2^53 - 1) ou payload que o verificador não relê.
+     */
     INVALID_EVENT("the audit event is invalid"),
+    /** Tipo de evento fora do catálogo. */
+    UNKNOWN_TYPE("the audit event type is not in the catalog"),
+    /** Campo que o tipo do catálogo não tem, inclusive um campo pessoal em claro. */
+    UNKNOWN_FIELD("the audit event has a field that its type does not have"),
+    /** Falta um campo obrigatório do tipo. */
+    MISSING_FIELD("the audit event lacks a required field"),
+    /** Valor fora da forma do campo, como um HMAC de 63 caracteres ou um e-mail no lugar dele. */
+    INVALID_FIELD("an audit event field does not have the shape of the catalog"),
     /** O escopo não combina com o contexto de tenant da transação. */
     SCOPE_MISMATCH("the audit scope does not match the tenant context"),
     /** A cabeça do escopo não existe ou não é visível no contexto de tenant. */

@@ -81,7 +81,7 @@ class AuditChainHeadIT {
     tenant = AuditFixtures.account(database, organization, PRODUCTION);
     sibling = AuditFixtures.account(database, organization, PRODUCTION);
     actor = AuditActor.credential(UUID.randomUUID(), tenant.accountId());
-    app = AuditApp.start(POSTGRES, database, "app_api", 2);
+    app = AuditApp.start(POSTGRES, database, "app_api", 2, AuditApp.FreePayloadApplication.class);
   }
 
   @AfterAll
@@ -646,7 +646,7 @@ class AuditChainHeadIT {
   /** Depois dos ataques, o append seguinte recebe o próximo seq e a cadeia segue íntegra. */
   private static void assertNextAppendLeavesNoGap(AuditScope scope) throws SQLException {
     int before = events(scope).size();
-    AppendedEvent next = app.append(tenant.account(), actor, scope, "envelope.viewed", Map.of());
+    AppendedEvent next = app.append(tenant.account(), actor, scope, "signer.viewed", Map.of());
     assertThat(next.seq()).isEqualTo(before + 1);
     AuditAppendConcurrencyIT.assertChain(events(scope), before + 1);
   }

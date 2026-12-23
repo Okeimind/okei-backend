@@ -6,13 +6,25 @@ import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.AuditTrail;
 import io.github.okeimind.audit.internal.AuditChainRepository;
 import io.github.okeimind.audit.internal.ChainWriter;
+import io.github.okeimind.audit.internal.DestroyedKeyEventCheck;
 import io.github.okeimind.audit.internal.HashedEvent;
 import io.github.okeimind.audit.internal.JdbcAuditTrail;
+import io.github.okeimind.audit.internal.KeyDestroyedEventHook;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.privacy.DestructionReason;
+import io.github.okeimind.privacy.DestructionScope;
+import io.github.okeimind.privacy.DestructionVerifier;
+import io.github.okeimind.privacy.InMemorySignerKeyRepository;
+import io.github.okeimind.privacy.KeyEnvironment;
+import io.github.okeimind.privacy.Tombstone;
+import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
+import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.PrintWriter;
 import java.io.StringWriter;
+import java.nio.file.Path;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
@@ -43,10 +55,13 @@ import org.springframework.transaction.support.TransactionTemplate;
 /**
  * Caminhos de falha da trilha para a varredura de log: recusa do banco com a linha inteira na
  * mensagem, {@code append} fora de transação, sem ator, com o ator plataforma fora dos tipos
- * automáticos e com tipo de evento inválido. Cada campo possível do {@code data} leva um canário
- * gerado por código. O escritor real recebe o proxy de transação com {@code MANDATORY}, sobre um
- * gerenciador de transação sem banco; o repositório simula a recusa do PostgreSQL. Cada exceção
- * também é registrada no log com a exceção anexada, como faria um chamador descuidado.
+ * automáticos e com tipo de evento inválido; as recusas do catálogo (tipo e campo desconhecidos,
+ * campo pessoal em claro, caractere nulo e surrogate isolado); o evento de destruição de chave
+ * recusado pelo banco; e a reprovação do item 3 do verificador de destruição. Cada campo possível
+ * do {@code data} leva um canário gerado por código. O escritor real recebe o proxy de transação
+ * com {@code MANDATORY}, sobre um gerenciador de transação sem banco; o repositório simula a recusa
+ * do PostgreSQL. Cada exceção também é registrada no log com a exceção anexada, como faria um
+ * chamador descuidado.
  */
 final class AuditLogScan {
 
@@ -56,10 +71,16 @@ final class AuditLogScan {
   final List<String> exceptionTexts = new ArrayList<>();
   final Map<String, String> canaries = new LinkedHashMap<>();
 
-  static AuditLogScan run() {
+  /** {@code key_ref} dos achados do verificador: vão ao relatório e nunca ao log. */
+  final List<UUID> verifierKeyRefs = new ArrayList<>();
+
+  DestructionVerifier.@Nullable Report verifierReport;
+
+  static AuditLogScan run(Path directory) {
     AuditLogScan scan = new AuditLogScan();
     try (CapturedLogs captured = CapturedLogs.start()) {
       scan.exercise();
+      scan.verifier(directory);
       scan.lines.addAll(captured.lines());
     }
     return scan;
@@ -71,6 +92,8 @@ final class AuditLogScan {
     canaries.put("email", LogTestData.email());
     canaries.put("name", "Canario " + UUID.randomUUID().toString().substring(0, 8));
     canaries.put("document", "documento-" + UUID.randomUUID());
+    canaries.put("ip", "198.51.100." + (1 + new java.security.SecureRandom().nextInt(250)));
+    canaries.put("refusal", "Recuso o documento " + UUID.randomUUID().toString().substring(0, 8));
     Map<String, Object> data = new LinkedHashMap<>();
     data.put("cpf", canaries.get("cpf"));
     data.put("phone", canaries.get("phone"));
@@ -93,13 +116,15 @@ final class AuditLogScan {
                 transactions));
     TransactionTemplate inTransaction = new TransactionTemplate(transactions);
     AuditActor actor = AuditActor.operator(UUID.randomUUID());
+    Map<String, Object> valid =
+        Map.of("signer_id", UUID.randomUUID().toString(), "ip_hmac", "ab".repeat(32));
 
-    // Recusa do banco, com a linha e o payload no texto do erro.
+    // Recusa do banco, com a linha e os canários no texto do erro.
     attempt(() ->
         inTransaction.execute(
-            status -> ActorContext.call(actor, () -> trail.append(scope, "signer.signed", data))));
+            status -> ActorContext.call(actor, () -> trail.append(scope, "signer.signed", valid))));
     // Fora de transação.
-    attempt(() -> ActorContext.call(actor, () -> trail.append(scope, "signer.signed", data)));
+    attempt(() -> ActorContext.call(actor, () -> trail.append(scope, "signer.signed", valid)));
     attempt(() -> {
       trail.startChain(scope);
       return null;
@@ -116,6 +141,130 @@ final class AuditLogScan {
     attempt(() ->
         inTransaction.execute(status ->
             ActorContext.call(actor, () -> trail.append(scope, canaries.get("email"), data))));
+
+    // Catálogo: campos pessoais em claro, com nome fora do tipo.
+    appendInTransaction(inTransaction, actor, trail, scope, "signer.signed", data);
+    // Catálogo: campo pessoal em claro no lugar do HMAC e texto da recusa em claro.
+    appendInTransaction(
+        inTransaction,
+        actor,
+        trail,
+        scope,
+        "signer.signed",
+        Map.of("signer_id", UUID.randomUUID().toString(), "ip_hmac", canaries.get("ip")));
+    appendInTransaction(
+        inTransaction,
+        actor,
+        trail,
+        scope,
+        "signer.refused",
+        Map.of("signer_id", UUID.randomUUID().toString(), "reason_hmac", canaries.get("refusal")));
+    // Catálogo: tipo fora do catálogo.
+    appendInTransaction(inTransaction, actor, trail, scope, "signer.teleported", data);
+    // Caractere nulo no valor e no nome, e surrogate isolado.
+    appendInTransaction(
+        inTransaction,
+        actor,
+        trail,
+        scope,
+        "signer.refused",
+        Map.of("reason_hmac", canaries.get("refusal") + "\u0000"));
+    appendInTransaction(
+        inTransaction,
+        actor,
+        trail,
+        scope,
+        "signer.refused",
+        Map.of(canaries.get("cpf") + "\u0000", 1L));
+    appendInTransaction(
+        inTransaction,
+        actor,
+        trail,
+        scope,
+        "signer.refused",
+        Map.of("signer_id", "\uD800" + canaries.get("phone")));
+
+    // Evento de destruição de chave recusado pelo banco, com os canários no texto do erro.
+    KeyDestroyedEventHook hook = new KeyDestroyedEventHook(trail);
+    attempt(() ->
+        inTransaction.execute(status ->
+            ActorContext.call(
+                AuditActor.platform("retention-purge"),
+                () -> {
+                  hook.tombstoneInserted(
+                      new Tombstone(
+                          UUID.randomUUID(),
+                          Instant.parse("2026-12-12T10:00:00.123456Z"),
+                          DestructionReason.DATA_SUBJECT),
+                      new DestructionScope(
+                          UUID.randomUUID(),
+                          KeyEnvironment.PRODUCTION,
+                          "envelope",
+                          scope.id(),
+                          organization,
+                          account),
+                      null);
+                  return null;
+                })));
+  }
+
+  private void appendInTransaction(
+      TransactionTemplate inTransaction,
+      AuditActor actor,
+      AuditTrail trail,
+      AuditScope scope,
+      String type,
+      Map<String, ?> data) {
+    attempt(() ->
+        inTransaction.execute(
+            status -> ActorContext.call(actor, () -> trail.append(scope, type, data))));
+  }
+
+  /**
+   * Verificador de destruição com o item 3 reprovando: lápide sem evento, evento sem lápide e dois
+   * eventos para a mesma lápide. O log leva só o alerta e a contagem; os {@code key_ref} ficam no
+   * relatório.
+   */
+  private void verifier(Path directory) {
+    UUID withoutEvent = UUID.randomUUID();
+    UUID withoutTombstone = UUID.randomUUID();
+    UUID doubled = UUID.randomUUID();
+    verifierKeyRefs.addAll(List.of(withoutEvent, withoutTombstone, doubled));
+    Map<UUID, Tombstone> tombstones = new LinkedHashMap<>();
+    for (UUID keyRef : List.of(withoutEvent, doubled)) {
+      tombstones.put(
+          keyRef,
+          new Tombstone(
+              keyRef, Instant.parse("2026-12-12T10:00:00Z"), DestructionReason.RETENTION));
+    }
+    SignerKeyTombstoneRepository main =
+        new SignerKeyTombstoneRepository() {
+          @Override
+          public boolean insertIfAbsent(Tombstone tombstone) {
+            throw new UnsupportedOperationException();
+          }
+
+          @Override
+          public Map<UUID, Tombstone> all() {
+            return tombstones;
+          }
+        };
+    List<DestroyedKeyEventCheck.EventCount> events =
+        new ArrayList<>(
+            List.of(
+                new DestroyedKeyEventCheck.EventCount(withoutTombstone, 1),
+                new DestroyedKeyEventCheck.EventCount(doubled, 2)));
+    events.sort((a, b) -> a.keyRef().toString().compareTo(b.keyRef().toString()));
+    DestructionVerifier verifier =
+        new DestructionVerifier(
+            new InMemorySignerKeyRepository(),
+            main,
+            new LocalWormAdapter(directory.resolve("worm")),
+            new SimpleMeterRegistry(),
+            List.of(
+                new DestroyedKeyEventCheck(
+                    (after, limit) -> after == null ? events : List.of(), 10)));
+    verifierReport = verifier.verify();
   }
 
   private void attempt(Supplier<?> call) {

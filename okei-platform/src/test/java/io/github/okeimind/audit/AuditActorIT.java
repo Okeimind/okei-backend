@@ -99,7 +99,7 @@ class AuditActorIT {
 
     @Transactional(propagation = Propagation.SUPPORTS)
     public AppendedEvent record(AuditScope scope) {
-      return trail.append(scope, "envelope.viewed", Map.of());
+      return trail.append(scope, "envelope.sent", Map.of());
     }
 
     @Transactional(propagation = Propagation.SUPPORTS)
@@ -142,7 +142,7 @@ class AuditActorIT {
                     status -> {
                       single.jdbc().queryForObject("SELECT '" + marker + "'", String.class);
                       try {
-                        single.trail().append(envelope, "envelope.viewed", Map.of());
+                        single.trail().append(envelope, "envelope.sent", Map.of());
                       } finally {
                         assertThat(uncheckedLastQuery()).contains(marker);
                       }
@@ -174,8 +174,7 @@ class AuditActorIT {
                         single.jdbc().queryForObject("SELECT '" + marker + "'", String.class);
                         try {
                           ActorContext.call(
-                              actor,
-                              () -> single.trail().append(envelope, "envelope.viewed", data));
+                              actor, () -> single.trail().append(envelope, "envelope.sent", data));
                         } finally {
                           assertThat(uncheckedLastQuery()).contains(marker);
                         }
@@ -195,7 +194,7 @@ class AuditActorIT {
             tenant.account(),
             AuditActor.credential(credential, tenant.accountId()),
             envelope,
-            "envelope.viewed",
+            "envelope.sent",
             Map.of());
 
     StoredEvent stored = events(envelope).get((int) event.seq() - 1);
@@ -243,7 +242,7 @@ class AuditActorIT {
     ExecutorService thread = Executors.newSingleThreadExecutor();
     try {
       thread
-          .submit(() -> app.append(tenant.account(), actor, envelope, "envelope.viewed", Map.of()))
+          .submit(() -> app.append(tenant.account(), actor, envelope, "envelope.sent", Map.of()))
           .get(30, TimeUnit.SECONDS);
       Optional<AuditActor> next = thread.submit(ActorContext::current).get(30, TimeUnit.SECONDS);
       assertThat(next).isEmpty();
@@ -264,7 +263,7 @@ class AuditActorIT {
                       app.tenants()
                           .call(
                               tenant.account(),
-                              status -> app.trail().append(envelope, "envelope.viewed", Map.of())))
+                              status -> app.trail().append(envelope, "envelope.sent", Map.of())))
                   .get(30, TimeUnit.SECONDS))
           .hasCauseInstanceOf(AuditRejectedException.class);
     } finally {
@@ -302,14 +301,14 @@ class AuditActorIT {
 
     for (AuditActor actor : onBehalf) {
       AppendedEvent event =
-          app.append(tenant.account(), actor, envelope, "envelope.viewed", Map.of());
+          app.append(tenant.account(), actor, envelope, "envelope.sent", Map.of());
       assertThat(events(envelope).get((int) event.seq() - 1).onBehalfOf())
           .as(actor.type().value())
           .isEqualTo(tenant.accountId());
     }
     for (AuditActor actor : own) {
       AppendedEvent event =
-          app.append(tenant.account(), actor, envelope, "envelope.viewed", Map.of());
+          app.append(tenant.account(), actor, envelope, "envelope.sent", Map.of());
       assertThat(events(envelope).get((int) event.seq() - 1).onBehalfOf())
           .as(actor.type().value())
           .isNull();
@@ -320,7 +319,7 @@ class AuditActorIT {
             tenant.account(),
             AuditActor.credential(UUID.randomUUID(), sibling.accountId()),
             envelope,
-            "envelope.viewed",
+            "envelope.sent",
             Map.of());
     assertThat(events(envelope).get((int) foreign.seq() - 1).onBehalfOf())
         .isEqualTo(tenant.accountId());
@@ -333,7 +332,7 @@ class AuditActorIT {
         tenant.account(),
         AuditActor.operator(UUID.randomUUID()),
         envelope,
-        "envelope.viewed",
+        "envelope.sent",
         Map.of());
     String onBehalf =
         "SELECT count(*) FROM public.audit_event WHERE on_behalf_of IS NOT NULL AND scope_id = '"
@@ -365,7 +364,7 @@ class AuditActorIT {
                     "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
                         + " organization_id, account_id, prev_hash, hash, event_type, occurred_at,"
                         + " actor_type, actor_id, on_behalf_of, payload) VALUES ('production',"
-                        + " 'envelope', ?, ?, ?, ?, ?, ?, 'envelope.viewed', now(), 'operator', ?,"
+                        + " 'envelope', ?, ?, ?, ?, ?, ?, 'envelope.sent', now(), 'operator', ?,"
                         + " ?, '{}')",
                     envelope.id(),
                     Long.parseLong(head.get(0)) + 1,
@@ -412,7 +411,7 @@ class AuditActorIT {
                 sibling.account(),
                 AuditActor.credential(UUID.randomUUID(), sibling.accountId()),
                 envelope,
-                "envelope.viewed",
+                "envelope.sent",
                 Map.of()))
         .isInstanceOfSatisfying(
             AuditRejectedException.class,
@@ -512,7 +511,7 @@ class AuditActorIT {
             () -> caller.start(AuditScope.envelope(UUID.randomUUID())),
             () ->
                 ActorContext.call(
-                    actor, () -> single.trail().append(envelope, "envelope.viewed", Map.of())))) {
+                    actor, () -> single.trail().append(envelope, "envelope.sent", Map.of())))) {
       String marker = "marker-" + UUID.randomUUID();
       single.jdbc().queryForObject("SELECT '" + marker + "'", String.class);
       assertThatThrownBy(call::run).isInstanceOf(AuditOutsideTransactionException.class);

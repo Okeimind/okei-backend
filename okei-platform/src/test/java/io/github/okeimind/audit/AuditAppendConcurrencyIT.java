@@ -63,7 +63,9 @@ class AuditAppendConcurrencyIT {
     database = MigratedPostgres.migrate(POSTGRES);
     tenant = AuditFixtures.account(database, AuditFixtures.organization(database), PRODUCTION);
     actor = AuditActor.credential(UUID.randomUUID(), tenant.accountId());
-    app = AuditApp.start(POSTGRES, database, "app_api", WRITERS + 4);
+    app =
+        AuditApp.start(
+            POSTGRES, database, "app_api", WRITERS + 4, AuditApp.FreePayloadApplication.class);
   }
 
   @AfterAll

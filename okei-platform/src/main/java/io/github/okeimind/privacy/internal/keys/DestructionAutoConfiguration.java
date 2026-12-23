@@ -7,6 +7,7 @@ import io.github.okeimind.privacy.KeyDestructionHook;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.TombstoneUnion;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.tenancy.TenantContext;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import javax.sql.DataSource;
@@ -21,14 +22,16 @@ import org.springframework.context.annotation.Profile;
 /**
  * Destruição de chave, união das lápides e verificador, só no perfil {@code worker}. Precisa do
  * banco principal ({@code signer_key_tombstone}, papel {@code app_worker}), do keystore e da {@link
- * WormPort}; sem algum deles, os beans não existem. As tarefas diárias ficam em {@link
- * KeyMaintenanceAutoConfiguration}.
+ * WormPort}; sem algum deles, os beans não existem. Com o {@link TenantContext}, a transação do
+ * passo 2 da destruição abre o contexto da conta do signatário, e o gancho grava nela. As tarefas
+ * diárias ficam em {@link KeyMaintenanceAutoConfiguration}.
  */
 @AutoConfiguration(
     after = KeysAutoConfiguration.class,
     afterName = {
       "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
-      "io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration"
+      "io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration",
+      "io.github.okeimind.tenancy.internal.TenancyAutoConfiguration"
     })
 @Profile("worker")
 @ConditionalOnSingleCandidate(DataSource.class)
@@ -60,8 +63,12 @@ public class DestructionAutoConfiguration {
       WormPort worm,
       DataSource main,
       DestructionScopeResolver resolver,
-      KeyDestructionHook hook) {
-    return new KeyDestruction(keys, keystore, mainTombstones, worm, main, resolver, hook);
+      KeyDestructionHook hook,
+      ObjectProvider<TenantContext> tenants) {
+    TenantContext tenant = tenants.getIfAvailable();
+    return tenant == null
+        ? new KeyDestruction(keys, keystore, mainTombstones, worm, main, resolver, hook)
+        : new KeyDestruction(keys, keystore, mainTombstones, worm, main, tenant, resolver, hook);
   }
 
   @Bean
