@@ -233,7 +233,9 @@ class LocalEnvironmentIT {
    * criada e aberta, destruída com as três lápides (WORM local, {@code signer_key_tombstone} pelo
    * {@code app_worker} e {@code tombstone_log}), deixa de abrir (e com ela o HMAC da trilha e a
    * cifra de campo e de imagem), a reescrita diária roda pelo {@code ks_maintainer} e o verificador
-   * não aponta a chave.
+   * não aponta a chave nos itens 1, 2 e 4. O gancho da destruição é o do evento da trilha e o item
+   * 3 está ligado: sem o resolvedor do signatário, que chega com o módulo de envelopes, a
+   * destruição grava só a lápide, e o item 3 aponta a lápide sem evento.
    */
   @Nested
   @ActiveProfiles("worker")
@@ -249,6 +251,7 @@ class LocalEnvironmentIT {
     @Autowired private io.github.okeimind.privacy.KeyDestruction destruction;
     @Autowired private io.github.okeimind.privacy.internal.keys.KeystoreRewrite rewrite;
     @Autowired private io.github.okeimind.privacy.DestructionVerifier verifier;
+    @Autowired private io.github.okeimind.privacy.KeyDestructionHook hook;
     @Autowired private io.github.okeimind.privacy.crypto.TrailHmac trailHmac;
     @Autowired private io.github.okeimind.privacy.crypto.FieldCrypto fieldCrypto;
     @Autowired private io.github.okeimind.privacy.crypto.ImageCrypto imageCrypto;
@@ -257,6 +260,7 @@ class LocalEnvironmentIT {
     @Test
     void createsOpensDestroysRewritesAndVerifiesInTheComposeEnvironment() throws Exception {
       assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "worker");
+      assertThat(hook).isInstanceOf(io.github.okeimind.audit.internal.KeyDestroyedEventHook.class);
       UUID account = UUID.randomUUID();
       UUID keyRef = keys.create(account, KeyEnvironment.SANDBOX);
       assertThat(keys.subkeys(keyRef)).isNotNull();
@@ -309,8 +313,17 @@ class LocalEnvironmentIT {
       assertThat(round.partitions()).hasSize(16);
       assertThat(round.allRewritten()).isTrue();
       assertThat(round.findings()).isEmpty();
-      assertThat(verifier.verify().findings().values())
-          .noneMatch(keyRefs -> keyRefs.contains(keyRef));
+      io.github.okeimind.privacy.DestructionVerifier.Report verified = verifier.verify();
+      assertThat(report.signerKnown()).isFalse();
+      for (io.github.okeimind.privacy.DestructionVerifier.Alert alert :
+          io.github.okeimind.privacy.DestructionVerifier.Alert.values()) {
+        if (alert
+            == io.github.okeimind.privacy.DestructionVerifier.Alert.KEY_DESTRUCTION_INCOMPLETE) {
+          assertThat(verified.of(alert)).as("lápide sem evento").contains(keyRef);
+        } else {
+          assertThat(verified.of(alert)).as(alert.value()).doesNotContain(keyRef);
+        }
+      }
     }
   }
 

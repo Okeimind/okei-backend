@@ -52,9 +52,21 @@ public final class VerifyDatabase implements AutoCloseable {
   public static final String SANDBOX = "sandbox";
   public static final Instant START = Instant.parse("2026-12-19T10:00:00Z");
 
-  /** Aplicação com a configuração automática real, sem varredura de componentes. */
+  /**
+   * Aplicação com a configuração automática real, sem varredura de componentes, e o catálogo livre:
+   * os testes do verificador gravam payloads fora do catálogo de eventos.
+   */
   @EnableAutoConfiguration
-  static class VerifyApplication {}
+  static class VerifyApplication {
+
+    @org.springframework.context.annotation.Bean
+    static org.springframework.beans.factory.config.BeanPostProcessor freePayloadTrail(
+        org.springframework.beans.factory.ObjectProvider<
+                io.github.okeimind.audit.internal.ChainWriter>
+            writer) {
+      return io.github.okeimind.audit.internal.FreePayloads.replacingTheTrail(writer);
+    }
+  }
 
   public final MigratedPostgres database;
   public final MutableClock clock = new MutableClock(START, ZoneOffset.UTC);
@@ -149,7 +161,7 @@ public final class VerifyDatabase implements AutoCloseable {
     AuditActor actor = AuditActor.operator(UUID.randomUUID());
     return tenants.call(
         tenant.account(),
-        status -> ActorContext.call(actor, () -> trail.append(scope, "envelope.viewed", data)));
+        status -> ActorContext.call(actor, () -> trail.append(scope, "signer.viewed", data)));
   }
 
   public void appendMany(Tenant tenant, AuditScope scope, int count) {

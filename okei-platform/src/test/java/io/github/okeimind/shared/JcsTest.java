@@ -184,6 +184,17 @@ class JcsTest {
         .isInstanceOf(IllegalArgumentException.class);
     assertThatThrownBy(() -> Jcs.canonicalize(BigInteger.TWO.pow(60)))
         .isInstanceOf(IllegalArgumentException.class);
+    for (long outside :
+        new long[] {
+          -Jcs.MAX_SAFE_INTEGER - 1, Long.MIN_VALUE, Long.MIN_VALUE + 1, Long.MAX_VALUE
+        }) {
+      assertThatThrownBy(() -> Jcs.canonicalize(outside))
+          .as(Long.toString(outside))
+          .isInstanceOf(IllegalArgumentException.class);
+      assertThatThrownBy(() -> Jcs.canonicalString(java.util.Map.of("n", outside)))
+          .as(Long.toString(outside))
+          .isInstanceOf(IllegalArgumentException.class);
+    }
   }
 
   /**

@@ -292,7 +292,8 @@ public final class Jcs {
       case Short s -> s;
       case Byte b -> b;
       case Long l -> {
-        if (Math.abs(l) > MAX_SAFE_INTEGER) {
+        // Sem Math.abs: o módulo de Long.MIN_VALUE é ele mesmo, negativo, e passaria.
+        if (l < -MAX_SAFE_INTEGER || l > MAX_SAFE_INTEGER) {
           throw new IllegalArgumentException("integer outside the IEEE 754 safe range");
         }
         yield l;
