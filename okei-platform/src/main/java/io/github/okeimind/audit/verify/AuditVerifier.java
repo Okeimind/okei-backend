@@ -76,12 +76,37 @@ public final class AuditVerifier {
   /** Verifica o ambiente e entrega cada escopo ao {@code listener}, inclusive os fora do teto. */
   public VerificationReport verify(
       String environment, ScopeSelection selection, ScopeListener listener) {
+    return verify(environment, selection, listener, null);
+  }
+
+  /**
+   * Verificação completa: as conferências deste modo com os motivos achados fora do banco (a
+   * comparação com a WORM e o carimbo conferido contra as âncoras), montados por quem chama. O
+   * relatório sai no modo {@code WITH_WORM}, sem {@code notCovered} e com {@code
+   * stamp_signature_checked} verdadeiro; quem chama responde por ter conferido todos os
+   * checkpoints.
+   */
+  public VerificationReport verify(
+      String environment, ScopeSelection selection, CheckpointEvidence evidence) {
+    return verify(
+        environment, selection, ScopeListener.NONE, Objects.requireNonNull(evidence, "evidence"));
+  }
+
+  private VerificationReport verify(
+      String environment,
+      ScopeSelection selection,
+      ScopeListener listener,
+      @Nullable CheckpointEvidence evidence) {
     requireEnvironment(environment);
     Objects.requireNonNull(selection, "selection");
     Objects.requireNonNull(listener, "listener");
+    VerificationReport.Mode mode =
+        evidence == null
+            ? VerificationReport.Mode.DATABASE_ONLY
+            : VerificationReport.Mode.WITH_WORM;
     Deadline deadline = new Deadline(clock, options);
     CheckpointVerifier.Outcome checkpoints =
-        new CheckpointVerifier(source, options).verify(environment, deadline);
+        new CheckpointVerifier(source, options, evidence).verify(environment, deadline);
     for (CheckpointFinding finding : checkpoints.findings()) {
       LOG.warn(
           "audit verify checkpoint failed: environment={} id={} reasons={}",
@@ -141,7 +166,7 @@ public final class AuditVerifier {
     }
     VerificationReport report =
         new VerificationReport(
-            VerificationReport.Mode.DATABASE_ONLY,
+            mode,
             environment,
             options,
             complete,

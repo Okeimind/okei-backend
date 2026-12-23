@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.OkeiApplication;
 import io.github.okeimind.privacy.KeystoreTestSupport;
+import io.github.okeimind.shared.StoredTimestampCheck;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -319,7 +320,22 @@ class TimestampConfigTest {
         .run(context -> {
           assertThat(context).hasNotFailed();
           assertThat(context).doesNotHaveBean(TimestampPort.class);
+          assertThat(context).doesNotHaveBean(StoredTimestampCheck.class);
           assertThat(context).doesNotHaveBean(TsaProperties.class);
+        });
+  }
+
+  /** A conferência do carimbo guardado, sem rede, existe só no {@code worker}. */
+  @ParameterizedTest
+  @CsvSource({"worker, true", "seal, false"})
+  void onlyTheWorkerHasTheStoredStampCheck(String profile, boolean present) {
+    runner(profile)
+        .withPropertyValues(
+            "okei.tsa.sandbox.url=https://203.0.113.10/tsa",
+            "okei.tsa.sandbox.trust-anchors=" + anchor)
+        .run(context -> {
+          assertThat(context).hasNotFailed().hasSingleBean(TimestampPort.class);
+          assertThat(context.getBeansOfType(StoredTimestampCheck.class)).hasSize(present ? 1 : 0);
         });
   }
 

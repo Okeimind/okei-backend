@@ -43,10 +43,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * e repetida, queda depois de cada passo, keystore fora, WORM fora, chamada dentro de transação,
  * união com uma fonte fora, verificador com achados e com a WORM fora, reescrita sem a trava,
  * reescrita por partição (trava perdida, tupla morta, sessão derrubada, estatística secreta,
- * atraso), verificação de partições com desvios e a recusa da conversão da tabela. Os canários são
- * a chave do signatário, a {@code wrapped_key} e a chave mestra de teste, gerados por código. Cada
- * exceção é também registrada com a exceção anexada, como faria um chamador descuidado, e os
- * rótulos de métrica entram no texto varrido.
+ * atraso), verificação de partições com desvios (gatilho a mais e corpo da {@code
+ * destroy_signer_key} trocado) e a recusa da conversão da tabela. Os canários são a chave do
+ * signatário, a {@code wrapped_key}, a chave mestra de teste, o {@code key_ref}, o nome do gatilho,
+ * o corpo da função trocada e o hash dele, o nome da regra e o da função a mais, gerados por
+ * código. Cada exceção é também registrada com a exceção anexada, como faria um chamador
+ * descuidado, e os rótulos de métrica entram no texto varrido.
  */
 public final class DestructionLogScan {
 
@@ -224,10 +226,38 @@ public final class DestructionLogScan {
 
     // Reescrita por partição e verificação de partições, com o canário nas mensagens do servidor
     String wrappedCanary = canaries.get("wrapped key").iterator().next();
+    UUID keyRefCanary = UUID.randomUUID();
+    String triggerName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    String bodyCanary = HexFormat.of().formatHex(TestMasterKeys.randomBytes(12));
+    String body =
+        "\nBEGIN\n  DELETE FROM public.signer_key WHERE key_ref <> '"
+            + keyRefCanary
+            + "';\n  -- "
+            + bodyCanary
+            + "\n  RETURN true;\nEND\n";
+    textCanary(
+        "key ref",
+        keyRefCanary.toString(),
+        keyRefCanary.toString().toUpperCase(java.util.Locale.ROOT),
+        keyRefCanary.toString().replace("-", ""));
+    textCanary("trigger name", triggerName);
+    textCanary("function body", body, bodyCanary);
+    String hash =
+        HexFormat.of()
+            .formatHex(
+                java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    textCanary("function body hash", hash, hash.toUpperCase(java.util.Locale.ROOT));
+    textCanary("function config", FakeKeystoreCatalog.SWAPPED_CONFIG);
+    String ruleName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    String functionName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    textCanary("rule name", ruleName);
+    textCanary("function name", functionName);
     clock.advance(Duration.ofHours(24));
     KeystoreRewrite partitioned =
         new KeystoreRewrite(
-            new FakeKeystoreCatalog(wrappedCanary).dataSource(),
+            new FakeKeystoreCatalog(wrappedCanary, triggerName, body, ruleName, functionName)
+                .dataSource(),
             clock,
             registry,
             KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
@@ -306,6 +336,10 @@ public final class DestructionLogScan {
     }
     exceptionTexts.add(text.toString());
     CALLER.warn("destruction failure: " + failure, failure);
+  }
+
+  private void textCanary(String name, String... forms) {
+    canaries.computeIfAbsent(name, n -> new LinkedHashSet<>()).addAll(List.of(forms));
   }
 
   private void canary(String name, byte[] bytes) {

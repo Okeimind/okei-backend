@@ -65,11 +65,34 @@ final class CheckpointVerifier {
   private final TrailSource source;
   private final VerifierOptions options;
   private final GenTimeRules rules;
+  private final @Nullable CheckpointEvidence evidence;
 
   CheckpointVerifier(TrailSource source, VerifierOptions options) {
+    this(source, options, null);
+  }
+
+  /**
+   * Com {@code evidence}, os motivos achados fora do banco entram no checkpoint de mesmo id, e o id
+   * sem linha no banco sai como achado próprio (verificação completa).
+   */
+  CheckpointVerifier(
+      TrailSource source, VerifierOptions options, @Nullable CheckpointEvidence evidence) {
     this.source = Objects.requireNonNull(source, "source");
     this.options = Objects.requireNonNull(options, "options");
     this.rules = new GenTimeRules(options);
+    this.evidence = evidence;
+  }
+
+  private List<Reason> external(long id) {
+    return evidence == null ? List.of() : evidence.reasons(id);
+  }
+
+  private static void merge(List<Reason> reasons, List<Reason> more) {
+    for (Reason reason : more) {
+      if (!reasons.contains(reason)) {
+        reasons.add(reason);
+      }
+    }
   }
 
   Outcome verify(String environment, Deadline deadline) {
@@ -84,6 +107,7 @@ final class CheckpointVerifier {
     @Nullable Instant previousGenTime = null;
     long previousId = 0;
     long afterId = 0;
+    java.util.Set<Long> seen = new java.util.HashSet<>();
     while (true) {
       if (deadline.expired()) {
         return new Outcome(states, findings, failed, gaps, gapCount, count, false);
@@ -95,8 +119,12 @@ final class CheckpointVerifier {
         boolean contiguous = checkpoint.id() == expectedId;
         for (long missing = expectedId; missing < checkpoint.id(); missing++) {
           failed++;
-          add(findings, new CheckpointFinding(missing, List.of(Reason.CHECKPOINT_MISSING)));
+          List<Reason> missingReasons = new ArrayList<>(List.of(Reason.CHECKPOINT_MISSING));
+          merge(missingReasons, external(missing));
+          seen.add(missing);
+          add(findings, new CheckpointFinding(missing, missingReasons));
         }
+        seen.add(checkpoint.id());
         List<Reason> reasons = new ArrayList<>();
         CheckpointHeader header =
             new CheckpointHeader(
@@ -116,6 +144,7 @@ final class CheckpointVerifier {
         byte[] root = parseRoot(checkpoint.merkleRoot());
         checkLeaves(environment, checkpoint, root, reasons);
         Instant genTime = checkStamp(checkpoint, recomputed, reasons);
+        merge(reasons, external(checkpoint.id()));
         boolean afterGap = false;
         if (previousGenTime != null && genTime != null) {
           if (rules.outOfOrder(previousGenTime, genTime)) {
@@ -144,6 +173,15 @@ final class CheckpointVerifier {
         previousId = checkpoint.id();
       }
       if (page.size() < options.pageSize()) {
+        if (evidence != null) {
+          // Ids sem linha no banco depois da última, como o último checkpoint apagado
+          for (long id : evidence.ids()) {
+            if (!seen.contains(id)) {
+              failed++;
+              add(findings, new CheckpointFinding(id, evidence.reasons(id)));
+            }
+          }
+        }
         return new Outcome(states, findings, failed, gaps, gapCount, count, true);
       }
     }

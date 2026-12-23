@@ -332,7 +332,8 @@ class LocalEnvironmentIT {
    * um evento novo pelo {@code append} real, a rodada com a TSA do Compose e a WORM local, e a
    * linha do banco, lida pelo {@code app_worker}, apontando a chave da WORM com uma versão só. Se o
    * último checkpoint do {@code sandbox} tem menos de 5 minutos (outra execução recente), a rodada
-   * espera o agrupamento e o teste confere o último gravado.
+   * espera o agrupamento e o teste confere o último gravado. Por fim, a verificação completa do
+   * {@code sandbox} contra a WORM local, com o carimbo conferido contra a âncora do Compose.
    */
   @Nested
   @ActiveProfiles("worker")
@@ -348,6 +349,7 @@ class LocalEnvironmentIT {
     @Autowired private io.github.okeimind.tenancy.TenantContext tenants;
     @Autowired private io.github.okeimind.audit.AuditTrail trail;
     @Autowired private io.github.okeimind.shared.WormPort worm;
+    @Autowired private io.github.okeimind.shared.StoredTimestampCheck storedStamps;
     @Autowired private DataSource workerDataSource;
     @Autowired private Environment roleEnvironment;
     @Autowired private Clock roleClock;
@@ -423,6 +425,34 @@ class LocalEnvironmentIT {
       assertThat(key).isEqualTo(String.format("checkpoints/sandbox/%020d", id));
       assertThat(worm.versions(key)).containsExactly(version);
       assertThat(worm.read(key, version)).isPresent();
+
+      // Verificação completa do sandbox contra a WORM local, com a conexão administrativa
+      try (Connection admin =
+          java.sql.DriverManager.getConnection(
+              roleEnvironment.getRequiredProperty("spring.datasource.url"),
+              roleEnvironment.getRequiredProperty("spring.flyway.user"),
+              roleEnvironment.getRequiredProperty("spring.flyway.password"))) {
+        admin.setAutoCommit(false);
+        admin.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+        admin.setReadOnly(true);
+        try {
+          io.github.okeimind.audit.verify.VerificationReport report =
+              io.github.okeimind.audit.anchor.WormVerifier.over(
+                      admin,
+                      worm,
+                      storedStamps,
+                      io.github.okeimind.shared.WormCompliance.from(roleEnvironment),
+                      io.github.okeimind.audit.verify.VerifierOptions.defaults(),
+                      roleClock)
+                  .verify("sandbox", io.github.okeimind.audit.verify.ScopeSelection.all());
+          assertThat(report.mode())
+              .isEqualTo(io.github.okeimind.audit.verify.VerificationReport.Mode.WITH_WORM);
+          assertThat(report.stampSignatureChecked()).isTrue();
+          assertThat(report.checkpointFindings()).as("checkpoints contra a WORM local").isEmpty();
+        } finally {
+          admin.rollback();
+        }
+      }
     }
 
     /**

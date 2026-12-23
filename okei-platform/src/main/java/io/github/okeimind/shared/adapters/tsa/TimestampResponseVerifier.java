@@ -13,6 +13,7 @@ import java.security.cert.CertPathBuilder;
 import java.security.cert.CertStore;
 import java.security.cert.CollectionCertStoreParameters;
 import java.security.cert.PKIXBuilderParameters;
+import java.security.cert.TrustAnchor;
 import java.security.cert.X509CertSelector;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
@@ -21,6 +22,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.Set;
 import org.bouncycastle.asn1.ASN1BitString;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.ASN1Primitive;
@@ -115,11 +117,7 @@ class TimestampResponseVerifier {
     TimeStampTokenInfo info = token.getTimeStampInfo();
     Instant genTime = info.getGenTime().toInstant();
 
-    X509CertificateHolder signer = signerCertificate(environment, token, expected.endpoint());
-    checkSignature(environment, signer, token);
-    X509Certificate signerCertificate = toX509(environment, signer);
-    checkTsaCertificate(environment, token, signer, signerCertificate, genTime);
-    checkChain(environment, token, signerCertificate, expected.endpoint(), genTime);
+    verifySigner(environment, token, expected.endpoint().trustAnchors(), genTime);
 
     Duration measured = Duration.between(clock.instant(), genTime);
     skew.skew = measured;
@@ -137,6 +135,27 @@ class TimestampResponseVerifier {
       throw new InvalidTimestampException(environment, Reason.NO_TOKEN);
     }
     return new Verified(token, encoded, genTime, measured);
+  }
+
+  /**
+   * Confere quem assinou o token: assinatura com o certificado do signatário, ligação ao atributo
+   * assinado, uso estendido {@code timeStamping} crítico e validade no {@code genTime}, e cadeia
+   * até uma das âncoras dadas no {@code genTime}, sem revogação. Sem rede. É a parte da conferência
+   * que vale também para um token já guardado ({@link StoredTimestampVerifier}).
+   *
+   * @throws InvalidTimestampException com {@code invalid_signature}, {@code
+   *     invalid_tsa_certificate} ou {@code untrusted_tsa}
+   */
+  static void verifySigner(
+      TimestampEnvironment environment,
+      TimeStampToken token,
+      Set<TrustAnchor> trustAnchors,
+      Instant genTime) {
+    X509CertificateHolder signer = signerCertificate(environment, token, trustAnchors);
+    checkSignature(environment, signer, token);
+    X509Certificate signerCertificate = toX509(environment, signer);
+    checkTsaCertificate(environment, token, signer, signerCertificate, genTime);
+    checkChain(environment, token, signerCertificate, trustAnchors, genTime);
   }
 
   private static TimeStampResp parseResponse(TimestampEnvironment environment, byte[] bytes) {
@@ -187,18 +206,16 @@ class TimestampResponseVerifier {
    * certificados embutidos e as âncoras do ambiente. Sem ele não há como encadear.
    */
   private static X509CertificateHolder signerCertificate(
-      TimestampEnvironment environment, TimeStampToken stamp, TsaEndpoint endpoint) {
+      TimestampEnvironment environment, TimeStampToken stamp, Set<TrustAnchor> trustAnchors) {
     List<X509CertificateHolder> candidates =
         new ArrayList<>(stamp.getCertificates().getMatches(null));
-    endpoint
-        .trustAnchors()
-        .forEach(anchor -> {
-          try {
-            candidates.add(new X509CertificateHolder(anchor.getTrustedCert().getEncoded()));
-          } catch (GeneralSecurityException | IOException e) {
-            // âncora ilegível não é candidata
-          }
-        });
+    trustAnchors.forEach(anchor -> {
+      try {
+        candidates.add(new X509CertificateHolder(anchor.getTrustedCert().getEncoded()));
+      } catch (GeneralSecurityException | IOException e) {
+        // âncora ilegível não é candidata
+      }
+    });
     return candidates.stream()
         .filter(holder -> stamp.getSID().match(holder))
         .findFirst()
@@ -337,7 +354,7 @@ class TimestampResponseVerifier {
       TimestampEnvironment environment,
       TimeStampToken stamp,
       X509Certificate signer,
-      TsaEndpoint endpoint,
+      Set<TrustAnchor> trustAnchors,
       Instant genTime) {
     try {
       List<X509Certificate> embedded = new ArrayList<>();
@@ -348,7 +365,7 @@ class TimestampResponseVerifier {
       embedded.add(signer);
       X509CertSelector target = new X509CertSelector();
       target.setCertificate(signer);
-      PKIXBuilderParameters parameters = new PKIXBuilderParameters(endpoint.trustAnchors(), target);
+      PKIXBuilderParameters parameters = new PKIXBuilderParameters(trustAnchors, target);
       parameters.setRevocationEnabled(false);
       parameters.setDate(Date.from(genTime));
       parameters.addCertStore(

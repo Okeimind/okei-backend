@@ -68,6 +68,15 @@ jobs:
       - name: Build com checagem de licença
         run: ./mvnw -B -Plicense-check verify
 
+      # O invoker não mostra no job o log dos projetos-isca, só o caminho do build.log.
+      - name: Publicar o log dos projetos-isca quando falhar
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: license-check-it-logs
+          path: "**/target/license-check-it/**/build.log"
+          if-no-files-found: ignore
+
       - name: Publicar o SBOM
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

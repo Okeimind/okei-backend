@@ -40,6 +40,11 @@ public final class TestStamps {
     return new TestStamps(new MutableClock(PKI_START, ZoneOffset.UTC), pki());
   }
 
+  /** TSA da AC dada, com o relógio próprio. */
+  public static TestStamps of(TestPki current) {
+    return new TestStamps(new MutableClock(PKI_START, ZoneOffset.UTC), current);
+  }
+
   /** TSA de outra AC, com outra chave: a do atacante que monta a própria TSA. */
   public static TestStamps foreign() {
     TestPki current = foreignPki;

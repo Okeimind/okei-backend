@@ -6,6 +6,7 @@ io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration
 io.github.okeimind.tenancy.internal.TenancyAutoConfiguration
 io.github.okeimind.iam.internal.IamAutoConfiguration
 io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration
+io.github.okeimind.shared.adapters.worm.WormWorkerAutoConfiguration
 io.github.okeimind.privacy.adapters.kms.LocalKmsAutoConfiguration
 io.github.okeimind.privacy.internal.keys.KeysAutoConfiguration
 io.github.okeimind.privacy.internal.keys.DestructionAutoConfiguration

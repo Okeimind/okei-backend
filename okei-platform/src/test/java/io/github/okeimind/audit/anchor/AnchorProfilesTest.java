@@ -38,7 +38,9 @@ class AnchorProfilesTest {
                 .hasNotFailed()
                 .hasSingleBean(AnchorJob.class)
                 .hasSingleBean(Checkpointer.class)
-                .hasSingleBean(AnchorMetrics.class));
+                .hasSingleBean(AnchorMetrics.class)
+                .hasSingleBean(AnchorConference.class)
+                .hasSingleBean(AnchorConferenceJob.class));
   }
 
   @ParameterizedTest
@@ -51,7 +53,39 @@ class AnchorProfilesTest {
                 .hasNotFailed()
                 .doesNotHaveBean(AnchorJob.class)
                 .doesNotHaveBean(Checkpointer.class)
-                .doesNotHaveBean(AnchorMetrics.class));
+                .doesNotHaveBean(AnchorMetrics.class)
+                .doesNotHaveBean(AnchorConference.class)
+                .doesNotHaveBean(AnchorConferenceJob.class));
+  }
+
+  /** A conferência do carimbo guardado, sem rede, existe só no {@code worker}. */
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "seal", "api", "validator"})
+  void theStoredStampCheckExistsOnlyInTheWorker(String profile) {
+    new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withConfiguration(
+            org.springframework.boot.autoconfigure.AutoConfigurations.of(
+                io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration.class))
+        .withBean(
+            java.time.Clock.class,
+            () ->
+                java.time.Clock.fixed(
+                    Instant.parse("2026-12-19T10:00:00Z"), java.time.ZoneOffset.UTC))
+        .withBean(
+            io.micrometer.core.instrument.MeterRegistry.class,
+            io.micrometer.core.instrument.simple.SimpleMeterRegistry::new)
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile, "test"))
+        .withPropertyValues(
+            "okei.environment=test",
+            "okei.tsa.sandbox.url=http://127.0.0.1:9/tsa",
+            "okei.tsa.sandbox.trust-anchors="
+                + AnchorTestPki.get().anchorOf(AnchorTestPki.get().sandbox))
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(context.getBeansOfType(io.github.okeimind.shared.StoredTimestampCheck.class))
+              .as(profile)
+              .hasSize(profile.equals("worker") ? 1 : 0);
+        });
   }
 
   @Test
@@ -107,7 +141,9 @@ class AnchorProfilesTest {
         .containsExactlyInAnyOrder(
             PACKAGE + ".CheckpointWorm",
             PACKAGE + ".Checkpointer",
-            PACKAGE + ".AnchorAutoConfiguration");
+            PACKAGE + ".AnchorAutoConfiguration",
+            PACKAGE + ".AnchorConference",
+            PACKAGE + ".WormVerifier");
     assertThat(accessors(classes, WormPort.class.getName()))
         .containsExactly(PACKAGE + ".CheckpointWorm");
     assertThat(dependents(classes, TimestampPort.class.getName()))
@@ -174,6 +210,19 @@ class AnchorProfilesTest {
     public List<String> versions(String key) {
       keys.add(key);
       return delegate.versions(key);
+    }
+
+    @Override
+    public Optional<io.github.okeimind.shared.WormRetention> retention(
+        String key, String versionId) {
+      keys.add(key);
+      return delegate.retention(key, versionId);
+    }
+
+    @Override
+    public io.github.okeimind.shared.WormBucketLock bucketLock(
+        io.github.okeimind.shared.WormEnvironment environment) {
+      return delegate.bucketLock(environment);
     }
   }
 }

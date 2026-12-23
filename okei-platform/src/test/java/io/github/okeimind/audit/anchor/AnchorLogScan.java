@@ -3,6 +3,12 @@ package io.github.okeimind.audit.anchor;
 import io.github.okeimind.audit.verify.AnchorLeaf;
 import io.github.okeimind.audit.verify.CheckpointHeader;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.shared.WormBucketLock;
+import io.github.okeimind.shared.WormCompliance;
+import io.github.okeimind.shared.WormEnvironment;
+import io.github.okeimind.shared.WormLockMode;
+import io.github.okeimind.shared.WormRetention;
+import io.github.okeimind.shared.adapters.worm.WormWorkerAutoConfiguration;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
@@ -16,14 +22,18 @@ import java.util.List;
 import java.util.Map;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 /**
  * Caminhos de falha do job da âncora para a varredura de log, sem Docker: TSA fora do ar e
  * recusada, WORM fora do ar na leitura e na escrita, queda entre a WORM e o banco, objeto da WORM
  * com o carimbo, o escopo ou a chave trocados por um canário, versão extra, cauda apagada, banco à
  * frente da WORM, checkpoint regravado que não confere e as rodadas paradas seguintes, todas pelo
- * {@link AnchorJob}, que registra a falha da rodada. Os canários são gerados por código, só com
- * letras.
+ * {@link AnchorJob}, que registra a falha da rodada. Também a conferência diária (linha com o
+ * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar)
+ * e a subida do {@code worker} recusada sem {@code WormPort} e com um bucket fora do modo
+ * compliance. Os canários são gerados por código, só com letras.
  */
 public final class AnchorLogScan {
 
@@ -162,6 +172,85 @@ public final class AnchorLogScan {
         withToken(Checkpointer.build("production", List.of(head), null, start), new byte[1])
             .withWorm(CheckpointWorm.key("production", 1), "1"));
     job(ahead, ahead.checkpointer());
+
+    // Conferência diária: linha com o carimbo trocado por um canário (divergência e parada), versão
+    // extra com o canário, versões fora do modo compliance, chave canário no prefixo e WORM fora do
+    // ar, todas pelo AnchorConferenceJob
+    UnitRig daily = new UnitRig(start);
+    daily.store.heads("production", List.of(head));
+    job(daily, daily.checkpointer());
+    StoredCheckpoint written = daily.store.checkpoints.get("production").get(1L);
+    daily
+        .store
+        .checkpoints
+        .get("production")
+        .put(1L, withToken(written, canaries.get("token").getBytes(StandardCharsets.UTF_8)));
+    daily.worm.appendVersion(
+        CheckpointWorm.key("production", 1),
+        canaries.get("token").getBytes(StandardCharsets.UTF_8));
+    daily.worm.putIfAbsent("checkpoints/production/" + canaries.get("key"), new byte[] {1});
+    daily.worm.retentionOfEveryVersion(new WormRetention(WormLockMode.NONE, null));
+    WormCompliance compliance = new WormCompliance(Duration.ofDays(3650), false);
+    conference(
+        daily,
+        new AnchorConference(
+            daily.store,
+            daily.worm,
+            compliance,
+            Duration.ofMinutes(75),
+            daily.clock,
+            daily.metrics));
+    SwitchableWorm down = new SwitchableWorm(daily.worm);
+    down.failReads = true;
+    conference(
+        daily,
+        new AnchorConference(
+            daily.store, down, compliance, Duration.ofMinutes(75), daily.clock, daily.metrics));
+
+    // Subida do worker recusada: sem WormPort, com o bucket configurado com um canário, e com o
+    // bucket de um ambiente fora do modo compliance
+    ApplicationContextRunner worker =
+        new ApplicationContextRunner()
+            .withConfiguration(AutoConfigurations.of(WormWorkerAutoConfiguration.class))
+            .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
+            .withPropertyValues(
+                "okei.environment=production",
+                "okei.worm.minimum-retention=P3650D",
+                "okei.worm.provider.production.bucket=" + canaries.get("key"));
+    worker.run(context -> refused(context.getStartupFailure()));
+    worker
+        .withBean(
+            io.github.okeimind.shared.WormPort.class,
+            () ->
+                new io.github.okeimind.shared.adapters.worm.VersionAppendingWorm()
+                    .bucketLock(
+                        WormEnvironment.SANDBOX,
+                        new WormBucketLock(WormLockMode.GOVERNANCE, Duration.ofDays(3650))))
+        .run(context -> refused(context.getStartupFailure()));
+  }
+
+  private void refused(Throwable failure) {
+    if (failure == null) {
+      throw new IllegalStateException("the worker must not start");
+    }
+    StringWriter trace = new StringWriter();
+    failure.printStackTrace(new PrintWriter(trace));
+    exceptionTexts.add(failure.getMessage() + trace);
+    CALLER.warn("worker refused: failure={}", failure.getClass().getName());
+  }
+
+  private void conference(UnitRig rig, AnchorConference conference) {
+    try {
+      new AnchorConferenceJob(conference).confer();
+    } catch (RuntimeException e) {
+      StringWriter trace = new StringWriter();
+      e.printStackTrace(new PrintWriter(trace));
+      exceptionTexts.add(e.getMessage() + trace);
+    }
+    for (String environment : List.of("production", "sandbox")) {
+      outcomes.add(
+          environment + " halts=" + rig.store.halts.getOrDefault(environment, List.of()).size());
+    }
   }
 
   private void job(UnitRig rig, Checkpointer checkpointer) {

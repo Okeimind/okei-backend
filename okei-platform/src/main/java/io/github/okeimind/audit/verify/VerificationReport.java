@@ -35,7 +35,13 @@ public record VerificationReport(
   /** Modo da verificação. */
   public enum Mode {
     /** Só com o banco: cadeia, checkpoints, árvore, folhas e {@code genTime}, sem a WORM. */
-    DATABASE_ONLY
+    DATABASE_ONLY,
+    /**
+     * Verificação completa: o modo só com o banco mais a WORM (igualdade nos dois sentidos,
+     * contiguidade das chaves, versões e modo compliance) e o carimbo guardado conferido contra as
+     * âncoras do ambiente.
+     */
+    WITH_WORM
   }
 
   /** Ataques que o modo não cobre: conjunto fechado, a única lista de limites do relatório. */
@@ -84,8 +90,14 @@ public record VerificationReport(
     Objects.requireNonNull(totals, "totals");
   }
 
-  /** O que este modo não cobre, dito no próprio relatório. */
+  /**
+   * O que o modo só com o banco não cobre, dito no próprio relatório. A verificação completa cobre
+   * os três, e a lista sai vazia.
+   */
   public List<Limitation> notCovered() {
+    if (mode == Mode.WITH_WORM) {
+      return List.of();
+    }
     return List.of(
         Limitation.RESTAMPED_CHECKPOINT,
         Limitation.DELETED_LAST_CHECKPOINTS,
@@ -93,11 +105,12 @@ public record VerificationReport(
   }
 
   /**
-   * Se a assinatura e a cadeia de certificados do carimbo foram validadas. Neste modo, não: o
-   * {@code genTime} e o resumo são lidos do token sem validar quem o assinou.
+   * Se a assinatura e a cadeia de certificados do carimbo foram validadas. No modo só com o banco,
+   * não: o {@code genTime} e o resumo são lidos do token sem validar quem o assinou. Na verificação
+   * completa, sim, contra as âncoras do ambiente.
    */
   public boolean stampSignatureChecked() {
-    return false;
+    return mode == Mode.WITH_WORM;
   }
 
   public boolean passed() {
@@ -116,7 +129,9 @@ public record VerificationReport(
     json.put("environment", environment);
     json.put("complete", complete);
     json.put("passed", passed());
-    json.put("not_covered", notCovered().stream().map(Enum::name).toList());
+    if (mode == Mode.DATABASE_ONLY) {
+      json.put("not_covered", notCovered().stream().map(Enum::name).toList());
+    }
     json.put("stamp_signature_checked", stampSignatureChecked());
     Map<String, @Nullable Object> parametersJson = new LinkedHashMap<>();
     parametersJson.put("max_stamp_delay", parameters.maxStampDelay().toString());

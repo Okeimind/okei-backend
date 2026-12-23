@@ -75,6 +75,13 @@ final class JdbcAnchorStore implements AnchorStore {
 
   private static final int LEAF_BATCH = 1_000;
 
+  private static final String IDS_AFTER =
+      "SELECT id FROM public.audit_checkpoint WHERE environment = ? AND id > ? ORDER BY id"
+          + " LIMIT ?";
+
+  /** Ids lidos por consulta em {@link #checkpointIdsAfter} e {@link #ids}. */
+  static final int ID_PAGE = 10_000;
+
   private final DataSource dataSource;
 
   JdbcAnchorStore(DataSource dataSource) {
@@ -148,6 +155,45 @@ final class JdbcAnchorStore implements AnchorStore {
   public Optional<StoredCheckpoint> checkpoint(String environment, long id) {
     return transaction(
         true, connection -> checkpoint(connection, environment, CHECKPOINT_BY_ID, id));
+  }
+
+  @Override
+  public List<Long> checkpointIdsAfter(String environment, long afterId) {
+    return transaction(true, connection -> ids(connection, environment, afterId));
+  }
+
+  /**
+   * Ids dos checkpoints do ambiente depois de {@code afterId}, em ordem, pela conexão de quem
+   * chama, em páginas.
+   */
+  static List<Long> ids(Connection connection, String environment, long afterId)
+      throws SQLException {
+    List<Long> ids = new ArrayList<>();
+    long after = afterId;
+    while (true) {
+      int read = 0;
+      try (PreparedStatement statement = connection.prepareStatement(IDS_AFTER)) {
+        statement.setString(1, environment);
+        statement.setLong(2, after);
+        statement.setInt(3, ID_PAGE);
+        try (ResultSet row = statement.executeQuery()) {
+          while (row.next()) {
+            after = row.getLong(1);
+            ids.add(after);
+            read++;
+          }
+        }
+      }
+      if (read < ID_PAGE) {
+        return ids;
+      }
+    }
+  }
+
+  /** O checkpoint com o id, com as folhas, pela conexão de quem chama. */
+  static Optional<StoredCheckpoint> checkpoint(Connection connection, String environment, long id)
+      throws SQLException {
+    return checkpoint(connection, environment, CHECKPOINT_BY_ID, id);
   }
 
   private static Optional<StoredCheckpoint> checkpoint(

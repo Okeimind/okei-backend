@@ -16,12 +16,14 @@ import org.jspecify.annotations.Nullable;
  * resto do hash. A lista nunca vem de constante: uma partição criada à mão também guarda chave e
  * também é reescrita.
  *
- * @param table nome da tabela da partição como o {@code regclass} o escreve: com aspas quando
- *     precisa e com o esquema quando ele não é o {@code public}
+ * @param table nome da tabela da partição como o {@code regclass} o escreveria com {@code public}
+ *     no caminho: com aspas quando precisa e com o esquema quando ele não é o {@code public}
  * @param modulus módulo do hash, ou -1 se o limite não é de hash
  * @param remainder resto do hash, ou -1 se o limite não é de hash
+ * @param qualifiedTable o mesmo nome, sempre com o esquema: é o que vai no SQL, porque a sessão do
+ *     {@code ks_maintainer} não tem {@code public} no {@code search_path}
  */
-public record SignerKeyPartition(String table, int modulus, int remainder) {
+public record SignerKeyPartition(String table, int modulus, int remainder, String qualifiedTable) {
 
   /** Número de partições da migração. Muda só por migração nova. */
   public static final int MODULUS = 16;
@@ -60,25 +62,37 @@ public record SignerKeyPartition(String table, int modulus, int remainder) {
     List<SignerKeyPartition> partitions = new ArrayList<>();
     try (PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT c.oid::pg_catalog.regclass::text, c.relpartbound::text"
+                "SELECT CASE WHEN n.nspname = 'public' THEN pg_catalog.quote_ident(c.relname)"
+                    + " ELSE pg_catalog.quote_ident(n.nspname) || '.'"
+                    + " || pg_catalog.quote_ident(c.relname) END, c.relpartbound::text,"
+                    + " pg_catalog.quote_ident(n.nspname) || '.' || pg_catalog.quote_ident(c.relname)"
                     + " FROM pg_catalog.pg_inherits i"
                     + " JOIN pg_catalog.pg_class c ON c.oid = i.inhrelid"
-                    + " WHERE i.inhparent = 'public.signer_key'::regclass");
+                    + " JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace"
+                    + " WHERE i.inhparent = 'public.signer_key'::pg_catalog.regclass");
         ResultSet result = statement.executeQuery()) {
       while (result.next()) {
-        partitions.add(of(result.getString(1), result.getString(2)));
+        partitions.add(of(result.getString(1), result.getString(2), result.getString(3)));
       }
     }
     partitions.sort(ORDER);
     return partitions;
   }
 
+  /** Partição só para o rótulo, pelo nome que o catálogo deu. */
   static SignerKeyPartition of(String table, @Nullable String bound) {
+    return of(table, bound, table);
+  }
+
+  static SignerKeyPartition of(String table, @Nullable String bound, String qualifiedTable) {
     Matcher matcher = HASH_BOUND.matcher(bound == null ? "" : bound);
     if (!matcher.find()) {
-      return new SignerKeyPartition(table, -1, -1);
+      return new SignerKeyPartition(table, -1, -1, qualifiedTable);
     }
     return new SignerKeyPartition(
-        table, Integer.parseInt(matcher.group(1)), Integer.parseInt(matcher.group(2)));
+        table,
+        Integer.parseInt(matcher.group(1)),
+        Integer.parseInt(matcher.group(2)),
+        qualifiedTable);
   }
 }
