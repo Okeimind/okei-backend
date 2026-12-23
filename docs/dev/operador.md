@@ -34,6 +34,22 @@ A ferramenta é a classe `io.github.okeimind.ops.cli.OpsTool`. Ela sobe só com 
 - Os argumentos da linha de comando nunca viram propriedade do Spring. URL e senha do banco vêm do ambiente (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_PASSWORD`), e `okei.environment` é obrigatório, como em toda subida (`OKEI_ENVIRONMENT`). O ambiente da organização (`production` ou `sandbox`) é argumento do comando e não se confunde com ele.
 - No perfil `ops`, o log JSON vai para a saída de erro, a partir de `WARN`.
 
+## Como rodar
+
+A ferramenta vem no mesmo jar do `okei-platform` e sobe pelo `PropertiesLauncher` do Spring Boot, com a classe da ferramenta em `loader.main`:
+
+```sh
+OKEI_ENVIRONMENT=production \
+SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/okei \
+SPRING_DATASOURCE_PASSWORD=<senha do app_ops> \
+java -cp okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  -Dloader.main=io.github.okeimind.ops.cli.OpsTool \
+  org.springframework.boot.loader.launch.PropertiesLauncher \
+  create-organization --environment sandbox --name "Organização" --operator <id>
+```
+
+No ambiente local, na raiz do repositório e com o Compose de pé, basta `OKEI_ENVIRONMENT=local SPRING_PROFILES_ACTIVE=local` no lugar da URL e da senha: o perfil `local` lê a senha do `app_ops` do `.okei-local/compose.env`. O `LocalEnvironmentIT` sobe a ferramenta assim, confere que ela conecta como `app_ops` e provisiona uma organização no banco do Compose.
+
 ## Comandos
 
 | Comando | Opções |

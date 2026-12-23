@@ -129,6 +129,25 @@ public final class OpsToolHarness {
         exit, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
   }
 
+  /** Roda a ferramenta inteira com um ajuste próprio do construtor, como o do perfil local. */
+  public static Run runWith(Consumer<SpringApplicationBuilder> customization, String... args) {
+    ByteArrayOutputStream out = new ByteArrayOutputStream();
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+    int exit;
+    try (PrintStream outStream = new PrintStream(out, true, StandardCharsets.UTF_8);
+        PrintStream errStream = new PrintStream(err, true, StandardCharsets.UTF_8)) {
+      exit = withoutLoggingSystem(() -> OpsTool.execute(args, outStream, errStream, customization));
+    }
+    return new Run(
+        exit, out.toString(StandardCharsets.UTF_8), err.toString(StandardCharsets.UTF_8));
+  }
+
+  /** Sobe o contexto da ferramenta com um ajuste próprio do construtor. */
+  public static ConfigurableApplicationContext openWith(
+      Consumer<SpringApplicationBuilder> customization) {
+    return withoutLoggingSystem(() -> OpsTool.start(customization));
+  }
+
   /** Um contexto da ferramenta aberto, para rodar vários comandos em paralelo. */
   public ConfigurableApplicationContext open() {
     return withoutLoggingSystem(() -> OpsTool.start(customization()));
