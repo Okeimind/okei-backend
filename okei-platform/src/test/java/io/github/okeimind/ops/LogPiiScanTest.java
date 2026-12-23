@@ -425,10 +425,11 @@ class LogPiiScanTest {
    * hexadecimal, Base64 ou como lista de bytes.
    */
   /**
-   * Caminhos de falha da destruição de chave, da união, do verificador, da reescrita e do ciclo de
-   * WAL: nenhuma linha de log, texto de exceção nem rótulo de métrica traz a chave do signatário, a
-   * {@code wrapped_key} nem a chave mestra de teste, e a falha do ciclo não traz nome de segmento
-   * do {@code pg_wal}.
+   * Caminhos de falha da destruição de chave, da união, do verificador, da reescrita, da
+   * verificação de partições e do ciclo de WAL: nenhuma linha de log, texto de exceção nem rótulo
+   * de métrica traz a chave do signatário, a {@code wrapped_key}, a chave mestra de teste, o {@code
+   * key_ref}, o nome do gatilho a mais, o corpo da função trocada, o hash dele nem o {@code
+   * proconfig}, e a falha do ciclo não traz nome de segmento do {@code pg_wal}.
    */
   @Test
   void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
@@ -439,7 +440,18 @@ class LogPiiScanTest {
     assertThat(scan.lines).isNotEmpty();
     assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
     assertThat(scan.meterTexts).isNotEmpty();
-    assertThat(scan.canaries).containsOnlyKeys("master key", "signer key", "wrapped key");
+    assertThat(scan.canaries)
+        .containsOnlyKeys(
+            "master key",
+            "signer key",
+            "wrapped key",
+            "key ref",
+            "trigger name",
+            "function body",
+            "function body hash",
+            "function config",
+            "rule name",
+            "function name");
     String output =
         String.join("", scan.lines)
             + String.join("", scan.exceptionTexts)
@@ -452,6 +464,10 @@ class LogPiiScanTest {
         .contains("destroyed_key_present")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
+        .contains("signer_key partition kek fails trigger")
+        .contains("signer_key partition parent fails destroy_function")
+        .contains("signer_key partition tombstone_log fails rule")
+        .contains("signer_key partition parent fails maintainer_functions")
         .contains("keystore_app_plan_unprotected")
         .contains("keystore_secret_statistics")
         .contains("dead row versions")
@@ -472,7 +488,7 @@ class LogPiiScanTest {
       assertThat(text).as(text).doesNotContain("tag(");
     }
     assertThat(String.join("", scan.meterTexts)).doesNotContain("key_ref");
-    // O único rótulo das métricas do keystore é partition, com o resto (0 a 15) ou other.
+    // O único rótulo das métricas do keystore é partition, com o resto (0 a 15), other ou a tabela.
     java.util.regex.Pattern tag = java.util.regex.Pattern.compile("tag\\(([^=]+)=([^)]*)\\)");
     List<String> keystoreMeters =
         scan.meterTexts.stream().filter(text -> text.contains("okei.keystore.")).toList();
@@ -481,7 +497,10 @@ class LogPiiScanTest {
       java.util.regex.Matcher matcher = tag.matcher(text);
       while (matcher.find()) {
         assertThat(matcher.group(1)).as(text).isEqualTo("partition");
-        assertThat(matcher.group(2)).as(text).matches("[0-9]|1[0-5]|other|parent");
+        assertThat(matcher.group(2))
+            .as(text)
+            .matches(
+                "[0-9]|1[0-5]|other|parent|kek|tombstone_log|maintenance_run|signer_key_rewrite");
       }
     }
   }

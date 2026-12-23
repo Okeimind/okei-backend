@@ -22,15 +22,39 @@ import javax.sql.DataSource;
  * copia tupla morta, a 2 tem a sessão derrubada pelo servidor e a 3 tem estatística de coluna
  * secreta. A verificação vê a partição 1 sem {@code STATISTICS 0} e sem {@code MAINTAIN}, a 2 com
  * privilégio do {@code ks_app}, e os restos 4 a 15 sem partição. A mensagem de cada erro do
- * servidor traz o canário, como o detalhe do PostgreSQL traria a linha.
+ * servidor traz o canário, como o detalhe do PostgreSQL traria a linha. O catálogo também tem um
+ * gatilho a mais na {@code kek}, uma regra na {@code tombstone_log} e uma função {@code SECURITY
+ * DEFINER} a mais do {@code ks_maintainer}, com os nomes dados, e a {@code destroy_signer_key} com
+ * o corpo dado e outro {@code search_path}.
  */
 final class FakeKeystoreCatalog {
 
+  /** {@code proconfig} trocado da {@code destroy_signer_key} do catálogo falso. */
+  static final String SWAPPED_CONFIG = "search_path=public, pg_catalog, pg_temp";
+
   private final String canary;
+  private final String triggerName;
+  private final String destroyBody;
+  private final String ruleName;
+  private final String functionName;
   private final AtomicLong filenodes = new AtomicLong(1000);
 
   FakeKeystoreCatalog(String canary) {
+    this(
+        canary,
+        "okei_extra_trigger",
+        "\nBEGIN\n  RETURN false;\nEND\n",
+        "okei_extra_rule",
+        "okei_extra_function");
+  }
+
+  FakeKeystoreCatalog(
+      String canary, String triggerName, String destroyBody, String ruleName, String functionName) {
     this.canary = canary;
+    this.triggerName = triggerName;
+    this.destroyBody = destroyBody;
+    this.ruleName = ruleName;
+    this.functionName = functionName;
   }
 
   DataSource dataSource() {
@@ -76,7 +100,7 @@ final class FakeKeystoreCatalog {
                 if (method.getName().startsWith("set")) {
                   if (sql.contains("secret_column_statistics")
                       && args.length > 1
-                      && "signer_key_p03".equals(args[1])) {
+                      && "public.signer_key_p03".equals(args[1])) {
                     rows.add(new Object[] {2});
                   }
                   yield null;
@@ -88,7 +112,45 @@ final class FakeKeystoreCatalog {
 
   private List<Object[]> rowsFor(String sql) {
     List<Object[]> rows = new ArrayList<>();
-    if (sql.contains("pg_db_role_setting")) {
+    if (sql.contains("rulename")) {
+      // Uma regra na tombstone_log, com o nome dado.
+      rows.add(new Object[] {"tombstone_log", "tombstone_log", null, ruleName});
+    } else if (sql.contains("maintainer_functions")) {
+      // As duas da migração e uma função a mais que o ks_maintainer executa.
+      rows.add(new Object[] {"public.secret_column_statistics()"});
+      rows.add(new Object[] {"public.secret_column_statistics(2205)"});
+      rows.add(new Object[] {"public." + functionName + "()"});
+    } else if (sql.contains("pg_trigger")) {
+      // Os dois gatilhos da tombstone_log e um a mais na kek, com o nome dado.
+      rows.add(
+          new Object[] {
+            "tombstone_log",
+            "tombstone_log",
+            null,
+            "tombstone_log_append_only",
+            27,
+            "O",
+            true,
+            "public.tombstone_log_append_only()"
+          });
+      rows.add(
+          new Object[] {
+            "tombstone_log",
+            "tombstone_log",
+            null,
+            "tombstone_log_no_truncate",
+            34,
+            "O",
+            true,
+            "public.tombstone_log_append_only()"
+          });
+      rows.add(
+          new Object[] {
+            "kek", "kek", null, triggerName, 5, "O", true, "public." + triggerName + "()"
+          });
+    } else if (sql.contains("prosrc")) {
+      rows.add(new Object[] {destroyBody, true, new String[] {SWAPPED_CONFIG}, "ks_migrator"});
+    } else if (sql.contains("pg_db_role_setting")) {
       // O ks_app perdeu o ajuste de plano: alerta próprio.
       rows.add(new Object[] {false});
     } else if (sql.contains("has_table_privilege")) {
@@ -104,7 +166,8 @@ final class FakeKeystoreCatalog {
               "signer_key_p0" + remainder,
               "{PARTITIONBOUNDSPEC :strategy h :is_default false :modulus 16 :remainder "
                   + remainder
-                  + " :listdatums <>}"
+                  + " :listdatums <>}",
+              "public.signer_key_p0" + remainder
             });
       }
     } else if (sql.contains("FROM public.signer_key_rewrite")) {
