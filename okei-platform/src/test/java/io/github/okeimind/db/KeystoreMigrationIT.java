@@ -95,7 +95,11 @@ class KeystoreMigrationIT {
           "tombstone_log",
           List.of("key_ref uuid", "destroyed_at timestamp with time zone", "reason text"),
           "maintenance_run",
-          List.of("task text", "succeeded_at timestamp with time zone"),
+          List.of(
+              "task text",
+              "succeeded_at timestamp with time zone",
+              "pending_since timestamp with time zone",
+              "beat bigint"),
           "signer_key_rewrite",
           List.of(
               "partition_remainder smallint",
@@ -1047,6 +1051,305 @@ class KeystoreMigrationIT {
     }
   }
 
+  // Estado do ciclo de WAL e grants do WAL
+
+  /** Tarefas aceitas na maintenance_run. Lista fixa, nunca lida da migração. */
+  private static final List<String> MAINTENANCE_TASKS = List.of("signer_key_rewrite", "wal_cycle");
+
+  /** Papéis de que cada papel do keystore é membro, direto ou herdado. Matriz fixa. */
+  private static final Map<String, Set<String>> MEMBERSHIPS =
+      Map.of(
+          "ks_maintainer", Set.of("pg_checkpoint"),
+          "ks_app", Set.of(),
+          "ks_migrator", Set.of());
+
+  /**
+   * Papéis predefinidos que nenhum papel do keystore tem, nem herdado, além do pg_checkpoint, que
+   * só o ks_maintainer tem. Lista fixa.
+   */
+  private static final List<String> FORBIDDEN_PREDEFINED_ROLES =
+      List.of(
+          "pg_read_server_files",
+          "pg_write_server_files",
+          "pg_execute_server_program",
+          "pg_read_all_data",
+          "pg_write_all_data",
+          "pg_monitor",
+          "pg_read_all_settings",
+          "pg_read_all_stats",
+          "pg_stat_scan_tables",
+          "pg_signal_backend",
+          "pg_maintain",
+          "pg_create_subscription",
+          "pg_use_reserved_connections",
+          "pg_signal_autovacuum_worker",
+          "pg_database_owner");
+
+  /** Funções do pg_catalog com grant a papel do keystore. Lista fixa. */
+  private static final Set<String> CATALOG_FUNCTION_GRANTS =
+      Set.of("ks_maintainer pg_ls_waldir EXECUTE", "ks_maintainer pg_switch_wal EXECUTE");
+
+  /**
+   * A maintenance_run aceita só as tarefas da lista fixa, tem a linha wal_cycle com beat 0 e o
+   * resto nulo, beat NOT NULL com DEFAULT 0 e succeeded_at nulável. Dono ks_migrator, sem RLS.
+   * Isca: tarefa fora da lista sai com 23514 pelo ks_maintainer; controle: as duas da lista entram.
+   */
+  @Test
+  void maintenanceRunAcceptsOnlyTheFixedTasksAndHoldsTheWalCycleRow() throws Exception {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT task, succeeded_at, pending_since, beat FROM maintenance_run"
+                  + " WHERE task = 'wal_cycle'")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getTimestamp(2)).isNull();
+        assertThat(result.getTimestamp(3)).isNull();
+        assertThat(result.getLong(4)).isZero();
+        assertThat(result.next()).isFalse();
+      }
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT a.attname, a.attnotnull, pg_get_expr(d.adbin, d.adrelid)"
+                  + " FROM pg_attribute a LEFT JOIN pg_attrdef d"
+                  + " ON d.adrelid = a.attrelid AND d.adnum = a.attnum"
+                  + " WHERE a.attrelid = 'public.maintenance_run'::regclass AND a.attnum > 0"
+                  + " AND NOT a.attisdropped ORDER BY a.attnum")) {
+        List<String> facts = new ArrayList<>();
+        while (result.next()) {
+          facts.add(result.getString(1) + " " + result.getBoolean(2) + " " + result.getString(3));
+        }
+        assertThat(facts)
+            .containsExactly(
+                "task true null",
+                "succeeded_at false null",
+                "pending_since false null",
+                "beat true 0");
+      }
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT pg_get_userbyid(relowner), relrowsecurity, relforcerowsecurity FROM pg_class"
+                  + " WHERE oid = 'public.maintenance_run'::regclass")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("ks_migrator");
+        assertThat(result.getBoolean(2)).isFalse();
+        assertThat(result.getBoolean(3)).isFalse();
+      }
+    }
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      maintainer.setAutoCommit(false);
+      assertThat(
+              sqlState(() -> statement.execute("INSERT INTO maintenance_run (task) VALUES ('x')")))
+          .isEqualTo("23514");
+      maintainer.rollback();
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "INSERT INTO maintenance_run (task) VALUES ('wal_cycle_extra')")))
+          .isEqualTo("23514");
+      maintainer.rollback();
+      assertThat(sqlState(() -> statement.execute("DELETE FROM maintenance_run")))
+          .isEqualTo("42501");
+      maintainer.rollback();
+      assertThat(sqlState(() -> statement.execute("TRUNCATE maintenance_run"))).isEqualTo("42501");
+      maintainer.rollback();
+      for (String task : MAINTENANCE_TASKS) {
+        assertThat(
+                sqlState(() ->
+                    statement.execute(
+                        "INSERT INTO maintenance_run (task) VALUES ('"
+                            + task
+                            + "') ON CONFLICT (task) DO UPDATE SET beat = maintenance_run.beat")))
+            .as(task)
+            .isEqualTo("no error");
+        maintainer.rollback();
+      }
+      assertThat(
+              sqlState(() ->
+                  statement.execute(
+                      "UPDATE maintenance_run SET beat = NULL WHERE task = 'wal_cycle'")))
+          .isEqualTo("23502");
+      maintainer.rollback();
+    }
+  }
+
+  /**
+   * A migração roda sobre um keystore que já tem a linha da reescrita da V5: a linha fica como
+   * estava, com beat 0 e pending_since nulo, e a linha wal_cycle nasce.
+   */
+  @Test
+  void walCycleMigrationKeepsTheRowsAlreadyInTheMaintenanceRun() throws Exception {
+    String database = "okei_keystore_wal_cycle";
+    keystore.executeAsAdmin("CREATE DATABASE " + database);
+    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .target("7")
+        .load()
+        .migrate();
+    Instant rewritten = Instant.parse("2026-12-12T03:00:00.123456Z");
+    try (Connection admin =
+            DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
+        PreparedStatement insert =
+            admin.prepareStatement(
+                "INSERT INTO maintenance_run (task, succeeded_at)"
+                    + " VALUES ('signer_key_rewrite', ?)")) {
+      insert.setTimestamp(1, Timestamp.from(rewritten));
+      insert.executeUpdate();
+    }
+
+    org.flywaydb.core.Flyway.configure()
+        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
+        .locations("classpath:db/keystore")
+        .load()
+        .migrate();
+
+    try (Connection admin =
+            DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT task, succeeded_at, pending_since, beat FROM maintenance_run"
+                    + " ORDER BY task")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("signer_key_rewrite");
+      assertThat(result.getTimestamp(2).toInstant()).isEqualTo(rewritten);
+      assertThat(result.getTimestamp(3)).isNull();
+      assertThat(result.getLong(4)).isZero();
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("wal_cycle");
+      assertThat(result.getTimestamp(2)).isNull();
+      assertThat(result.getTimestamp(3)).isNull();
+      assertThat(result.getLong(4)).isZero();
+      assertThat(result.next()).isFalse();
+    }
+  }
+
+  /**
+   * Grants do WAL, por catálogo: o ks_maintainer executa pg_switch_wal() e pg_ls_waldir() e é
+   * membro só do pg_checkpoint; o ks_app e o ks_migrator não têm nenhum dos dois nem papel
+   * predefinido; nenhum papel do keystore tem um papel da lista fixa, nem herdado.
+   */
+  @Test
+  void walGrantsAreExactlyTheFixedMatrix() throws Exception {
+    Set<String> catalogGrants = new TreeSet<>();
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT grantee.rolname, p.proname, acl.privilege_type FROM pg_proc p"
+                  + " JOIN pg_namespace n ON n.oid = p.pronamespace AND n.nspname = 'pg_catalog'"
+                  + " CROSS JOIN LATERAL aclexplode(p.proacl) acl"
+                  + " JOIN pg_roles grantee ON grantee.oid = acl.grantee"
+                  + " WHERE grantee.rolname LIKE 'ks\\_%'")) {
+        while (result.next()) {
+          catalogGrants.add(
+              result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
+        }
+      }
+      for (Map.Entry<String, Set<String>> entry : MEMBERSHIPS.entrySet()) {
+        Set<String> memberOf = new TreeSet<>();
+        try (ResultSet result =
+            statement.executeQuery(
+                "SELECT r.rolname FROM pg_roles r WHERE r.rolname <> '"
+                    + entry.getKey()
+                    + "' AND pg_has_role('"
+                    + entry.getKey()
+                    + "', r.oid, 'MEMBER')")) {
+          while (result.next()) {
+            memberOf.add(result.getString(1));
+          }
+        }
+        assertThat(memberOf).as(entry.getKey()).isEqualTo(entry.getValue());
+        for (String predefined : FORBIDDEN_PREDEFINED_ROLES) {
+          try (ResultSet result =
+              statement.executeQuery(
+                  "SELECT pg_has_role('" + entry.getKey() + "', '" + predefined + "', 'MEMBER')")) {
+            result.next();
+            assertThat(result.getBoolean(1)).as(entry.getKey() + " " + predefined).isFalse();
+          }
+        }
+      }
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT rolname, has_function_privilege(rolname, 'pg_catalog.pg_switch_wal()',"
+                  + " 'EXECUTE'), has_function_privilege(rolname, 'pg_catalog.pg_ls_waldir()',"
+                  + " 'EXECUTE'), has_function_privilege(rolname,"
+                  + " 'pg_catalog.pg_read_binary_file(text)', 'EXECUTE'),"
+                  + " has_table_privilege(rolname, 'public.maintenance_run',"
+                  + " 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE')"
+                  + " FROM pg_roles WHERE rolname IN ('ks_app', 'ks_maintainer') ORDER BY 1")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("ks_app");
+        for (int column = 2; column <= 5; column++) {
+          assertThat(result.getBoolean(column)).as("ks_app " + column).isFalse();
+        }
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("ks_maintainer");
+        assertThat(result.getBoolean(2)).isTrue();
+        assertThat(result.getBoolean(3)).isTrue();
+        assertThat(result.getBoolean(4)).isFalse();
+      }
+    }
+
+    assertThat(catalogGrants).isEqualTo(CATALOG_FUNCTION_GRANTS);
+  }
+
+  /**
+   * Iscas pelos papéis reais, com SQL direto. O ks_maintainer lista o pg_wal, troca de segmento e
+   * faz CHECKPOINT, mas não lê um segmento com pg_read_binary_file (42501). O ks_app recebe 42501
+   * em pg_switch_wal(), pg_ls_waldir(), CHECKPOINT e em SELECT e UPDATE na maintenance_run.
+   */
+  @Test
+  void onlyTheMaintainerCyclesTheWalAndNobodyReadsTheSegments() throws Exception {
+    String segment;
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      try (ResultSet result =
+          statement.executeQuery(
+              "SELECT name FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$' ORDER BY name"
+                  + " LIMIT 1")) {
+        assertThat(result.next()).isTrue();
+        segment = result.getString(1);
+      }
+      assertThat(sqlState(() -> statement.executeQuery("SELECT pg_switch_wal()").close()))
+          .isEqualTo("no error");
+      assertThat(sqlState(() -> statement.execute("CHECKPOINT"))).isEqualTo("no error");
+      assertThat(
+              sqlState(() ->
+                  statement
+                      .executeQuery("SELECT pg_read_binary_file('pg_wal/" + segment + "')")
+                      .close()))
+          .isEqualTo("42501");
+      assertThat(
+              sqlState(() ->
+                  statement
+                      .executeQuery("SELECT pg_read_binary_file('pg_wal/" + segment + "', 0, 60)")
+                      .close()))
+          .isEqualTo("42501");
+    }
+    try (Connection app = keystore.app();
+        Statement statement = app.createStatement()) {
+      assertThat(sqlState(() -> statement.executeQuery("SELECT pg_switch_wal()").close()))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM pg_ls_waldir()").close()))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("CHECKPOINT"))).isEqualTo("42501");
+      assertThat(sqlState(() -> statement.executeQuery("SELECT * FROM maintenance_run").close()))
+          .isEqualTo("42501");
+      assertThat(sqlState(() -> statement.execute("UPDATE maintenance_run SET beat = beat + 1")))
+          .isEqualTo("42501");
+      assertThat(
+              sqlState(() ->
+                  statement
+                      .executeQuery("SELECT pg_read_binary_file('pg_wal/" + segment + "')")
+                      .close()))
+          .isEqualTo("42501");
+    }
+  }
+
   // Lápide do banco principal
 
   @Test
@@ -1206,7 +1509,8 @@ class KeystoreMigrationIT {
             "4 secret column statistics",
             "5 rewrite rounds and runtime timeouts",
             "6 signer key hash partitions",
-            "7 secret statistics without partition locks");
+            "7 secret statistics without partition locks",
+            "8 wal cycle");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

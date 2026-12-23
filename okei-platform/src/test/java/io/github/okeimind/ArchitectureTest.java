@@ -186,7 +186,9 @@ class ArchitectureTest {
           "porta do repositório de signer_key_tombstone, sem tenant",
           "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
           "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
-              + " por resto de partição, sem chave nem key_ref");
+              + " por resto de partição, sem chave nem key_ref; na mesma transação, o pedido do"
+              + " ciclo de WAL na linha wal_cycle da maintenance_run, também sem tenant, sem chave"
+              + " e sem key_ref");
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só
@@ -1916,6 +1918,7 @@ class ArchitectureTest {
     assertThat(NON_TENANT_REPOSITORIES).containsKey(name);
     assertThat(NON_TENANT_REPOSITORIES.get(name))
         .contains("signer_key_rewrite")
+        .contains("maintenance_run")
         .contains("sem tenant");
     assertThat(production.contain(name)).isTrue();
     assertThat(isRepository(production.get(name))).isTrue();
@@ -1932,6 +1935,7 @@ class ArchitectureTest {
         List.of(
             "io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier",
             "io.github.okeimind.privacy.internal.keys.KeystoreRewrite",
+            "io.github.okeimind.privacy.internal.keys.KeystoreWalCycle",
             "io.github.okeimind.privacy.internal.keys.SignerKeyPartition",
             "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository")) {
       assertThat(production.contain(name)).as(name).isTrue();

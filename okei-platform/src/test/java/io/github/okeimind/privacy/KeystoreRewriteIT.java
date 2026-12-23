@@ -9,6 +9,7 @@ import io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Outcome;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite.Round;
+import io.github.okeimind.privacy.internal.keys.KeystoreWalCycle;
 import io.github.okeimind.shared.MutableClock;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -41,6 +42,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -91,6 +94,9 @@ class KeystoreRewriteIT {
     admin(
         "UPDATE public.signer_key_rewrite SET last_success_at = NULL, last_attempt_at = NULL,"
             + " consecutive_failures = 0, last_error_code = NULL");
+    admin(
+        "UPDATE public.maintenance_run SET pending_since = NULL, succeeded_at = NULL, beat = 0"
+            + " WHERE task = 'wal_cycle'");
   }
 
   @AfterEach
@@ -114,6 +120,18 @@ class KeystoreRewriteIT {
 
   private KeystoreRewrite rewrite(SimpleMeterRegistry registry, DataSource source) {
     return new KeystoreRewrite(source, clock, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+  }
+
+  /** A rodada sem o ciclo de WAL, para ver o pedido gravado antes de o ciclo atendê-lo. */
+  private KeystoreRewrite rewriteWithoutCycle(SimpleMeterRegistry registry, DataSource source) {
+    return new KeystoreRewrite(
+        source,
+        clock,
+        registry,
+        KeystoreRewrite.DEFAULT_LOCK_TIMEOUT,
+        KeystoreRewrite.DEFAULT_RETRY_INTERVAL,
+        KeystoreRewrite.DURATION_CEILING,
+        null);
   }
 
   private KeyService keys() {
@@ -790,6 +808,125 @@ class KeystoreRewriteIT {
     clock.advance(KeystoreRewrite.DEFAULT_RETRY_INTERVAL);
     Round retry = rewrite(new SimpleMeterRegistry()).run();
     assertThat(retry.rewritten()).containsExactly(killed);
+  }
+
+  // Pedido do ciclo de WAL no fim da rodada
+
+  /**
+   * Com uma partição pendente (sem a trava, pela sessão que segura a partição 7), a rodada termina
+   * sem pedir o ciclo: {@code pending_since} fica nulo e o batimento não anda. Quando a nova
+   * tentativa conclui a partição que faltava, a mesma transação grava {@code pending_since} no
+   * instante do fim da rodada, e a execução seguinte faz o ciclo.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"2026-12-13T03:00:00Z", "2026-12-13T03:00:00.500Z", "2026-12-13T03:00:00.123456Z"})
+  void walCycleIsRequestedOnlyWhenTheLastPendingPartitionOfTheDaySucceeds(String start)
+      throws Exception {
+    clock.set(Instant.parse(start));
+    fillEveryPartition(keys(), 1);
+
+    Round round;
+    try (Connection holder = holdAccessShare(7)) {
+      round = rewrite(new SimpleMeterRegistry()).run();
+      holder.commit();
+    }
+    assertThat(round.outcome(7)).contains(Outcome.LOCK_TIMEOUT);
+    assertThat(round.rewritten()).hasSize(15);
+    assertThat(round.walCycle().orElseThrow().outcome())
+        .isEqualTo(KeystoreWalCycle.Outcome.NOT_PENDING);
+    assertThat(walCycle("pending_since")).isNull();
+    assertThat(walCycle("beat")).isEqualTo("0");
+
+    clock.advance(KeystoreRewrite.DEFAULT_RETRY_INTERVAL);
+    Round retry = rewriteWithoutCycle(new SimpleMeterRegistry(), maintainer).run();
+    assertThat(retry.rewritten()).containsExactly(KeystorePartitions.name(7));
+    Instant endOfRound = clock.instant();
+    assertThat(walCyclePendingSince()).isEqualTo(endOfRound);
+
+    clock.advance(Duration.ofMinutes(15));
+    Round next = rewrite(new SimpleMeterRegistry()).run();
+    assertThat(next.rewritten()).isEmpty();
+    assertThat(next.walCycle().orElseThrow().outcome())
+        .isEqualTo(KeystoreWalCycle.Outcome.COMPLETED);
+    assertThat(walCycle("pending_since")).isNull();
+    assertThat(Long.parseLong(walCycle("beat"))).isPositive();
+  }
+
+  /**
+   * O processo morre entre a gravação do sucesso da última partição e a do pedido do ciclo: as duas
+   * estão na mesma transação, e nenhuma fica. A execução seguinte reescreve só a partição que
+   * faltou e grava o pedido.
+   */
+  @Test
+  void crashBetweenTheLastSuccessAndTheCycleRequestKeepsBothOrNeither() throws Exception {
+    fillEveryPartition(keys(), 1);
+    Instant crashed = clock.instant();
+
+    assertThatThrownBy(() -> rewrite(new SimpleMeterRegistry(), crashingOnCycleRequest(16)).run())
+        .isInstanceOf(Crash.class);
+    for (int remainder = 0; remainder < 15; remainder++) {
+      assertThat(lastSuccess(remainder)).as("resto " + remainder).isEqualTo(crashed);
+    }
+    assertThat(lastSuccess(15)).as("o sucesso da última partição saiu com o pedido").isNull();
+    assertThat(walCycle("pending_since")).isNull();
+
+    clock.advance(Duration.ofMinutes(31));
+    Round next = rewriteWithoutCycle(new SimpleMeterRegistry(), maintainer).run();
+    assertThat(next.rewritten()).containsExactly(KeystorePartitions.name(15));
+    assertThat(walCyclePendingSince()).isEqualTo(clock.instant());
+  }
+
+  private static String walCycle(String column) throws SQLException {
+    return query("SELECT " + column + "::text FROM maintenance_run WHERE task = 'wal_cycle'");
+  }
+
+  private static Instant walCyclePendingSince() throws SQLException {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT pending_since FROM maintenance_run WHERE task = 'wal_cycle'")) {
+      result.next();
+      var timestamp = result.getTimestamp(1);
+      return timestamp == null ? null : timestamp.toInstant();
+    }
+  }
+
+  /** {@code ks_maintainer} que morre na gravação de número {@code n} do pedido do ciclo. */
+  private static DataSource crashingOnCycleRequest(int n) {
+    AtomicInteger requests = new AtomicInteger();
+    return (DataSource)
+        Proxy.newProxyInstance(
+            KeystoreRewriteIT.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              Object result = invoke(maintainer, method, args);
+              if (!(result instanceof Connection connection)) {
+                return result;
+              }
+              return Proxy.newProxyInstance(
+                  KeystoreRewriteIT.class.getClassLoader(),
+                  new Class<?>[] {Connection.class},
+                  (inner, call, values) -> {
+                    Object made = invoke(connection, call, values);
+                    if (made instanceof PreparedStatement prepared
+                        && values[0] instanceof String sql
+                        && sql.contains("SET pending_since")) {
+                      return Proxy.newProxyInstance(
+                          KeystoreRewriteIT.class.getClassLoader(),
+                          new Class<?>[] {PreparedStatement.class},
+                          (statement, execute, arguments) -> {
+                            if (execute.getName().equals("executeUpdate")
+                                && requests.incrementAndGet() == n) {
+                              throw new Crash();
+                            }
+                            return invoke(prepared, execute, arguments);
+                          });
+                    }
+                    return made;
+                  });
+            });
   }
 
   // Teto da duração
