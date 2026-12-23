@@ -63,7 +63,7 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 |---|---|
 | `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
 | `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
-| `OKEI_DB_OPS_PASSWORD` | Papel `app_ops`, da ferramenta de operação |
+| `OKEI_DB_OPS_PASSWORD` | Papel `app_ops`, da ferramenta de operação (perfil `ops`, `docs/dev/operador.md`) |
 | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore; as migrações de `db/keystore` rodam com ele |
 | `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |

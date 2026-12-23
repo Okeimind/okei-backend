@@ -189,6 +189,11 @@ class ArchitectureTest {
               + " por resto de partição, sem chave nem key_ref; na mesma transação, o pedido do"
               + " ciclo de WAL na linha wal_cycle da maintenance_run, também sem tenant, sem chave"
               + " e sem key_ref",
+          "io.github.okeimind.iam.internal.JdbcOperatorRepository",
+          "tabela operator, sem tenant e sem RLS: o cadastro dos operadores da plataforma não"
+              + " pertence a organização nenhuma",
+          "io.github.okeimind.iam.internal.OperatorRepository",
+          "porta do repositório de operator, sem tenant",
           "io.github.okeimind.audit.internal.DestroyedKeyEventCheck",
           "lê só a função de bootstrap list_destroyed_key_events, sem tenant: key_ref opaco e"
               + " quantidade de eventos signer.key_destroyed de todos os tenants");
@@ -305,11 +310,13 @@ class ArchitectureTest {
    * acesso ao storage por ambiente fica em {@code tenancy.environment} e é chamado pelos módulos
    * que gravam objetos. O HMAC da trilha e a cifra de campo e de imagem ficam em {@code
    * privacy.crypto}, usados como beans montados pela {@code privacy} (regra 16). A paginação fica
-   * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. Só o
-   * pacote exato: os pacotes abaixo dele continuam fora da interface.
+   * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. A
+   * identidade e o cadastro dos operadores ficam em {@code iam.operator}, usados pela ferramenta de
+   * operação e pelas ferramentas internas futuras. Só o pacote exato: os pacotes abaixo dele
+   * continuam fora da interface.
    */
   static final Set<String> PUBLIC_SUBPACKAGES =
-      Set.of("tenancy.environment", "privacy.crypto", "api.paging");
+      Set.of("tenancy.environment", "privacy.crypto", "api.paging", "iam.operator");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));

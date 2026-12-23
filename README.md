@@ -336,8 +336,9 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
+| `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Todos os perfis expõem o health em `/actuator/health`.
+Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
@@ -360,6 +361,8 @@ A `V11__audit_trail.sql` cria a trilha encadeada do módulo `audit`: `audit_chai
 O verificador da trilha (`audit.verify`) recalcula a cadeia de cada escopo e confere a cadeia de checkpoints de cada ambiente, a árvore de Merkle da RFC 9162, as folhas contra as cabeças recalculadas e o `genTime` de cada carimbo, no modo só com o banco. Lê pela conexão de quem chama, numa transação somente leitura e em páginas, e o relatório traz só ids opacos, `seq`, motivos e contagens, com o que o modo não cobre. Os modos, os motivos, os parâmetros `okei.audit.verify.*` e como o perito roda estão em `docs/dev/audit-verify.md`.
 
 A `V15__anchor_checkpoint_job.sql` prepara o job de checkpoint da âncora (`audit.anchor`, só no perfil `worker`): dá ao `app_worker` `SELECT` e `INSERT` em `audit_checkpoint` e `audit_checkpoint_leaf`, com um gatilho que recusa `UPDATE`, `DELETE` e `TRUNCATE` nelas para todo papel; cria `audit_anchor_halt` (parada persistente por ambiente) e `audit_anchor_halt_ack` (reconhecimento, que só a credencial administrativa insere); e cria as funções de bootstrap `list_advanced_heads` e `event_hash_at`, que só o `app_worker` executa. O job encadeia os checkpoints de cada ambiente, pede o carimbo sobre o cabeçalho, grava o objeto na WORM antes do banco, lê o anterior da WORM e para de forma persistente diante de divergência, até o reconhecimento. O guia é `docs/dev/anchor.md`.
+
+A `V20__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da plataforma, sem tenant e sem RLS, com o nome de exibição sem estatística do planejador, e o papel `app_ops` da ferramenta de operação, sem `BYPASSRLS` e com grant por coluna em `organization`, `api_credential`, `operator` e na trilha. Os papéis de runtime leem só `id` e `status` de `operator`. O cadastro, a identidade e a ferramenta estão em `docs/dev/operador.md`; a matriz do `app_ops`, em `docs/dev/tenant-isolation.md`.
 
 A `V16__list_destroyed_key_events.sql` cria a função de bootstrap `list_destroyed_key_events`, que devolve só `key_ref` e a quantidade de eventos `signer.key_destroyed` de todos os tenants, em ordem de `key_ref`, para o item 3 do verificador de destruição, e o índice parcial que a sustenta; só o `app_worker` a executa. O catálogo de eventos, o evento de destruição de chave e o item 3 estão em `docs/dev/audit.md`.
 

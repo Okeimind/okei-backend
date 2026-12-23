@@ -11,7 +11,7 @@ Toda tabela de tenant tem duas barreiras, independentes. A aplicação recusa o 
 | `app_worker` | sim | Runtime dos jobs, sempre com contexto de tenant. |
 | `app_seal` | sim | Runtime do selo, sempre com contexto de tenant. |
 | `app_validator` | sim | Runtime do validador público. Lê só a projeção pública, já mascarada. Não executa `open_tenant_context`. |
-| `app_ops` | sim | Ferramenta de operação em linha de comando, criado pela `V20__operator_and_ops_role.sql`. Sem `BYPASSRLS`; nas tabelas de tenant, sempre com contexto de tenant. Nunca é usado pelos perfis `api`, `worker`, `seal` e `validator`. |
+| `app_ops` | sim | Ferramenta de operação em linha de comando (perfil `ops`, `docs/dev/operador.md`), criado pela `V20__operator_and_ops_role.sql`. Sem `BYPASSRLS`; nas tabelas de tenant, sempre com contexto de tenant. Nunca é usado pelos perfis `api`, `worker`, `seal` e `validator`. |
 | `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
 | `app_queue` | não | Sem `BYPASSRLS`. É dono apenas das funções de transição da fila, criado pela `V6__bootstrap_and_queue_functions.sql`. Ninguém conecta com ele. |
 
