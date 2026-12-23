@@ -105,7 +105,13 @@ class KeystoreDocsTest {
             "prosecdef",
             "proconfig",
             "KeystoreMigrationIT",
-            "na rodada seguinte, não no momento")
+            "na rodada seguinte, não no momento",
+            "fixa o `search_path` em `pg_catalog, pg_temp`",
+            "pg_rewrite",
+            "regra",
+            "`rule`",
+            "`maintainer_functions`",
+            "secret_column_statistics")
         .doesNotContain("o corpo da função não é lido");
   }
 

@@ -334,7 +334,7 @@ public final class KeystoreRewrite {
       connection.setAutoCommit(true);
       long before = filenode(connection, partition);
       long begin = System.nanoTime();
-      statement.execute("VACUUM (FULL, VERBOSE) " + partition.table());
+      statement.execute("VACUUM (FULL, VERBOSE) " + partition.qualifiedTable());
       elapsed = System.nanoTime() - begin;
       long deadRows = deadRowsKept(statement.getWarnings());
       if (filenode(connection, partition) == before) {
@@ -502,7 +502,7 @@ public final class KeystoreRewrite {
       throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement("SELECT pg_catalog.pg_relation_filenode(?::regclass)")) {
-      statement.setString(1, partition.table());
+      statement.setString(1, partition.qualifiedTable());
       try (ResultSet result = statement.executeQuery()) {
         result.next();
         return result.getLong(1);
@@ -518,7 +518,7 @@ public final class KeystoreRewrite {
       throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement("SELECT public.secret_column_statistics(?::regclass)")) {
-      statement.setString(1, partition.table());
+      statement.setString(1, partition.qualifiedTable());
       try (ResultSet result = statement.executeQuery()) {
         result.next();
         return result.getInt(1);

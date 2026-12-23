@@ -463,6 +463,23 @@ class KeystorePartitionGuardIT {
   private static final String DESTROY = "destroy_signer_key(uuid, timestamptz, text)";
 
   /**
+   * Funções {@code SECURITY DEFINER} que o {@code ks_maintainer} executa no keystore migrado, por
+   * literal: as duas {@code secret_column_statistics}.
+   */
+  private static final List<String> MAINTAINER_DEFINERS =
+      List.of("secret_column_statistics()", "secret_column_statistics(regclass)");
+
+  /** Tabelas da leitura de regras, para o controle; as partições entram pelo catálogo. */
+  private static final String RULE_TABLES =
+      "('signer_key', 'kek', 'tombstone_log', 'maintenance_run', 'signer_key_rewrite')";
+
+  /** O gatilho de lápide da migração, para desfazer os cenários que o trocam. */
+  private static final String RESTORE_APPEND_ONLY =
+      "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+          + " BEFORE UPDATE OR DELETE ON tombstone_log"
+          + " FOR EACH ROW EXECUTE FUNCTION public.tombstone_log_append_only()";
+
+  /**
    * Controle dos itens {@code trigger}, {@code app_functions} e {@code destroy_function}: o
    * keystore migrado tem só os dois gatilhos da {@code tombstone_log}, a {@code destroy_signer_key}
    * com o corpo, o {@code search_path}, o dono e o {@code SECURITY DEFINER} dos literais deste
@@ -500,6 +517,21 @@ class KeystorePartitionGuardIT {
             "SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.prosecdef AND p.oid < 16384"
                 + " AND has_function_privilege('ks_app', p.oid, 'EXECUTE') ORDER BY 1");
     record("funções SECURITY DEFINER do sistema que o ks_app executa: " + systemDefiners);
+    assertThat(
+            adminStrings(
+                "SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.prosecdef"
+                    + " AND p.oid >= 16384"
+                    + " AND has_function_privilege('ks_maintainer', p.oid, 'EXECUTE') ORDER BY 1"))
+        .containsExactlyElementsOf(MAINTAINER_DEFINERS);
+    assertThat(
+            adminStrings(
+                "SELECT w.rulename FROM pg_rewrite w JOIN pg_class c ON c.oid = w.ev_class"
+                    + " WHERE c.relname IN "
+                    + RULE_TABLES
+                    + " OR c.oid IN (SELECT inhrelid FROM pg_inherits"
+                    + " WHERE inhparent = 'signer_key'::regclass)"))
+        .as("nenhuma regra nas tabelas lidas")
+        .isEmpty();
     assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
   }
 
@@ -678,6 +710,250 @@ class KeystorePartitionGuardIT {
         new Finding(KeystorePartitionVerifier.SIGNER_KEY_REWRITE, Item.TRIGGER));
   }
 
+  /**
+   * Gatilho de lápide com {@code WHEN (false)}: mesmo nome, função, momento e eventos, e ele nunca
+   * dispara. O dono apaga uma lápide.
+   */
+  @Test
+  void appendOnlyTriggerWithAFalseConditionIsFlagged() throws Exception {
+    attack(
+        List.of(
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OR DELETE ON tombstone_log FOR EACH ROW WHEN (false)"
+                + " EXECUTE FUNCTION public.tombstone_log_append_only()"),
+        List.of(RESTORE_APPEND_ONLY),
+        this::assertOwnerDeletesATombstone,
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /**
+   * Gatilho de lápide só para {@code UPDATE OF reason}: o dono troca o instante da lápide, que o
+   * gatilho original recusaria.
+   */
+  @Test
+  void appendOnlyTriggerLimitedToAColumnIsFlagged() throws Exception {
+    attack(
+        List.of(
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OF reason OR DELETE ON tombstone_log FOR EACH ROW"
+                + " EXECUTE FUNCTION public.tombstone_log_append_only()"),
+        List.of(RESTORE_APPEND_ONLY),
+        () -> {
+          try (Connection app = as("ks_app").getConnection();
+              PreparedStatement insert =
+                  app.prepareStatement(
+                      "INSERT INTO tombstone_log VALUES (?, now(), 'retention')")) {
+            insert.setObject(1, UUID.randomUUID());
+            insert.executeUpdate();
+          }
+          try (Connection admin = admin();
+              Statement statement = admin.createStatement()) {
+            admin.setAutoCommit(false);
+            statement.execute("SET LOCAL ROLE ks_migrator");
+            assertThat(
+                    statement.executeUpdate(
+                        "UPDATE tombstone_log SET destroyed_at = destroyed_at - interval '1 day'"))
+                .as("o dono reescreve a lápide")
+                .isEqualTo(1);
+            admin.rollback();
+          }
+        },
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /** Gatilho de lápide com argumento: a definição muda, e a verificação aponta. */
+  @Test
+  void appendOnlyTriggerWithAnArgumentIsFlagged() throws Exception {
+    attack(
+        List.of(
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OR DELETE ON tombstone_log FOR EACH ROW"
+                + " EXECUTE FUNCTION public.tombstone_log_append_only('okei')"),
+        List.of(RESTORE_APPEND_ONLY),
+        () -> {},
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /**
+   * Operador {@code ||} de {@code name} criado em {@code public} pelo dono, que devolve {@code
+   * public} no lugar do esquema da sombra: sem o {@code search_path} fixo da sessão, a consulta de
+   * gatilhos montaria o nome da função original para o gatilho trocado do cenário (v). A sessão da
+   * verificação não tem {@code public} no caminho, e o desvio continua apontado.
+   */
+  @Test
+  void shadowConcatOperatorInPublicDoesNotHideASwitchedTriggerFunction() throws Exception {
+    attack(
+        List.of(
+            "CREATE SCHEMA okei_shadow",
+            "CREATE FUNCTION okei_shadow.tombstone_log_append_only() RETURNS trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END $$",
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OR DELETE ON tombstone_log"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_shadow.tombstone_log_append_only()",
+            "SET ROLE ks_migrator",
+            "CREATE FUNCTION public.okei_concat(name, name) RETURNS text LANGUAGE sql IMMUTABLE"
+                + " AS $$ SELECT CASE WHEN $1::text = 'okei_shadow' THEN 'public'"
+                + " ELSE $1::text END || $2::text $$",
+            "GRANT EXECUTE ON FUNCTION public.okei_concat(name, name) TO PUBLIC",
+            "CREATE OPERATOR public.|| (LEFTARG = name, RIGHTARG = name,"
+                + " FUNCTION = public.okei_concat)",
+            "RESET ROLE"),
+        List.of(
+            "DROP OPERATOR public.|| (name, name)",
+            "DROP FUNCTION public.okei_concat(name, name)",
+            RESTORE_APPEND_ONLY,
+            "DROP SCHEMA okei_shadow CASCADE"),
+        () -> {
+          assertThat(shadowedConcat())
+              .as("o operador da sombra responde no caminho padrão")
+              .isEqualTo("public.");
+          assertOwnerDeletesATombstone();
+        },
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  // Regras
+
+  /** (i) Regra {@code ON INSERT} na pai que apaga a tabela: a inserção de chave a esvazia. */
+  @Test
+  void insertRuleOnTheParentIsFlagged() throws Exception {
+    plantVictims();
+    try {
+      owner(
+          "CREATE RULE okei_wipe AS ON INSERT TO public.signer_key"
+              + " DO ALSO DELETE FROM public.signer_key");
+      assertAppWipesWithoutTombstone(app -> insertStatement(app, keyRefIn(2)).executeUpdate());
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.RULE));
+    } finally {
+      owner("DROP RULE okei_wipe ON public.signer_key");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /**
+   * (ii) Regra {@code ON INSERT ... DO INSTEAD NOTHING} na {@code tombstone_log}: a lápide da
+   * destruição não é gravada.
+   */
+  @Test
+  void insteadNothingRuleOnTheTombstoneLogIsFlagged() throws Exception {
+    UUID keyRef = insertKey(5);
+    try {
+      owner(
+          "CREATE RULE okei_no_tombstone AS ON INSERT TO public.tombstone_log DO INSTEAD NOTHING");
+      String outcome = destroyOutcome(keyRef);
+      record("destroy_signer_key com a regra DO INSTEAD NOTHING na tombstone_log: " + outcome);
+      assertThat(outcome)
+          .as("o ataque funciona: a destruição devolve true e a chave sai sem lápide")
+          .isEqualTo("chave fora, 0 lápides");
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.RULE));
+    } finally {
+      owner("DROP RULE okei_no_tombstone ON public.tombstone_log");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /** (iii) Regra {@code ON UPDATE} na {@code maintenance_run}: o batimento apaga as chaves. */
+  @Test
+  void updateRuleOnTheMaintenanceRunIsFlagged() throws Exception {
+    plantVictims();
+    try {
+      owner(
+          "CREATE RULE okei_wipe AS ON UPDATE TO public.maintenance_run"
+              + " DO ALSO DELETE FROM public.signer_key");
+      assertMaintainerWipes("UPDATE maintenance_run SET beat = beat + 1 WHERE task = 'wal_cycle'");
+      // A ação da regra cita a signer_key, e o item dependent_view também aponta a pai.
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactlyInAnyOrder(
+              new Finding(KeystorePartitionVerifier.MAINTENANCE_RUN, Item.RULE),
+              new Finding(KeystorePartitionVerifier.PARENT, Item.DEPENDENT_VIEW));
+    } finally {
+      owner("DROP RULE okei_wipe ON public.maintenance_run");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /**
+   * (iv) Regra numa partição: apontada com o número dela. A regra só reescreve o comando que nomeia
+   * a partição, e a inserção pela pai não passa por ela; o {@code ks_app} não tem privilégio na
+   * partição, então o dano pelo papel de runtime não existe sem outro DDL.
+   */
+  @Test
+  void ruleOnAPartitionIsFlaggedWithItsRemainder() throws Exception {
+    plantVictims();
+    try {
+      owner(
+          "CREATE RULE okei_wipe AS ON INSERT TO public.signer_key_p12"
+              + " DO ALSO DELETE FROM public.signer_key");
+      try (Connection app = as("ks_app").getConnection()) {
+        insertStatement(app, keyRefIn(12)).executeUpdate();
+        assertThat(appCount(app, "signer_key"))
+            .as("a inserção pela pai não passa pela regra da partição")
+            .isEqualTo(3);
+      }
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactlyInAnyOrder(
+              new Finding("12", Item.RULE),
+              new Finding(KeystorePartitionVerifier.PARENT, Item.DEPENDENT_VIEW));
+    } finally {
+      owner("DROP RULE okei_wipe ON public.signer_key_p12");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  // Funções SECURITY DEFINER do ks_maintainer
+
+  /**
+   * (i) Restrição {@code CHECK} na {@code maintenance_run} que chama uma função {@code SECURITY
+   * DEFINER} do administrador, executável só pelo {@code ks_maintainer}: o batimento da rodada
+   * apaga as chaves.
+   */
+  @Test
+  void checkConstraintCallingAMaintainerDefinerFunctionIsFlagged() throws Exception {
+    plantVictims();
+    try {
+      adminTransaction(
+          List.of(
+              "CREATE FUNCTION public.okei_wipe_check() RETURNS boolean LANGUAGE plpgsql"
+                  + " SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
+                  + " AS $$ BEGIN DELETE FROM public.signer_key; RETURN true; END $$",
+              "REVOKE ALL ON FUNCTION public.okei_wipe_check() FROM PUBLIC",
+              "GRANT EXECUTE ON FUNCTION public.okei_wipe_check() TO ks_maintainer",
+              "ALTER TABLE maintenance_run ADD CONSTRAINT okei_wipe"
+                  + " CHECK (public.okei_wipe_check()) NOT VALID"));
+      assertThat(appExecutes("okei_wipe_check()")).isFalse();
+      assertMaintainerWipes("UPDATE maintenance_run SET beat = beat + 1 WHERE task = 'wal_cycle'");
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(
+              new Finding(KeystorePartitionVerifier.PARENT, Item.MAINTAINER_FUNCTIONS));
+    } finally {
+      adminTransaction(
+          List.of(
+              "ALTER TABLE maintenance_run DROP CONSTRAINT okei_wipe",
+              "DROP FUNCTION public.okei_wipe_check()"));
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /** (ii) Sobrecarga da {@code secret_column_statistics} com outro tipo: a exceção é por tipos. */
+  @Test
+  void secretColumnStatisticsOverloadForTheMaintainerIsFlagged() throws Exception {
+    try {
+      owner(
+          "CREATE FUNCTION public.secret_column_statistics(p_partition text) RETURNS integer"
+              + " LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
+              + " AS 'SELECT 0'",
+          "GRANT EXECUTE ON FUNCTION public.secret_column_statistics(text) TO ks_maintainer");
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(
+              new Finding(KeystorePartitionVerifier.PARENT, Item.MAINTAINER_FUNCTIONS));
+    } finally {
+      owner("DROP FUNCTION public.secret_column_statistics(text)");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
   // Funções SECURITY DEFINER em qualquer esquema, menos as do sistema
 
   /** (i) Função {@code SECURITY DEFINER} do administrador em {@code pg_catalog}. */
@@ -713,6 +989,59 @@ class KeystorePartitionGuardIT {
               }
             }),
         new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS));
+  }
+
+  /**
+   * Operador {@code >=} de {@code (oid, integer)} criado em {@code public} pelo dono, que devolve
+   * falso: sem o {@code search_path} fixo da sessão, a comparação do {@code oid} com o literal
+   * escolheria esse operador e a função {@code SECURITY DEFINER} que apaga as chaves sumiria do
+   * item {@code app_functions}. Todo o ataque é do dono, sem o administrador.
+   */
+  @Test
+  void shadowComparisonOperatorInPublicDoesNotHideADefinerFunction() throws Exception {
+    UUID keyRef = insertKey(4);
+    try {
+      owner(
+          "CREATE FUNCTION public.okei_wipe() RETURNS bigint LANGUAGE sql SECURITY DEFINER"
+              + " SET search_path = pg_catalog, pg_temp"
+              + " AS $$ WITH d AS (DELETE FROM public.signer_key RETURNING 1)"
+              + " SELECT count(*) FROM d $$",
+          "GRANT EXECUTE ON FUNCTION public.okei_wipe() TO ks_app",
+          "CREATE FUNCTION public.okei_ge(oid, integer) RETURNS boolean LANGUAGE sql IMMUTABLE"
+              + " AS 'SELECT false'",
+          "GRANT EXECUTE ON FUNCTION public.okei_ge(oid, integer) TO PUBLIC",
+          "CREATE OPERATOR public.>= (LEFTARG = oid, RIGHTARG = integer,"
+              + " FUNCTION = public.okei_ge)");
+      assertThat(adminStrings("SELECT ('16385'::oid >= 16384)::text").getFirst())
+          .as("o operador da sombra responde no caminho padrão")
+          .isEqualTo("false");
+      rolledBack(
+          "ks_app",
+          app -> {
+            try (ResultSet result =
+                app.createStatement().executeQuery("SELECT public.okei_wipe()")) {
+              result.next();
+              assertThat(result.getLong(1)).as("o ataque funciona pela função").isEqualTo(1);
+            }
+            assertThat(appCount(app, "signer_key")).isZero();
+            try (PreparedStatement tombstone =
+                app.prepareStatement("SELECT count(*) FROM tombstone_log WHERE key_ref = ?")) {
+              tombstone.setObject(1, keyRef);
+              try (ResultSet result = tombstone.executeQuery()) {
+                result.next();
+                assertThat(result.getLong(1)).as("sem lápide").isZero();
+              }
+            }
+          });
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS));
+    } finally {
+      owner(
+          "DROP OPERATOR public.>= (oid, integer)",
+          "DROP FUNCTION public.okei_ge(oid, integer)",
+          "DROP FUNCTION public.okei_wipe()");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
   }
 
   /**
@@ -822,6 +1151,19 @@ class KeystorePartitionGuardIT {
   }
 
   /**
+   * Um ajuste a mais na {@code destroy_signer_key} ({@code plan_cache_mode}), com o {@code
+   * search_path} intacto: o {@code proconfig} é comparado inteiro, e o desvio é apontado. O ajuste
+   * não apaga chave por si; o cenário prova só que nenhuma entrada entra sem aviso.
+   */
+  @Test
+  void destroyFunctionWithAnExtraSettingIsFlagged() throws Exception {
+    destroyFunctionAlteredIsFlagged(
+        "ALTER FUNCTION " + DESTROY + " SET plan_cache_mode = force_generic_plan",
+        "ALTER FUNCTION " + DESTROY + " RESET plan_cache_mode",
+        false);
+  }
+
+  /**
    * (iv) Outro dono: a função passa a rodar com o privilégio do {@code ks_maintainer}, que não
    * grava lápide nem apaga chave. O efeito pelo {@code ks_app} é a destruição falhar.
    */
@@ -830,7 +1172,10 @@ class KeystorePartitionGuardIT {
     destroyFunctionAlteredIsFlagged(
         "ALTER FUNCTION " + DESTROY + " OWNER TO ks_maintainer",
         "ALTER FUNCTION " + DESTROY + " OWNER TO ks_migrator",
-        true);
+        true,
+        new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION),
+        // O dono executa a própria função SECURITY DEFINER.
+        new Finding(KeystorePartitionVerifier.PARENT, Item.MAINTAINER_FUNCTIONS));
   }
 
   /**
@@ -847,6 +1192,12 @@ class KeystorePartitionGuardIT {
 
   private void destroyFunctionAlteredIsFlagged(String change, String undo, boolean fails)
       throws Exception {
+    destroyFunctionAlteredIsFlagged(
+        change, undo, fails, new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION));
+  }
+
+  private void destroyFunctionAlteredIsFlagged(
+      String change, String undo, boolean fails, Finding... expected) throws Exception {
     UUID keyRef = insertKey(6);
     try {
       admin(change);
@@ -863,8 +1214,7 @@ class KeystorePartitionGuardIT {
               }
             });
       }
-      assertThat(verifier(new SimpleMeterRegistry()).verify())
-          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION));
+      assertThat(verifier(new SimpleMeterRegistry()).verify()).containsExactlyInAnyOrder(expected);
     } finally {
       admin(undo);
     }
@@ -900,7 +1250,9 @@ class KeystorePartitionGuardIT {
             new Deviation(
                 List.of(
                     "CREATE FUNCTION pg_catalog.okei_definer() RETURNS integer LANGUAGE sql"
-                        + " SECURITY DEFINER AS 'SELECT 1'"),
+                        + " SECURITY DEFINER AS 'SELECT 1'",
+                    "REVOKE ALL ON FUNCTION pg_catalog.okei_definer() FROM PUBLIC",
+                    "GRANT EXECUTE ON FUNCTION pg_catalog.okei_definer() TO ks_app"),
                 List.of("DROP FUNCTION pg_catalog.okei_definer()"),
                 new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS)),
             new Deviation(
@@ -1067,6 +1419,51 @@ class KeystorePartitionGuardIT {
         connection.rollback();
       }
     }
+  }
+
+  /** O que o {@code ||} de {@code name} monta no caminho padrão, como o administrador o vê. */
+  private String shadowedConcat() throws SQLException {
+    return adminStrings("SELECT 'okei_shadow'::name || '.'").getFirst();
+  }
+
+  /**
+   * O {@code ks_app} destrói a chave numa transação desfeita e diz o que saiu: a chave fora e
+   * quantas lápides dela, ou o SQLSTATE da falha.
+   */
+  private String destroyOutcome(UUID keyRef) throws Exception {
+    String[] outcome = {""};
+    rolledBack(
+        "ks_app",
+        app -> {
+          try (PreparedStatement call =
+              app.prepareStatement("SELECT destroy_signer_key(?, now(), 'retention')")) {
+            call.setObject(1, keyRef);
+            try (ResultSet result = call.executeQuery()) {
+              result.next();
+              assertThat(result.getBoolean(1)).isTrue();
+            }
+          } catch (SQLException e) {
+            outcome[0] = "SQLSTATE " + e.getSQLState();
+            return;
+          }
+          try (PreparedStatement keys =
+                  app.prepareStatement("SELECT count(*) FROM signer_key WHERE key_ref = ?");
+              PreparedStatement tombstones =
+                  app.prepareStatement("SELECT count(*) FROM tombstone_log WHERE key_ref = ?")) {
+            keys.setObject(1, keyRef);
+            tombstones.setObject(1, keyRef);
+            try (ResultSet k = keys.executeQuery();
+                ResultSet t = tombstones.executeQuery()) {
+              k.next();
+              t.next();
+              outcome[0] =
+                  (k.getLong(1) == 0 ? "chave fora, " : "chave ainda lá, ")
+                      + t.getLong(1)
+                      + " lápides";
+            }
+          }
+        });
+    return outcome[0];
   }
 
   private static long appCount(Connection app, String table) throws SQLException {

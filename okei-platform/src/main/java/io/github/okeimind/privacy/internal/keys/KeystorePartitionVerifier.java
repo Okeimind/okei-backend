@@ -86,6 +86,20 @@ public final class KeystorePartitionVerifier {
               "public.tombstone_log_append_only()",
               "O"));
 
+  /**
+   * Regras esperadas nas mesmas tabelas dos gatilhos, como {@code rótulo nome}. Lista fixa e vazia:
+   * nenhuma migração cria regra nelas.
+   */
+  static final Set<String> RULES = Set.of();
+
+  /**
+   * Funções {@code SECURITY DEFINER} que o {@code ks_maintainer} executa por migração, como {@code
+   * esquema.nome(oids dos tipos)}: as duas {@code secret_column_statistics}, sem argumento e com
+   * {@code regclass}. Lista fixa.
+   */
+  static final Set<String> MAINTAINER_FUNCTIONS =
+      Set.of("public.secret_column_statistics()", "public.secret_column_statistics(2205)");
+
   /** SHA-256 do texto do corpo ({@code prosrc}, em UTF-8) da {@code destroy_signer_key}. */
   static final String DESTROY_BODY_SHA256 =
       "adc4d93d3813e17482ad41df07ee4b1db2b3b83a937663b265df576247c72d24";
@@ -159,7 +173,19 @@ public final class KeystorePartitionVerifier {
      * A {@code destroy_signer_key(uuid, timestamptz, text)} ausente, com outro corpo, outro {@code
      * search_path}, outro dono ou sem {@code SECURITY DEFINER}.
      */
-    DESTROY_FUNCTION("destroy_function");
+    DESTROY_FUNCTION("destroy_function"),
+    /**
+     * Regra ({@code CREATE RULE}) na pai, numa partição, na {@code kek}, na {@code tombstone_log},
+     * na {@code maintenance_run} ou na {@code signer_key_rewrite}: a ação dela roda com o
+     * privilégio do dono da tabela, junto com o comando de quem grava.
+     */
+    RULE("rule"),
+    /**
+     * Função {@code SECURITY DEFINER} que o {@code ks_maintainer} executa, além das duas {@code
+     * secret_column_statistics}: uma restrição ou expressão que a chame roda com o privilégio do
+     * dono na gravação de estado da rodada.
+     */
+    MAINTAINER_FUNCTIONS("maintainer_functions");
 
     private final String value;
 
@@ -280,6 +306,16 @@ public final class KeystorePartitionVerifier {
         }
       }
       triggerLabels.forEach(label -> findings.add(new Finding(label, Item.TRIGGER)));
+      Set<String> ruleLabels = new LinkedHashSet<>();
+      for (String rule : rules(connection)) {
+        if (!RULES.contains(rule)) {
+          ruleLabels.add(rule.substring(0, rule.indexOf(' ')));
+        }
+      }
+      ruleLabels.forEach(label -> findings.add(new Finding(label, Item.RULE)));
+      if (!MAINTAINER_FUNCTIONS.containsAll(maintainerFunctions(connection))) {
+        findings.add(new Finding(PARENT, Item.MAINTAINER_FUNCTIONS));
+      }
       if (!destroyFunctionAsMigrated(connection)) {
         findings.add(new Finding(PARENT, Item.DESTROY_FUNCTION));
       }
@@ -366,21 +402,7 @@ public final class KeystorePartitionVerifier {
     Set<Trigger> triggers = new LinkedHashSet<>();
     try (PreparedStatement statement =
             connection.prepareStatement(
-                "WITH rel AS ("
-                    + " SELECT 'public.signer_key'::regclass::oid AS oid, '"
-                    + PARENT
-                    + "' AS label"
-                    + " UNION ALL SELECT i.inhrelid, NULL FROM pg_catalog.pg_inherits i"
-                    + " WHERE i.inhparent = 'public.signer_key'::regclass"
-                    + " UNION ALL SELECT 'public.kek'::regclass::oid, '"
-                    + KEK
-                    + "' UNION ALL SELECT 'public.tombstone_log'::regclass::oid, '"
-                    + TOMBSTONE_LOG
-                    + "' UNION ALL SELECT 'public.maintenance_run'::regclass::oid, '"
-                    + MAINTENANCE_RUN
-                    + "' UNION ALL SELECT 'public.signer_key_rewrite'::regclass::oid, '"
-                    + SIGNER_KEY_REWRITE
-                    + "')"
+                TABLES
                     + " SELECT rel.label, c.oid::pg_catalog.regclass::text, c.relpartbound::text,"
                     + " t.tgname, t.tgtype, t.tgenabled::text,"
                     + " t.tgqual IS NULL AND t.tgnargs = 0"
@@ -407,6 +429,74 @@ public final class KeystorePartitionVerifier {
       }
     }
     return triggers;
+  }
+
+  /** As tabelas lidas por gatilho e por regra, com o rótulo; {@code NULL} nas partições. */
+  private static final String TABLES =
+      "WITH rel AS ("
+          + " SELECT 'public.signer_key'::regclass::oid AS oid, '"
+          + PARENT
+          + "' AS label"
+          + " UNION ALL SELECT i.inhrelid, NULL FROM pg_catalog.pg_inherits i"
+          + " WHERE i.inhparent = 'public.signer_key'::regclass"
+          + " UNION ALL SELECT 'public.kek'::regclass::oid, '"
+          + KEK
+          + "' UNION ALL SELECT 'public.tombstone_log'::regclass::oid, '"
+          + TOMBSTONE_LOG
+          + "' UNION ALL SELECT 'public.maintenance_run'::regclass::oid, '"
+          + MAINTENANCE_RUN
+          + "' UNION ALL SELECT 'public.signer_key_rewrite'::regclass::oid, '"
+          + SIGNER_KEY_REWRITE
+          + "')";
+
+  /**
+   * Regras das mesmas tabelas dos gatilhos, como {@code rótulo nome}, só pelo catálogo ({@code
+   * pg_rewrite}). A regra de outra tabela que cita a pai ou uma partição fica com o {@code
+   * dependent_view}.
+   */
+  private static Set<String> rules(Connection connection) throws SQLException {
+    Set<String> rules = new LinkedHashSet<>();
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                TABLES
+                    + " SELECT rel.label, c.oid::pg_catalog.regclass::text, c.relpartbound::text,"
+                    + " w.rulename"
+                    + " FROM rel JOIN pg_catalog.pg_class c ON c.oid = rel.oid"
+                    + " JOIN pg_catalog.pg_rewrite w ON w.ev_class = rel.oid");
+        ResultSet result = statement.executeQuery()) {
+      while (result.next()) {
+        String label = result.getString(1);
+        if (label == null) {
+          label = SignerKeyPartition.of(result.getString(2), result.getString(3)).label();
+        }
+        rules.add(label + " " + result.getString(4));
+      }
+    }
+    return rules;
+  }
+
+  /**
+   * Funções {@code SECURITY DEFINER} criadas depois do {@code initdb} que o {@code ks_maintainer}
+   * executa (direto, por {@code PUBLIC} ou por papel herdado), como {@code esquema.nome(oids)}.
+   */
+  private static Set<String> maintainerFunctions(Connection connection) throws SQLException {
+    Set<String> functions = new LinkedHashSet<>();
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                "SELECT n.nspname::text || '.' || f.proname::text || '('"
+                    + " || pg_catalog.array_to_string(f.proargtypes::pg_catalog.oid[], ',')"
+                    + " || ')' AS maintainer_functions"
+                    + " FROM pg_catalog.pg_proc f"
+                    + " JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
+                    + " WHERE f.prosecdef AND f.oid >= "
+                    + FIRST_NORMAL_OID
+                    + " AND pg_catalog.has_function_privilege('ks_maintainer', f.oid, 'EXECUTE')");
+        ResultSet result = statement.executeQuery()) {
+      while (result.next()) {
+        functions.add(result.getString(1));
+      }
+    }
+    return functions;
   }
 
   /** Momento, nível e eventos do {@code tgtype}, na ordem dos bits. */

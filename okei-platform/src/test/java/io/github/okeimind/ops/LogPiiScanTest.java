@@ -449,7 +449,9 @@ class LogPiiScanTest {
             "trigger name",
             "function body",
             "function body hash",
-            "function config");
+            "function config",
+            "rule name",
+            "function name");
     String output =
         String.join("", scan.lines)
             + String.join("", scan.exceptionTexts)
@@ -464,6 +466,8 @@ class LogPiiScanTest {
         .contains("keystore_partition_unprotected")
         .contains("signer_key partition kek fails trigger")
         .contains("signer_key partition parent fails destroy_function")
+        .contains("signer_key partition tombstone_log fails rule")
+        .contains("signer_key partition parent fails maintainer_functions")
         .contains("keystore_app_plan_unprotected")
         .contains("keystore_secret_statistics")
         .contains("dead row versions")

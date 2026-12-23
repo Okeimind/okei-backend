@@ -46,9 +46,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * atraso), verificação de partições com desvios (gatilho a mais e corpo da {@code
  * destroy_signer_key} trocado) e a recusa da conversão da tabela. Os canários são a chave do
  * signatário, a {@code wrapped_key}, a chave mestra de teste, o {@code key_ref}, o nome do gatilho,
- * o corpo da função trocada e o hash dele, gerados por código. Cada exceção é também registrada com
- * a exceção anexada, como faria um chamador descuidado, e os rótulos de métrica entram no texto
- * varrido.
+ * o corpo da função trocada e o hash dele, o nome da regra e o da função a mais, gerados por
+ * código. Cada exceção é também registrada com a exceção anexada, como faria um chamador
+ * descuidado, e os rótulos de métrica entram no texto varrido.
  */
 public final class DestructionLogScan {
 
@@ -249,10 +249,15 @@ public final class DestructionLogScan {
                     .digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     textCanary("function body hash", hash, hash.toUpperCase(java.util.Locale.ROOT));
     textCanary("function config", FakeKeystoreCatalog.SWAPPED_CONFIG);
+    String ruleName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    String functionName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    textCanary("rule name", ruleName);
+    textCanary("function name", functionName);
     clock.advance(Duration.ofHours(24));
     KeystoreRewrite partitioned =
         new KeystoreRewrite(
-            new FakeKeystoreCatalog(wrappedCanary, triggerName, body).dataSource(),
+            new FakeKeystoreCatalog(wrappedCanary, triggerName, body, ruleName, functionName)
+                .dataSource(),
             clock,
             registry,
             KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
