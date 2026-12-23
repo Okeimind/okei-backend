@@ -95,6 +95,19 @@ class AnchorDocsTest {
             "desde a conferência anterior", "1 h 15 min", "só no ambiente", "Não chama a TSA");
   }
 
+  /** A regra da marca e o que só a verificação completa ou uma instância nova percebem. */
+  @Test
+  void markOfTheDailyConferenceAndWhatItDoesNotSee() {
+    assertThat(section(guide, "Conferência diária"))
+        .contains("marca", "sem divergência de conteúdo", "reconhecer")
+        .contains(
+            "linha de checkpoint apagada",
+            "chave segue na WORM",
+            "só a verificação completa",
+            "`CHECKPOINT_MISSING_IN_DATABASE`")
+        .contains("abaixo da marca", "instância nova");
+  }
+
   @Test
   void complianceModeAtStartAndOnRead() {
     assertThat(section(guide, "Modo compliance"))

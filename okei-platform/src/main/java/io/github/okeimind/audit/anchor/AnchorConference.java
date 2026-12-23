@@ -35,10 +35,14 @@ import org.slf4j.LoggerFactory;
  *       gera {@code anchor_gap}.
  * </ul>
  *
- * <p>"Desde a conferência anterior" é o último id conferido por esta instância, guardado em memória
- * por ambiente: a primeira conferência depois da subida compara todos os checkpoints do ambiente. A
- * parada não é gravada de novo enquanto houver uma igual sem reconhecimento. Cada leitura do banco
- * é uma transação curta; nenhuma fica aberta durante a WORM.
+ * <p>"Desde a conferência anterior" sai da marca, guardada em memória por instância e por ambiente:
+ * o último id conferido sem divergência de conteúdo, antes do primeiro id que divergiu. A primeira
+ * conferência depois da subida compara todos os checkpoints do ambiente. Enquanto a divergência
+ * existir, a marca não passa dela, e cada conferência relê os ids seguintes e repete o alerta; a
+ * parada não é gravada de novo enquanto houver uma igual sem reconhecimento. A versão extra e a
+ * versão fora do modo compliance não seguram a marca: elas não têm parada nem reconhecimento.
+ *
+ * <p>Cada leitura do banco é uma transação curta; nenhuma fica aberta durante a WORM.
  */
 public final class AnchorConference {
 
@@ -58,7 +62,11 @@ public final class AnchorConference {
   /** Alerta emitido pela conferência. */
   public record Alert(AnchorAlert alert, long checkpointId, String reason) {}
 
-  /** O que a conferência de um ambiente fez. */
+  /**
+   * O que a conferência de um ambiente fez.
+   *
+   * @param conferredThrough id da marca do ambiente, ou 0 sem marca
+   */
   public record Result(
       String environment, Outcome outcome, List<Alert> alerts, long conferredThrough) {
 
@@ -67,7 +75,7 @@ public final class AnchorConference {
     }
   }
 
-  /** Último checkpoint conferido do ambiente. */
+  /** Último checkpoint do ambiente conferido sem divergência de conteúdo. */
   private record Mark(long id, Instant genTime) {}
 
   private final AnchorStore store;
@@ -102,10 +110,10 @@ public final class AnchorConference {
     long through = previous == null ? 0 : previous.id();
     try {
       versions(environment, alerts, notCompliant);
-      Mark last = compareSince(environment, previous, alerts, notCompliant);
-      if (last != null) {
-        marks.put(environment, last);
-        through = last.id();
+      Mark mark = compareSince(environment, previous, alerts, notCompliant);
+      if (mark != null) {
+        marks.put(environment, mark);
+        through = mark.id();
       }
     } catch (WormException e) {
       LOG.warn(
@@ -141,10 +149,16 @@ public final class AnchorConference {
     }
   }
 
-  /** Compara com a WORM os checkpoints gravados depois da marca e confere a lacuna entre eles. */
+  /**
+   * Compara com a WORM os checkpoints gravados depois da marca e confere a lacuna entre eles. Todos
+   * entram na conta da lacuna; a marca devolvida para antes do primeiro com divergência de
+   * conteúdo.
+   */
   private @Nullable Mark compareSince(
       String environment, @Nullable Mark previous, List<Alert> alerts, Set<Long> notCompliant) {
     Mark last = previous;
+    Mark mark = previous;
+    boolean diverged = false;
     for (long id : store.checkpointIdsAfter(environment, previous == null ? 0 : previous.id())) {
       Optional<StoredCheckpoint> found = store.checkpoint(environment, id);
       if (found.isEmpty()) {
@@ -154,6 +168,7 @@ public final class AnchorConference {
       List<String> versions = worm.versions(environment, id);
       if (versions.isEmpty()) {
         diverge(environment, alerts, id, HaltReason.DATABASE_AHEAD);
+        diverged = true;
       } else {
         String oldest = versions.getFirst();
         Optional<byte[]> content = worm.read(environment, id, oldest);
@@ -163,6 +178,7 @@ public final class AnchorConference {
                     row, CheckpointWorm.key(environment, id), oldest, content.get());
         if (!same) {
           diverge(environment, alerts, id, HaltReason.CHECKPOINT_DIFFERS);
+          diverged = true;
         }
         for (String version : notCompliant.contains(id) ? List.<String>of() : versions) {
           if (!compliance.versionCompliant(
@@ -177,8 +193,11 @@ public final class AnchorConference {
         alert(environment, alerts, AnchorAlert.GAP, id, "none");
       }
       last = new Mark(id, row.tsaGenTime());
+      if (!diverged) {
+        mark = last;
+      }
     }
-    return last;
+    return mark;
   }
 
   /**
