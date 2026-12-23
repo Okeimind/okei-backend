@@ -3,12 +3,16 @@ package io.github.okeimind.privacy.internal.keys;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.HexFormat;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -28,11 +32,20 @@ import org.slf4j.LoggerFactory;
  * primária em {@code key_ref}, o dono {@code ks_migrator}, nenhum privilégio do {@code ks_app} e o
  * {@code MAINTAIN} do {@code ks_maintainer}. Roda no começo de cada rodada da reescrita.
  *
+ * <p>Fora das partições, a mesma verificação confere os gatilhos da pai, das partições, da {@code
+ * kek}, da {@code tombstone_log}, da {@code maintenance_run} e da {@code signer_key_rewrite} contra
+ * a lista fixa {@link #TRIGGERS}, as funções {@code SECURITY DEFINER} que o {@code ks_app} executa
+ * em qualquer esquema (menos as do sistema, pelo {@code oid}) e o corpo, o {@code search_path}, o
+ * dono e o {@code SECURITY DEFINER} da {@code destroy_signer_key}. Um gatilho dispara com o
+ * privilégio do dono da função dele sem que o {@code EXECUTE} seja conferido, e uma função trocada
+ * apaga chave sem lápide pelo único caminho que o {@code ks_app} tem.
+ *
  * <p>Cada desvio sai numa linha de log com o alerta {@value #ALERT}, o rótulo da partição e o item,
- * e soma na métrica {@value #METRIC}, que tem só o rótulo {@code partition} (o resto, de 0 a 15, ou
- * {@code other}) e conta os itens que falharam. A ausência de amostra em {@code pg_stats} não
- * entra: a visão esconde a coluna de quem não tem {@code SELECT} nela, e o {@code ks_maintainer}
- * veria sempre zero.
+ * e soma na métrica {@value #METRIC}, que tem só o rótulo {@code partition} (o resto, de 0 a 15,
+ * {@code other} ou a tabela: {@code parent}, {@code kek}, {@code tombstone_log}, {@code
+ * maintenance_run} ou {@code signer_key_rewrite}) e conta os itens que falharam. A ausência de
+ * amostra em {@code pg_stats} não entra: a visão esconde a coluna de quem não tem {@code SELECT}
+ * nela, e o {@code ks_maintainer} veria sempre zero.
  */
 public final class KeystorePartitionVerifier {
 
@@ -46,6 +59,42 @@ public final class KeystorePartitionVerifier {
 
   /** Rótulo dos desvios da tabela pai. */
   public static final String PARENT = "parent";
+
+  /** Rótulos dos gatilhos das tabelas que não são a {@code signer_key}. */
+  public static final String KEK = "kek";
+
+  public static final String TOMBSTONE_LOG = "tombstone_log";
+  public static final String MAINTENANCE_RUN = "maintenance_run";
+  public static final String SIGNER_KEY_REWRITE = "signer_key_rewrite";
+
+  /**
+   * Gatilhos esperados nas tabelas lidas, fora os internos do sistema (os das chaves estrangeiras).
+   * Lista fixa: os dois da {@code tombstone_log}, habilitados ({@code O}).
+   */
+  static final Set<Trigger> TRIGGERS =
+      Set.of(
+          new Trigger(
+              TOMBSTONE_LOG,
+              "tombstone_log_append_only",
+              "BEFORE ROW DELETE UPDATE",
+              "public.tombstone_log_append_only()",
+              "O"),
+          new Trigger(
+              TOMBSTONE_LOG,
+              "tombstone_log_no_truncate",
+              "BEFORE STATEMENT TRUNCATE",
+              "public.tombstone_log_append_only()",
+              "O"));
+
+  /** SHA-256 do texto do corpo ({@code prosrc}, em UTF-8) da {@code destroy_signer_key}. */
+  static final String DESTROY_BODY_SHA256 =
+      "adc4d93d3813e17482ad41df07ee4b1db2b3b83a937663b265df576247c72d24";
+
+  /** Ajustes da {@code destroy_signer_key} ({@code proconfig}), como o catálogo os guarda. */
+  static final List<String> DESTROY_CONFIG = List.of("search_path=pg_catalog, pg_temp");
+
+  /** Primeiro {@code oid} de objeto criado depois do {@code initdb}: abaixo dele, só o sistema. */
+  static final int FIRST_NORMAL_OID = 16384;
 
   /** Privilégios de tabela de quem não é dono, esperados na pai. Lista fixa. */
   static final Set<String> PARENT_GRANTS = Set.of("ks_app INSERT", "ks_app SELECT");
@@ -99,7 +148,18 @@ public final class KeystorePartitionVerifier {
      * O {@code ks_app} perdeu o {@code plan_cache_mode = force_custom_plan} do papel: o plano
      * genérico volta a travar todas as partições, e a leitura espera a partição em reescrita.
      */
-    PLAN_CACHE_MODE("plan_cache_mode");
+    PLAN_CACHE_MODE("plan_cache_mode"),
+    /**
+     * Gatilho fora da lista fixa {@link #TRIGGERS}, ou um dos esperados com outra função, outro
+     * momento, outro evento, desabilitado ou ausente. A função do gatilho roda com o privilégio do
+     * dono dela, e o {@code EXECUTE} não é conferido para função de gatilho.
+     */
+    TRIGGER("trigger"),
+    /**
+     * A {@code destroy_signer_key(uuid, timestamptz, text)} ausente, com outro corpo, outro {@code
+     * search_path}, outro dono ou sem {@code SECURITY DEFINER}.
+     */
+    DESTROY_FUNCTION("destroy_function");
 
     private final String value;
 
@@ -114,6 +174,13 @@ public final class KeystorePartitionVerifier {
 
   /** Um desvio, com o rótulo da partição e o item. */
   public record Finding(String partition, Item item) {}
+
+  /**
+   * Um gatilho como a verificação o compara: o rótulo da tabela, o nome, o disparo (momento, nível
+   * e eventos, com {@code WHEN}, colunas ou argumentos quando houver), a função com o esquema e o
+   * estado ({@code tgenabled}).
+   */
+  record Trigger(String label, String name, String firing, String function, String enabled) {}
 
   private final DataSource maintainer;
   private final Duration lockTimeout;
@@ -200,6 +267,22 @@ public final class KeystorePartitionVerifier {
         }
         items.forEach(item -> findings.add(new Finding(label, item)));
       }
+      Set<String> triggerLabels = new LinkedHashSet<>();
+      Set<Trigger> triggers = triggers(connection);
+      for (Trigger trigger : triggers) {
+        if (!TRIGGERS.contains(trigger)) {
+          triggerLabels.add(trigger.label());
+        }
+      }
+      for (Trigger expected : TRIGGERS) {
+        if (!triggers.contains(expected)) {
+          triggerLabels.add(expected.label());
+        }
+      }
+      triggerLabels.forEach(label -> findings.add(new Finding(label, Item.TRIGGER)));
+      if (!destroyFunctionAsMigrated(connection)) {
+        findings.add(new Finding(PARENT, Item.DESTROY_FUNCTION));
+      }
     }
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
       if (!present[remainder]) {
@@ -273,6 +356,119 @@ public final class KeystorePartitionVerifier {
     }
   }
 
+  /**
+   * Gatilhos que não são internos do sistema na pai, em cada partição que o catálogo lista, na
+   * {@code kek}, na {@code tombstone_log}, na {@code maintenance_run} e na {@code
+   * signer_key_rewrite}, só pelo catálogo. O gatilho de linha da pai é clonado em cada partição, e
+   * aparece em todas.
+   */
+  private static Set<Trigger> triggers(Connection connection) throws SQLException {
+    Set<Trigger> triggers = new LinkedHashSet<>();
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                "WITH rel AS ("
+                    + " SELECT 'public.signer_key'::regclass::oid AS oid, '"
+                    + PARENT
+                    + "' AS label"
+                    + " UNION ALL SELECT i.inhrelid, NULL FROM pg_catalog.pg_inherits i"
+                    + " WHERE i.inhparent = 'public.signer_key'::regclass"
+                    + " UNION ALL SELECT 'public.kek'::regclass::oid, '"
+                    + KEK
+                    + "' UNION ALL SELECT 'public.tombstone_log'::regclass::oid, '"
+                    + TOMBSTONE_LOG
+                    + "' UNION ALL SELECT 'public.maintenance_run'::regclass::oid, '"
+                    + MAINTENANCE_RUN
+                    + "' UNION ALL SELECT 'public.signer_key_rewrite'::regclass::oid, '"
+                    + SIGNER_KEY_REWRITE
+                    + "')"
+                    + " SELECT rel.label, c.oid::pg_catalog.regclass::text, c.relpartbound::text,"
+                    + " t.tgname, t.tgtype, t.tgenabled::text,"
+                    + " t.tgqual IS NULL AND t.tgnargs = 0"
+                    + "   AND cardinality(t.tgattr::pg_catalog.int2[]) = 0,"
+                    + " n.nspname || '.' || p.proname || '('"
+                    + "   || pg_catalog.pg_get_function_identity_arguments(p.oid) || ')'"
+                    + " FROM rel JOIN pg_catalog.pg_class c ON c.oid = rel.oid"
+                    + " JOIN pg_catalog.pg_trigger t ON t.tgrelid = rel.oid AND NOT t.tgisinternal"
+                    + " JOIN pg_catalog.pg_proc p ON p.oid = t.tgfoid"
+                    + " JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace");
+        ResultSet result = statement.executeQuery()) {
+      while (result.next()) {
+        String label = result.getString(1);
+        if (label == null) {
+          label = SignerKeyPartition.of(result.getString(2), result.getString(3)).label();
+        }
+        triggers.add(
+            new Trigger(
+                label,
+                result.getString(4),
+                firing(result.getInt(5), result.getBoolean(7)),
+                result.getString(8),
+                result.getString(6)));
+      }
+    }
+    return triggers;
+  }
+
+  /** Momento, nível e eventos do {@code tgtype}, na ordem dos bits. */
+  private static String firing(int type, boolean plain) {
+    StringBuilder text = new StringBuilder();
+    text.append((type & 2) != 0 ? "BEFORE" : (type & 64) != 0 ? "INSTEAD OF" : "AFTER");
+    text.append((type & 1) != 0 ? " ROW" : " STATEMENT");
+    if ((type & 4) != 0) {
+      text.append(" INSERT");
+    }
+    if ((type & 8) != 0) {
+      text.append(" DELETE");
+    }
+    if ((type & 16) != 0) {
+      text.append(" UPDATE");
+    }
+    if ((type & 32) != 0) {
+      text.append(" TRUNCATE");
+    }
+    if (!plain) {
+      text.append(" CONDITIONAL");
+    }
+    return text.toString();
+  }
+
+  /**
+   * A {@code destroy_signer_key(uuid, timestamptz, text)} de {@code public} existe com o corpo da
+   * migração (pelo SHA-256 do texto), o {@code search_path} fixo, o dono {@value #OWNER} e {@code
+   * SECURITY DEFINER}. O {@code EXECUTE} dela fica fora: só o CI o confere.
+   */
+  private static boolean destroyFunctionAsMigrated(Connection connection) throws SQLException {
+    try (PreparedStatement statement =
+            connection.prepareStatement(
+                "SELECT f.prosrc, f.prosecdef, f.proconfig,"
+                    + " pg_catalog.pg_get_userbyid(f.proowner)"
+                    + " FROM pg_catalog.pg_proc f"
+                    + " JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
+                    + " WHERE n.nspname = 'public' AND f.proname = 'destroy_signer_key'"
+                    + " AND f.proargtypes = '2950 1184 25'::pg_catalog.oidvector");
+        ResultSet result = statement.executeQuery()) {
+      if (!result.next()) {
+        return false;
+      }
+      String body = result.getString(1);
+      return body != null
+          && DESTROY_BODY_SHA256.equals(sha256(body))
+          && result.getBoolean(2)
+          && DESTROY_CONFIG.equals(strings(result.getArray(3)))
+          && OWNER.equals(result.getString(4));
+    }
+  }
+
+  private static String sha256(String text) {
+    try {
+      return HexFormat.of()
+          .formatHex(
+              MessageDigest.getInstance("SHA-256").digest(text.getBytes(StandardCharsets.UTF_8)));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException("SHA-256 is not available", e);
+    }
+  }
+
   /** O privilégio de quem é: do {@code ks_app} ou de {@code PUBLIC}, ou de outro papel. */
   private static Item grantItem(String grant) {
     return grant.startsWith("ks_app ") || grant.startsWith("public ")
@@ -303,7 +499,9 @@ public final class KeystorePartitionVerifier {
    * nenhuma consulta abre ou trava as tabelas. Os privilégios de tabela e de coluna saem de {@code
    * relacl} e {@code attacl} (sem o dono), e os efetivos do {@code ks_app}, que incluem os de
    * {@code PUBLIC} e os herdados de outro papel, de {@code has_table_privilege} e {@code
-   * has_any_column_privilege}.
+   * has_any_column_privilege}. As funções {@code SECURITY DEFINER} são as de qualquer esquema
+   * criadas depois do {@code initdb} ({@code oid} a partir de {@value #FIRST_NORMAL_OID}): o
+   * administrador cria função também em {@code pg_catalog} e {@code information_schema}.
    */
   private static List<Row> rows(Connection connection) throws SQLException {
     List<Row> rows = new ArrayList<>();
@@ -355,7 +553,8 @@ public final class KeystorePartitionVerifier {
                 + "   WHERE o.rolname = 'ks_migrator' AND a.defaclobjtype IN ('r', 'S')),"
                 + " rel.parent AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc f"
                 + "   JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
-                + "   WHERE f.prosecdef AND n.nspname NOT IN ('pg_catalog', 'information_schema')"
+                + "   WHERE f.prosecdef AND f.oid >= "
+                + FIRST_NORMAL_OID
                 + "   AND NOT (n.nspname = 'public' AND f.proname = 'destroy_signer_key'"
                 + "     AND f.proargtypes = '2950 1184 25'::pg_catalog.oidvector)"
                 + "   AND pg_catalog.has_function_privilege('ks_app', f.oid, 'EXECUTE'))"

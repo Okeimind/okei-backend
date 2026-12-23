@@ -22,15 +22,28 @@ import javax.sql.DataSource;
  * copia tupla morta, a 2 tem a sessão derrubada pelo servidor e a 3 tem estatística de coluna
  * secreta. A verificação vê a partição 1 sem {@code STATISTICS 0} e sem {@code MAINTAIN}, a 2 com
  * privilégio do {@code ks_app}, e os restos 4 a 15 sem partição. A mensagem de cada erro do
- * servidor traz o canário, como o detalhe do PostgreSQL traria a linha.
+ * servidor traz o canário, como o detalhe do PostgreSQL traria a linha. O catálogo também tem um
+ * gatilho a mais na {@code kek}, com o nome dado, e a {@code destroy_signer_key} com o corpo dado e
+ * outro {@code search_path}.
  */
 final class FakeKeystoreCatalog {
 
+  /** {@code proconfig} trocado da {@code destroy_signer_key} do catálogo falso. */
+  static final String SWAPPED_CONFIG = "search_path=public, pg_catalog, pg_temp";
+
   private final String canary;
+  private final String triggerName;
+  private final String destroyBody;
   private final AtomicLong filenodes = new AtomicLong(1000);
 
   FakeKeystoreCatalog(String canary) {
+    this(canary, "okei_extra_trigger", "\nBEGIN\n  RETURN false;\nEND\n");
+  }
+
+  FakeKeystoreCatalog(String canary, String triggerName, String destroyBody) {
     this.canary = canary;
+    this.triggerName = triggerName;
+    this.destroyBody = destroyBody;
   }
 
   DataSource dataSource() {
@@ -88,7 +101,37 @@ final class FakeKeystoreCatalog {
 
   private List<Object[]> rowsFor(String sql) {
     List<Object[]> rows = new ArrayList<>();
-    if (sql.contains("pg_db_role_setting")) {
+    if (sql.contains("pg_trigger")) {
+      // Os dois gatilhos da tombstone_log e um a mais na kek, com o nome dado.
+      rows.add(
+          new Object[] {
+            "tombstone_log",
+            "tombstone_log",
+            null,
+            "tombstone_log_append_only",
+            27,
+            "O",
+            true,
+            "public.tombstone_log_append_only()"
+          });
+      rows.add(
+          new Object[] {
+            "tombstone_log",
+            "tombstone_log",
+            null,
+            "tombstone_log_no_truncate",
+            34,
+            "O",
+            true,
+            "public.tombstone_log_append_only()"
+          });
+      rows.add(
+          new Object[] {
+            "kek", "kek", null, triggerName, 5, "O", true, "public." + triggerName + "()"
+          });
+    } else if (sql.contains("prosrc")) {
+      rows.add(new Object[] {destroyBody, true, new String[] {SWAPPED_CONFIG}, "ks_migrator"});
+    } else if (sql.contains("pg_db_role_setting")) {
       // O ks_app perdeu o ajuste de plano: alerta próprio.
       rows.add(new Object[] {false});
     } else if (sql.contains("has_table_privilege")) {

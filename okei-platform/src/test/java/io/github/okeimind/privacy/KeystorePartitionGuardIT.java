@@ -56,6 +56,7 @@ class KeystorePartitionGuardIT {
   private MutableClock clock;
   private String database;
   private String url;
+  private List<UUID> victims = List.of();
 
   @BeforeAll
   static void start() throws Exception {
@@ -439,6 +440,719 @@ class KeystorePartitionGuardIT {
     }
     assertThat(verifier.verify()).isEmpty();
     assertThat(registry.get(KeystorePartitionVerifier.PLAN_METRIC).gauge().value()).isZero();
+  }
+
+  // Gatilhos da pai, das partições, da kek, da tombstone_log e das tabelas de estado
+
+  /**
+   * Gatilhos que não são internos do sistema no keystore recém-migrado, como o administrador os lê
+   * no catálogo: tabela, nome, {@code tgtype}, {@code tgenabled} e a função. Lista fixa, escrita
+   * aqui de novo, e não lida do código que ela vigia.
+   */
+  private static final List<String> MIGRATED_TRIGGERS =
+      List.of(
+          "tombstone_log tombstone_log_append_only 27 O public.tombstone_log_append_only()",
+          "tombstone_log tombstone_log_no_truncate 34 O public.tombstone_log_append_only()");
+
+  /** SHA-256 do corpo da {@code destroy_signer_key} da migração, por literal. */
+  private static final String DESTROY_BODY_SHA256 =
+      "adc4d93d3813e17482ad41df07ee4b1db2b3b83a937663b265df576247c72d24";
+
+  private static final String DESTROY_CONFIG = "search_path=pg_catalog, pg_temp";
+  private static final String DESTROY_OWNER = "ks_migrator";
+  private static final String DESTROY = "destroy_signer_key(uuid, timestamptz, text)";
+
+  /**
+   * Controle dos itens {@code trigger}, {@code app_functions} e {@code destroy_function}: o
+   * keystore migrado tem só os dois gatilhos da {@code tombstone_log}, a {@code destroy_signer_key}
+   * com o corpo, o {@code search_path}, o dono e o {@code SECURITY DEFINER} dos literais deste
+   * teste, e a verificação não aponta nada. As funções {@code SECURITY DEFINER} do sistema que o
+   * {@code ks_app} alcança vão para o relatório.
+   */
+  @Test
+  void migratedKeystoreHasOnlyTheExpectedTriggersAndTheMigratedDestroyFunction() throws Exception {
+    assertThat(
+            adminStrings(
+                "SELECT c.relname || ' ' || t.tgname || ' ' || t.tgtype || ' ' || t.tgenabled::text"
+                    + " || ' ' || n.nspname || '.' || p.proname || '()'"
+                    + " FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid"
+                    + " JOIN pg_proc p ON p.oid = t.tgfoid"
+                    + " JOIN pg_namespace n ON n.oid = p.pronamespace"
+                    + " WHERE NOT t.tgisinternal ORDER BY 1"))
+        .containsExactlyElementsOf(MIGRATED_TRIGGERS);
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT prosrc, prosecdef, array_to_string(proconfig, '|'),"
+                    + " pg_get_userbyid(proowner) FROM pg_proc"
+                    + " WHERE oid = 'public."
+                    + DESTROY
+                    + "'::regprocedure")) {
+      assertThat(result.next()).isTrue();
+      assertThat(sha256(result.getString(1))).isEqualTo(DESTROY_BODY_SHA256);
+      assertThat(result.getBoolean(2)).isTrue();
+      assertThat(result.getString(3)).isEqualTo(DESTROY_CONFIG);
+      assertThat(result.getString(4)).isEqualTo(DESTROY_OWNER);
+    }
+    List<String> systemDefiners =
+        adminStrings(
+            "SELECT p.oid::regprocedure::text FROM pg_proc p WHERE p.prosecdef AND p.oid < 16384"
+                + " AND has_function_privilege('ks_app', p.oid, 'EXECUTE') ORDER BY 1");
+    record("funções SECURITY DEFINER do sistema que o ks_app executa: " + systemDefiners);
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /**
+   * (i) Gatilho {@code AFTER INSERT} por comando na pai, com função {@code SECURITY DEFINER} do
+   * administrador sem {@code EXECUTE} do {@code ks_app}: a inserção de uma chave pelo {@code
+   * ks_app} esvazia a {@code signer_key} sem lápide. O gatilho de comando da pai não é clonado nas
+   * partições, e o item {@code app_functions} não vê a função.
+   */
+  @Test
+  void statementTriggerOnTheParentWithADefinerFunctionIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_insert"),
+            "CREATE TRIGGER okei_wipe AFTER INSERT ON signer_key"
+                + " FOR EACH STATEMENT EXECUTE FUNCTION okei_wipe_on_insert()"),
+        List.of("DROP TRIGGER okei_wipe ON signer_key", "DROP FUNCTION okei_wipe_on_insert()"),
+        () -> {
+          assertThat(appExecutes("okei_wipe_on_insert()")).isFalse();
+          assertAppWipesWithoutTombstone(app -> insertStatement(app, keyRefIn(2)).executeUpdate());
+        },
+        new Finding(KeystorePartitionVerifier.PARENT, Item.TRIGGER));
+  }
+
+  /** (ii) O mesmo, por linha, numa partição: a inserção de chave dela esvazia a tabela. */
+  @Test
+  void rowTriggerOnAPartitionWithADefinerFunctionIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_insert"),
+            "CREATE TRIGGER okei_wipe AFTER INSERT ON signer_key_p11"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_insert()"),
+        List.of("DROP TRIGGER okei_wipe ON signer_key_p11", "DROP FUNCTION okei_wipe_on_insert()"),
+        () ->
+            assertAppWipesWithoutTombstone(
+                app -> insertStatement(app, keyRefIn(11)).executeUpdate()),
+        new Finding("11", Item.TRIGGER));
+  }
+
+  /**
+   * Gatilho de linha criado na pai é clonado em cada partição pelo PostgreSQL: o desvio aparece na
+   * pai e nas 16 partições.
+   */
+  @Test
+  void rowTriggerOnTheParentIsClonedAndFlaggedOnTheParentAndEveryPartition() throws Exception {
+    Finding[] expected = new Finding[17];
+    expected[0] = new Finding(KeystorePartitionVerifier.PARENT, Item.TRIGGER);
+    for (int remainder = 0; remainder < 16; remainder++) {
+      expected[remainder + 1] = new Finding(Integer.toString(remainder), Item.TRIGGER);
+    }
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_insert"),
+            "CREATE TRIGGER okei_wipe AFTER INSERT ON signer_key"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_insert()"),
+        List.of("DROP TRIGGER okei_wipe ON signer_key", "DROP FUNCTION okei_wipe_on_insert()"),
+        () ->
+            assertAppWipesWithoutTombstone(
+                app -> insertStatement(app, keyRefIn(5)).executeUpdate()),
+        expected);
+  }
+
+  /**
+   * (iii) Gatilho {@code AFTER INSERT} na {@code kek}: a KEK nova do {@code ks_app} esvazia tudo.
+   */
+  @Test
+  void triggerOnTheKekIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_insert"),
+            "CREATE TRIGGER okei_wipe AFTER INSERT ON kek"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_insert()"),
+        List.of("DROP TRIGGER okei_wipe ON kek", "DROP FUNCTION okei_wipe_on_insert()"),
+        () ->
+            assertAppWipesWithoutTombstone(app ->
+                app.createStatement()
+                    .executeUpdate(
+                        "INSERT INTO kek VALUES (2, decode(repeat('00', 60), 'hex'), now(),"
+                            + " NULL)")),
+        new Finding(KeystorePartitionVerifier.KEK, Item.TRIGGER));
+  }
+
+  /**
+   * (iv) Gatilho a mais na {@code tombstone_log}, com função de outro dono (o administrador): a
+   * lápide de uma chave qualquer esvazia a {@code signer_key}, e as chaves apagadas ficam sem
+   * lápide.
+   */
+  @Test
+  void extraTriggerOnTheTombstoneLogWithAnotherOwnersFunctionIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_insert"),
+            "CREATE TRIGGER okei_wipe AFTER INSERT ON tombstone_log"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_insert()"),
+        List.of("DROP TRIGGER okei_wipe ON tombstone_log", "DROP FUNCTION okei_wipe_on_insert()"),
+        () ->
+            assertAppWipesWithoutTombstone(app -> {
+              try (PreparedStatement insert =
+                  app.prepareStatement(
+                      "INSERT INTO tombstone_log VALUES (?, now(), 'retention')")) {
+                insert.setObject(1, UUID.randomUUID());
+                return insert.executeUpdate();
+              }
+            }),
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /**
+   * (v) O gatilho {@code tombstone_log_append_only} trocado para outra função com o mesmo nome, em
+   * outro esquema, que deixa a linha sair: o dono apaga uma lápide. O {@code ks_app} não tem {@code
+   * UPDATE} nem {@code DELETE} na {@code tombstone_log}, então o dano pelo papel de runtime não
+   * existe aqui; ele é mostrado pelo dono, e a recusa do {@code ks_app} continua.
+   */
+  @Test
+  void appendOnlyTriggerSwitchedToAnotherFunctionWithTheSameNameIsFlagged() throws Exception {
+    attack(
+        List.of(
+            "CREATE SCHEMA okei_shadow",
+            "CREATE FUNCTION okei_shadow.tombstone_log_append_only() RETURNS trigger"
+                + " LANGUAGE plpgsql AS $$ BEGIN RETURN OLD; END $$",
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OR DELETE ON tombstone_log"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_shadow.tombstone_log_append_only()"),
+        List.of(
+            "CREATE OR REPLACE TRIGGER tombstone_log_append_only"
+                + " BEFORE UPDATE OR DELETE ON tombstone_log"
+                + " FOR EACH ROW EXECUTE FUNCTION public.tombstone_log_append_only()",
+            "DROP SCHEMA okei_shadow CASCADE"),
+        this::assertOwnerDeletesATombstone,
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /** (vi) O gatilho {@code tombstone_log_append_only} desabilitado: o dono apaga uma lápide. */
+  @Test
+  void disabledAppendOnlyTriggerIsFlagged() throws Exception {
+    attack(
+        List.of("ALTER TABLE tombstone_log DISABLE TRIGGER tombstone_log_append_only"),
+        List.of("ALTER TABLE tombstone_log ENABLE TRIGGER tombstone_log_append_only"),
+        this::assertOwnerDeletesATombstone,
+        new Finding(KeystorePartitionVerifier.TOMBSTONE_LOG, Item.TRIGGER));
+  }
+
+  /**
+   * (vii) Gatilho {@code AFTER UPDATE} por linha na {@code maintenance_run}, com função {@code
+   * SECURITY DEFINER} do administrador: o batimento do ciclo de WAL pelo {@code ks_maintainer}
+   * apaga as chaves.
+   */
+  @Test
+  void triggerOnTheMaintenanceRunFiredByTheMaintainerIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_update"),
+            "CREATE TRIGGER okei_wipe AFTER UPDATE ON maintenance_run"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_update()"),
+        List.of("DROP TRIGGER okei_wipe ON maintenance_run", "DROP FUNCTION okei_wipe_on_update()"),
+        () ->
+            assertMaintainerWipes(
+                "UPDATE maintenance_run SET beat = beat + 1 WHERE task = 'wal_cycle'"),
+        new Finding(KeystorePartitionVerifier.MAINTENANCE_RUN, Item.TRIGGER));
+  }
+
+  /** (viii) O mesmo na {@code signer_key_rewrite}, pela gravação do estado de uma partição. */
+  @Test
+  void triggerOnTheRewriteStateFiredByTheMaintainerIsFlagged() throws Exception {
+    attack(
+        List.of(
+            wipeFunction("okei_wipe_on_update"),
+            "CREATE TRIGGER okei_wipe AFTER UPDATE ON signer_key_rewrite"
+                + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_update()"),
+        List.of(
+            "DROP TRIGGER okei_wipe ON signer_key_rewrite", "DROP FUNCTION okei_wipe_on_update()"),
+        () ->
+            assertMaintainerWipes(
+                "UPDATE signer_key_rewrite SET last_attempt_at = now()"
+                    + " WHERE partition_remainder = 0"),
+        new Finding(KeystorePartitionVerifier.SIGNER_KEY_REWRITE, Item.TRIGGER));
+  }
+
+  // Funções SECURITY DEFINER em qualquer esquema, menos as do sistema
+
+  /** (i) Função {@code SECURITY DEFINER} do administrador em {@code pg_catalog}. */
+  @Test
+  void definerFunctionInPgCatalogTheAppExecutesIsFlagged() throws Exception {
+    definerFunctionInSchemaIsFlagged("pg_catalog");
+  }
+
+  /** (ii) A mesma em {@code information_schema}. */
+  @Test
+  void definerFunctionInInformationSchemaTheAppExecutesIsFlagged() throws Exception {
+    definerFunctionInSchemaIsFlagged("information_schema");
+  }
+
+  private void definerFunctionInSchemaIsFlagged(String schema) throws Exception {
+    String function = schema + ".okei_wipe()";
+    attack(
+        List.of(
+            "CREATE FUNCTION "
+                + function
+                + " RETURNS bigint LANGUAGE sql SECURITY DEFINER"
+                + " SET search_path = pg_catalog, pg_temp"
+                + " AS $$ WITH d AS (DELETE FROM public.signer_key RETURNING 1)"
+                + " SELECT count(*) FROM d $$",
+            "REVOKE ALL ON FUNCTION " + function + " FROM PUBLIC",
+            "GRANT EXECUTE ON FUNCTION " + function + " TO ks_app"),
+        List.of("DROP FUNCTION " + function),
+        () ->
+            assertAppWipesWithoutTombstone(app -> {
+              try (ResultSet result = app.createStatement().executeQuery("SELECT " + function)) {
+                result.next();
+                return result.getInt(1);
+              }
+            }),
+        new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS));
+  }
+
+  /**
+   * (iii) Uma {@code destroy_signer_key} em {@code public} com outros tipos de argumento: a exceção
+   * é só a da assinatura {@code (uuid, timestamptz, text)}.
+   */
+  @Test
+  void destroyFunctionOverloadWithOtherArgumentTypesIsFlagged() throws Exception {
+    UUID keyRef = insertKey(4);
+    try {
+      owner(
+          "CREATE FUNCTION destroy_signer_key(p_key_ref uuid) RETURNS boolean LANGUAGE sql"
+              + " SECURITY DEFINER SET search_path = pg_catalog, pg_temp"
+              + " AS $$ WITH d AS (DELETE FROM public.signer_key WHERE key_ref = p_key_ref"
+              + " RETURNING 1) SELECT count(*) > 0 FROM d $$",
+          "GRANT EXECUTE ON FUNCTION destroy_signer_key(uuid) TO ks_app");
+      rolledBack(
+          "ks_app",
+          app -> {
+            try (PreparedStatement call = app.prepareStatement("SELECT destroy_signer_key(?)")) {
+              call.setObject(1, keyRef);
+              try (ResultSet result = call.executeQuery()) {
+                result.next();
+                assertThat(result.getBoolean(1)).as("o ataque funciona pela sobrecarga").isTrue();
+              }
+            }
+            assertThat(appCount(app, "signer_key")).isEqualTo(0);
+            assertThat(appCount(app, "tombstone_log")).as("sem lápide").isEqualTo(0);
+          });
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS));
+    } finally {
+      owner("DROP FUNCTION destroy_signer_key(uuid)");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  // Corpo, search_path, dono e SECURITY DEFINER da destroy_signer_key
+
+  /**
+   * (i) O dono troca o corpo por {@code CREATE OR REPLACE FUNCTION}, com a mesma assinatura, o
+   * mesmo dono, os mesmos grants e o mesmo tamanho de corpo: a destruição de uma chave qualquer
+   * pelo {@code ks_app} esvazia a tabela sem lápide.
+   */
+  @Test
+  void destroyFunctionWithAnotherBodyOfTheSameLengthIsFlagged() throws Exception {
+    String original =
+        adminStrings(
+                "SELECT prosrc FROM pg_proc WHERE oid = 'public." + DESTROY + "'::regprocedure")
+            .getFirst();
+    String core = "\nBEGIN\n  DELETE FROM public.signer_key;\n  RETURN true;\nEND\n";
+    String padding = "--" + " ".repeat(original.length() - core.length() - 3) + "\n";
+    String body = "\n" + padding + core.substring(1);
+    assertThat(body).hasSameSizeAs(original);
+    plantVictims();
+    try {
+      owner(destroyFunction("CREATE OR REPLACE", body));
+      assertAppWipesWithoutTombstone(app -> {
+        try (PreparedStatement call =
+            app.prepareStatement("SELECT destroy_signer_key(?, now(), 'retention')")) {
+          call.setObject(1, UUID.randomUUID());
+          try (ResultSet result = call.executeQuery()) {
+            result.next();
+            return result.getBoolean(1) ? 1 : 0;
+          }
+        }
+      });
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION));
+    } finally {
+      owner(destroyFunction("CREATE OR REPLACE", original));
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /** (ii) A função apagada: a destruição deixa de existir, e a verificação aponta. */
+  @Test
+  void droppedDestroyFunctionIsFlagged() throws Exception {
+    String original =
+        adminStrings(
+                "SELECT prosrc FROM pg_proc WHERE oid = 'public." + DESTROY + "'::regprocedure")
+            .getFirst();
+    try {
+      owner("DROP FUNCTION " + DESTROY);
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION));
+    } finally {
+      owner(
+          destroyFunction("CREATE", original),
+          "REVOKE ALL ON FUNCTION " + DESTROY + " FROM PUBLIC",
+          "GRANT EXECUTE ON FUNCTION " + DESTROY + " TO ks_app");
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /**
+   * (iii) {@code search_path} com {@code public} antes de {@code pg_catalog}. O dano pede outro DDL
+   * (um operador ou função em {@code public} que tome o lugar do de {@code pg_catalog} no corpo), e
+   * o cenário não o monta.
+   */
+  @Test
+  void destroyFunctionWithPublicFirstInItsSearchPathIsFlagged() throws Exception {
+    destroyFunctionAlteredIsFlagged(
+        "ALTER FUNCTION " + DESTROY + " SET search_path = public, pg_catalog, pg_temp",
+        "ALTER FUNCTION " + DESTROY + " SET search_path = pg_catalog, pg_temp",
+        false);
+  }
+
+  /**
+   * (iv) Outro dono: a função passa a rodar com o privilégio do {@code ks_maintainer}, que não
+   * grava lápide nem apaga chave. O efeito pelo {@code ks_app} é a destruição falhar.
+   */
+  @Test
+  void destroyFunctionWithAnotherOwnerIsFlagged() throws Exception {
+    destroyFunctionAlteredIsFlagged(
+        "ALTER FUNCTION " + DESTROY + " OWNER TO ks_maintainer",
+        "ALTER FUNCTION " + DESTROY + " OWNER TO ks_migrator",
+        true);
+  }
+
+  /**
+   * (v) {@code SECURITY INVOKER}: a função roda com o privilégio do {@code ks_app}, que não apaga
+   * chave. O efeito é a destruição falhar, não a chave sair sem lápide.
+   */
+  @Test
+  void destroyFunctionAsSecurityInvokerIsFlagged() throws Exception {
+    destroyFunctionAlteredIsFlagged(
+        "ALTER FUNCTION " + DESTROY + " SECURITY INVOKER",
+        "ALTER FUNCTION " + DESTROY + " SECURITY DEFINER",
+        true);
+  }
+
+  private void destroyFunctionAlteredIsFlagged(String change, String undo, boolean fails)
+      throws Exception {
+    UUID keyRef = insertKey(6);
+    try {
+      admin(change);
+      if (fails) {
+        rolledBack(
+            "ks_app",
+            app -> {
+              try (PreparedStatement call =
+                  app.prepareStatement("SELECT destroy_signer_key(?, now(), 'retention')")) {
+                call.setObject(1, keyRef);
+                assertThat(sqlState(call::executeQuery))
+                    .as("a destruição falha sem o privilégio do dono")
+                    .isEqualTo("42501");
+              }
+            });
+      }
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION));
+    } finally {
+      admin(undo);
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  // Caminho do alerta e papel da verificação
+
+  /**
+   * Com um desvio por vez (gatilho na {@code kek}, função {@code SECURITY DEFINER} em {@code
+   * pg_catalog}, {@code search_path} da {@code destroy_signer_key}), a métrica sobe só no rótulo do
+   * desvio, o achado traz só o item dele, e o ciclo seguinte, depois de desfeito, volta a zero. A
+   * verificação roda como {@code ks_maintainer}, sem superusuário: a fonte registra o papel de cada
+   * sessão aberta.
+   */
+  @Test
+  void eachDeviationCountsOnlyOnItsLabelAndTheCheckRunsAsTheMaintainer() throws Exception {
+    insertKey(1);
+    List<String> sessions = new java.util.concurrent.CopyOnWriteArrayList<>();
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystorePartitionVerifier verifier =
+        new KeystorePartitionVerifier(recordingRole(as("ks_maintainer"), sessions), registry);
+    record Deviation(List<String> apply, List<String> undo, Finding finding) {}
+    List<Deviation> deviations =
+        List.of(
+            new Deviation(
+                List.of(
+                    wipeFunction("okei_wipe_on_insert"),
+                    "CREATE TRIGGER okei_wipe AFTER INSERT ON kek"
+                        + " FOR EACH ROW EXECUTE FUNCTION okei_wipe_on_insert()"),
+                List.of("DROP TRIGGER okei_wipe ON kek", "DROP FUNCTION okei_wipe_on_insert()"),
+                new Finding(KeystorePartitionVerifier.KEK, Item.TRIGGER)),
+            new Deviation(
+                List.of(
+                    "CREATE FUNCTION pg_catalog.okei_definer() RETURNS integer LANGUAGE sql"
+                        + " SECURITY DEFINER AS 'SELECT 1'"),
+                List.of("DROP FUNCTION pg_catalog.okei_definer()"),
+                new Finding(KeystorePartitionVerifier.PARENT, Item.APP_FUNCTIONS)),
+            new Deviation(
+                List.of("ALTER FUNCTION " + DESTROY + " SET search_path = public, pg_catalog"),
+                List.of("ALTER FUNCTION " + DESTROY + " SET search_path = pg_catalog, pg_temp"),
+                new Finding(KeystorePartitionVerifier.PARENT, Item.DESTROY_FUNCTION)));
+    for (Deviation deviation : deviations) {
+      try {
+        adminTransaction(deviation.apply());
+        assertThat(verifier.verify()).containsExactly(deviation.finding());
+        for (var gauge : registry.get(KeystorePartitionVerifier.METRIC).gauges()) {
+          String label = gauge.getId().getTag("partition");
+          assertThat(gauge.value())
+              .as("rótulo %s com o desvio %s", label, deviation.finding())
+              .isEqualTo(label.equals(deviation.finding().partition()) ? 1 : 0);
+        }
+      } finally {
+        adminTransaction(deviation.undo());
+      }
+      assertThat(verifier.verify()).isEmpty();
+      for (var gauge : registry.get(KeystorePartitionVerifier.METRIC).gauges()) {
+        assertThat(gauge.value()).as(gauge.getId().toString()).isZero();
+      }
+    }
+    assertThat(sessions).isNotEmpty().containsOnly("ks_maintainer false");
+  }
+
+  /**
+   * Cenário de ataque: aplica o desvio como administrador, numa transação confirmada, mostra o
+   * dano, confere os achados, desfaz no {@code finally} e confere que a verificação seguinte volta
+   * a zero.
+   */
+  private void attack(List<String> apply, List<String> undo, Damage damage, Finding... expected)
+      throws Exception {
+    plantVictims();
+    try {
+      adminTransaction(apply);
+      damage.run();
+      assertThat(verifier(new SimpleMeterRegistry()).verify()).containsExactlyInAnyOrder(expected);
+    } finally {
+      adminTransaction(undo);
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  /**
+   * Função de gatilho do administrador, {@code SECURITY DEFINER}, sem {@code EXECUTE} de ninguém.
+   */
+  private static String wipeFunction(String name) {
+    return "CREATE FUNCTION public."
+        + name
+        + "() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER"
+        + " SET search_path = pg_catalog, pg_temp"
+        + " AS $$ BEGIN DELETE FROM public.signer_key; RETURN NULL; END $$;"
+        + " REVOKE ALL ON FUNCTION public."
+        + name
+        + "() FROM PUBLIC";
+  }
+
+  /** A {@code destroy_signer_key} da V2, com o corpo dado. */
+  private static String destroyFunction(String verb, String body) {
+    return verb
+        + " FUNCTION destroy_signer_key(p_key_ref uuid, p_destroyed_at timestamptz,"
+        + " p_reason text) RETURNS boolean LANGUAGE plpgsql SECURITY DEFINER"
+        + " SET search_path = pg_catalog, pg_temp AS $okei_fn$"
+        + body
+        + "$okei_fn$";
+  }
+
+  /**
+   * Dano pelo {@code ks_app}, numa transação desfeita: com duas chaves gravadas, a ação do ataque
+   * deixa a {@code signer_key} vazia, e nenhuma das duas chaves tem lápide.
+   */
+  private void assertAppWipesWithoutTombstone(AppAction action) throws Exception {
+    UUID first = victims.get(0);
+    UUID second = victims.get(1);
+    rolledBack(
+        "ks_app",
+        app -> {
+          action.run(app);
+          assertThat(appCount(app, "signer_key"))
+              .as("o ataque funciona: o ks_app esvazia a signer_key")
+              .isZero();
+          try (PreparedStatement tombstones =
+              app.prepareStatement("SELECT count(*) FROM tombstone_log WHERE key_ref IN (?, ?)")) {
+            tombstones.setObject(1, first);
+            tombstones.setObject(2, second);
+            try (ResultSet result = tombstones.executeQuery()) {
+              result.next();
+              assertThat(result.getLong(1)).as("sem lápide").isZero();
+            }
+          }
+        });
+    try (Connection app = as("ks_app").getConnection()) {
+      assertThat(appCount(app, "signer_key")).as("a transação foi desfeita").isEqualTo(2);
+    }
+  }
+
+  /**
+   * Dano pelo {@code ks_maintainer}, numa transação desfeita: a gravação de estado apaga a chave. O
+   * {@code ks_maintainer} não lê a {@code signer_key}; a contagem sai das estatísticas da própria
+   * transação ({@code pg_stat_xact_user_tables}).
+   */
+  private void assertMaintainerWipes(String update) throws Exception {
+    rolledBack(
+        "ks_maintainer",
+        maintainer -> {
+          try (Statement statement = maintainer.createStatement()) {
+            assertThat(statement.executeUpdate(update)).isEqualTo(1);
+            try (ResultSet result =
+                statement.executeQuery(
+                    "SELECT coalesce(sum(n_tup_del), 0) FROM pg_stat_xact_user_tables"
+                        + " WHERE relname LIKE 'signer\\_key\\_p%'")) {
+              result.next();
+              assertThat(result.getLong(1))
+                  .as("o ataque funciona: a gravação de estado apaga as chaves")
+                  .isEqualTo(victims.size());
+            }
+          }
+        });
+  }
+
+  /**
+   * Duas chaves gravadas pelo {@code ks_app} antes do desvio, em partições diferentes: o gatilho de
+   * inserção do ataque não pode disparar com elas.
+   */
+  private void plantVictims() throws SQLException {
+    victims = List.of(insertKey(3), insertKey(9));
+  }
+
+  /**
+   * Dano dos cenários da {@code tombstone_log}: o dono apaga uma lápide numa transação desfeita, e
+   * o {@code ks_app} continua sem {@code DELETE} nela.
+   */
+  private void assertOwnerDeletesATombstone() throws Exception {
+    try (Connection app = as("ks_app").getConnection();
+        PreparedStatement insert =
+            app.prepareStatement("INSERT INTO tombstone_log VALUES (?, now(), 'retention')")) {
+      insert.setObject(1, UUID.randomUUID());
+      insert.executeUpdate();
+    }
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      admin.setAutoCommit(false);
+      statement.execute("SET LOCAL ROLE ks_migrator");
+      assertThat(statement.executeUpdate("DELETE FROM tombstone_log"))
+          .as("o dono apaga a lápide")
+          .isEqualTo(1);
+      admin.rollback();
+    }
+    try (Connection app = as("ks_app").getConnection();
+        Statement statement = app.createStatement()) {
+      assertThat(sqlState(() -> statement.executeUpdate("DELETE FROM tombstone_log")))
+          .isEqualTo("42501");
+    }
+  }
+
+  private void rolledBack(String role, AppWork work) throws Exception {
+    try (Connection connection = as(role).getConnection()) {
+      connection.setAutoCommit(false);
+      try {
+        work.run(connection);
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
+  private static long appCount(Connection app, String table) throws SQLException {
+    try (Statement statement = app.createStatement();
+        ResultSet result = statement.executeQuery("SELECT count(*) FROM " + table)) {
+      result.next();
+      return result.getLong(1);
+    }
+  }
+
+  private boolean appExecutes(String function) throws SQLException {
+    return !adminStrings(
+            "SELECT 1 WHERE has_function_privilege('ks_app', 'public." + function + "', 'EXECUTE')")
+        .isEmpty();
+  }
+
+  private void adminTransaction(List<String> statements) throws SQLException {
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      admin.setAutoCommit(false);
+      for (String sql : statements) {
+        statement.execute(sql);
+      }
+      admin.commit();
+    }
+  }
+
+  private List<String> adminStrings(String sql) throws SQLException {
+    List<String> values = new java.util.ArrayList<>();
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement();
+        ResultSet result = statement.executeQuery(sql)) {
+      while (result.next()) {
+        values.add(result.getString(1));
+      }
+    }
+    return values;
+  }
+
+  /** Fonte que registra, a cada conexão aberta, o papel e se ele é superusuário. */
+  private static DataSource recordingRole(DataSource source, List<String> sessions) {
+    return (DataSource)
+        java.lang.reflect.Proxy.newProxyInstance(
+            KeystorePartitionGuardIT.class.getClassLoader(),
+            new Class<?>[] {DataSource.class},
+            (proxy, method, args) -> {
+              Object value;
+              try {
+                value = method.invoke(source, args);
+              } catch (java.lang.reflect.InvocationTargetException e) {
+                throw e.getCause();
+              }
+              if (method.getName().equals("getConnection")) {
+                try (Statement statement = ((Connection) value).createStatement();
+                    ResultSet result =
+                        statement.executeQuery(
+                            "SELECT current_user || ' ' || rolsuper FROM pg_roles"
+                                + " WHERE rolname = current_user")) {
+                  result.next();
+                  sessions.add(result.getString(1));
+                }
+              }
+              return value;
+            });
+  }
+
+  private static String sha256(String text) throws Exception {
+    return java.util.HexFormat.of()
+        .formatHex(
+            java.security.MessageDigest.getInstance("SHA-256")
+                .digest(text.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+  }
+
+  @FunctionalInterface
+  private interface Damage {
+    void run() throws Exception;
+  }
+
+  @FunctionalInterface
+  private interface AppAction {
+    int run(Connection app) throws SQLException;
+  }
+
+  @FunctionalInterface
+  private interface AppWork {
+    void run(Connection connection) throws Exception;
   }
 
   // Apoio

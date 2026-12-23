@@ -80,6 +80,36 @@ class KeystoreDocsTest {
   }
 
   /**
+   * A verificação de gatilhos, das funções {@code SECURITY DEFINER} de todos os esquemas e do corpo
+   * da {@code destroy_signer_key}, o que continua fora dela, e as duas lacunas conhecidas: o ajuste
+   * de plano que o próprio {@code ks_app} tira e a partição desanexada. O texto antigo, que dava o
+   * corpo da função como não lido, não volta.
+   */
+  @Test
+  void guideDescribesTheTriggerTheDefinerFunctionsAndTheDestroyFunctionChecks() throws Exception {
+    assertThat(guide())
+        .contains(
+            "pg_trigger",
+            "gatilho",
+            "SECURITY DEFINER",
+            "destroy_signer_key",
+            "hash",
+            "search_path",
+            "plan_cache_mode",
+            "DETACH",
+            "`trigger`",
+            "`destroy_function`",
+            "maintenance_run",
+            "tgisinternal",
+            "16384",
+            "prosecdef",
+            "proconfig",
+            "KeystoreMigrationIT",
+            "na rodada seguinte, não no momento")
+        .doesNotContain("o corpo da função não é lido");
+  }
+
+  /**
    * O ciclo de WAL: batimento, troca e {@code CHECKPOINT}, a fórmula de K, o estado, os grants, o
    * alerta, o custo e os prazos do primário e do standby. O texto antigo, que dava o {@code pg_wal}
    * como sem prazo e o job como inexistente, não volta.
