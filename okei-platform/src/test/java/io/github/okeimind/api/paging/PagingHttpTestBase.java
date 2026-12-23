@@ -1,5 +1,6 @@
 package io.github.okeimind.api.paging;
 
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.paging.PagingTestConfiguration.Caller;
@@ -25,6 +26,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(PagingTestConfiguration.class)
+@ApiRole
 abstract class PagingHttpTestBase {
 
   static final String CURSOR_KEY = TestCursorKeys.generated();

@@ -2,6 +2,7 @@ package io.github.okeimind.api.paging;
 
 import java.util.Map;
 import org.springframework.boot.test.context.TestComponent;
+import org.springframework.context.annotation.Profile;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -11,9 +12,11 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Listagens só de teste, em {@code /v1/test/paging}, sobre a {@link MemoryRows}: a mesma fonte com
  * duas listagens de recursos diferentes, uma na ordem crescente, uma aninhada com variável de
- * caminho e uma sem a anotação.
+ * caminho e uma sem a anotação. Existe só no perfil {@code api}, como os controllers da {@code /v1}
+ * de produção.
  */
 @TestComponent
+@Profile("api")
 @RestController
 @RequestMapping("/v1/test/paging")
 class PagingTestController {

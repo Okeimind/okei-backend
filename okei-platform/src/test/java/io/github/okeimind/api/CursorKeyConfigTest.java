@@ -10,7 +10,6 @@ import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.TestEnvironments;
 import java.security.SecureRandom;
 import java.util.List;
-import java.util.Optional;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -22,9 +21,9 @@ import org.springframework.mock.env.MockEnvironment;
 /**
  * Chave do HMAC do cursor na subida. Fora do modo local, no perfil {@code api}: sem a chave, em
  * branco ou com 31 bytes a aplicação não sobe, e a mensagem não traz o valor; com 32 bytes, sobe.
- * No modo local, sem a chave, a aplicação sobe com uma chave gerada; com chave curta, não sobe. Nos
- * outros perfis, sem a chave, a aplicação sobe sem a paginação. Duas propriedades de chave iguais
- * recusam a subida. As chaves nascem por código a cada execução.
+ * No modo local, sem a chave, a aplicação sobe com uma chave gerada; com chave curta, não sobe.
+ * Duas propriedades de chave iguais recusam a subida. Os papéis sem a {@code /v1} não montam a
+ * paginação ({@code ApiRoleRegistrationTest}). As chaves nascem por código a cada execução.
  */
 class CursorKeyConfigTest {
 
@@ -42,7 +41,7 @@ class CursorKeyConfigTest {
               .rootCause()
               .hasMessage(
                   "Refusing to start: okei.api.paging.cursor-key is required outside the local"
-                      + " mode in the api profile, with at least 32 bytes");
+                      + " mode, with at least 32 bytes");
         });
   }
 
@@ -109,20 +108,11 @@ class CursorKeyConfigTest {
     MockEnvironment environment = new MockEnvironment().withProperty("okei.environment", "test");
     environment.setActiveProfiles("test");
 
-    Optional<byte[]> first = HmacKeys.resolve(environment, HmacKeys.CURSOR_KEY);
-    Optional<byte[]> second = HmacKeys.resolve(environment, HmacKeys.CURSOR_KEY);
+    byte[] first = HmacKeys.resolve(environment, HmacKeys.CURSOR_KEY);
+    byte[] second = HmacKeys.resolve(environment, HmacKeys.CURSOR_KEY);
 
-    assertThat(first).get().satisfies(key -> assertThat(key).hasSize(32));
-    assertThat(first.orElseThrow()).isNotEqualTo(second.orElseThrow());
-  }
-
-  @ParameterizedTest
-  @ValueSource(strings = {"worker", "seal", "validator"})
-  void rolesThatDoNotServeTheApiStartWithoutTheKey(String role) {
-    runner
-        .withInitializer(context -> context.getEnvironment().setActiveProfiles(role))
-        .withPropertyValues(TestEnvironments.OUTSIDE_LOCAL_MODE)
-        .run(context -> assertThat(context).hasNotFailed());
+    assertThat(first).hasSize(32);
+    assertThat(first).isNotEqualTo(second);
   }
 
   @Test
@@ -130,6 +120,7 @@ class CursorKeyConfigTest {
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
             .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
+            .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
             .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
             .initializers(KeystoreTestSupport.inMemoryKms())
             .profiles("api")
@@ -161,11 +152,6 @@ class CursorKeyConfigTest {
         .doesNotContain(key);
     HmacKeys.requireDistinct(different, properties);
     HmacKeys.requireDistinct(one, properties);
-  }
-
-  @Test
-  void cursorKeyIsTheOnlyApiKeyPropertyForNow() {
-    assertThat(HmacKeys.PROPERTIES).containsExactly("okei.api.paging.cursor-key");
   }
 
   private ApplicationContextRunner api(String... properties) {

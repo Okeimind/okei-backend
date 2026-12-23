@@ -81,6 +81,7 @@ class ProfilesHealthTest {
     static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+      registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
   }
 
@@ -143,7 +144,7 @@ class ProfilesHealthTest {
   }
 
   /** Banco principal preguiçoso, sem Flyway e fora do health; nenhuma tarefa roda no teste. */
-  private static void registerUnusedDatabase(DynamicPropertyRegistry registry) {
+  static void registerUnusedDatabase(DynamicPropertyRegistry registry) {
     registry.add("spring.autoconfigure.exclude", () -> "");
     registry.add("spring.datasource.url", () -> "jdbc:postgresql://127.0.0.1:9/unused");
     registry.add("spring.datasource.username", () -> "unused");
@@ -163,6 +164,7 @@ class ProfilesHealthTest {
         .profiles(profile)
         .web(WebApplicationType.NONE)
         .properties(TestCursorKeys.property())
+        .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
         .properties(
             "okei.tsa.production.url=https://203.0.113.10/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());

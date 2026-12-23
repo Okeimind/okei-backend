@@ -1,10 +1,12 @@
 package io.github.okeimind.api.error;
 
+import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorResponse;
 import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import org.springframework.http.HttpHeaders;
@@ -15,7 +17,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Montador único das respostas escritas pelos filtros da API: 400 do firewall, 401 de credencial
  * ausente ou inválida, 403 de acesso negado, 404 de recurso que a credencial não enxerga, 413 de
- * corpo acima do teto e 422 da conta-alvo.
+ * corpo acima do teto, 422 da conta-alvo e 429 do limite de requisições.
  *
  * <p>O ponto de entrada, o tratador de acesso negado e o filtro de chave escrevem a resposta pelo
  * {@link #write}; os dois {@code @ExceptionHandler} do {@link ApiExceptionHandler} devolvem a mesma
@@ -60,6 +62,32 @@ public final class AccessErrorResponses {
     return ResponseEntity.status(422)
         .contentType(MediaType.APPLICATION_JSON)
         .body(ErrorResponses.validation(request, List.of(new FieldViolation(field, reason)), 1));
+  }
+
+  /**
+   * O erro de uma {@link DomainException}, com o status, o código e os campos dela e o {@code
+   * Retry-After} quando ela traz um. O {@link ApiExceptionHandler} monta a mesma resposta.
+   */
+  public static ResponseEntity<ErrorResponse> domain(
+      HttpServletRequest request, DomainException exception) {
+    return domain(request, exception, ErrorResponses.DEFAULT_MAX_FIELDS);
+  }
+
+  static ResponseEntity<ErrorResponse> domain(
+      HttpServletRequest request, DomainException exception, int maxFields) {
+    HttpHeaders headers = new HttpHeaders();
+    exception
+        .retryAfter()
+        .ifPresent(delay -> headers.set(HttpHeaders.RETRY_AFTER, retryAfterSeconds(delay)));
+    return ResponseEntity.status(exception.status().httpStatus())
+        .headers(headers)
+        .contentType(MediaType.APPLICATION_JSON)
+        .body(ErrorResponses.of(request, exception.toErrorDetail(), maxFields));
+  }
+
+  /** Valor do {@code Retry-After}: segundos inteiros, arredondados para cima. */
+  static String retryAfterSeconds(Duration delay) {
+    return Long.toString(delay.plusNanos(999_999_999).toSeconds());
   }
 
   /**

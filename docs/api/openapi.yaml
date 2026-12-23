@@ -39,9 +39,17 @@ info:
       opcional. A chave vale por 24 h.
     - Autenticação: `Authorization: Bearer <chave>`. O 401 traz
       `WWW-Authenticate: Bearer`.
-    - Limite de requisições: 600 por minuto por credencial. Acima dele, 429
-      `rate_limited` com `Retry-After` e os cabeçalhos `X-RateLimit-Limit`,
-      `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
+    - Limite de requisições: por credencial, 600 por minuto com rajada de
+      100 (o balde guarda até 100 requisições e repõe uma a cada 100 ms). O
+      limite de uma conta pode ser ajustado, nunca abaixo de 60 por minuto.
+      Cada ambiente tem o seu limite, e trocar de endereço de origem não muda
+      o limite da credencial. Toda requisição cuja credencial autentica conta
+      no limite, de sucesso ou de erro, inclusive o 403 de organização ou
+      conta desativada e o 404 e o 422 de `account_id`, e a resposta traz
+      `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
+      Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
+      cabeçalhos, no lugar dessas recusas. O 401 e o 413 vêm antes do limite
+      e não trazem os cabeçalhos.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -100,6 +108,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -143,6 +157,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -214,6 +234,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -257,6 +283,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -296,6 +328,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -363,6 +401,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -409,6 +453,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -448,6 +498,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -495,6 +551,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -541,6 +603,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -690,6 +758,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -744,6 +818,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -783,6 +863,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -817,6 +903,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -852,6 +944,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -887,6 +985,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -921,6 +1025,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -959,6 +1069,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1002,6 +1118,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1041,6 +1163,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1073,6 +1201,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1113,6 +1247,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1149,6 +1289,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1176,6 +1322,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1207,6 +1359,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1248,6 +1406,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1287,6 +1451,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1326,6 +1496,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1359,6 +1535,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1396,6 +1578,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1432,6 +1620,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1471,6 +1665,12 @@ paths:
           headers:
             X-Request-Id:
               $ref: '#/components/headers/RequestId'
+            X-RateLimit-Limit:
+              $ref: '#/components/headers/RateLimitLimit'
+            X-RateLimit-Remaining:
+              $ref: '#/components/headers/RateLimitRemaining'
+            X-RateLimit-Reset:
+              $ref: '#/components/headers/RateLimitReset'
           content:
             application/json:
               schema:
@@ -1612,20 +1812,28 @@ components:
         type: string
         const: Bearer
     RetryAfter:
-      description: Segundos de espera antes de repetir a requisição.
+      description: |
+        Segundos de espera antes de repetir a requisição, inteiro arredondado
+        para cima. No 429 do limite de requisições, de 1 até o tempo de o
+        balde encher (10 s no limite padrão).
       schema:
         type: integer
         minimum: 1
     RateLimitLimit:
-      description: Requisições por minuto da credencial (600, salvo ajuste da conta).
+      description: |
+        Requisições por minuto da credencial: 600, com rajada de 100, salvo
+        ajuste da conta, nunca abaixo de 60.
       schema:
         type: integer
     RateLimitRemaining:
-      description: Requisições que ainda cabem no limite agora.
+      description: |
+        Requisições que ainda cabem no limite agora, depois de contar esta.
       schema:
         type: integer
     RateLimitReset:
-      description: Segundos até o limite voltar a aceitar requisições.
+      description: |
+        Segundos, arredondados para cima, até o limite voltar a aceitar
+        requisições; 0 quando ainda aceita.
       schema:
         type: integer
   responses:
@@ -1634,6 +1842,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/pdf:
           schema:
@@ -1648,6 +1862,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1670,6 +1890,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1681,6 +1907,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1693,6 +1925,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
       content:
@@ -1704,6 +1942,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1727,6 +1971,12 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
+        X-RateLimit-Limit:
+          $ref: '#/components/headers/RateLimitLimit'
+        X-RateLimit-Remaining:
+          $ref: '#/components/headers/RateLimitRemaining'
+        X-RateLimit-Reset:
+          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1743,7 +1993,12 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     TooManyRequests:
-      description: Limite de requisições excedido (`rate_limited`).
+      description: |
+        Limite de requisições excedido (`rate_limited`): 600 por minuto com
+        rajada de 100 por credencial, salvo ajuste da conta, nunca abaixo de
+        60. A requisição recusada não conta no limite. Muitas requisições
+        simultâneas da mesma credencial também recebem 429, com
+        `Retry-After: 1`, quando passam da rajada.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'

@@ -17,10 +17,14 @@ import contractbaits.UndeclaredListingBait;
 import contractbaits.UndocumentedRouteBait;
 import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
 import io.github.okeimind.api.paging.InvalidCursorException;
 import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.paging.UnknownParameterException;
+import io.github.okeimind.api.ratelimit.RateLimitHeaders;
+import io.github.okeimind.api.ratelimit.RateLimitPolicy;
+import io.github.okeimind.api.ratelimit.RateLimitResponses;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -46,6 +50,7 @@ import tools.jackson.databind.node.ObjectNode;
  * do pacote {@code contractbaits}.
  */
 @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+@ApiRole
 class OpenApiConformanceTest {
 
   private final OpenApiContract contract = OpenApiContract.load();
@@ -136,7 +141,46 @@ class OpenApiConformanceTest {
             "`" + Paging.OUT_OF_RANGE + "` para `limit`", "`" + Paging.TOO_LONG + "` para filtro");
   }
 
+  /**
+   * O limite de requisições no contrato é o do código: os nomes dos três cabeçalhos são as
+   * constantes do limitador, {@code rate_limited} está no catálogo com o 429, e os valores de 600
+   * por minuto, rajada de 100 e piso de 60 estão na descrição.
+   */
+  @Test
+  void rateLimitValuesOfTheContractAreTheConstantsOfTheCode() {
+    var headers = contract.root().at("/components/responses/TooManyRequests/headers");
+
+    assertThat(ContractConventions.RATE_LIMIT_HEADERS)
+        .containsExactly(
+            RateLimitHeaders.LIMIT, RateLimitHeaders.REMAINING, RateLimitHeaders.RESET);
+    for (String header : ContractConventions.RATE_LIMIT_HEADERS) {
+      assertThat(headers.has(header)).as(header).isTrue();
+    }
+    assertThat(headers.has("Retry-After")).isTrue();
+    assertThat(ErrorCatalog.has(contract, 429, RateLimitResponses.CODE)).isTrue();
+    String description = contract.root().at("/info/description").asString().replaceAll("\\s+", " ");
+    assertThat(description)
+        .contains(
+            RateLimitPolicy.DEFAULT.perMinute()
+                + " por minuto com rajada de "
+                + RateLimitPolicy.DEFAULT.burst(),
+            "nunca abaixo de " + RateLimitPolicy.FLOOR_PER_MINUTE + " por minuto");
+    assertThat(ContractConventions.rateLimitHeaders(contract)).isEmpty();
+  }
+
   // Iscas do contrato quebrado
+
+  @Test
+  void responseWithoutTheRateLimitHeadersFails() {
+    OpenApiContract bait = contract.copy();
+    node(bait, "/paths/~1envelopes~1{id}/get/responses/200/headers").remove("X-RateLimit-Reset");
+    node(bait, "/components/responses/NotFound/headers").remove("X-RateLimit-Remaining");
+
+    assertThat(ContractConventions.rateLimitHeaders(bait))
+        .contains(
+            "GET /v1/envelopes/{id} (getEnvelope) 200 response without X-RateLimit-Reset",
+            "GET /v1/envelopes/{id} (getEnvelope) 404 response without X-RateLimit-Remaining");
+  }
 
   @Test
   void operationWithoutResponsesFails() {
@@ -295,6 +339,7 @@ class OpenApiConformanceTest {
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
   @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+  @ApiRole
   @Import({
     StubApiKeyAuthentication.class,
     UndocumentedRouteBait.class,
