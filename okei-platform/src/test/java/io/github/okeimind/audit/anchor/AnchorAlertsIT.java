@@ -1,0 +1,226 @@
+package io.github.okeimind.audit.anchor;
+
+import static io.github.okeimind.audit.anchor.AnchorRig.PRODUCTION;
+import static io.github.okeimind.audit.anchor.AnchorRig.SANDBOX;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.okeimind.audit.AuditScope;
+import io.github.okeimind.audit.anchor.Checkpointer.Outcome;
+import io.github.okeimind.audit.anchor.Checkpointer.Round;
+import io.github.okeimind.audit.verify.TrailSource.Event;
+import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.Tag;
+import java.sql.SQLException;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Base64;
+import java.util.List;
+import java.util.Set;
+import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterAll;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * Os quatro alertas da âncora são o conjunto fechado do contador {@code okei.anchor.alerts}, com os
+ * rótulos {@code alert} e {@code environment} e nenhum outro; o gauge {@code okei.anchor.halted}
+ * acompanha a parada por ambiente. Nos cenários da restauração, da divergência e da versão extra,
+ * cada alerta sai como métrica e como log, com ambiente, id do checkpoint e motivo, sem o objeto, o
+ * carimbo, os escopos nem a chave da WORM.
+ */
+@Testcontainers
+class AnchorAlertsIT {
+
+  @Container
+  private static final PostgreSQLContainer POSTGRES =
+      io.github.okeimind.db.MigratedPostgres.newContainer();
+
+  private static AnchorRig rig;
+  private AuditScope a;
+
+  @BeforeAll
+  static void start() throws SQLException {
+    rig = AnchorRig.start(POSTGRES);
+  }
+
+  @AfterAll
+  static void stop() {
+    if (rig != null) {
+      rig.close();
+    }
+  }
+
+  @BeforeEach
+  void reset() throws SQLException {
+    rig.reset();
+  }
+
+  @Test
+  void alertCounterIsTheClosedSetWithOnlyTheAlertAndEnvironmentTags() {
+    List<Meter> counters = List.copyOf(rig.registry.find(AnchorMetrics.ALERTS).meters());
+    assertThat(counters).hasSize(8);
+    for (Meter counter : counters) {
+      assertThat(counter.getId().getTags())
+          .extracting(Tag::getKey)
+          .containsExactlyInAnyOrder("alert", "environment");
+    }
+    assertThat(counters.stream().map(c -> c.getId().getTag("alert")).collect(Collectors.toSet()))
+        .containsExactlyInAnyOrder(
+            "anchor_gap", "anchor_divergence", "anchor_extra_version", "anchor_restored_from_worm");
+    assertThat(
+            counters.stream().map(c -> c.getId().getTag("environment")).collect(Collectors.toSet()))
+        .containsExactlyInAnyOrder(PRODUCTION, SANDBOX);
+    assertThat(rig.registry.find(AnchorMetrics.HALTED).gauges())
+        .allSatisfy(gauge ->
+            assertThat(gauge.getId().getTags())
+                .extracting(Tag::getKey)
+                .containsExactly("environment"))
+        .hasSize(2);
+  }
+
+  @Test
+  void restorationAndDivergenceGoToTheMetricAndTheLogWithoutObjectTokenScopeOrKey()
+      throws SQLException {
+    twoCheckpoints();
+    StoredCheckpoint second = rig.row(PRODUCTION, 2).orElseThrow();
+    rig.deleteCheckpoint(PRODUCTION, 2);
+    rewriteLastEvent(a);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      Round round = rig.checkpointer().run(PRODUCTION);
+      assertThat(round.outcome()).isEqualTo(Outcome.HALTED);
+      rig.db.clock.advance(Duration.ofMinutes(5));
+      assertThat(rig.checkpointer().run(PRODUCTION).outcome()).isEqualTo(Outcome.HALTED);
+      lines = captured.lines();
+    }
+
+    assertThat(count("anchor_restored_from_worm", PRODUCTION)).isEqualTo(1);
+    assertThat(count("anchor_divergence", PRODUCTION)).isEqualTo(2);
+    assertThat(count("anchor_divergence", SANDBOX)).isZero();
+    assertThat(halted(PRODUCTION)).isEqualTo(1);
+    assertThat(halted(SANDBOX)).isZero();
+    List<String> alerts = alertLines(lines);
+    assertThat(alerts)
+        .anySatisfy(line ->
+            assertThat(line)
+                .contains(
+                    "alert=anchor_restored_from_worm environment=production checkpoint_id=2"
+                        + " reason=none"))
+        .anySatisfy(line ->
+            assertThat(line)
+                .contains(
+                    "alert=anchor_divergence environment=production checkpoint_id=2"
+                        + " reason=restored_leaf_mismatch"));
+    assertNoSensitiveValue(lines, second);
+  }
+
+  @Test
+  void extraVersionGoesToTheMetricAndTheLog() throws SQLException {
+    VersionAppendingWorm versioned = new VersionAppendingWorm();
+    rig.worm = versioned;
+    twoCheckpoints();
+    versioned.appendVersion(CheckpointWorm.key(PRODUCTION, 2), new byte[] {'{', '}'});
+    rig.db.clock.advance(Duration.ofMinutes(5));
+
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      assertThat(rig.checkpointer().run(PRODUCTION).outcome()).isEqualTo(Outcome.HALTED);
+      lines = captured.lines();
+    }
+
+    assertThat(count("anchor_extra_version", PRODUCTION)).isEqualTo(1);
+    assertThat(count("anchor_divergence", PRODUCTION)).isZero();
+    assertThat(halted(PRODUCTION)).isEqualTo(1);
+    assertThat(alertLines(lines))
+        .singleElement()
+        .satisfies(line ->
+            assertThat(line)
+                .contains(
+                    "alert=anchor_extra_version environment=production checkpoint_id=2"
+                        + " reason=extra_version"));
+    assertNoSensitiveValue(lines, rig.row(PRODUCTION, 2).orElseThrow());
+  }
+
+  @Test
+  void gaugeFollowsTheHaltAndTheAcknowledgement() throws SQLException {
+    twoCheckpoints();
+    rig.deleteCheckpoint(PRODUCTION, 2);
+    rig.deleteCheckpoint(PRODUCTION, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    rig.checkpointer().run(PRODUCTION);
+    rig.checkpointer().run(SANDBOX);
+    assertThat(halted(PRODUCTION)).isEqualTo(1);
+    assertThat(halted(SANDBOX)).isZero();
+    assertThat(count("anchor_divergence", PRODUCTION)).isEqualTo(1);
+  }
+
+  private void twoCheckpoints() throws SQLException {
+    a = rig.envelopeWithEvents(PRODUCTION, 3);
+    rig.checkpointer().run(PRODUCTION);
+    rig.append(a, 2);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(2);
+  }
+
+  private static double count(String alert, String environment) {
+    return rig.registry
+        .get(AnchorMetrics.ALERTS)
+        .tag("alert", alert)
+        .tag("environment", environment)
+        .counter()
+        .count();
+  }
+
+  private static double halted(String environment) {
+    return rig.registry.get(AnchorMetrics.HALTED).tag("environment", environment).gauge().value();
+  }
+
+  private static List<String> alertLines(List<String> lines) {
+    return lines.stream().filter(line -> line.contains("anchor alert:")).toList();
+  }
+
+  /** Nenhuma linha traz o carimbo, os escopos, o id de escopo nem a chave da WORM. */
+  private static void assertNoSensitiveValue(List<String> lines, StoredCheckpoint checkpoint) {
+    Set<String> forbidden = new java.util.LinkedHashSet<>();
+    String token = Base64.getEncoder().encodeToString(checkpoint.tsaToken());
+    forbidden.add(token.substring(0, 40));
+    forbidden.add(checkpoint.wormKey());
+    forbidden.add(checkpoint.checkpointHash());
+    for (StoredCheckpoint.StoredLeaf leaf : checkpoint.leaves()) {
+      forbidden.add(leaf.leaf().scope().id().toString());
+      forbidden.add(leaf.leaf().headHash());
+    }
+    for (String line : lines) {
+      for (String value : forbidden) {
+        assertThat(line).doesNotContain(value);
+      }
+    }
+  }
+
+  private static void rewriteLastEvent(AuditScope scope) throws SQLException {
+    List<Event> events = new ArrayList<>(rig.db.events(PRODUCTION, scope));
+    Event last = events.removeLast();
+    events.add(
+        new Event(
+            last.seq(),
+            last.organizationId(),
+            last.accountId(),
+            last.prevHash(),
+            last.hash(),
+            last.type(),
+            last.occurredAt(),
+            last.actorType(),
+            last.actorId(),
+            last.onBehalfOf(),
+            "{\"n\": 777}"));
+    rig.db.rewrite(PRODUCTION, scope, events);
+  }
+}

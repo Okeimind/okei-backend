@@ -82,7 +82,11 @@ class EnvironmentCatalogIT {
           "public.audit_checkpoint",
           "checkpoints da âncora, um por ambiente, sem dado de tenant",
           "public.audit_checkpoint_leaf",
-          "folhas dos checkpoints da âncora, com o escopo opaco, sem dado de tenant");
+          "folhas dos checkpoints da âncora, com o escopo opaco, sem dado de tenant",
+          "public.audit_anchor_halt",
+          "parada persistente da âncora por ambiente, com motivo, id do checkpoint e instante",
+          "public.audit_anchor_halt_ack",
+          "reconhecimento da parada da âncora, com o id do operador e o instante");
 
   /** Condição de ambiente da política, como o {@code pg_get_expr} a escreve. */
   private static final Pattern ENVIRONMENT_CONDITION =

@@ -679,6 +679,39 @@ class LogPiiScanTest {
   }
 
   /**
+   * Caminhos de falha do job da âncora: TSA fora do ar e recusada, WORM fora do ar na leitura e na
+   * escrita, queda entre a WORM e o banco, checkpoint regravado da WORM que não confere e as
+   * rodadas paradas seguintes, versão extra, cauda apagada e banco à frente da WORM, com canários
+   * no carimbo, no escopo e na chave da WORM. Nenhuma linha traz um canário, nem codificado.
+   */
+  @Test
+  void anchorFailurePathsLeaveNoTokenScopeOrWormKeyInLogs() {
+    io.github.okeimind.audit.anchor.AnchorLogScan scan =
+        io.github.okeimind.audit.anchor.AnchorLogScan.run();
+
+    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("token, scope or WORM key found in logs").isEmpty();
+    assertThat(String.join("", scan.controlLines)).contains(scan.canaries.get("token"));
+    assertThat(String.join("", scan.lines))
+        .contains("outcome=STAMP_UNAVAILABLE")
+        .contains("anchor stamp refused")
+        .contains("outcome=WORM_UNAVAILABLE")
+        .contains("anchor round failed")
+        .contains("reason=restored_leaf_mismatch")
+        .contains("anchor halt recheck")
+        .contains("reason=worm_object_invalid")
+        .contains("reason=checkpoints_missing")
+        .contains("reason=extra_version")
+        .contains("reason=database_ahead");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
    * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
    * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
