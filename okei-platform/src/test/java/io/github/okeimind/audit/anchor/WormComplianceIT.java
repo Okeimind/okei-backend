@@ -151,15 +151,46 @@ class WormComplianceIT {
         .hasMessageNotContaining(BUCKET_VALUE);
   }
 
+  /**
+   * Controle: com o duplo em compliance nos dois buckets e o banco principal do teste (papel {@code
+   * app_worker}, migrações já aplicadas), o {@code worker} sobe com o job da âncora e a conferência
+   * diária.
+   */
   @Test
-  void workerWithTheCompliantDoubleStartsWithTheJobAndTheConference() {
+  void workerWithTheCompliantDoubleStartsWithTheJobAndTheConference() throws SQLException {
     SpringApplicationBuilder application =
         withWorm(worker("okei.worm.minimum-retention=P3650D"), new VersionAppendingWorm());
 
-    try (ConfigurableApplicationContext context = application.run()) {
+    // Argumentos de linha de comando: valem sobre o application.yml, que desliga o DataSource
+    try (ConfigurableApplicationContext context =
+        application.run(
+            "--spring.autoconfigure.exclude=",
+            "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+            "--spring.datasource.username=app_worker",
+            "--spring.datasource.password=" + rig.db.database.passwordOf("app_worker"),
+            "--spring.flyway.enabled=false",
+            "--okei.jobs.poll-interval=1h",
+            "--okei.keystore.maintenance.username=unused",
+            "--okei.keystore.maintenance.password=unused")) {
       assertThat(context.getBeansOfType(WormPort.class)).hasSize(1);
+      assertThat(context.getBeansOfType(AnchorJob.class)).hasSize(1);
+      assertThat(context.getBeansOfType(AnchorConferenceJob.class)).hasSize(1);
       assertThat(context.isRunning()).isTrue();
     }
+  }
+
+  /** Propriedade de bucket vazia ou só com espaços conta como ausente e é nomeada. */
+  @Test
+  void blankBucketPropertiesAreNamedAsMissing() {
+    assertThat(
+            refusal(
+                worker(
+                    "okei.worm.minimum-retention=P3650D",
+                    "okei.worm.provider.production.bucket=",
+                    "okei.worm.provider.sandbox.bucket=   ")))
+        .hasMessageContaining("configure okei.worm.provider.production.bucket")
+        .hasMessageContaining("okei.worm.provider.sandbox.bucket")
+        .hasMessageNotContaining("no WormPort adapter is available");
   }
 
   @Test

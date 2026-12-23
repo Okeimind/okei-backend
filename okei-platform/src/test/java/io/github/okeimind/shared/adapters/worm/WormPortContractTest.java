@@ -353,6 +353,45 @@ class WormPortContractTest {
         .allMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
   }
 
+  /**
+   * Assinaturas públicas da porta, com os tipos dos parâmetros. Lista fixa: um método {@code
+   * default} com o nome de uma consulta e outros parâmetros (como um {@code bucketLock(ambiente,
+   * prazo)}) muda a lista.
+   */
+  private static final Set<String> PORT_SIGNATURES =
+      Set.of(
+          "putIfAbsent(String,byte[])",
+          "read(String,String)",
+          "list(String)",
+          "versions(String)",
+          "retention(String,String)",
+          "bucketLock(WormEnvironment)",
+          "requireValidKey(String)");
+
+  @Test
+  void portAndLocalAdapterSignaturesAreTheFixedList() {
+    assertThat(publicSignatures(WormPort.class)).isEqualTo(new TreeSet<>(PORT_SIGNATURES));
+    assertThat(publicSignatures(LocalWormAdapter.class))
+        .isEqualTo(
+            new TreeSet<>(
+                PORT_SIGNATURES.stream()
+                    .filter(signature -> !signature.startsWith("requireValidKey"))
+                    .collect(Collectors.toSet())));
+  }
+
+  private static Set<String> publicSignatures(Class<?> type) {
+    return Arrays.stream(type.getDeclaredMethods())
+        .filter(method -> Modifier.isPublic(method.getModifiers()))
+        .filter(method -> !method.isSynthetic() && !method.isBridge())
+        .filter(method -> !Set.of("toString", "equals", "hashCode").contains(method.getName()))
+        .map(method ->
+            method.getName()
+                + Arrays.stream(method.getParameterTypes())
+                    .map(Class::getSimpleName)
+                    .collect(Collectors.joining(",", "(", ")")))
+        .collect(Collectors.toCollection(TreeSet::new));
+  }
+
   private static Set<String> publicMethods(Class<?> type) {
     return Arrays.stream(type.getDeclaredMethods())
         .filter(method -> Modifier.isPublic(method.getModifiers()))

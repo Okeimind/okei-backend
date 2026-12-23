@@ -103,7 +103,7 @@ Quem decide é a verificação completa contra a WORM, que chama esse verificado
 
 ## Parada persistente
 
-Toda `anchor_divergence` e toda `anchor_extra_version` gravam uma linha em `audit_anchor_halt`, em transação curta, com o ambiente, o motivo, o id do checkpoint e o instante. Motivos, conjunto fechado: `checkpoint_differs`, `checkpoints_missing`, `database_ahead`, `restored_leaf_mismatch`, `extra_version` e `worm_object_invalid`.
+No job, toda `anchor_divergence` e toda `anchor_extra_version` gravam uma linha em `audit_anchor_halt`, em transação curta, com o ambiente, o motivo, o id do checkpoint e o instante. Motivos, conjunto fechado: `checkpoint_differs`, `checkpoints_missing`, `database_ahead`, `restored_leaf_mismatch`, `extra_version` e `worm_object_invalid`. Na conferência diária, só a divergência de conteúdo grava parada (`checkpoint_differs` ou `database_ahead`); o `anchor_extra_version` e o `anchor_divergence` com o motivo `worm_not_compliant` só alertam, todo dia, e reprovam na verificação completa (seção "Conferência diária").
 
 Enquanto houver parada sem reconhecimento, o job não grava nenhum checkpoint daquele ambiente. A parada vale além da rodada: a rodada seguinte, outra instância e um reinício do `worker` a encontram no banco. Em cada rodada parada, o job reemite o alerta de cada parada e repete a conferência das folhas do checkpoint regravado da WORM (`anchor halt recheck` no log). Sem a parada, a rodada seguinte ao caso do último apagado com um evento alterado encontraria o banco igual à WORM e gravaria o próximo checkpoint sobre a cadeia reescrita.
 

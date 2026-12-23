@@ -157,6 +157,24 @@ class WormVerificationIT {
     assertThat(reasons(both).get(4L)).containsExactly(Reason.CHECKPOINT_MISSING_IN_DATABASE);
   }
 
+  /**
+   * WORM vazia para o ambiente, como um bucket trocado ou uma listagem vazia do adaptador, com as
+   * linhas no banco: {@code CHECKPOINT_MISSING_IN_WORM} em cada id.
+   */
+  @Test
+  void emptyWormWithTheRowsInTheDatabaseFailsWithMissingInWormOnEveryId() throws SQLException {
+    rig.worm = new VersionAppendingWorm();
+
+    VerificationReport report = rig.verifyWithWorm(PRODUCTION);
+
+    Map<Long, List<Reason>> expected = new LinkedHashMap<>();
+    for (long id = 1; id <= 4; id++) {
+      expected.put(id, List.of(Reason.CHECKPOINT_MISSING_IN_WORM));
+    }
+    assertThat(report.passed()).isFalse();
+    assertThat(reasons(report)).isEqualTo(expected);
+  }
+
   /** Linha gravada sem a WORM: {@code CHECKPOINT_MISSING_IN_WORM}. */
   @Test
   void rowWrittenWithoutTheWormFailsWithMissingInWorm() throws SQLException {
