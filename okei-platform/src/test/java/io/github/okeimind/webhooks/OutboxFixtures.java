@@ -39,15 +39,44 @@ final class OutboxFixtures {
 
   private static Map<String, List<String>> webhookTypes() {
     Map<String, List<String>> types = new LinkedHashMap<>();
-    types.put("envelope.created", List.of("status"));
-    types.put("signer.viewed", List.of("signer_id", "status"));
-    types.put("otp.sent", List.of("signer_id", "channel", "masked_destination"));
-    types.put("signer.signed", List.of("signer_id", "status"));
-    types.put("signer.refused", List.of("signer_id", "status"));
-    types.put("envelope.canceled", List.of("status"));
-    types.put("envelope.expired", List.of("status"));
-    types.put("envelope.completed", List.of("status"));
+    List<String> signer = List.of("signer_id", "signer_external_reference", "external_reference");
+    types.put("envelope.created", List.of("status", "external_reference"));
+    types.put("signer.viewed", concat(signer, "status"));
+    types.put("otp.sent", concat(signer, "channel", "masked_destination"));
+    types.put("signer.signed", concat(signer, "status"));
+    types.put("signer.refused", concat(signer, "status"));
+    types.put("envelope.canceled", List.of("status", "external_reference"));
+    types.put("envelope.expired", List.of("status", "external_reference"));
+    types.put("envelope.completed", List.of("status", "external_reference"));
     return java.util.Collections.unmodifiableMap(types);
+  }
+
+  private static List<String> concat(List<String> first, String... rest) {
+    List<String> all = new ArrayList<>(first);
+    all.addAll(List.of(rest));
+    return List.copyOf(all);
+  }
+
+  /**
+   * Referências do integrador dos payloads de teste, geradas a cada execução, com aspas, barra
+   * invertida, acento e um caractere de 4 bytes, que precisam sair do payload sem mudança.
+   */
+  static final String ENVELOPE_REFERENCE =
+      "ref \"envelope\" \\ ação \uD834\uDD1E " + UUID.randomUUID();
+
+  static final String SIGNER_REFERENCE = "ref signatário " + UUID.randomUUID();
+
+  /** Payload de tipo de envelope sem os campos de tipo, só com a referência do envelope. */
+  static OutboxPayload envelopePayload() {
+    return OutboxPayload.empty().envelopeReference(ENVELOPE_REFERENCE);
+  }
+
+  /** Payload de tipo de signatário com o id e as duas referências, sem os outros campos. */
+  static OutboxPayload signerPayload(UUID signerId) {
+    return OutboxPayload.empty()
+        .envelopeReference(ENVELOPE_REFERENCE)
+        .signer(signerId)
+        .signerReference(SIGNER_REFERENCE);
   }
 
   /** Conta de teste com a organização dela. */
@@ -115,19 +144,16 @@ final class OutboxFixtures {
   /** Payload válido do tipo de webhook. */
   static OutboxPayload payload(String type, UUID signerId) {
     return switch (type) {
-      case ENVELOPE_CREATED -> OutboxPayload.empty().status("in_progress");
-      case ENVELOPE_CANCELED -> OutboxPayload.empty().status("canceled");
-      case ENVELOPE_EXPIRED -> OutboxPayload.empty().status("expired");
-      case ENVELOPE_COMPLETED -> OutboxPayload.empty().status("completed");
-      case SIGNER_VIEWED -> OutboxPayload.empty().signer(signerId).status("viewed");
-      case SIGNER_SIGNED -> OutboxPayload.empty().signer(signerId).status("signed");
-      case SIGNER_REFUSED -> OutboxPayload.empty().signer(signerId).status("refused");
+      case ENVELOPE_CREATED -> envelopePayload().status("in_progress");
+      case ENVELOPE_CANCELED -> envelopePayload().status("canceled");
+      case ENVELOPE_EXPIRED -> envelopePayload().status("expired");
+      case ENVELOPE_COMPLETED -> envelopePayload().status("completed");
+      case SIGNER_VIEWED -> signerPayload(signerId).status("viewed");
+      case SIGNER_SIGNED -> signerPayload(signerId).status("signed");
+      case SIGNER_REFUSED -> signerPayload(signerId).status("refused");
       case OTP_SENT ->
-          OutboxPayload.empty()
-              .signer(signerId)
-              .channel("email")
-              .maskedDestination("c***@example.com");
-      default -> OutboxPayload.empty().status("in_progress");
+          signerPayload(signerId).channel("email").maskedDestination("c***@example.com");
+      default -> envelopePayload().status("in_progress");
     };
   }
 

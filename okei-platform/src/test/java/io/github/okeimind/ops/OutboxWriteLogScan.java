@@ -79,8 +79,14 @@ final class OutboxWriteLogScan {
     AppendedEvent sent =
         new AppendedEvent(
             "production", AuditScope.envelope(UUID.randomUUID()), 5, "0".repeat(64), "otp.sent");
+    // O canário vai no destino mascarado e nas duas referências do integrador.
     OutboxPayload payload =
-        OutboxPayload.empty().signer(UUID.randomUUID()).channel("email").maskedDestination(canary);
+        OutboxPayload.empty()
+            .envelopeReference("ref " + canary)
+            .signer(UUID.randomUUID())
+            .signerReference("ref " + canary)
+            .channel("email")
+            .maskedDestination(canary);
     for (String failure : STATES) {
       state = failure;
       TransactionSynchronizationManager.setActualTransactionActive(true);

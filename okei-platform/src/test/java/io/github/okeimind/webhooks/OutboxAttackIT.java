@@ -4,6 +4,7 @@ import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_CANCELED;
 import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_COMPLETED;
 import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_CREATED;
 import static io.github.okeimind.audit.AuditEventTypes.OTP_SENT;
+import static io.github.okeimind.audit.AuditEventTypes.SIGNER_SIGNED;
 import static io.github.okeimind.webhooks.OutboxFixtures.PRODUCTION;
 import static io.github.okeimind.webhooks.OutboxFixtures.SANDBOX;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -117,7 +118,7 @@ class OutboxAttackIT {
         AuditScope.envelope(envelope),
         ENVELOPE_CREATED,
         Map.of(),
-        OutboxPayload.empty().status("in_progress"));
+        OutboxFixtures.envelopePayload().status("in_progress"));
     return envelope;
   }
 
@@ -402,7 +403,7 @@ class OutboxAttackIT {
             AuditScope.envelope(envelope),
             ENVELOPE_CREATED,
             Map.of(),
-            OutboxPayload.empty().status("in_progress"));
+            OutboxFixtures.envelopePayload().status("in_progress"));
     long ahead = first.sequence() + 1;
     assertThat(
             insertAs(
@@ -422,7 +423,7 @@ class OutboxAttackIT {
             AuditScope.envelope(envelope),
             ENVELOPE_CANCELED,
             Map.of(),
-            OutboxPayload.empty().status("canceled"));
+            OutboxFixtures.envelopePayload().status("canceled"));
     assertThat(next.sequence()).isEqualTo(ahead);
   }
 
@@ -500,7 +501,8 @@ class OutboxAttackIT {
                 .run(
                     a.account(),
                     status ->
-                        app.outbox().outbox(forged, OutboxPayload.empty().status("canceled"))))
+                        app.outbox()
+                            .outbox(forged, OutboxFixtures.envelopePayload().status("canceled"))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> {
@@ -531,7 +533,7 @@ class OutboxAttackIT {
                                           real.seq(),
                                           real.hash(),
                                           ENVELOPE_CANCELED),
-                                      OutboxPayload.empty().status("canceled"));
+                                      OutboxFixtures.envelopePayload().status("canceled"));
                             })))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class, e -> assertThat(e.sqlState()).isEqualTo(NO_TRAIL));
@@ -635,7 +637,8 @@ class OutboxAttackIT {
                 .run(
                     b.account(),
                     status ->
-                        app.outbox().outbox(ofA, OutboxPayload.empty().status("in_progress"))))
+                        app.outbox()
+                            .outbox(ofA, OutboxFixtures.envelopePayload().status("in_progress"))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> {
@@ -653,7 +656,9 @@ class OutboxAttackIT {
                     a.account(),
                     status ->
                         app.outbox()
-                            .outbox(sandboxEvent, OutboxPayload.empty().status("in_progress"))))
+                            .outbox(
+                                sandboxEvent,
+                                OutboxFixtures.envelopePayload().status("in_progress"))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(Reason.SCOPE_MISMATCH));
@@ -673,7 +678,9 @@ class OutboxAttackIT {
                 .run(
                     b.org(),
                     status ->
-                        app.outbox().outbox(appended, OutboxPayload.empty().status("in_progress"))))
+                        app.outbox()
+                            .outbox(
+                                appended, OutboxFixtures.envelopePayload().status("in_progress"))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(Reason.SCOPE_MISMATCH));
@@ -694,7 +701,7 @@ class OutboxAttackIT {
                                             AuditScope.envelope(envelope),
                                             ENVELOPE_CREATED,
                                             Map.of()),
-                                    OutboxPayload.empty().status("in_progress"))));
+                                    OutboxFixtures.envelopePayload().status("in_progress"))));
     try (Connection admin = database.admin()) {
       assertThat(
               OutboxFixtures.rows(
@@ -722,16 +729,15 @@ class OutboxAttackIT {
                   AuditScope.envelope(envelope),
                   OTP_SENT,
                   OutboxFixtures.trailData(OTP_SENT, signer),
-                  OutboxPayload.empty().signer(signer).channel("email").maskedDestination(canary)))
+                  OutboxFixtures.signerPayload(signer).channel("email").maskedDestination(canary)))
           .isInstanceOfSatisfying(
               OutboxRejectedException.class,
               e -> assertThat(e.reason()).isEqualTo(Reason.INVALID_FIELD));
       for (String field : List.of("status", "channel")) {
         OutboxPayload payload =
             field.equals("status")
-                ? OutboxPayload.empty().status(canary)
-                : OutboxPayload.empty()
-                    .signer(signer)
+                ? OutboxFixtures.envelopePayload().status(canary)
+                : OutboxFixtures.signerPayload(signer)
                     .channel(canary)
                     .maskedDestination("c***@example.com");
         String type = field.equals("status") ? ENVELOPE_CREATED : OTP_SENT;
@@ -761,7 +767,7 @@ class OutboxAttackIT {
             canaries.hmac(),
             "ip_hmac",
             canaries.hmac()),
-        OutboxPayload.empty().signer(signer).channel("sms").maskedDestination("+55 ** *****-0000"));
+        OutboxFixtures.signerPayload(signer).channel("sms").maskedDestination("+55 ** *****-0000"));
 
     try (Connection admin = database.admin()) {
       String table =
@@ -784,9 +790,53 @@ class OutboxAttackIT {
               "channel",
               "envelope_id",
               "event_id",
+              "external_reference",
               "masked_destination",
+              "signer_external_reference",
               "signer_id",
               "type");
+      // As referências do integrador são o único texto livre do payload e saem iguais ao valor
+      // passado, sem nenhum canário.
+      List<String> references =
+          OutboxFixtures.rows(
+              admin,
+              "SELECT payload ->> 'external_reference', payload ->> 'signer_external_reference'"
+                  + " FROM public.outbox_event WHERE envelope_id = ?",
+              envelope);
+      assertThat(references)
+          .containsExactly(
+              OutboxFixtures.ENVELOPE_REFERENCE + " " + OutboxFixtures.SIGNER_REFERENCE);
+      for (String canary : canaries.values()) {
+        assertThat(references.getFirst()).doesNotContain(canary);
+      }
+    }
+  }
+
+  @Test
+  void envelopeWithoutAReferenceWritesTheFieldAsNull() throws Exception {
+    UUID envelope = OutboxFixtures.envelope(database, a);
+    app.startChain(a.account(), AuditScope.envelope(envelope));
+    UUID signer = UUID.randomUUID();
+    app.appendAndOutbox(
+        a.account(),
+        a.actor(),
+        AuditScope.envelope(envelope),
+        SIGNER_SIGNED,
+        OutboxFixtures.trailData(SIGNER_SIGNED, signer),
+        OutboxPayload.empty()
+            .envelopeReference(null)
+            .signer(signer)
+            .signerReference(null)
+            .status("signed"));
+    try (Connection admin = database.admin()) {
+      assertThat(
+              OutboxFixtures.rows(
+                  admin,
+                  "SELECT jsonb_typeof(payload -> 'external_reference') || ' '"
+                      + " || jsonb_typeof(payload -> 'signer_external_reference')"
+                      + " FROM public.outbox_event WHERE envelope_id = ?",
+                  envelope))
+          .containsExactly("null null");
     }
   }
 

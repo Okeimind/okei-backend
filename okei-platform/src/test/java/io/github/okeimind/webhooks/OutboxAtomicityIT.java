@@ -142,7 +142,8 @@ class OutboxAtomicityIT {
                           app.trail()
                               .append(AuditScope.envelope(envelope), ENVELOPE_CREATED, Map.of());
                       at(crash, Crash.BETWEEN_THE_TRAIL_AND_THE_OUTBOX);
-                      app.outbox().outbox(created, OutboxPayload.empty().status("in_progress"));
+                      app.outbox()
+                          .outbox(created, OutboxFixtures.envelopePayload().status("in_progress"));
                       AppendedEvent sent =
                           app.trail()
                               .append(
@@ -152,8 +153,7 @@ class OutboxAtomicityIT {
                       app.outbox()
                           .outbox(
                               sent,
-                              OutboxPayload.empty()
-                                  .signer(signer)
+                              OutboxFixtures.signerPayload(signer)
                                   .channel("email")
                                   .maskedDestination(masked));
                       at(crash, Crash.AFTER_THE_OUTBOX);
@@ -307,12 +307,14 @@ class OutboxAtomicityIT {
                               OutboxPayload payload =
                                   switch (refusal) {
                                     case UNKNOWN_FIELD ->
-                                        OutboxPayload.empty()
+                                        OutboxFixtures.envelopePayload()
                                             .status("in_progress")
                                             .channel("email");
                                     case MISSING_FIELD -> OutboxPayload.empty();
-                                    case INVALID_FIELD -> OutboxPayload.empty().status("viewed");
-                                    default -> OutboxPayload.empty().status("in_progress");
+                                    case INVALID_FIELD ->
+                                        OutboxFixtures.envelopePayload().status("viewed");
+                                    default ->
+                                        OutboxFixtures.envelopePayload().status("in_progress");
                                   };
                               try {
                                 app.outbox().outbox(target, payload);

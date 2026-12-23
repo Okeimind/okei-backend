@@ -116,7 +116,7 @@ class OutboxEligibilityIT {
                 AuditScope.envelope(envelope),
                 type,
                 OutboxFixtures.trailData(type, signer),
-                OutboxPayload.empty().status("in_progress")))
+                OutboxFixtures.envelopePayload().status("in_progress")))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(Reason.NOT_WEBHOOK_TYPE))
@@ -149,7 +149,9 @@ class OutboxEligibilityIT {
                             tenant.actor(),
                             () ->
                                 app.outbox()
-                                    .outbox(event, OutboxPayload.empty().status("in_progress")))))
+                                    .outbox(
+                                        event,
+                                        OutboxFixtures.envelopePayload().status("in_progress")))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(Reason.NOT_WEBHOOK_TYPE));
@@ -171,7 +173,8 @@ class OutboxEligibilityIT {
                 .run(
                     tenant.account(),
                     status ->
-                        app.outbox().outbox(event, OutboxPayload.empty().status("in_progress"))))
+                        app.outbox()
+                            .outbox(event, OutboxFixtures.envelopePayload().status("in_progress"))))
         .isInstanceOfSatisfying(
             OutboxRejectedException.class,
             e -> assertThat(e.reason()).isEqualTo(Reason.NOT_ENVELOPE_SCOPE));

@@ -357,7 +357,7 @@ class OutboxConcurrencyIT {
   private static void writeEvent(UUID envelope) {
     AppendedEvent appended =
         app.trail().append(AuditScope.envelope(envelope), ENVELOPE_CREATED, Map.of());
-    app.outbox().outbox(appended, OutboxPayload.empty().status("in_progress"));
+    app.outbox().outbox(appended, OutboxFixtures.envelopePayload().status("in_progress"));
   }
 
   private static int pid() {

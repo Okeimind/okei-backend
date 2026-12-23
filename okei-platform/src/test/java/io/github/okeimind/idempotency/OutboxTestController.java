@@ -99,7 +99,8 @@ class OutboxTestController {
                   trail.startChain(AuditScope.envelope(id));
                   AppendedEvent created =
                       trail.append(AuditScope.envelope(id), ENVELOPE_CREATED, Map.of());
-                  outbox.outbox(created, OutboxPayload.empty().status("in_progress"));
+                  outbox.outbox(
+                      created, OutboxPayload.empty().envelopeReference(null).status("in_progress"));
                   if ("at-commit".equals(fail) && account != null) {
                     widgets.armCommitBomb(scope.organizationId(), account, scope.environment());
                   }

@@ -9,12 +9,15 @@ import static io.github.okeimind.audit.AuditEventTypes.SIGNER_REFUSED;
 import static io.github.okeimind.audit.AuditEventTypes.SIGNER_SIGNED;
 import static io.github.okeimind.audit.AuditEventTypes.SIGNER_VIEWED;
 import static io.github.okeimind.webhooks.OutboxPayload.CHANNEL;
+import static io.github.okeimind.webhooks.OutboxPayload.EXTERNAL_REFERENCE;
 import static io.github.okeimind.webhooks.OutboxPayload.MASKED_DESTINATION;
+import static io.github.okeimind.webhooks.OutboxPayload.SIGNER_EXTERNAL_REFERENCE;
 import static io.github.okeimind.webhooks.OutboxPayload.SIGNER_ID;
 import static io.github.okeimind.webhooks.OutboxPayload.STATUS;
 
 import io.github.okeimind.webhooks.OutboxRejectedException;
 import io.github.okeimind.webhooks.OutboxRejectedException.Reason;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
@@ -29,7 +32,10 @@ import org.jspecify.annotations.Nullable;
  * obrigatório e nenhum outro entra.
  *
  * <p>O status de cada tipo é o valor único que o envelope ou o signatário tem depois do evento. O
- * {@code otp.sent} leva o signatário, o canal e o destino mascarado, sem status.
+ * {@code otp.sent} leva o signatário, o canal e o destino mascarado, sem status. Todo tipo leva o
+ * {@code external_reference} do envelope, e os tipos com {@code signer_id} levam também o {@code
+ * signer_external_reference}: o texto do integrador, como está gravado, ou nulo. A referência é o
+ * único texto livre do payload e só se recusa a que não é texto bem formado.
  */
 final class OutboxFields {
 
@@ -66,7 +72,7 @@ final class OutboxFields {
    * @throws OutboxRejectedException com {@link Reason#UNKNOWN_FIELD}, {@link Reason#MISSING_FIELD}
    *     ou {@link Reason#INVALID_FIELD}
    */
-  static void check(TypeFields expected, Map<String, String> fields) {
+  static void check(TypeFields expected, Map<String, @Nullable String> fields) {
     for (String name : fields.keySet()) {
       if (!expected.names().contains(name)) {
         throw new OutboxRejectedException(Reason.UNKNOWN_FIELD);
@@ -77,14 +83,20 @@ final class OutboxFields {
         throw new OutboxRejectedException(Reason.MISSING_FIELD);
       }
     }
-    for (Map.Entry<String, String> field : fields.entrySet()) {
+    for (Map.Entry<String, @Nullable String> field : fields.entrySet()) {
       if (!accepts(expected, field.getKey(), field.getValue())) {
         throw new OutboxRejectedException(Reason.INVALID_FIELD);
       }
     }
   }
 
-  private static boolean accepts(TypeFields expected, String name, String value) {
+  private static boolean accepts(TypeFields expected, String name, @Nullable String value) {
+    if (name.equals(EXTERNAL_REFERENCE) || name.equals(SIGNER_EXTERNAL_REFERENCE)) {
+      return value == null || isWellFormed(value);
+    }
+    if (value == null) {
+      return false;
+    }
     return switch (name) {
       case SIGNER_ID -> isLowercaseUuid(value);
       case STATUS -> value.equals(expected.status());
@@ -92,6 +104,21 @@ final class OutboxFields {
       case MASKED_DESTINATION -> MASKED.matcher(value).matches() && value.contains("***");
       default -> false;
     };
+  }
+
+  /** Texto sem surrogate isolado, que o JSON canônico do payload consegue escrever. */
+  private static boolean isWellFormed(String text) {
+    for (int i = 0; i < text.length(); i++) {
+      char c = text.charAt(i);
+      if (Character.isHighSurrogate(c)
+          && i + 1 < text.length()
+          && Character.isLowSurrogate(text.charAt(i + 1))) {
+        i++;
+      } else if (Character.isSurrogate(c)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   private static boolean isLowercaseUuid(String text) {
@@ -104,14 +131,28 @@ final class OutboxFields {
 
   private static Map<String, TypeFields> build() {
     Map<String, TypeFields> types = new LinkedHashMap<>();
-    types.put(ENVELOPE_CREATED, new TypeFields(Set.of(STATUS), "in_progress"));
-    types.put(SIGNER_VIEWED, new TypeFields(Set.of(SIGNER_ID, STATUS), "viewed"));
-    types.put(OTP_SENT, new TypeFields(Set.of(SIGNER_ID, CHANNEL, MASKED_DESTINATION), null));
-    types.put(SIGNER_SIGNED, new TypeFields(Set.of(SIGNER_ID, STATUS), "signed"));
-    types.put(SIGNER_REFUSED, new TypeFields(Set.of(SIGNER_ID, STATUS), "refused"));
-    types.put(ENVELOPE_CANCELED, new TypeFields(Set.of(STATUS), "canceled"));
-    types.put(ENVELOPE_EXPIRED, new TypeFields(Set.of(STATUS), "expired"));
-    types.put(ENVELOPE_COMPLETED, new TypeFields(Set.of(STATUS), "completed"));
+    types.put(ENVELOPE_CREATED, envelope("in_progress"));
+    types.put(SIGNER_VIEWED, signer(Set.of(STATUS), "viewed"));
+    types.put(OTP_SENT, signer(Set.of(CHANNEL, MASKED_DESTINATION), null));
+    types.put(SIGNER_SIGNED, signer(Set.of(STATUS), "signed"));
+    types.put(SIGNER_REFUSED, signer(Set.of(STATUS), "refused"));
+    types.put(ENVELOPE_CANCELED, envelope("canceled"));
+    types.put(ENVELOPE_EXPIRED, envelope("expired"));
+    types.put(ENVELOPE_COMPLETED, envelope("completed"));
     return Map.copyOf(types);
+  }
+
+  /** Tipo de envelope: o status e a referência do envelope. */
+  private static TypeFields envelope(String status) {
+    return new TypeFields(Set.of(STATUS, EXTERNAL_REFERENCE), status);
+  }
+
+  /** Tipo de signatário: os campos dados, o id e a referência do signatário e a do envelope. */
+  private static TypeFields signer(Set<String> names, @Nullable String status) {
+    Set<String> all = new HashSet<>(names);
+    all.add(SIGNER_ID);
+    all.add(SIGNER_EXTERNAL_REFERENCE);
+    all.add(EXTERNAL_REFERENCE);
+    return new TypeFields(Set.copyOf(all), status);
   }
 }

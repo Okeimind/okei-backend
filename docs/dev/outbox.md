@@ -13,7 +13,7 @@ A `V19__outbox_event.sql` cria `outbox_event`, tabela de tenant com a política 
 | `envelope_id` | envelope do evento, obrigatório |
 | `sequence` | o `seq` do evento na trilha do envelope, de 1 a 2^53 - 1 |
 | `type` | tipo do evento, igual ao da trilha, no formato `<área>.<ação>` em minúsculas |
-| `payload` | `jsonb` com só ids, status, canal e destino mascarado; objeto de até 4096 bytes, medidos sobre o texto do `jsonb` como o PostgreSQL o escreve (com espaço depois de `:` e de `,`), não sobre a forma canônica que o escritor monta |
+| `payload` | `jsonb` com só ids, status, canal, destino mascarado e as referências do integrador; objeto de até 4096 bytes, medidos sobre o texto do `jsonb` como o PostgreSQL o escreve (com espaço depois de `:` e de `,`), não sobre a forma canônica que o escritor monta |
 | `created_at` | instante do `Clock` da aplicação, sem `DEFAULT` do banco |
 | `dispatched_at` | nasce nulo; nenhum papel de runtime grava nem altera a coluna nesta versão |
 
@@ -35,7 +35,9 @@ O único escritor é o `OutboxWriter` do módulo `webhooks`, com um método:
 
 ```java
 AppendedEvent appended = trail.append(AuditScope.envelope(envelopeId), ENVELOPE_CREATED, Map.of());
-outbox.outbox(appended, OutboxPayload.empty().status("in_progress"));
+outbox.outbox(
+    appended,
+    OutboxPayload.empty().envelopeReference(envelopeReference).status("in_progress"));
 ```
 
 - Recebe o retorno do `append` da trilha na mesma transação. O `sequence` é o `seq` desse retorno e o `type` é o tipo dele; o escritor não conta, não lê `max()` e não usa o relógio para numerar.
@@ -49,20 +51,20 @@ O escritor roda na transação de negócio de quem chama. Sem transação ativa,
 
 ### Quais eventos entram
 
-Entra todo evento cujo tipo o catálogo da trilha (`AuditCatalog`) marca como de webhook, sem consulta a endpoint nem a inscrição. O despachante decide depois para qual endpoint entregar, e o evento sem destino fica sem entrega até a limpeza. Os tipos de webhook são oito:
+Entra todo evento cujo tipo o catálogo da trilha (`AuditCatalog`) marca como de webhook, sem consulta a endpoint nem a inscrição. O despachante decide depois para qual endpoint entregar. Os tipos de webhook são oito:
 
 | Tipo | Campos de tipo no payload |
 |---|---|
-| `envelope.created` | `status` (`in_progress`) |
-| `signer.viewed` | `signer_id`, `status` (`viewed`) |
-| `otp.sent` | `signer_id`, `channel` (`email` ou `sms`), `masked_destination` |
-| `signer.signed` | `signer_id`, `status` (`signed`) |
-| `signer.refused` | `signer_id`, `status` (`refused`) |
-| `envelope.canceled` | `status` (`canceled`) |
-| `envelope.expired` | `status` (`expired`) |
-| `envelope.completed` | `status` (`completed`) |
+| `envelope.created` | `status` (`in_progress`), `external_reference` |
+| `signer.viewed` | `signer_id`, `status` (`viewed`), `signer_external_reference`, `external_reference` |
+| `otp.sent` | `signer_id`, `channel` (`email` ou `sms`), `masked_destination`, `signer_external_reference`, `external_reference` |
+| `signer.signed` | `signer_id`, `status` (`signed`), `signer_external_reference`, `external_reference` |
+| `signer.refused` | `signer_id`, `status` (`refused`), `signer_external_reference`, `external_reference` |
+| `envelope.canceled` | `status` (`canceled`), `external_reference` |
+| `envelope.expired` | `status` (`expired`), `external_reference` |
+| `envelope.completed` | `status` (`completed`), `external_reference` |
 
-Todo payload leva também `event_id`, `type`, `envelope_id` e `account_id`, que o escritor acrescenta. Cada campo de tipo é obrigatório e nenhum outro entra.
+Todo payload leva também `event_id`, `type`, `envelope_id` e `account_id`, que o escritor acrescenta. Cada campo de tipo é obrigatório e nenhum outro entra. As duas referências são obrigatórias como campo e podem ter valor nulo.
 
 Recusas, todas com `OutboxRejectedException` antes de gravar e sem causa anexada. Toda recusa sai de dentro da gravação `MANDATORY`, inclusive as conferidas antes do SQL, e marca a transação de quem chama para desfazer: quem captura a exceção e segue recebe `UnexpectedRollbackException` no `COMMIT`, e o evento de trilha gravado antes não fica sem a linha de outbox.
 
@@ -73,12 +75,16 @@ Recusas, todas com `OutboxRejectedException` antes de gravar e sem causa anexada
 | `SCOPE_MISMATCH` | contexto de organização, ou ambiente do contexto diferente do evento |
 | `UNKNOWN_FIELD` | campo fora da lista do tipo |
 | `MISSING_FIELD` | falta um campo do tipo |
-| `INVALID_FIELD` | `signer_id` fora do formato de uuid em minúsculas, status diferente do status do tipo, canal fora da lista ou destino sem a forma de valor mascarado |
+| `INVALID_FIELD` | `signer_id` fora do formato de uuid em minúsculas, status diferente do status do tipo, canal fora da lista, destino sem a forma de valor mascarado ou referência que não é texto bem formado (surrogate isolado) |
 | `WRITE_FAILED` | o banco recusou: chave, política ou permissão; a exceção guarda só o SQLSTATE |
 
 ## O que o payload carrega
 
-O payload tem só ids, status, canal e destino mascarado. O montador, `OutboxPayload`, recebe só `UUID` e texto: o id do signatário, o status, o canal e o destino já mascarado, o mesmo valor que a API mostra. Ele não recebe entidade do envelope nem do signatário e não mascara nada. O payload nunca leva nome de signatário, contato em claro, HMAC da trilha, código de OTP, `signing_url`, token, hash de token nem chave de API.
+O payload tem só ids, status, canal, destino mascarado e as referências do integrador. O montador, `OutboxPayload`, recebe só `UUID` e texto: o id do signatário, o status, o canal, o destino já mascarado, o mesmo valor que a API mostra, e as referências. Ele não recebe entidade do envelope nem do signatário, não mascara nada e não muda a referência.
+
+As referências do integrador são o `external_reference` do envelope, em todo tipo, e o do signatário, como `signer_external_reference`, nos tipos que levam `signer_id`. O valor é o que está gravado no envelope e no signatário na mesma transação do evento, ou nulo quando não há referência. Quem chama o escritor lê o valor pela interface do módulo `envelopes` e o passa como texto; o módulo `webhooks` não lê `envelope` nem `signer`. A referência é o único texto do integrador no payload e sai dele sem mudança, com aspas, barra invertida e qualquer caractere. O tamanho máximo dela vem do contrato do envelope, e o payload inteiro continua sob o teto de 4096 bytes da tabela.
+
+O payload fica congelado no momento do evento: a linha é gravada uma vez e nenhum papel de runtime a altera. A entrega, que ainda não existe nesta versão, monta o corpo só com o payload e as colunas da linha, sem ler o envelope. O payload nunca leva nome de signatário, contato em claro, HMAC da trilha, código de OTP, `signing_url`, token, hash de token nem chave de API.
 
 A forma aceita para `masked_destination` é a de um valor mascarado: de 3 a 320 caracteres ASCII visíveis ou espaço, sem espaço nas pontas e com pelo menos três asteriscos seguidos. A conferência recusa o contato em claro, que não tem asteriscos, e não confere a máscara em si: um texto com três asteriscos e dado pessoal ao redor passa. Quem chama copia o valor mascarado que a API já mostra.
 
@@ -89,7 +95,7 @@ A forma aceita para `masked_destination` é a de um valor mascarado: de 3 a 320 
 
 ## Retenção
 
-As linhas ficam 30 dias, a janela de reentrega. A limpeza ainda não existe nesta versão: ela vem como um job do worker, que apaga também as linhas que nunca tiveram entrega. Até lá, nenhuma linha sai da tabela.
+A limpeza ainda não existe nesta versão, e até ela chegar nenhuma linha sai da tabela. A regra decidida para ela é esta: a linha fica 30 dias contados do despacho, a janela de reentrega; a linha nunca despachada não é apagada, qualquer que seja a idade; e a linha não despachada criada há mais de 30 dias gera alerta.
 
 ## Conferência entre trilha e outbox
 
@@ -107,7 +113,7 @@ SELECT e.scope_id, e.seq
                       AND o.type = e.event_type AND o.environment = e.environment);
 ```
 
-Depois dos 30 dias, a linha de outbox já apagada aparece nessa consulta; a conferência vale dentro da janela de retenção.
+Depois que a limpeza apagar uma linha despachada há mais de 30 dias, o evento de trilha dela aparece nessa consulta; a conferência vale dentro da janela de retenção.
 
 ## Testes
 
@@ -118,7 +124,7 @@ Depois dos 30 dias, a linha de outbox já apagada aparece nessa consulta; a conf
 | `OutboxAtomicityIT` | O `ROLLBACK` não deixa nada e o `COMMIT` deixa negócio, trilha e outbox; a recusa do escritor capturada por quem chama desfaz a transação inteira, um caso por motivo de recusa antes do SQL; a conexão encerrada pelo servidor antes da trilha, entre a trilha e o outbox e depois do outbox, e o `COMMIT` que não chega ao servidor, não deixam nada; o `COMMIT` com a confirmação perdida deixa os três. Em nenhum caso há trilha sem outbox nem outbox sem trilha, e o log não traz o payload. |
 | `OutboxConcurrencyIT` | 32 threads em 8 envelopes quentes e 256 frios, com um terço das transações desfeitas, até 200.000 transações confirmadas por rodada, em três rodadas; as contagens esperadas saem do plano sorteado antes da corrida e a conferência acima roda no fim de cada rodada. A escrita em outro envelope não espera, a do mesmo envelope espera só a trava da cabeça da trilha, e nenhuma trava consultiva fica retida. |
 | `OutboxAttackIT` | Matriz de grants fixa; `INSERT` direto de outro tenant, com envelope de outra conta ou do outro ambiente, com `event_id` repetido, com `(envelope_id, sequence)` repetido, com `event_id` fora da versão 7 e sem o evento de trilha (`sequence` que a trilha não tem, tipo diferente do evento do mesmo `seq` e `sequence` à frente da trilha), pelos três papéis de runtime; o escritor com um retorno de `append` que a trilha não tem; `UPDATE`, `DELETE` e `TRUNCATE` recusados; isolamento entre conta irmã, outra organização e o outro ambiente; canários fora do payload e da tabela. |
-| `OutboxPayloadTest` | Lista fixa de campos por tipo; recusa tipada de tipo, campo e valor fora da lista; canários de dado pessoal em cada campo recusados. |
+| `OutboxPayloadTest` | Lista fixa de campos por tipo, com as referências do integrador; referência igual à passada, com aspas, barra invertida, acento e caractere de 4 bytes, e nula quando não há valor; recusa tipada de tipo, campo e valor fora da lista; canários de dado pessoal em cada campo recusados. |
 | `OutboxDocsTest` | Os termos deste guia, de `docs/dev/tenant-isolation.md` e do README. |
 
 As regras do `ArchitectureTest` sobre o outbox estão no README.

@@ -1755,8 +1755,14 @@ class ArchitectureTest {
                 + "internal.outbox.SignerPayloadRows> via <"
                 + base
                 + "internal.outbox.SignerNames",
-            base + "internal.outbox.SignerNames"),
-        List.of(base + "internal.outbox.IdPayloadRows"));
+            base + "internal.outbox.SignerNames",
+            base
+                + "internal.outbox.SignerReferenceRows> via <"
+                + base
+                + "internal.outbox.ReferenceLookup",
+            base + "internal.outbox.ReferenceLookup"),
+        List.of(
+            base + "internal.outbox.IdPayloadRows", base + "internal.outbox.ReferenceTextRows"));
   }
 
   @Test

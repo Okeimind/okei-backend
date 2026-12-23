@@ -20,14 +20,15 @@ class OutboxDocsTest {
 
   private static final Map<String, List<String>> TYPES =
       Map.of(
-          "envelope.created", List.of("status", "in_progress"),
-          "signer.viewed", List.of("signer_id", "viewed"),
-          "otp.sent", List.of("signer_id", "channel", "masked_destination"),
-          "signer.signed", List.of("signer_id", "signed"),
-          "signer.refused", List.of("signer_id", "refused"),
-          "envelope.canceled", List.of("canceled"),
-          "envelope.expired", List.of("expired"),
-          "envelope.completed", List.of("completed"));
+          "envelope.created", List.of("status", "in_progress", "external_reference"),
+          "signer.viewed", List.of("signer_id", "viewed", "signer_external_reference"),
+          "otp.sent",
+              List.of("signer_id", "channel", "masked_destination", "signer_external_reference"),
+          "signer.signed", List.of("signer_id", "signed", "signer_external_reference"),
+          "signer.refused", List.of("signer_id", "refused", "signer_external_reference"),
+          "envelope.canceled", List.of("canceled", "external_reference"),
+          "envelope.expired", List.of("expired", "external_reference"),
+          "envelope.completed", List.of("completed", "external_reference"));
 
   private static String outbox;
   private static String tenantIsolation;
@@ -61,7 +62,8 @@ class OutboxDocsTest {
         .contains("`(envelope_id, sequence)` é única")
         .contains("envelope (id, account_id, organization_id, environment)")
         .contains("`SET STATISTICS 0`")
-        .contains("4096 bytes")
+        .contains("4096 bytes", "texto do `jsonb` como o PostgreSQL o escreve")
+        .contains("`outbox_event_payload_ids_check`", "`outbox_event_has_trail`", "`OB001`")
         .contains("`app_api`", "`app_worker`", "`app_seal`", "`app_validator`")
         .contains("Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE`");
   }
@@ -76,11 +78,17 @@ class OutboxDocsTest {
         .contains("`UuidV7Generator`", "`Clock`")
         .contains("sem consulta a endpoint nem a inscrição");
     for (Map.Entry<String, List<String>> type : TYPES.entrySet()) {
-      assertThat(writer).contains("`" + type.getKey() + "`");
+      String line =
+          writer
+              .lines()
+              .filter(candidate -> candidate.startsWith("| `" + type.getKey() + "` |"))
+              .findFirst()
+              .orElseThrow(() -> new AssertionError("no line for " + type.getKey()));
       for (String term : type.getValue()) {
-        assertThat(writer).as(type.getKey()).contains(term);
+        assertThat(line).as(type.getKey()).contains(term);
       }
     }
+    assertThat(writer).contains("marca a transação de quem chama para desfazer");
     assertThat(writer)
         .contains(
             "`NOT_WEBHOOK_TYPE`",
@@ -95,13 +103,20 @@ class OutboxDocsTest {
   @Test
   void payloadSequenceRetentionAndConferenceAreDescribed() {
     assertThat(section(outbox, "O que o payload carrega"))
-        .contains("só ids, status, canal e destino mascarado")
+        .contains("só ids, status, canal, destino mascarado e as referências do integrador")
+        .contains("`external_reference`", "`signer_external_reference`")
+        .contains("congelado no momento do evento")
         .contains("nunca leva nome de signatário");
     assertThat(section(outbox, "`sequence` e `event_id`"))
         .contains("lacunas")
         .contains("deduplicação")
         .contains("não autentica nada");
-    assertThat(section(outbox, "Retenção")).contains("30 dias").contains("ainda não existe");
+    assertThat(section(outbox, "Retenção"))
+        .contains("ainda não existe")
+        .contains("30 dias contados do despacho")
+        .contains("nunca despachada não é apagada")
+        .contains("alerta")
+        .doesNotContain("apaga também");
     assertThat(section(outbox, "Conferência entre trilha e outbox"))
         .contains("exatamente uma linha de outbox")
         .contains("audit_event", "outbox_event");

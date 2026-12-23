@@ -54,7 +54,8 @@ public class OutboxRows {
    * @param eventId recebe o id gerado antes do {@code INSERT}, para o log de uma recusa
    */
   @Transactional(propagation = Propagation.MANDATORY)
-  public OutboxEvent write(AppendedEvent appended, Map<String, String> fields, UUID[] eventId) {
+  public OutboxEvent write(
+      AppendedEvent appended, Map<String, @Nullable String> fields, UUID[] eventId) {
     String type = appended.type();
     OutboxFields.TypeFields expected =
         AuditCatalog.isWebhook(type) ? OutboxFields.of(type).orElse(null) : null;

@@ -25,6 +25,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Stream;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -58,18 +59,29 @@ class OutboxPayloadTest {
 
   private static Map<String, List<String>> fields() {
     Map<String, List<String>> fields = new LinkedHashMap<>();
-    fields.put("envelope.created", List.of("status"));
-    fields.put("signer.viewed", List.of("signer_id", "status"));
-    fields.put("otp.sent", List.of("signer_id", "channel", "masked_destination"));
-    fields.put("signer.signed", List.of("signer_id", "status"));
-    fields.put("signer.refused", List.of("signer_id", "status"));
-    fields.put("envelope.canceled", List.of("status"));
-    fields.put("envelope.expired", List.of("status"));
-    fields.put("envelope.completed", List.of("status"));
+    String envelope = "external_reference";
+    String signer = "signer_external_reference";
+    fields.put("envelope.created", List.of("status", envelope));
+    fields.put("signer.viewed", List.of("signer_id", "status", signer, envelope));
+    fields.put("otp.sent", List.of("signer_id", "channel", "masked_destination", signer, envelope));
+    fields.put("signer.signed", List.of("signer_id", "status", signer, envelope));
+    fields.put("signer.refused", List.of("signer_id", "status", signer, envelope));
+    fields.put("envelope.canceled", List.of("status", envelope));
+    fields.put("envelope.expired", List.of("status", envelope));
+    fields.put("envelope.completed", List.of("status", envelope));
     return fields;
   }
 
   private static final UUID SIGNER = UUID.randomUUID();
+
+  /**
+   * Referências do integrador, geradas a cada execução, com aspas, barra invertida, acento, um
+   * caractere de 4 bytes e um caractere de controle escapado no JSON.
+   */
+  private static final String REFERENCE =
+      "ref \"env\" \\ ação \uD834\uDD1E \t " + UUID.randomUUID();
+
+  private static final String SIGNER_REFERENCE = "ref signatário " + UUID.randomUUID();
 
   private static OutboxPayload valid(String type) {
     OutboxPayload payload = OutboxPayload.empty();
@@ -80,6 +92,8 @@ class OutboxPayloadTest {
             case "status" -> payload.status(STATUS.get(type));
             case "channel" -> payload.channel("sms");
             case "masked_destination" -> payload.maskedDestination("+55 ** *****-1234");
+            case "external_reference" -> payload.envelopeReference(REFERENCE);
+            case "signer_external_reference" -> payload.signerReference(SIGNER_REFERENCE);
             default -> throw new IllegalStateException(field);
           };
     }
@@ -138,7 +152,49 @@ class OutboxPayloadTest {
         .containsEntry("event_id", row.eventId().toString())
         .containsEntry("type", type)
         .containsEntry("envelope_id", row.envelopeId().toString())
-        .containsEntry("account_id", row.accountId().toString());
+        .containsEntry("account_id", row.accountId().toString())
+        .containsEntry("external_reference", REFERENCE);
+    if (FIELDS.get(type).contains("signer_id")) {
+      assertThat(payload).containsEntry("signer_external_reference", SIGNER_REFERENCE);
+    }
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("types")
+  void referencesWithoutAValueAreWrittenAsNull(String type) {
+    RecordingRows rows = RecordingRows.forAccount("production");
+    OutboxPayload payload = valid(type).envelopeReference(null);
+    if (FIELDS.get(type).contains("signer_id")) {
+      payload = payload.signerReference(null);
+    }
+    OutboxPayload withoutValues = payload;
+    RecordingRows.inTransaction(() -> rows.writer.outbox(appended(rows, type), withoutValues));
+    @SuppressWarnings("unchecked")
+    Map<String, Object> written = (Map<String, Object>) Jcs.parse(rows.rows.getFirst().payload());
+    assertThat(written).containsKey("external_reference");
+    assertThat(written.get("external_reference")).isNull();
+    if (FIELDS.get(type).contains("signer_id")) {
+      assertThat(written).containsKey("signer_external_reference");
+      assertThat(written.get("signer_external_reference")).isNull();
+    }
+  }
+
+  @Test
+  void referenceThatIsNotWellFormedTextIsRefused() {
+    RecordingRows rows = RecordingRows.forAccount("production");
+    assertThat(
+            refusal(
+                rows,
+                appended(rows, "envelope.created"),
+                valid("envelope.created").envelopeReference("ref \uD834 solta")))
+        .isEqualTo(Reason.INVALID_FIELD);
+    assertThat(
+            refusal(
+                rows,
+                appended(rows, "signer.signed"),
+                valid("signer.signed").signerReference("\uDD1E ref")))
+        .isEqualTo(Reason.INVALID_FIELD);
+    assertThat(rows.rows).isEmpty();
   }
 
   static Stream<String> types() {
@@ -164,13 +220,19 @@ class OutboxPayloadTest {
     List<Arguments> cases = new ArrayList<>();
     for (String type : FIELDS.keySet()) {
       for (String field : FIELDS.get(type)) {
-        Map<String, String> without = new LinkedHashMap<>(valid(type).fields());
+        Map<String, @Nullable String> without = new LinkedHashMap<>(valid(type).fields());
         without.remove(field);
         cases.add(Arguments.of(type, "sem " + field, rebuild(without), Reason.MISSING_FIELD));
       }
-      for (String extra : List.of("signer_id", "status", "channel", "masked_destination")) {
+      for (String extra :
+          List.of(
+              "signer_id",
+              "status",
+              "channel",
+              "masked_destination",
+              "signer_external_reference")) {
         if (!FIELDS.get(type).contains(extra)) {
-          Map<String, String> with = new LinkedHashMap<>(valid(type).fields());
+          Map<String, @Nullable String> with = new LinkedHashMap<>(valid(type).fields());
           with.put(extra, valueOf(extra, type));
           cases.add(Arguments.of(type, "com " + extra, rebuild(with), Reason.UNKNOWN_FIELD));
         }
@@ -208,20 +270,24 @@ class OutboxPayloadTest {
       case "signer_id" -> SIGNER.toString();
       case "status" -> "in_progress";
       case "channel" -> "email";
+      case "signer_external_reference" -> SIGNER_REFERENCE;
       default -> "c***@example.com";
     };
   }
 
   /** Payload com os campos dados, montado só pelos métodos públicos. */
-  private static OutboxPayload rebuild(Map<String, String> fields) {
+  private static OutboxPayload rebuild(Map<String, @Nullable String> fields) {
     OutboxPayload payload = OutboxPayload.empty();
-    for (Map.Entry<String, String> field : fields.entrySet()) {
+    for (Map.Entry<String, @Nullable String> field : fields.entrySet()) {
+      String value = field.getValue();
       payload =
           switch (field.getKey()) {
-            case "signer_id" -> payload.signer(UUID.fromString(field.getValue()));
-            case "status" -> payload.status(field.getValue());
-            case "channel" -> payload.channel(field.getValue());
-            default -> payload.maskedDestination(field.getValue());
+            case "external_reference" -> payload.envelopeReference(value);
+            case "signer_external_reference" -> payload.signerReference(value);
+            case "signer_id" -> payload.signer(UUID.fromString(String.valueOf(value)));
+            case "status" -> payload.status(String.valueOf(value));
+            case "channel" -> payload.channel(String.valueOf(value));
+            default -> payload.maskedDestination(String.valueOf(value));
           };
     }
     return payload;
@@ -289,10 +355,11 @@ class OutboxPayloadTest {
     for (String canary : canaries) {
       for (String type : FIELDS.keySet()) {
         for (String field : FIELDS.get(type)) {
-          if (field.equals("signer_id")) {
+          // O id tem forma de uuid, e a referência é o texto do integrador, que sai como veio.
+          if (field.equals("signer_id") || field.endsWith("external_reference")) {
             continue;
           }
-          Map<String, String> fields = new LinkedHashMap<>(valid(type).fields());
+          Map<String, @Nullable String> fields = new LinkedHashMap<>(valid(type).fields());
           fields.put(field, canary);
           RecordingRows rows = RecordingRows.forAccount("production");
           assertThat(refusal(rows, appended(rows, type), rebuild(fields)))

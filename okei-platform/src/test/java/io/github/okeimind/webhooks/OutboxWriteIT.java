@@ -172,7 +172,7 @@ class OutboxWriteIT {
               AuditScope.envelope(envelope),
               ENVELOPE_CREATED,
               Map.of(),
-              OutboxPayload.empty().status("in_progress"));
+              OutboxFixtures.envelopePayload().status("in_progress"));
       try (Connection admin = database.admin();
           var statement =
               admin.prepareStatement(
@@ -205,8 +205,8 @@ class OutboxWriteIT {
             ENVELOPE_CREATED,
             Map.of());
 
-    assertThatThrownBy(
-            () -> app.outbox().outbox(appended, OutboxPayload.empty().status("in_progress")))
+    assertThatThrownBy(() ->
+            app.outbox().outbox(appended, OutboxFixtures.envelopePayload().status("in_progress")))
         .isInstanceOf(OutboxOutsideTransactionException.class)
         .hasNoCause();
 
