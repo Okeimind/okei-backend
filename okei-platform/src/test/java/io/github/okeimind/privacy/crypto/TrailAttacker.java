@@ -14,13 +14,14 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.LocalDate;
 import java.time.temporal.ChronoUnit;
-import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.function.IntFunction;
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
@@ -31,6 +32,9 @@ import javax.crypto.spec.SecretKeySpec;
  * o HMAC guardado num espaço de busca gerado por código.
  */
 public final class TrailAttacker {
+
+  /** Rótulo público da subchave da trilha. */
+  private static final String TRAIL_LABEL = "trail-hmac-v1";
 
   private static final LocalDate FIRST_BIRTH_DATE = LocalDate.of(1926, 1, 1);
   private static final LocalDate LAST_BIRTH_DATE = LocalDate.of(2025, 12, 31);
@@ -84,14 +88,28 @@ public final class TrailAttacker {
    */
   public static List<byte[]> trailSubkeys(Connection keystoreAdmin, KmsPort kms)
       throws SQLException {
-    return subkeys(keystoreAdmin, kms, "trail-hmac-v1");
+    return List.copyOf(subkeys(keystoreAdmin, kms, TRAIL_LABEL).values());
   }
 
-  /** Como {@link #trailSubkeys}, com o rótulo dado: com o rótulo errado, a busca não acha nada. */
-  public static List<byte[]> subkeys(Connection keystoreAdmin, KmsPort kms, String label)
+  /**
+   * Como {@link #trailSubkeys}, só com a chave do {@code key_ref}; vazia se ela não existe mais.
+   */
+  public static List<byte[]> trailSubkeyOf(UUID keyRef, Connection keystoreAdmin, KmsPort kms)
+      throws SQLException {
+    byte[] subkey = subkeys(keystoreAdmin, kms, TRAIL_LABEL).get(keyRef);
+    return subkey == null ? List.of() : List.of(subkey);
+  }
+
+  /** Todas as subchaves derivadas com o rótulo dado: com o rótulo errado, a busca não acha nada. */
+  public static List<byte[]> subkeysWithLabel(Connection keystoreAdmin, KmsPort kms, String label)
+      throws SQLException {
+    return List.copyOf(subkeys(keystoreAdmin, kms, label).values());
+  }
+
+  private static Map<UUID, byte[]> subkeys(Connection keystoreAdmin, KmsPort kms, String label)
       throws SQLException {
     Map<Integer, byte[]> keks = new HashMap<>();
-    List<byte[]> subkeys = new ArrayList<>();
+    Map<UUID, byte[]> subkeys = new LinkedHashMap<>();
     try (Statement statement = keystoreAdmin.createStatement()) {
       try (ResultSet result = statement.executeQuery("SELECT version, wrapped_data_key FROM kek")) {
         while (result.next()) {
@@ -109,10 +127,10 @@ public final class TrailAttacker {
                   Aead.key(keks.get(result.getInt(5))),
                   result.getBytes(4),
                   KeyWrapping.signerKeyAad(
-                      result.getObject(1, java.util.UUID.class),
-                      result.getObject(2, java.util.UUID.class),
+                      result.getObject(1, UUID.class),
+                      result.getObject(2, UUID.class),
                       KeyEnvironment.fromValue(result.getString(3))));
-          subkeys.add(Hkdf.subkey(signerKey, label));
+          subkeys.put(result.getObject(1, UUID.class), Hkdf.subkey(signerKey, label));
         }
       }
     }

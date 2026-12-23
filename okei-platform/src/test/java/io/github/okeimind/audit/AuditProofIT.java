@@ -39,6 +39,7 @@ import io.github.okeimind.shared.Jcs;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import io.github.okeimind.tenancy.TenantScope;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.nio.charset.StandardCharsets;
@@ -59,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -526,6 +528,7 @@ class AuditProofIT {
   class PersonalDataOfTheSigner {
 
     private static final AuditCanaries CANARIES = new AuditCanaries();
+    private static final AtomicInteger REFUSED_IN_THE_CLEAR = new AtomicInteger();
 
     private static AuditApp api;
     private static AuditApp worker;
@@ -628,14 +631,37 @@ class AuditProofIT {
               case "organization" -> organizationScope;
               default -> signer.envelope();
             };
-        api.append(
-            scope == organizationScope ? tenant.org() : tenant.account(),
+        TenantScope context = scope == organizationScope ? tenant.org() : tenant.account();
+        AuditActor actor =
             type.automatic()
                 ? AuditActor.platform("proof-suite")
-                : AuditActor.operator(UUID.randomUUID()),
-            scope,
-            type.name(),
-            data);
+                : AuditActor.operator(UUID.randomUUID());
+        api.append(context, actor, scope, type.name(), data);
+        for (AuditCatalog.Field field : type.fields().values()) {
+          if (field.personal() != null) {
+            Map<String, Object> inTheClear = new LinkedHashMap<>(data);
+            inTheClear.put(field.name(), CANARIES.forField(field.personal()));
+            tryInTheClear(context, actor, scope, type, inTheClear);
+          }
+        }
+      }
+    }
+
+    /**
+     * Quem grava erra e passa o valor em claro. O catálogo recusa; se aceitasse, o evento ficaria
+     * gravado, e a varredura o acharia.
+     */
+    private static void tryInTheClear(
+        TenantScope context,
+        AuditActor actor,
+        AuditScope scope,
+        EventType type,
+        Map<String, Object> data) {
+      try {
+        api.append(context, actor, scope, type.name(), data);
+      } catch (AuditRejectedException e) {
+        assertThat(e.reason()).isEqualTo(AuditRejectedException.Reason.INVALID_FIELD);
+        REFUSED_IN_THE_CLEAR.incrementAndGet();
       }
     }
 
@@ -770,6 +796,7 @@ class AuditProofIT {
       assertThat(rig.worm.list("checkpoints/")).hasSize(3);
       assertThat(rig.worm.list("tombstones/")).isNotEmpty();
       assertThat(personalDataIn(sources)).isEmpty();
+      assertThat(REFUSED_IN_THE_CLEAR).as("tentativas em claro recusadas").hasPositiveValue();
     }
 
     /** Todo campo pessoal gravado é um HMAC de 64 hexadecimais minúsculos. */
@@ -923,14 +950,17 @@ class AuditProofIT {
           Connection keystore = fixture.keystore().admin()) {
         stored = victim.storedHmacs(main);
         before = TrailAttacker.trailSubkeys(keystore, fixture.kms());
-        assertThat(ProofSigner.bruteForce(stored, before))
-            .as("controle positivo: os seis valores verdadeiros")
+        assertThat(
+                ProofSigner.bruteForce(
+                    stored, TrailAttacker.trailSubkeyOf(victim.keyRef(), keystore, fixture.kms())))
+            .as("controle positivo: os seis valores verdadeiros, só com a chave do signatário")
             .isEqualTo(victim.values());
         assertThat(victim.decrypt(main, keys, "email_enc"))
             .isEqualTo(victim.values().get(PersonalField.EMAIL));
         assertThat(
                 ProofSigner.bruteForce(
-                    stored, TrailAttacker.subkeys(keystore, fixture.kms(), "another-label")))
+                    stored,
+                    TrailAttacker.subkeysWithLabel(keystore, fixture.kms(), "another-label")))
             .as("com a subchave errada, a busca não acha nada: o controle positivo não é acaso")
             .isEmpty();
       }
