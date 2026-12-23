@@ -1,5 +1,6 @@
 package io.github.okeimind.api.security;
 
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.security.ApiTestConfiguration.CountingAuthenticator;
 import io.github.okeimind.api.security.ApiTestConfiguration.RecordingDataSource;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
@@ -25,6 +26,7 @@ import org.springframework.test.context.DynamicPropertySource;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(ApiTestConfiguration.class)
+@ApiRole
 abstract class ApiTestBase {
 
   /** Tempo que garante a recarga do cache de credenciais (15 s) com folga. */

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
@@ -75,6 +76,7 @@ import tools.jackson.databind.json.JsonMapper;
   PagingTestConfiguration.class
 })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ApiRole
 class LogPiiScanTest {
 
   @DynamicPropertySource

@@ -1,5 +1,6 @@
 package io.github.okeimind.idempotency;
 
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.idempotency.IdempotencyTestConfiguration.RecordingDataSource;
 import io.github.okeimind.idempotency.internal.LockKeyDerivation;
 import io.github.okeimind.shared.MutableClock;
@@ -34,6 +35,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(IdempotencyTestConfiguration.class)
+@ApiRole
 abstract class IdempotencyTestBase {
 
   static final String WIDGETS = "/v1/test/idempotency/widgets";

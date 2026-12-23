@@ -3,6 +3,7 @@ package io.github.okeimind.api.contract;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.ApiProbe;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.RawHttp.Body;
 import io.github.okeimind.api.RawHttp.Response;
@@ -35,6 +36,7 @@ import tools.jackson.databind.node.ObjectNode;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(ApiProbe.class)
+@ApiRole
 class ContractErrorModelTest {
 
   private static final String JSON = "Content-Type: application/json";
@@ -176,6 +178,7 @@ class ContractErrorModelTest {
   /** O 413 da segunda barreira, com o filtro do teto desligado só neste contexto. */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
       properties = TestEnvironments.OUTSIDE_LOCAL_MODE)

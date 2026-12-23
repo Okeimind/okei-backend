@@ -115,7 +115,7 @@ O módulo `idempotency` faz o `POST` anotado com `@Idempotent` produzir no máxi
 
 ## Paginação
 
-O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(created_at, id)`, com `limit` de 1 a 100 (padrão 20) e a página seguinte pela comparação de linha no banco, sem `OFFSET`. O cursor é opaco, assinado por HMAC-SHA256 com a chave de `okei.api.paging.cursor-key` (obrigatória no perfil `api` fora do modo local, com pelo menos 32 bytes) e ligado ao ambiente, ao dono, à listagem, aos filtros, à direção e às variáveis de caminho; todo cursor inválido recebe o mesmo 400 `invalid_cursor`, e duas listagens com o mesmo recurso não sobem. Cada listagem declara com `@Listing` os parâmetros que aceita: nome desconhecido recebe 400 `unknown_parameter`, parâmetro de valor único repetido recebe 400 com o motivo `duplicate_parameter`, e o filtro de texto é igualdade exata com o valor ligado. O guia está em `docs/dev/paginacao.md`.
+O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(created_at, id)`, com `limit` de 1 a 100 (padrão 20) e a página seguinte pela comparação de linha no banco, sem `OFFSET`. O cursor é opaco, assinado por HMAC-SHA256 com a chave de `okei.api.paging.cursor-key` (obrigatória fora do modo local, com pelo menos 32 bytes; só o papel `api` a lê) e ligado ao ambiente, ao dono, à listagem, aos filtros, à direção e às variáveis de caminho; todo cursor inválido recebe o mesmo 400 `invalid_cursor`, e duas listagens com o mesmo recurso não sobem. Cada listagem declara com `@Listing` os parâmetros que aceita: nome desconhecido recebe 400 `unknown_parameter`, parâmetro de valor único repetido recebe 400 com o motivo `duplicate_parameter`, e o filtro de texto é igualdade exata com o valor ligado. O guia está em `docs/dev/paginacao.md`.
 
 | Teste | O que confere |
 |---|---|
@@ -125,6 +125,8 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 | `PagingNoOffsetTest` | Sem `OFFSET` nem `skip` na paginação e nos repositórios que a usam, no fonte, nas classes e nas chamadas, com isca. |
 | `ListingResourcesTest` | Duas listagens com o mesmo recurso recusam a subida; recursos distintos passam. |
 | `CursorKeyConfigTest` | A subida sem a chave do cursor, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; duas chaves iguais são recusadas. |
+| `HmacKeysTest` | `HmacKeys.PROPERTIES` igual à lista literal do teste (cursor e balde); propriedade fora da lista recusada; sem a chave fora do modo local, recusa em qualquer perfil. |
+| `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: microssegundo, ordem do banco para `uuid` nas fronteiras de sinal, filtro exato com curingas e injeção, tabela de tenant e o plano de uma página funda. |
 | `PagingTenantIT` | Pelas credenciais reais, a conta e a organização percorrem só o que a RLS mostra; cursor de outro dono ou ambiente recebe o 400 do cursor adulterado; cursor válido na posição de outra conta não mostra linha dela. |
 
@@ -320,7 +322,7 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 
 | Perfil | Papel |
 |---|---|
-| `api` | API HTTP |
+| `api` | API HTTP; o único papel que registra a `/v1`. Nos outros papéis, a `/v1` responde 404 |
 | `worker` | Processamento de filas, como entrega de webhooks e notificações |
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
@@ -504,6 +506,9 @@ docker compose --env-file .okei-local/ports.env up -d --wait
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
+# com a API em /v1, no papel api:
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,api
 docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 

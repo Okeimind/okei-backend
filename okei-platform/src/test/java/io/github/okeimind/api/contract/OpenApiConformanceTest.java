@@ -17,6 +17,7 @@ import contractbaits.UndeclaredListingBait;
 import contractbaits.UndocumentedRouteBait;
 import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
 import io.github.okeimind.api.paging.InvalidCursorException;
 import io.github.okeimind.api.paging.Paging;
@@ -46,6 +47,7 @@ import tools.jackson.databind.node.ObjectNode;
  * do pacote {@code contractbaits}.
  */
 @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+@ApiRole
 class OpenApiConformanceTest {
 
   private final OpenApiContract contract = OpenApiContract.load();
@@ -295,6 +297,7 @@ class OpenApiConformanceTest {
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
   @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+  @ApiRole
   @Import({
     StubApiKeyAuthentication.class,
     UndocumentedRouteBait.class,

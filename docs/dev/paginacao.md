@@ -78,12 +78,12 @@ A chave vem da propriedade `okei.api.paging.cursor-key` (variável `OKEI_API_PAG
 
 | Situação | Subida |
 |---|---|
-| Propriedade com menos de 32 bytes, em qualquer perfil | Recusada |
-| Ausente ou em branco, fora do modo local, no perfil `api` | Recusada |
+| Propriedade com menos de 32 bytes | Recusada |
+| Ausente ou em branco, fora do modo local | Recusada |
 | Ausente, no modo local (perfil `local` ou `test` com `okei.environment` igual) | Sobe com uma chave nova de `SecureRandom`, gerada a cada subida |
-| Ausente nos perfis `worker`, `seal` e `validator` | Sobe sem a paginação; uma listagem chamada responde 500 |
+| Igual à chave do balde do limite de requisições | Recusada, nomeando as duas propriedades |
 
-A mensagem de recusa nomeia a propriedade e nunca traz o valor. A regra fica em `HmacKeys`, na raiz do módulo `api`, que também recusa duas propriedades de `HmacKeys.PROPERTIES` com a mesma chave. A chave do balde do limite de requisições entra nessa lista quando chegar.
+A paginação, como toda a `/v1`, existe só no papel `api` (`PagingConfiguration` com `@Profile("api")`), e só ele lê a chave; nos papéis `worker`, `seal` e `validator` a `/v1` responde 404 pela cadeia padrão. A mensagem de recusa nomeia a propriedade e nunca traz o valor. A regra fica em `HmacKeys`, na raiz do módulo `api`. A lista `HmacKeys.PROPERTIES` é fechada, com a chave do cursor e a do balde do limite de requisições (`okei.api.rate-limit.bucket-key`): o `resolve` recusa a propriedade que não estiver nela, e duas propriedades da lista com a mesma chave recusam a subida.
 
 ## Parâmetros de consulta estritos
 
@@ -125,7 +125,7 @@ Valor vazio, com codificação inválida ou com o caractere nulo sai 422 com o m
 | `StrictQueryParametersTest` | Pelo servidor, com a query string crua: nome desconhecido, outra caixa, sufixo, vazio, sem valor, codificado uma e duas vezes, junto de um conhecido, fora do alfabeto, com 64 e 65 caracteres, os 10 primeiros; repetido; ordem das recusas; nenhum valor na resposta nem no log. |
 | `PagingNoOffsetTest` | Sem `OFFSET` nem `skip` no fonte, nas constantes das classes e nas chamadas, com isca. |
 | `ListingResourcesTest` | Dois `@Listing` com o mesmo recurso recusam a subida da aplicação; recursos distintos passam. |
-| `CursorKeyConfigTest` | A subida sem a chave, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; os outros papéis sobem sem ela; duas chaves iguais são recusadas. |
+| `CursorKeyConfigTest` | A subida sem a chave, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; duas chaves iguais são recusadas. Os papéis sem a `/v1` ficam no `ApiRoleRegistrationTest`. |
 | `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: linhas a 1 µs e com o mesmo instante, ids nas fronteiras de sinal e do `UuidV7Generator` em duas travessias, filtro exato com curingas, injeção, caixa, espaço e acento decomposto, e a tabela de tenant; imprime o plano de uma página funda sobre 10.000 linhas. |
 | `PagingTenantIT` | Pelo servidor e pelas credenciais reais: a conta percorre só as próprias linhas, a organização vê as das suas contas e de nenhuma outra; cursor da conta irmã, de outra organização e do outro ambiente recebe o 400 do cursor adulterado; cursor válido com a posição de uma linha da irmã só mostra linhas da conta. |
 

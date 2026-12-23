@@ -114,7 +114,12 @@ O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicaç
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
+# com a API em /v1, no papel api:
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,api
 ```
+
+Só o papel `api` registra a `/v1`: com `--spring.profiles.active=local` sozinho, ou com `local,worker`, a `/v1` responde 404. A API local sobe com `local,api`, e a chave do HMAC do cursor é gerada a cada subida, sem nada no `compose.env`.
 
 O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.environment` é recusada em qualquer perfil, e nenhum `application*.yml` do artefato define a propriedade: o perfil `local` sozinho não liga o modo local. O `scripts/dev-credentials.sh` não grava `OKEI_ENVIRONMENT` no `compose.env`, porque o perfil `local` importa esse arquivo e voltaria a ligar o modo local sozinho.
 

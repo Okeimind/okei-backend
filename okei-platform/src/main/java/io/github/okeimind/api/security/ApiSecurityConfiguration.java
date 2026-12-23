@@ -8,6 +8,7 @@ import org.springframework.boot.tomcat.servlet.TomcatServletWebServerFactory;
 import org.springframework.boot.web.server.WebServerFactoryCustomizer;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
@@ -28,9 +29,10 @@ import tools.jackson.databind.json.JsonMapper;
  * sem HTTP Basic, sem logout, sem cache de requisição e sem anônimo.
  *
  * <ul>
- *   <li>Cadeia da API, {@code /v1/**}: o filtro de chave antes do {@code AuthorizationFilter}, toda
- *       rota autenticada, contexto de segurança só no atributo da requisição. 401 pelo ponto de
- *       entrada e 403 pelo tratador de acesso negado, no modelo de erro.
+ *   <li>Cadeia da API, {@code /v1/**}, só no perfil {@code api}: o filtro de chave antes do {@code
+ *       AuthorizationFilter}, toda rota autenticada, contexto de segurança só no atributo da
+ *       requisição. 401 pelo ponto de entrada e 403 pelo tratador de acesso negado, no modelo de
+ *       erro. Nos outros papéis a {@code /v1} cai na cadeia padrão e responde 404.
  *   <li>Cadeia padrão: libera só o {@code GET} da saúde do actuator e o despacho de erro do
  *       contêiner, e responde 404 no modelo de erro a todo o resto. Área nova do site declara a sua
  *       cadeia.
@@ -51,6 +53,7 @@ public class ApiSecurityConfiguration {
 
   @Bean
   @Order(1)
+  @Profile("api")
   SecurityFilterChain apiSecurityFilterChain(
       HttpSecurity http, ObjectProvider<ApiKeyAuthenticator> authenticator, JsonMapper json)
       throws Exception {
