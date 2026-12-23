@@ -3,6 +3,8 @@ package io.github.okeimind.shared.adapters.tsa;
 import static io.github.okeimind.shared.TimestampEnvironment.PRODUCTION;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.MutableClock;
@@ -30,6 +32,8 @@ import org.junit.jupiter.api.TestInstance;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Varredura do log nos caminhos de falha da porta, com o log configurado como na aplicação ({@code
@@ -49,6 +53,11 @@ import org.springframework.test.context.ActiveProfiles;
 @ActiveProfiles("api")
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class TimestampLogScanTest {
+
+  @DynamicPropertySource
+  static void cursorKey(DynamicPropertyRegistry registry) {
+    registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+  }
 
   private static final MutableClock CLOCK = new MutableClock(TsaTestPki.START, ZoneOffset.UTC);
 

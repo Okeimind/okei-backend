@@ -1,17 +1,23 @@
 package io.github.okeimind.api.contract;
 
+import io.github.okeimind.api.paging.Listing;
+import io.github.okeimind.api.paging.ListingDeclaration;
 import io.github.okeimind.api.security.RequiresTargetAccount;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
+import org.springframework.core.DefaultParameterNameDiscoverer;
+import org.springframework.core.MethodParameter;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.RequestMethod;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
@@ -31,14 +37,22 @@ final class MvcRoutes {
   private MvcRoutes() {}
 
   /**
-   * Uma rota: método, padrão de caminho, o escopo de API declarado no método do controller e se o
-   * método exige conta-alvo ({@code @RequiresTargetAccount}).
+   * Uma rota: método, padrão de caminho, o escopo de API declarado no método do controller, se o
+   * método exige conta-alvo ({@code @RequiresTargetAccount}), os parâmetros de consulta da listagem
+   * declarada com {@link Listing} (nulo quando o método não é listagem) e os nomes lidos por
+   * {@code @RequestParam}.
    */
   record Route(
-      String method, String path, String handler, @Nullable String scope, boolean requiresTarget) {
+      String method,
+      String path,
+      String handler,
+      @Nullable String scope,
+      boolean requiresTarget,
+      @Nullable Set<String> listingParameters,
+      Set<String> requestParameters) {
 
     Route(String method, String path, String handler, @Nullable String scope) {
-      this(method, path, handler, scope, false);
+      this(method, path, handler, scope, false, null, Set.of());
     }
 
     @Override
@@ -64,14 +78,46 @@ final class MvcRoutes {
                   handler.getBeanType(), RequiresTargetAccount.class);
       String handlerName =
           handler.getBeanType().getSimpleName() + "." + handler.getMethod().getName();
+      Set<String> listing = listingParameters(handler);
+      Set<String> requestParameters = requestParameters(handler);
       for (String path : paths(info)) {
         for (String method : names) {
-          routes.add(new Route(method, path, handlerName, scope, requiresTarget));
+          routes.add(
+              new Route(
+                  method, path, handlerName, scope, requiresTarget, listing, requestParameters));
         }
       }
     }
     routes.sort(Comparator.comparing(Route::path).thenComparing(Route::method));
     return routes;
+  }
+
+  /** Parâmetros de consulta da listagem declarada no método; nulo quando não há listagem. */
+  private static @Nullable Set<String> listingParameters(HandlerMethod handler) {
+    for (MethodParameter parameter : handler.getMethodParameters()) {
+      Listing listing = parameter.getParameterAnnotation(Listing.class);
+      if (listing != null) {
+        return ListingDeclaration.of(listing).queryParameters();
+      }
+    }
+    return null;
+  }
+
+  /** Nomes lidos por {@code @RequestParam}, fora da declaração da listagem. */
+  private static Set<String> requestParameters(HandlerMethod handler) {
+    Set<String> names = new TreeSet<>();
+    for (MethodParameter parameter : handler.getMethodParameters()) {
+      RequestParam annotation = parameter.getParameterAnnotation(RequestParam.class);
+      if (annotation != null) {
+        String name = !annotation.name().isEmpty() ? annotation.name() : annotation.value();
+        if (name.isEmpty()) {
+          parameter.initParameterNameDiscovery(new DefaultParameterNameDiscoverer());
+          name = String.valueOf(parameter.getParameterName());
+        }
+        names.add(name);
+      }
+    }
+    return names;
   }
 
   private static List<String> paths(RequestMappingInfo info) {

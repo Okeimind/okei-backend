@@ -304,10 +304,12 @@ class ArchitectureTest {
    * Subpacotes que fazem parte da interface pública do módulo, além da raiz dele. O componente de
    * acesso ao storage por ambiente fica em {@code tenancy.environment} e é chamado pelos módulos
    * que gravam objetos. O HMAC da trilha e a cifra de campo e de imagem ficam em {@code
-   * privacy.crypto}, usados como beans montados pela {@code privacy} (regra 16). Só o pacote exato:
-   * os pacotes abaixo dele continuam fora da interface.
+   * privacy.crypto}, usados como beans montados pela {@code privacy} (regra 16). A paginação fica
+   * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. Só o
+   * pacote exato: os pacotes abaixo dele continuam fora da interface.
    */
-  static final Set<String> PUBLIC_SUBPACKAGES = Set.of("tenancy.environment", "privacy.crypto");
+  static final Set<String> PUBLIC_SUBPACKAGES =
+      Set.of("tenancy.environment", "privacy.crypto", "api.paging");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
@@ -1418,9 +1420,11 @@ class ArchitectureTest {
             base + "envelopes.AdapterShortcut",
             base + "envelopes.AdaptersPackageShortcut",
             base + "envelopes.TenancyInternalShortcut",
-            base + "envelopes.CryptoInternalShortcut"),
+            base + "envelopes.CryptoInternalShortcut",
+            base + "envelopes.PagingInternalShortcut"),
         List.of(
             base + "envelopes.SignerFieldCipher",
+            base + "envelopes.EnvelopeListing",
             base + "envelopes.EnvelopeService",
             base + "envelopes.EnvironmentStorageUser",
             base + "envelopes.AnchorClient",
