@@ -40,7 +40,7 @@ public final class MemoryAnchor {
 
   /** Acrescenta um evento ao escopo, encadeado na cabeça, com o instante do relógio. */
   public Event append(String environment, AuditScope scope, Map<String, ?> data) {
-    return append(environment, scope, "envelope.viewed", ActorType.OPERATOR, "op-1", data);
+    return append(environment, scope, "signer.viewed", ActorType.OPERATOR, "op-1", data);
   }
 
   public Event append(

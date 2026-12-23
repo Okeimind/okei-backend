@@ -1,6 +1,6 @@
 # Trilha encadeada
 
-Este guia descreve a trilha do módulo `audit`: as tabelas, as cadeias por escopo e ambiente, o evento e o que o hash cobre, o `append`, o ator e os limites. O verificador da cadeia e dos checkpoints, no modo só com o banco, está em `docs/dev/audit-verify.md`. O job do checkpoint carimbado, a escrita na WORM e a parada persistente estão em `docs/dev/anchor.md`.
+Este guia descreve a trilha do módulo `audit`: as tabelas, as cadeias por escopo e ambiente, o evento e o que o hash cobre, o `append`, o catálogo de eventos, o ator, o evento de destruição de chave, o item 3 do verificador de destruição e os limites. O verificador da cadeia e dos checkpoints, no modo só com o banco, está em `docs/dev/audit-verify.md`. O job do checkpoint carimbado, a escrita na WORM e a parada persistente estão em `docs/dev/anchor.md`.
 
 ## Tabelas
 
@@ -74,7 +74,8 @@ Privilégios dos papéis que chamam o `append` (`app_api`, `app_worker` e `app_s
 
 ```java
 trail.startChain(AuditScope.envelope(envelopeId));
-AppendedEvent event = trail.append(AuditScope.envelope(envelopeId), "envelope.created", data);
+AppendedEvent event =
+    trail.append(AuditScope.envelope(envelopeId), AuditEventTypes.ENVELOPE_CREATED, data);
 ```
 
 `AuditTrail` é a interface pública. Os dois métodos rodam na transação de negócio de quem chama, aberta pelo `TenantContext`, e o escritor interno tem `@Transactional(propagation = MANDATORY)`. Sem transação ativa, inclusive com `SUPPORTS` sem transação em curso, a chamada falha com `AuditOutsideTransactionException` antes de qualquer SQL.
@@ -87,15 +88,108 @@ Criação da cabeça: a cabeça de um escopo novo nasce em `startChain`, chamado
 
 O `append`:
 
-1. confere o tipo do evento (dois a quatro nomes em minúsculas separados por ponto) e os dados (os tipos aceitos pela JCS, sem o caractere nulo em texto ou nome, que o `jsonb` recusa, e dentro dos limites de leitura do `Jcs.parse`: até `Jcs.MAX_NESTING_DEPTH`, 500 níveis de aninhamento, nomes até `Jcs.MAX_NAME_LENGTH` e textos até `Jcs.MAX_STRING_LENGTH` caracteres), o ator declarado e a regra do ator plataforma, antes de qualquer SQL. O verificador relê o payload pelo `Jcs.parse`, com as mesmas constantes, e o `append` não grava o que ele não leria; o que passa dos limites é recusado com `INVALID_EVENT`;
-2. lê o ambiente do contexto de tenant (`TenantContext.currentScope()`) e faz `SELECT organization_id, account_id, last_seq, last_hash FROM audit_chain WHERE (environment, scope_type, scope_id) = (?, ?, ?) FOR UPDATE`;
-3. lê o instante do `Clock` depois da trava, truncado em milissegundos;
-4. adia para o `COMMIT` a conferência `audit_event_head_covers` (`SET CONSTRAINTS ... DEFERRED`), para o append passar mesmo se quem chama fez `SET CONSTRAINTS ALL IMMEDIATE`, e grava o evento com `seq = last_seq + 1`, `prev_hash = last_hash` e o tenant da cabeça, e atualiza a cabeça, nessa ordem, que é a que os gatilhos exigem;
-5. devolve um `AppendedEvent` imutável com o ambiente, o escopo, o `seq`, o hash e o tipo gravados. O outbox usa o `seq` como `sequence`.
+1. depois do formato do tipo, copia os dados numa leitura só, em profundidade, e confere e grava essa cópia imutável: um mapa que muda entre as leituras, ou uma lista mexida por quem chamou depois do `append`, não atravessa a conferência;
+2. confere, antes de qualquer SQL e nesta ordem: o formato do tipo (dois a quatro nomes em minúsculas separados por ponto); o tipo no catálogo (`UNKNOWN_TYPE`); os dados, dentro dos limites de leitura do `Jcs.parse` (até `Jcs.MAX_NESTING_DEPTH`, 500 níveis de aninhamento, nomes até `Jcs.MAX_NAME_LENGTH` e textos até `Jcs.MAX_STRING_LENGTH` caracteres), nos tipos aceitos pela JCS (sem surrogate isolado e sem inteiro fora de ±(2^53 - 1)) e sem o caractere nulo em texto ou nome, em qualquer nível, que o `jsonb` recusaria com `22P05` derrubando a transação de negócio (`INVALID_EVENT`); o ator declarado; a regra do ator plataforma; e os campos contra o catálogo (`UNKNOWN_FIELD`, `MISSING_FIELD` ou `INVALID_FIELD`). A conferência dos limites vem antes da canonicalização, que percorre o mapa sem limite de profundidade: um mapa fundo demais montado em código sai como `INVALID_EVENT`, e não como `StackOverflowError`. O verificador relê o payload pelo `Jcs.parse`, com as mesmas constantes, e o `append` não grava o que ele não leria;
+3. lê o ambiente do contexto de tenant (`TenantContext.currentScope()`) e faz `SELECT organization_id, account_id, last_seq, last_hash FROM audit_chain WHERE (environment, scope_type, scope_id) = (?, ?, ?) FOR UPDATE`;
+4. lê o instante do `Clock` depois da trava, truncado em milissegundos;
+5. adia para o `COMMIT` a conferência `audit_event_head_covers` (`SET CONSTRAINTS ... DEFERRED`), para o append passar mesmo se quem chama fez `SET CONSTRAINTS ALL IMMEDIATE`, e grava o evento com `seq = last_seq + 1`, `prev_hash = last_hash` e o tenant da cabeça, e atualiza a cabeça, nessa ordem, que é a que os gatilhos exigem;
+6. devolve um `AppendedEvent` imutável com o ambiente, o escopo, o `seq`, o hash e o tipo gravados. O outbox usa o `seq` como `sequence`.
 
 Escritores concorrentes no mesmo escopo esperam a trava da cabeça e saem com `seq` contíguo; escopos diferentes não se bloqueiam. Um `append` desfeito por `ROLLBACK` não deixa lacuna. O `AuditAppendConcurrencyIT` roda 50 escritores, cada um com a própria conexão do `app_api`, e mede a latência sem critério de aprovação.
 
-Recusas: `AuditRejectedException` com um motivo (`NO_ACTOR`, `ACTOR_CHANGED`, `PLATFORM_NOT_AUTOMATIC`, `INVALID_EVENT`, `SCOPE_MISMATCH`, `CHAIN_NOT_FOUND`, `CHAIN_EXISTS` ou `WRITE_FAILED`) e mensagem fixa. Toda falha do banco vira `WRITE_FAILED` com o SQLSTATE (`sqlState()`) e sem a causa, porque o texto do PostgreSQL pode trazer a linha recusada com o payload. O log da recusa leva no máximo a operação, o motivo, o tipo do evento (só quando está no formato) e o escopo opaco; nunca o payload, o ator nem o texto do banco.
+Recusas: `AuditRejectedException` com um motivo (`NO_ACTOR`, `ACTOR_CHANGED`, `PLATFORM_NOT_AUTOMATIC`, `INVALID_EVENT`, `UNKNOWN_TYPE`, `UNKNOWN_FIELD`, `MISSING_FIELD`, `INVALID_FIELD`, `SCOPE_MISMATCH`, `CHAIN_NOT_FOUND`, `CHAIN_EXISTS` ou `WRITE_FAILED`) e mensagem fixa. Toda falha do banco vira `WRITE_FAILED` com o SQLSTATE (`sqlState()`) e sem a causa, porque o texto do PostgreSQL pode trazer a linha recusada com o payload. O log da recusa leva no máximo a operação, o motivo, o tipo do evento (só quando está no formato) e o escopo opaco; nunca o payload, o ator nem o texto do banco.
+
+## Catálogo de eventos
+
+`AuditCatalog` lista os tipos de evento da trilha, os campos de cada tipo com a forma de cada um e duas marcações: tipo automático (o único em que o ator `platform` grava) e tipo de webhook (o escritor do outbox grava todo evento de tipo marcado). O código de negócio usa as constantes de `AuditEventTypes`, nunca o texto literal. O tipo no outbox é o mesmo da trilha. O catálogo não se troca: a configuração automática monta a trilha sempre com ele, sem ponto de injeção, e o `ArchitectureTest` recusa outra implementação da interface interna do catálogo no código de produção. Os testes da mecânica da cadeia, que gravam payloads livres, usam um catálogo que só existe nos fontes de teste.
+
+Os nomes seguem `<área>.<ação>`, em inglês e no particípio, confirmados pelo produto. Os de referência (credencial, conta, organização, `envelope.created`, `envelope.canceled`, `signer.reminded`, `signer.link_reissued`, `signer.contact_updated`) e os que a arquitetura já usava (`signer.key_destroyed`, `otp.sent`, `signer.viewed`, `envelope.completed`, `envelope.expired`) ficam com esse nome, porque aparecem no webhook e no contrato.
+
+### Formas
+
+Nenhuma forma aceita texto livre. Um campo pessoal só entra como HMAC; o resto que fica em claro tem forma fechada.
+
+| Forma | Valor aceito |
+|---|---|
+| `HMAC` | HMAC-SHA256 do valor normalizado, com a subchave da trilha do signatário: 64 hexadecimais minúsculos. Calculado pelo `AuditHmac`, sobre o serviço de HMAC da `privacy` |
+| `SHA256` | SHA-256 do arquivo, 64 hexadecimais minúsculos |
+| `REFERENCE` | Referência opaca: uuid em texto minúsculo, com hífens |
+| `INSTANT` | Instante UTC com milissegundos, `2026-12-12T10:00:00.000Z` (`AuditCatalog.instant`) |
+| `VERSION` | Versão de texto, `v3` ou `v2.1` |
+| `ENUM` | Um valor da lista fixa do campo |
+| `ENUM_LIST` | Lista não vazia de valores distintos da lista fixa do campo, cada item conferido; sem lista aninhada, sem nulo, sem item repetido e sem texto fora da lista |
+| `COUNT` | Inteiro de 0 a 2^53 - 1 |
+| `FLAG` | Booleano |
+
+O `append` recusa tipo fora do catálogo (`UNKNOWN_TYPE`), campo que o tipo não tem (`UNKNOWN_FIELD`; é o caso do campo pessoal em claro com nome próprio, como `email` ou `ip`), campo obrigatório ausente (`MISSING_FIELD`) e valor fora da forma do campo (`INVALID_FIELD`; é o caso do e-mail, do CPF ou do texto da recusa no lugar do HMAC, e do HMAC de 63 caracteres). Todas as recusas vêm antes do SQL.
+
+### Normalização antes do HMAC
+
+O serviço de HMAC não normaliza. Cada campo `HMAC` do catálogo declara a normalização (`PersonalField`), e o `AuditHmac.of(keyRef, campo, valor)` normaliza e calcula. Valor fora da forma do campo sai com `IllegalArgumentException` de mensagem fixa, sem o valor.
+
+| Campo pessoal | Normalização |
+|---|---|
+| `IP` | IPv4 em quatro números decimais ou IPv6 literal, sem resolução de nome e sem zona; forma textual do JDK, em minúsculas (o IPv6 sem compressão de zeros) |
+| `USER_AGENT` | Como chegou, sem os espaços das pontas |
+| `NAME` | NFC, espaços das pontas fora, espaços seguidos reduzidos a um, minúsculas |
+| `EMAIL` | NFC, espaços das pontas fora, minúsculas, com uma `@` só |
+| `PHONE` | E.164: `+` e de 8 a 15 dígitos; espaço, hífen, ponto e parênteses saem; sem o `+` com o código do país, recusa |
+| `CONTACT` | Destino de OTP ou contato: `EMAIL` quando tem `@`, `PHONE` nos outros casos |
+| `CPF` | Os 11 dígitos, sem ponto, hífen nem espaço |
+| `BIRTH_DATE` | ISO-8601, `aaaa-mm-dd` |
+| `GEOLOCATION` | `latitude,longitude` em graus decimais, 6 casas, arredondamento meio para cima |
+| `FREE_TEXT` | Texto livre, como o motivo da recusa: NFC, espaços das pontas fora |
+
+### Tipos
+
+Campos com `*` são obrigatórios. Auto: tipo automático. Webhook: tipo de webhook.
+
+| Item da trilha | Tipo | Campos | Auto | Webhook |
+|---|---|---|---|---|
+| Criação e envio | `envelope.created` | (nenhum) | | sim |
+| Criação e envio | `signer.added` | `signer_id`* (ref), `name_hmac` (`NAME`), `email_hmac` (`EMAIL`), `phone_hmac` (`PHONE`) | | |
+| Criação e envio | `envelope.sent` | (nenhum) | | |
+| Visualização | `signer.viewed` | `signer_id`* (ref), `ip_hmac` (`IP`), `ua_hmac` (`USER_AGENT`) | | sim |
+| OTP | `otp.sent` | `signer_id`*, `channel`* (`email`, `sms`), `destination_hmac` (`CONTACT`), `ip_hmac` | | sim |
+| OTP | `otp.attempted` | `signer_id`*, `verified`* (booleano), `ip_hmac` | | |
+| OTP | `otp.blocked` | `signer_id`*, `ip_hmac` | | |
+| Aceite | `signer.consented` | `signer_id`*, `consent_version`* (versão), `ip_hmac`, `ua_hmac` | | |
+| Evidência de dado | `evidence.data_collected` | `signer_id`*, `cpf_hmac` (`CPF`), `birth_date_hmac` (`BIRTH_DATE`), `geo_hmac` (`GEOLOCATION`), `ip_hmac` | | |
+| Evidência de imagem | `evidence.image_collected` | `signer_id`*, `kind`* (`selfie`, `document`), `file_sha256`* (SHA-256), `object_ref`* (ref do objeto expurgável) | | |
+| Assinatura | `signer.signed` | `signer_id`*, `ip_hmac`, `ua_hmac`, `geo_hmac` | | sim |
+| Recusa | `signer.refused` | `signer_id`*, `reason_ref` (ref do registro apagável), `reason_hmac` (`FREE_TEXT`) | | sim |
+| Cancelamento | `envelope.canceled` | `signer_id` (ref do signatário de referência), `reason_ref`, `reason_hmac` | | sim |
+| Reenvio | `signer.contact_updated` | `signer_id`*, `channel`*, `old_contact_hmac` (`CONTACT`), `new_contact_hmac` (`CONTACT`) | | |
+| Reenvio | `signer.link_reissued` | `signer_id`* | | |
+| Lembrete | `signer.reminded` | `signer_id`*, `channel` | | |
+| Download pelo link | `document.downloaded` | `signer_id`, `document_id` (ref), `ip_hmac`, `ua_hmac` | | |
+| Selo | `document.sealed` | `document_id`* | sim | |
+| Expiração | `envelope.expired` | (nenhum) | sim | sim |
+| Finalizador | `envelope.completed` | (nenhum) | sim | sim |
+| Expurgo | `signer.key_destroyed` | `signer_id`*, `key_ref`*, `reason`* (`retention`, `data_subject`, `controller`), `destroyed_at`* (instante) | sim | |
+| Expurgo | `retention.purged` | (nenhum) | sim | |
+| Pedido do titular | `subject_request.received` | `request_ref`* (ref do registro apagável) | | |
+| Pedido do titular | `subject_request.decided` | `request_ref`*, `decision`* (`accepted`, `refused`) | | |
+| Checkpoint | `audit.checkpoint_created` | `checkpoint_id`* (contagem) | sim | |
+| Credencial | `credential.created`, `credential.rotated`, `credential.revoked` | `credential_id`*, `scopes`* (lista dos escopos de API: `envelopes:read`, `envelopes:write`, `files:write`, `webhooks:manage`, `credentials:manage`, `accounts:manage`, `usage:read`), `expires_at` (instante) | | |
+| Credencial | `credential.not_found_summary` | `credential_id`*, `not_found_count`*, `period_start`*, `period_end`* (a hora, instantes) | sim | |
+| Credencial | `credential.usage_summary` | `credential_id`*, `request_count`*, `not_found_count`*, `last_used_at`* (instante), `period_start`*, `period_end`* (o dia) | sim | |
+| Conta | `account.created` | `credential_id`* (a credencial inicial) | | |
+| Conta | `account.updated` | `changed_fields`* (lista dos campos do PATCH da conta: `name`, `document_retention_years`, `image_retention_days`, `requires_unique_external_reference`, `requires_geolocation`, `otp_moment`, `rate_limit_per_minute`) | | |
+| Conta | `account.deactivated` | (nenhum) | | |
+| Organização | `organization.created`, `organization.deactivated`, `organization.reactivated` | (nenhum) | | |
+| Usuário do painel | `panel_user.signed_in` | (nenhum) | | |
+| Sessão de suporte | `support_session.opened` | `reason_ref`* (ref do motivo, registro apagável) | | |
+| Sessão de suporte | `support_session.closed` | (nenhum) | | |
+
+O `signer.contact_updated` sai um por canal mudado; o HMAC antigo falta quando o canal não tinha contato. A ação de credencial, de usuário do painel ou de sessão de suporte em nome de outra conta não tem campo próprio: o ator e o `on_behalf_of` ficam nas colunas do evento (seção Ator).
+
+Marcação de webhook: só tipos `envelope.*`, `signer.*` e `document.*` e o tipo exato `otp.sent` podem ser marcados; a construção do catálogo recusa a marca em qualquer outro tipo, inclusive `otp.attempted`, `otp.blocked` e qualquer outro `otp.*`. Nenhum tipo de conta, credencial ou organização é marcado. Os marcados são os eventos mínimos de webhook mais o `envelope.created`: `envelope.created`, `signer.viewed`, `signer.signed`, `signer.refused`, `envelope.completed`, `envelope.canceled`, `envelope.expired` e `otp.sent`. Acrescentar a marca a um tipo depois não quebra o integrador; tirar quebra.
+
+### Verificação do catálogo
+
+- `AuditPayloadTest`, sem banco: a lista de tipos, a de tipos automáticos e a de tipos de webhook fixas no teste; o `append` real sobre um escritor que só conta chamadas, com cada canário de dado pessoal (CPF, data de nascimento, e-mail, telefone, IP, user agent, nome, geolocalização, destino de OTP e texto de recusa, gerados por código) em cada campo de cada tipo, e com cada nome de campo pessoal em claro; as formas vizinhas de cada forma; caractere nulo, surrogate isolado e inteiro fora da faixa em qualquer nível; o mapa fundo demais numa thread de 512 KiB; e a normalização de cada campo pessoal.
+- `AuditCatalogIT`: pela aplicação real e o papel `app_api`, todo tipo gravado com o HMAC real do canário normalizado e todo canário recusado; depois, a varredura de `audit_event` (colunas e payload como texto), de `audit_chain`, do log e das métricas não acha nenhum canário, em claro, normalizado, em minúsculas, codificado em URL nem em Base64.
 
 ## Ator
 
@@ -116,9 +210,33 @@ O ator fica num `ScopedValue` do JDK: vale só durante o trabalho declarado, na 
 | `signer` | id do signatário | a conta do envelope |
 | `platform` | nome do componente, como `expiration-job` | nenhuma |
 
-Quem declara o ator é o ponto que autentica ou dispara o trabalho: o filtro de autenticação, a ferramenta de operação, a sessão do signatário e o tratador de job. O `JobRunner` não declara ator; o tratador declara `platform` só nos tipos automáticos. O ator `platform` só é aceito nos tipos automáticos (`envelope.expired`, `document.sealed`, `envelope.finalized`, `audit.checkpoint_created` e `retention.purged`, lista fixa em `AutomaticEventTypes` até o catálogo completo de tipos); em qualquer outro tipo, a recusa é `PLATFORM_NOT_AUTOMATIC`.
+Quem declara o ator é o ponto que autentica ou dispara o trabalho: o filtro de autenticação, a ferramenta de operação, a sessão do signatário e o tratador de job. O `JobRunner` não declara ator; o tratador declara `platform` só nos tipos automáticos. O ator `platform` só é aceito nos tipos automáticos, pela marcação do catálogo (`envelope.expired`, `document.sealed`, `envelope.completed`, `audit.checkpoint_created`, `retention.purged`, `signer.key_destroyed`, `credential.not_found_summary` e `credential.usage_summary`); em qualquer outro tipo, a recusa é `PLATFORM_NOT_AUTOMATIC`.
 
 `on_behalf_of` é calculado pelo `append`, nunca informado: é a conta do evento quando o ator age numa conta que não é a dele (credencial de organização com conta-alvo, operador, sessão de suporte, usuário do painel) e nulo quando age na própria conta, quando o evento é da organização ou quando o ator é a plataforma. O banco confere que `on_behalf_of` é nulo ou igual ao `account_id` do evento. Como o evento fica na conta em nome da qual a ação foi feita, a leitura no escopo dessa conta o vê, e a conta irmã e a outra organização não.
+
+## Evento de destruição de chave
+
+A destruição de chave da `privacy` (`docs/dev/keystore.md`) chama o `KeyDestructionHook` dentro da transação do passo 2, só quando a lápide do principal foi inserida nela e o signatário é conhecido. O `KeyDestroyedEventHook` da `audit` liga o evento `signer.key_destroyed` nesse gancho, na trilha do envelope do signatário. Com o signatário conhecido, a destruição abre a transação do passo 2 pelo `TenantContext`, no contexto da conta do envelope (o `DestructionScope` traz a organização e a conta); a lápide e o evento ficam na mesma transação. A destruição recusa transação do chamador, e o expurgo a chama fora de transação.
+
+Assim a lápide do principal e o evento nunca existem um sem o outro: uma queda depois do `COMMIT` do passo 2 deixa os dois, e uma exceção dentro da transação, inclusive a recusa do `append`, desfaz os dois e para a destruição antes do keystore. Repetir a destruição não grava outro evento, porque a lápide já existe e o gancho não é chamado.
+
+O evento leva `signer_id`, `key_ref`, motivo (`retention`, `data_subject` ou `controller`) e `destroyed_at` (o instante da lápide, em milissegundos), sem dado pessoal. O ator vem do `ActorContext` de quem chamou a destruição, como em todo `append`: `platform` no expurgo agendado, quem aceitou o pedido do titular ou decidiu o expurgo do controlador (com `on_behalf_of` quando age numa conta que não é a dele) e o `operator` que roda a união do runbook, que refaz a lápide e o evento pelo mesmo gancho. O `DestructionActor` que a destruição repassa ao gancho não entra no evento. Sem ator declarado, o `append` recusa com `NO_ACTOR` e a destruição para antes do keystore: a lápide da WORM, gravada no passo 1, fica; a do principal e o evento são desfeitos, e a chave continua no keystore. A repetição com ator, ou a união do runbook, completa as outras fontes.
+
+Signatário desconhecido (por exemplo, criado depois do ponto de restauração do principal): só a lápide é gravada, e o relatório da união lista o `key_ref`. O `DestructionScopeResolver` que lê o signatário vem com o módulo de envelopes; até lá, os testes usam um duplo.
+
+A dependência vai da `audit` para a `privacy`, sem ciclo: a `privacy` não depende da `audit` (`ArchitectureTest`). O `KeyDestroyedEventIT` cobre a queda depois do passo 2, a queda dentro da transação, a repetição, o ator de cada caso, a queda logo depois da WORM seguida da união (o verificador passa) e o signatário desconhecido, com o relógio em segundo inteiro, em `.500` e em microssegundos.
+
+## Item 3 do verificador de destruição
+
+O verificador de destruição da `privacy` ganha o item 3 por uma `DestructionVerifier.Check` da `audit`, o `DestroyedKeyEventCheck`: toda lápide do principal tem exatamente um evento `signer.key_destroyed` com o mesmo `key_ref`, e todo evento desse tipo tem a lápide. Os achados entram em `key_destruction_incomplete`. Repetir a destruição não corrige este item (com a lápide já gravada o gancho não é chamado, e o evento sem lápide ganharia um segundo evento): a cobrança se declara não corrigível, o relatório lista esses `key_ref` em `toInvestigate`, e o log leva uma linha própria com `correctable=false`. Lápide sem evento é o estado esperado enquanto o resolvedor do signatário não existe; evento sem lápide e evento duplo vão para investigação. O relatório traz só `key_ref` e a linha de log só o alerta e a contagem.
+
+Os eventos de todos os tenants vêm da função de bootstrap `list_destroyed_key_events(p_after uuid, p_limit integer)` (`V16__list_destroyed_key_events.sql`), pelo papel `app_worker`, sem `BYPASSRLS` no papel de runtime: só `key_ref` e a quantidade de eventos, agrupados por `key_ref`, em ordem de `key_ref`, depois de `p_after` (nulo = do início), com `p_limit` de 1 a 10.000 (fora disso, `AT005`). O item percorre essa lista, em páginas por `p_after`, e as lápides do principal na mesma ordem, e acha numa passada lápide sem evento, evento sem lápide e mais de um evento por `key_ref`.
+
+A ordem é a do `uuid` do PostgreSQL: os 16 bytes sem sinal, da esquerda para a direita. O `UUID.compareTo` do Java compara com sinal e daria outra ordem; o item usa a comparação sem sinal.
+
+Índice: `audit_event_destroyed_key_ref_idx`, parcial, pela expressão `(payload ->> 'key_ref')::uuid`, só no tipo `signer.key_destroyed`, com `SET STATISTICS 0` na coluna do índice. A função tem dois ramos, com e sem `p_after`, para o plano genérico do plpgsql usar o índice nos dois. Um evento desse tipo com `key_ref` fora da forma de uuid, gravado por SQL direto, falha no `INSERT` com `22P02`.
+
+O `DestructionVerifierEventIT` cobre as três reprovações, cada uma com um controle que passa e com o verificador sem o item 3 deixando a reprovação verde, os dois ambientes e duas organizações, e a paginação com páginas de 1, 2, 3 e 7, que percorre a lista inteira na ordem do banco sem repetir nem pular, com `key_ref` dos dois lados do bit de sinal.
 
 ## Regra 4 do ArchitectureTest
 
@@ -129,6 +247,9 @@ Quem chama `audit.append` (e o outbox de webhooks) roda em transação. O métod
 - Dono do banco: quem tem a credencial do `app_migrator` ou do administrador desliga os gatilhos (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`). Os papéis de runtime não conseguem (`42501`). Esse atacante é o da âncora externa, e a detecção é do verificador e da WORM.
 - Hash errado bem encadeado: com SQL direto, o papel de runtime grava um evento com `seq` e `prev_hash` certos e o hash errado, porque o banco não calcula a JCS. O banco aceita; quem reprova é o verificador, que recalcula o hash.
 - O hash não prova que o evento veio de uma ação legítima, e o evento depois do último checkpoint fica sem âncora até o seguinte.
+- Cabeça de envelope de outro tenant: quem já sabe o UUIDv7 de um envelope de outra conta e tenta criar a cabeça com esse `scope_id` recebe `23505` quando o envelope já tem cadeia e `23503` quando não tem. A diferença diz se aquele id tem cadeia; o `append` não expõe o SQLSTATE fora do escritor, e nenhuma rota devolve id de envelope de terceiro.
+- Campo `HMAC` aceita quaisquer 64 hexadecimais minúsculos, inclusive uma constante (64 zeros) ou um SHA-256 sem chave, que seria reversível por dicionário. A forma não prova a origem: só o uso do `AuditHmac`, com a subchave do signatário, garante o HMAC.
+- Campo `COUNT` aceita qualquer inteiro da faixa, inclusive um CPF ou um telefone escrito como número: a forma não distingue a contagem de outro inteiro. Quem grava a contagem é o código, a partir do que contou.
 
 ## Verificação
 
@@ -138,4 +259,6 @@ Quem chama `audit.append` (e o outbox de webhooks) roda em transação. O métod
 - `AuditTenantBindingIT`: o tenant e o ambiente no hash e o escopo movido de conta pelo administrador.
 - `AuditActorIT`: o contexto de ator, a plataforma só nos tipos automáticos, o `on_behalf_of`, a RLS das duas tabelas e o `append` fora de transação.
 - `AuditOrganizationScopeIT`: a cadeia da organização por ambiente, a visibilidade só no escopo `org` e os ataques de `account_id`, `scope_id` e ambiente trocados.
+- `AuditPayloadTest` e `AuditCatalogIT`: o catálogo (seção Catálogo de eventos).
+- `KeyDestroyedEventIT` e `DestructionVerifierEventIT`: o evento de destruição de chave e o item 3 do verificador.
 - `EventHashTest`, `AuditApiShapeTest` e `AuditDocsTest`, sem banco.

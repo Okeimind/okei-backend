@@ -27,7 +27,9 @@ import org.slf4j.LoggerFactory;
  *   <li>as três fontes têm o mesmo conjunto de {@code key_ref}, com o mesmo motivo, e o instante do
  *       principal e do {@code tombstone_log} é igual ao da WORM ({@code
  *       key_destruction_incomplete});
- *   <li>(ponto aberto a uma {@link Check} extra, que soma achados sem mudar os outros itens);
+ *   <li>por uma {@link Check} extra, que soma achados sem mudar os outros itens: a lápide e o
+ *       evento da trilha um para um ({@code key_destruction_incomplete}); repetir a destruição não
+ *       corrige esse item, e os achados dele vão para investigação;
  *   <li>cada chave de {@code tombstones/} tem uma única versão ({@code anchor_extra_version}).
  * </ol>
  *
@@ -67,14 +69,31 @@ public final class DestructionVerifier {
     }
   }
 
-  /** Cobrança extra, com as lápides do principal; soma achados ao relatório. */
+  /**
+   * Cobrança extra, com as lápides do principal; soma achados ao relatório. Quando repetir a
+   * destruição não corrige o que ela acha, {@link #correctable()} é falso, e os achados dela vão
+   * também à lista de investigação do relatório e a uma linha de log própria, com {@code
+   * correctable=false}, mesmo num alerta que se corrige nos outros itens.
+   */
   @FunctionalInterface
   public interface Check {
     Map<Alert, Set<UUID>> findings(Map<UUID, Tombstone> mainTombstones);
+
+    /** Se repetir a destruição corrige os achados desta cobrança. */
+    default boolean correctable() {
+      return true;
+    }
   }
 
-  /** Achados por alerta; todos os alertas presentes, vazios quando passam. */
-  public record Report(Map<Alert, Set<UUID>> findings) {
+  /**
+   * Achados por alerta, todos os alertas presentes e vazios quando passam, e, por alerta, os {@code
+   * key_ref} que repetir a destruição não corrige e vão para investigação.
+   */
+  public record Report(Map<Alert, Set<UUID>> findings, Map<Alert, Set<UUID>> investigate) {
+
+    public Report(Map<Alert, Set<UUID>> findings) {
+      this(findings, Map.of());
+    }
 
     public boolean passed() {
       return findings.values().stream().allMatch(Set::isEmpty);
@@ -82,6 +101,11 @@ public final class DestructionVerifier {
 
     public Set<UUID> of(Alert alert) {
       return findings.getOrDefault(alert, Set.of());
+    }
+
+    /** Achados do alerta que repetir a destruição não corrige. */
+    public Set<UUID> toInvestigate(Alert alert) {
+      return investigate.getOrDefault(alert, Set.of());
     }
   }
 
@@ -150,11 +174,22 @@ public final class DestructionVerifier {
         findings.get(Alert.ANCHOR_EXTRA_VERSION).add(keyRef);
       }
     });
+    Map<Alert, Set<UUID>> investigate = new EnumMap<>(Alert.class);
+    for (Alert alert : Alert.values()) {
+      investigate.put(alert, new TreeSet<>());
+    }
     for (Check check : extraChecks) {
-      check.findings(main).forEach((alert, keyRefs) -> findings.get(alert).addAll(keyRefs));
+      check
+          .findings(main)
+          .forEach((alert, keyRefs) -> {
+            findings.get(alert).addAll(keyRefs);
+            if (!check.correctable()) {
+              investigate.get(alert).addAll(keyRefs);
+            }
+          });
     }
 
-    Report report = new Report(findings);
+    Report report = new Report(findings, investigate);
     publish(report);
     return report;
   }
@@ -163,12 +198,29 @@ public final class DestructionVerifier {
     for (Alert alert : Alert.values()) {
       int count = report.of(alert).size();
       gauges.get(alert).set(count);
+      int toInvestigate = report.toInvestigate(alert).size();
+      int correctable = alert.correctable() ? count - toInvestigate : 0;
       if (count > 0) {
-        LOG.atError()
-            .addKeyValue("alert", alert.value())
-            .addKeyValue("count", count)
-            .addKeyValue("correctable", alert.correctable())
-            .log("key destruction verifier alert {} count={}", alert.value(), count);
+        if (correctable > 0 || !alert.correctable()) {
+          LOG.atError()
+              .addKeyValue("alert", alert.value())
+              .addKeyValue("count", alert.correctable() ? correctable : count)
+              .addKeyValue("correctable", alert.correctable())
+              .log(
+                  "key destruction verifier alert {} count={}",
+                  alert.value(),
+                  alert.correctable() ? correctable : count);
+        }
+        if (alert.correctable() && toInvestigate > 0) {
+          LOG.atError()
+              .addKeyValue("alert", alert.value())
+              .addKeyValue("count", toInvestigate)
+              .addKeyValue("correctable", false)
+              .log(
+                  "key destruction verifier alert {} count={} to investigate",
+                  alert.value(),
+                  toInvestigate);
+        }
       } else {
         LOG.atInfo()
             .addKeyValue("alert", alert.value())
