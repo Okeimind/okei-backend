@@ -1,5 +1,6 @@
 package io.github.okeimind.api.security;
 
+import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.Socket;
@@ -104,13 +105,16 @@ final class ApiHttp {
     return response.body().replace(requestId, "<request-id>");
   }
 
-  /** Cabeçalhos sem o request id e sem a data. */
+  /** Cabeçalhos sem o request id, sem a data e sem as fichas restantes do limite. */
   static Map<String, java.util.List<String>> headersWithoutRequestId(
       HttpResponse<String> response) {
     Map<String, java.util.List<String>> headers = new TreeMap<>(String.CASE_INSENSITIVE_ORDER);
     headers.putAll(response.headers().map());
     headers.remove("X-Request-Id");
     headers.remove("Date");
+    // Fichas restantes e espera dependem só do que a credencial já consumiu, não do recurso.
+    headers.remove(RateLimitHeaders.REMAINING);
+    headers.remove(RateLimitHeaders.RESET);
     return headers;
   }
 }

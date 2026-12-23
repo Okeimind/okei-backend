@@ -3,6 +3,7 @@ package io.github.okeimind.api.validation;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.ApiProbe;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
 import java.io.IOException;
@@ -33,6 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({ApiProbe.class, BeanValidationTestController.class})
+@ApiRole
 class BeanValidationContextTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();

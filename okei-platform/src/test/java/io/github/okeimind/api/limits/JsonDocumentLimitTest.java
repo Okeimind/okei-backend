@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.ApiLimits;
 import io.github.okeimind.api.ApiProbe;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.RawHttp.Body;
 import io.github.okeimind.api.RawHttp.Response;
@@ -37,6 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import({ApiProbe.class, RequestBodyLimitFilterOff.class})
+@ApiRole
 class JsonDocumentLimitTest {
 
   private static final int LIMIT = 262_144;
@@ -89,6 +91,7 @@ class JsonDocumentLimitTest {
   /** Com a propriedade trocada, os dois valores mudam juntos. */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
       properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.max-request-body=3KB"})

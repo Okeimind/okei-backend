@@ -96,16 +96,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   @ExceptionHandler(DomainException.class)
   ResponseEntity<ErrorResponse> handleDomainException(
       DomainException exception, HttpServletRequest request) {
-    HttpHeaders headers = new HttpHeaders();
-    exception
-        .retryAfter()
-        .ifPresent(delay ->
-            headers.set(
-                HttpHeaders.RETRY_AFTER, Long.toString(delay.plusNanos(999_999_999).toSeconds())));
-    return respond(
-        ErrorResponses.of(request, exception.toErrorDetail(), maxFields),
-        headers,
-        HttpStatusCode.valueOf(exception.status().httpStatus()));
+    return AccessErrorResponses.domain(request, exception, maxFields);
   }
 
   @ExceptionHandler(InvalidParameterException.class)

@@ -92,7 +92,12 @@ class PagingTenantIT extends ApiTestBase {
     String productionCursor = firstCursor(bearer(f.xOrgKey), "");
     String ownCursor = firstCursor(bearer(f.x1Key), "");
 
-    HttpResponse<String> tampered = get(bearer(f.x1Key), ownCursor.substring(0, 75) + "A", "");
+    // O último caractere pode já ser "A"; o cursor adulterado precisa diferir do original.
+    String tamperedCursor = ownCursor.substring(0, 75) + "A";
+    if (tamperedCursor.equals(ownCursor)) {
+      tamperedCursor = ownCursor.substring(0, 75) + "B";
+    }
+    HttpResponse<String> tampered = get(bearer(f.x1Key), tamperedCursor, "");
     HttpResponse<String> sibling = get(bearer(f.x1Key), siblingCursor, "");
     HttpResponse<String> otherOrganization = get(bearer(f.x1Key), otherOrganizationCursor, "");
     HttpResponse<String> inSandbox = get(bearer(f.xOrgSandboxKey), productionCursor, "");

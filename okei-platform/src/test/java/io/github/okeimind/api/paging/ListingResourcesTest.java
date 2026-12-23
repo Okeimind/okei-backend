@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import io.github.okeimind.OkeiApplication;
 import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -64,8 +65,12 @@ class ListingResourcesTest {
             .properties(
                 TestEnvironments.OUTSIDE_LOCAL_MODE,
                 HmacKeys.CURSOR_KEY + "=" + TestCursorKeys.generated(),
+                HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated(),
                 "server.port=0",
                 "server.address=127.0.0.1")
+            .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
+            .initializers(KeystoreTestSupport.inMemoryKms())
+            .profiles("api")
             .web(WebApplicationType.SERVLET);
 
     Throwable failure = catchThrowable(() -> application.run().close());

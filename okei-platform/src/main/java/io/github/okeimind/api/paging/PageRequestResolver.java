@@ -4,7 +4,6 @@ import io.github.okeimind.iam.RequestActor;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
@@ -25,11 +24,11 @@ import org.springframework.web.servlet.HandlerMapping;
  */
 final class PageRequestResolver implements HandlerMethodArgumentResolver {
 
-  private final Optional<Paging> paging;
+  private final Paging paging;
   private final Map<MethodParameter, ListingDeclaration> declarations = new ConcurrentHashMap<>();
 
-  PageRequestResolver(Optional<Paging> paging) {
-    this.paging = paging;
+  PageRequestResolver(Paging paging) {
+    this.paging = Objects.requireNonNull(paging, "paging");
   }
 
   @Override
@@ -45,14 +44,10 @@ final class PageRequestResolver implements HandlerMethodArgumentResolver {
       @Nullable WebDataBinderFactory binderFactory) {
     ListingDeclaration listing =
         declarations.computeIfAbsent(parameter, PageRequestResolver::declare);
-    Paging reader =
-        paging.orElseThrow(() ->
-            new IllegalStateException(
-                "Listing called without a paging cursor key; see okei.api.paging.cursor-key"));
     HttpServletRequest request =
         Objects.requireNonNull(
             webRequest.getNativeRequest(HttpServletRequest.class), "servlet request");
-    return reader.read(request.getQueryString(), listing, actor().scope(), pathVariables(request));
+    return paging.read(request.getQueryString(), listing, actor().scope(), pathVariables(request));
   }
 
   /** As variáveis de caminho que o Spring MVC extraiu da rota; vazias quando não há. */
