@@ -149,6 +149,8 @@ class KeyCoalescerTest {
   void aHotKeyGivesItsSlotBackBetweenGroups() throws Exception {
     GateStore store = new GateStore();
     KeyCoalescer coalescer = coalescer(store, 1);
+    // Sem a ordem de chegada, a chave quente só às vezes passaria na frente; a corrida não prova.
+    assertThat(slots(coalescer).isFair()).isTrue();
     byte[] hot = key(5);
     byte[] other = key(6);
     Future<StoreResult> leader = call(coalescer, hot, 100);
