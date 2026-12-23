@@ -151,10 +151,17 @@ class EnvironmentCatalogIT {
             tenant,
             EnvelopeFixtures.insertAll(
                 admin, IDS, LOCATIONS.get(tenant.environment()), tenant, now));
+        // A linha de outbox fica num envelope próprio, com a trilha dele gravada antes: o banco
+        // não aceita outbox sem o evento de trilha, e a cabeça do envelope das iscas fica livre.
+        UUID outboxEnvelope = EnvelopeFixtures.envelopeRow(admin, tenant, now);
+        EnvelopeFixtures.envelopeTrail(admin, tenant, outboxEnvelope, "envelope.created");
+        Map<String, @Nullable Object> outbox = rowFor(admin, "public.outbox_event", tenant, tenant);
+        outbox.put("envelope_id", outboxEnvelope);
+        outbox.put("sequence", 1L);
+        outbox.put("payload", outboxPayload(outbox));
+        EnvelopeFixtures.insert(admin, "outbox_event", outbox);
         admin.commit();
         admin.setAutoCommit(true);
-        EnvelopeFixtures.insert(
-            admin, "outbox_event", rowFor(admin, "public.outbox_event", tenant, tenant));
       }
     }
   }
@@ -584,6 +591,11 @@ class EnvironmentCatalogIT {
           rows.add(tenant.organizationId() + ":-:" + tenant.environment());
         }
       }
+      case "public.audit_chain", "public.audit_event", "public.envelope" -> {
+        // Além do envelope e da trilha da conta, o envelope do outbox tem a trilha dele.
+        rows.add(own);
+        rows.add(own);
+      }
       default -> rows.add(own);
     }
     return String.join(",", rows.stream().sorted().toList());
@@ -697,8 +709,8 @@ class EnvironmentCatalogIT {
         row.put("envelope_id", ENVELOPES.get(parents).envelope());
         row.put("sequence", 1L + Math.floorMod(IDS.next().getLeastSignificantBits(), 1_000_000L));
         row.put("type", "envelope.created");
-        row.put("payload", jsonb("{}"));
         row.put("created_at", now);
+        row.put("payload", outboxPayload(row));
         yield row;
       }
       case "job" -> {
@@ -776,6 +788,17 @@ class EnvironmentCatalogIT {
     row.put("organization_id", tenant.organizationId());
     row.put("account_id", tenant.accountId());
     return row;
+  }
+
+  /** Payload do outbox só com os ids, iguais às colunas da linha. */
+  private static org.postgresql.util.PGobject outboxPayload(Map<String, @Nullable Object> row)
+      throws SQLException {
+    return jsonb(
+        EnvelopeFixtures.outboxPayload(
+            (UUID) row.get("event_id"),
+            (String) row.get("type"),
+            (UUID) row.get("envelope_id"),
+            (UUID) row.get("account_id")));
   }
 
   private static org.postgresql.util.PGobject jsonb(String value) throws SQLException {

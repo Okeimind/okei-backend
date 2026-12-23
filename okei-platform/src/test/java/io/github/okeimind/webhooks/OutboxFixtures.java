@@ -236,6 +236,45 @@ final class OutboxFixtures {
     return Long.parseLong(rows(connection, sql, parameters).getFirst());
   }
 
+  /**
+   * Payload no formato do escritor só com os ids, iguais às colunas da linha, como a restrição de
+   * coerência do banco exige.
+   */
+  static String idsPayload(UUID eventId, String type, @Nullable UUID envelopeId, UUID accountId) {
+    return "{\"event_id\": \""
+        + eventId
+        + "\", \"type\": \""
+        + type
+        + "\", \"envelope_id\": "
+        + (envelopeId == null ? "null" : "\"" + envelopeId + "\"")
+        + ", \"account_id\": \""
+        + accountId
+        + "\"}";
+  }
+
+  /** {@code INSERT} direto de uma linha de outbox com o payload só dos ids da linha. */
+  static int insertOutbox(
+      Connection connection,
+      UUID eventId,
+      UUID organizationId,
+      UUID accountId,
+      String environment,
+      @Nullable UUID envelopeId,
+      long sequence,
+      String type)
+      throws SQLException {
+    return insertOutbox(
+        connection,
+        eventId,
+        organizationId,
+        accountId,
+        environment,
+        envelopeId,
+        sequence,
+        type,
+        idsPayload(eventId, type, envelopeId, accountId));
+  }
+
   /** {@code INSERT} direto de uma linha de outbox, com as colunas dadas. */
   static int insertOutbox(
       Connection connection,

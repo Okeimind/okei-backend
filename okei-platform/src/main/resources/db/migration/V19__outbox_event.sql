@@ -14,10 +14,17 @@
 -- account_id, organization_id, environment) recusa envelope de outra conta, de outra organização
 -- ou de outro ambiente, e a chave composta para account fecha o trio com a conta.
 --
--- O payload tem só ids, status, canal e destino mascarado, com teto de 4096 bytes no texto do
--- jsonb, e fica sem estatística do planejador (destino mascarado). created_at vem do Clock da
--- aplicação, sem DEFAULT do relógio do banco. dispatched_at nasce nulo; nenhum papel de runtime
--- grava nem altera a coluna nesta versão.
+-- O payload tem só ids, status, canal, destino mascarado e as referências do integrador, com teto
+-- de 4096 bytes no texto do jsonb como o PostgreSQL o escreve, e fica sem estatística do
+-- planejador (destino mascarado). O event_id, o type, o envelope_id e o account_id do payload são
+-- os das colunas da mesma linha. created_at vem do Clock da aplicação, sem DEFAULT do relógio do
+-- banco. dispatched_at nasce nulo; nenhum papel de runtime grava nem altera a coluna nesta versão.
+--
+-- Toda linha tem o evento de trilha do mesmo envelope, com o mesmo seq, o mesmo tipo e o mesmo
+-- tenant: o gatilho outbox_event_has_trail recusa a linha sem ele (SQLSTATE OB001). O gatilho é
+-- SECURITY INVOKER, com search_path fixo e nomes qualificados, e lê a trilha pela RLS de quem
+-- insere, sem trava além da leitura. Ele roda depois das restrições da linha e das chaves
+-- estrangeiras, e cada uma delas recusa o que é seu com o próprio SQLSTATE.
 
 SET LOCAL ROLE app_migrator;
 
@@ -40,6 +47,12 @@ CREATE TABLE public.outbox_event (
   CONSTRAINT outbox_event_type_check CHECK (type ~ '^[a-z][a-z0-9_]{0,31}\.[a-z][a-z0-9_]{0,31}$'),
   CONSTRAINT outbox_event_payload_check
     CHECK (jsonb_typeof(payload) = 'object' AND octet_length(payload::text) <= 4096),
+  -- O receptor deduplica pelo event_id do corpo: os ids do payload são os das colunas.
+  CONSTRAINT outbox_event_payload_ids_check
+    CHECK (payload -> 'event_id' IS NOT DISTINCT FROM to_jsonb(event_id::text)
+           AND payload -> 'type' IS NOT DISTINCT FROM to_jsonb(type)
+           AND payload -> 'envelope_id' IS NOT DISTINCT FROM to_jsonb(envelope_id::text)
+           AND payload -> 'account_id' IS NOT DISTINCT FROM to_jsonb(account_id::text)),
   CONSTRAINT outbox_event_sequence_key UNIQUE (envelope_id, sequence),
   CONSTRAINT outbox_event_account_fkey FOREIGN KEY (account_id, organization_id, environment)
     REFERENCES public.account (id, organization_id, environment),
@@ -75,6 +88,37 @@ CREATE POLICY tenant_isolation ON public.outbox_event
           WHEN 'account' THEN account_id = NULLIF(current_setting('app.account_id', true), '')::uuid
           ELSE false
         END);
+
+-- Nenhuma linha sem o evento de trilha correspondente: mesmo ambiente, escopo do envelope, seq
+-- igual ao sequence, mesmo tipo e mesmo tenant. A trilha é lida pela RLS de quem insere; evento
+-- invisível é evento ausente. Gatilho AFTER ROW, que roda depois dos CHECK, da unicidade e das
+-- chaves estrangeiras (os gatilhos RI_ vêm antes na ordem dos nomes).
+CREATE FUNCTION public.outbox_event_has_trail()
+  RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY INVOKER
+  SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  IF NOT EXISTS (
+       SELECT 1
+         FROM public.audit_event e
+        WHERE e.environment = NEW.environment
+          AND e.scope_type = 'envelope'
+          AND e.scope_id = NEW.envelope_id
+          AND e.seq = NEW.sequence
+          AND e.event_type = NEW.type
+          AND e.organization_id = NEW.organization_id
+          AND e.account_id = NEW.account_id) THEN
+    RAISE EXCEPTION USING ERRCODE = 'OB001', MESSAGE = 'outbox event without its trail event';
+  END IF;
+  RETURN NULL;
+END;
+$$;
+
+CREATE TRIGGER outbox_event_has_trail
+  AFTER INSERT ON public.outbox_event
+  FOR EACH ROW EXECUTE FUNCTION public.outbox_event_has_trail();
 
 -- Os papéis que gravam trilha leem e inserem eventos, sem dispatched_at. Nenhum papel de runtime
 -- altera, apaga ou esvazia a tabela. O app_validator fica sem acesso.

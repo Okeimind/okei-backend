@@ -294,7 +294,7 @@ As colunas de tenant são as do escopo em que a requisição rodou, para a linha
 
 ## Outbox
 
-A `V19__outbox_event.sql` cria `outbox_event`, tabela de tenant com a política padrão, RLS forçada, `account_id` e `envelope_id` obrigatórios, a chave composta para `account` e a chave composta para `envelope (id, account_id, organization_id, environment)`, que prende o trio da linha ao do envelope. `app_api`, `app_worker` e `app_seal` leem e inserem, sem `dispatched_at`; nenhum papel de runtime altera, apaga ou esvazia a tabela, e o `app_validator` não tem acesso. O escritor, o payload e a conferência com a trilha estão em `docs/dev/outbox.md`.
+A `V19__outbox_event.sql` cria `outbox_event`, tabela de tenant com a política padrão, RLS forçada, `account_id` e `envelope_id` obrigatórios, a chave composta para `account` e a chave composta para `envelope (id, account_id, organization_id, environment)`, que prende o trio da linha ao do envelope. O gatilho `outbox_event_has_trail` (`SECURITY INVOKER`, `search_path` fixo) lê a trilha pela RLS de quem insere e recusa a linha sem o evento de trilha do mesmo envelope, `seq` e tipo. `app_api`, `app_worker` e `app_seal` leem e inserem, sem `dispatched_at`; nenhum papel de runtime altera, apaga ou esvazia a tabela, e o `app_validator` não tem acesso. O escritor, o payload e a conferência com a trilha estão em `docs/dev/outbox.md`.
 
 ## Funções de bootstrap
 

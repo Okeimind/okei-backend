@@ -1,5 +1,7 @@
 package io.github.okeimind.webhooks;
 
+import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_CANCELED;
+import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_COMPLETED;
 import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_CREATED;
 import static io.github.okeimind.audit.AuditEventTypes.OTP_SENT;
 import static io.github.okeimind.webhooks.OutboxFixtures.PRODUCTION;
@@ -37,8 +39,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Ataques ao outbox por SQL direto com os papéis reais de runtime e pelo escritor real: matriz de
  * privilégios fixa, inserções de outro tenant, de envelope de outra conta ou de outro ambiente, ids
- * e sequências repetidos, id fora da versão 7, alteração de linha gravada, isolamento entre contas,
- * organizações e ambientes, e canários de dado pessoal fora do payload e da tabela.
+ * e sequências repetidos, id fora da versão 7, linha sem o evento de trilha do mesmo {@code seq} e
+ * tipo, alteração de linha gravada, isolamento entre contas, organizações e ambientes, e canários
+ * de dado pessoal fora do payload e da tabela. Toda inserção direta que ataca outro controle usa o
+ * {@code seq} de um evento de trilha gravado antes.
  */
 @Testcontainers
 class OutboxAttackIT {
@@ -62,6 +66,9 @@ class OutboxAttackIT {
       List.of("SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER");
 
   private static final SecureRandom RANDOM = new SecureRandom();
+
+  /** SQLSTATE do gatilho que recusa linha de outbox sem o evento de trilha. */
+  private static final String NO_TRAIL = "OB001";
 
   private static MigratedPostgres database;
   private static OutboxApp app;
@@ -114,8 +121,24 @@ class OutboxAttackIT {
     return envelope;
   }
 
+  /** Uma posição muito acima da trilha de qualquer envelope do teste. */
   private static long nextSequence() {
     return 1_000_000L + RANDOM.nextInt(1_000_000_000);
+  }
+
+  /**
+   * Grava na trilha do envelope, numa transação própria do dono, um {@code envelope.created} sem
+   * outbox e devolve o {@code seq}: a linha direta que usa esse {@code seq} tem o evento de trilha,
+   * e a recusa que o teste espera é a do controle que ele ataca.
+   */
+  private static long trailSeq(Tenant owner, UUID envelope) {
+    return app.append(
+            owner.account(),
+            owner.actor(),
+            AuditScope.envelope(envelope),
+            ENVELOPE_CREATED,
+            Map.of())
+        .seq();
   }
 
   // Matriz de privilégios
@@ -170,11 +193,28 @@ class OutboxAttackIT {
   private static @Nullable String insertAs(
       String role, TenantScope context, UUID eventId, Tenant row, UUID envelope, long sequence)
       throws Exception {
+    return insertAs(role, context, eventId, row, envelope, sequence, ENVELOPE_CREATED, false);
+  }
+
+  /**
+   * {@code INSERT} direto pelo papel, com o payload dos ids da linha, e o SQLSTATE da recusa. Com
+   * {@code commit}, a linha aceita fica gravada, como o atacante a deixaria.
+   */
+  private static @Nullable String insertAs(
+      String role,
+      TenantScope context,
+      UUID eventId,
+      Tenant row,
+      UUID envelope,
+      long sequence,
+      String type,
+      boolean commit)
+      throws Exception {
     return OutboxFixtures.failureOf(
         database,
         role,
         context,
-        false,
+        commit,
         connection ->
             OutboxFixtures.insertOutbox(
                 connection,
@@ -184,14 +224,14 @@ class OutboxAttackIT {
                 row.environment(),
                 envelope,
                 sequence,
-                ENVELOPE_CREATED,
-                "{}"));
+                type));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("writingRoles")
   void legitimateInsertPasses(String role) throws Exception {
-    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeA, nextSequence()))
+    assertThat(
+            insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeA, trailSeq(a, envelopeA)))
         .isNull();
   }
 
@@ -201,7 +241,9 @@ class OutboxAttackIT {
     Tenant otherEnvironment = new Tenant(a.organizationId(), a.accountId(), SANDBOX);
     Tenant otherOrganization = new Tenant(c.organizationId(), a.accountId(), PRODUCTION);
     for (Tenant row : List.of(otherEnvironment, b, otherOrganization)) {
-      assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), row, envelopeA, nextSequence()))
+      assertThat(
+              insertAs(
+                  role, a.account(), OutboxFixtures.v7(), row, envelopeA, trailSeq(a, envelopeA)))
           .as(row.toString())
           .isEqualTo("42501");
     }
@@ -212,16 +254,29 @@ class OutboxAttackIT {
   void insertWithATrioDifferentFromTheEnvelopeIsRefused(String role) throws Exception {
     // Linha com o tenant do contexto e envelope de outra conta, de outra organização ou do outro
     // ambiente: a política aceita o tenant, a chave do envelope recusa.
-    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeB, nextSequence()))
-        .isEqualTo("23503");
-    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeC, nextSequence()))
+    assertThat(
+            insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeB, trailSeq(b, envelopeB)))
         .isEqualTo("23503");
     assertThat(
-            insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeASandbox, nextSequence()))
+            insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeC, trailSeq(c, envelopeC)))
         .isEqualTo("23503");
     assertThat(
             insertAs(
-                role, aSandbox.account(), OutboxFixtures.v7(), aSandbox, envelopeA, nextSequence()))
+                role,
+                a.account(),
+                OutboxFixtures.v7(),
+                a,
+                envelopeASandbox,
+                trailSeq(aSandbox, envelopeASandbox)))
+        .isEqualTo("23503");
+    assertThat(
+            insertAs(
+                role,
+                aSandbox.account(),
+                OutboxFixtures.v7(),
+                aSandbox,
+                envelopeA,
+                trailSeq(a, envelopeA)))
         .isEqualTo("23503");
   }
 
@@ -229,7 +284,7 @@ class OutboxAttackIT {
   @MethodSource("writingRoles")
   void repeatedEventIdAndRepeatedSequenceAreRefused(String role) throws Exception {
     UUID existing = existingEventId(envelopeA);
-    assertThat(insertAs(role, a.account(), existing, a, envelopeA, nextSequence()))
+    assertThat(insertAs(role, a.account(), existing, a, envelopeA, trailSeq(a, envelopeA)))
         .isEqualTo("23505");
     assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeA, 1))
         .as("(envelope_id, sequence) repetido")
@@ -239,12 +294,12 @@ class OutboxAttackIT {
   @ParameterizedTest(name = "{0}")
   @MethodSource("writingRoles")
   void eventIdOutsideVersionSevenIsRefused(String role) throws Exception {
-    assertThat(insertAs(role, a.account(), UUID.randomUUID(), a, envelopeA, nextSequence()))
+    assertThat(insertAs(role, a.account(), UUID.randomUUID(), a, envelopeA, trailSeq(a, envelopeA)))
         .isEqualTo("23514");
     UUID v7 = OutboxFixtures.v7();
     UUID wrongVariant =
         new UUID(v7.getMostSignificantBits(), v7.getLeastSignificantBits() & 0x3FFFFFFFFFFFFFFFL);
-    assertThat(insertAs(role, a.account(), wrongVariant, a, envelopeA, nextSequence()))
+    assertThat(insertAs(role, a.account(), wrongVariant, a, envelopeA, trailSeq(a, envelopeA)))
         .isEqualTo("23514");
   }
 
@@ -277,27 +332,224 @@ class OutboxAttackIT {
                 false,
                 connection -> OutboxFixtures.exec(connection, "TRUNCATE public.outbox_event")))
         .isEqualTo("42501");
+    long dispatchedSeq = trailSeq(a, envelopeA);
     assertThat(
             OutboxFixtures.failureOf(
                 database,
                 role,
                 a.account(),
                 false,
-                connection ->
-                    OutboxFixtures.exec(
-                        connection,
-                        "INSERT INTO public.outbox_event (event_id, organization_id, account_id,"
-                            + " environment, envelope_id, sequence, type, payload, created_at,"
-                            + " dispatched_at) VALUES (?, ?, ?, ?, ?, ?, 'envelope.created',"
-                            + " '{}', now(), now())",
-                        OutboxFixtures.v7(),
-                        a.organizationId(),
-                        a.accountId(),
-                        PRODUCTION,
-                        envelopeA,
-                        nextSequence())))
+                connection -> {
+                  UUID id = OutboxFixtures.v7();
+                  OutboxFixtures.exec(
+                      connection,
+                      "INSERT INTO public.outbox_event (event_id, organization_id, account_id,"
+                          + " environment, envelope_id, sequence, type, payload, created_at,"
+                          + " dispatched_at) VALUES (?, ?, ?, ?, ?, ?, 'envelope.created',"
+                          + " ?::jsonb, now(), now())",
+                      id,
+                      a.organizationId(),
+                      a.accountId(),
+                      PRODUCTION,
+                      envelopeA,
+                      dispatchedSeq,
+                      OutboxFixtures.idsPayload(id, ENVELOPE_CREATED, envelopeA, a.accountId()));
+                }))
         .as("dispatched_at na inserção")
         .isEqualTo("42501");
+  }
+
+  // Outbox sem trilha
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("writingRoles")
+  void sequenceWithoutATrailEventIsRefused(String role) throws Exception {
+    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeA, nextSequence()))
+        .isEqualTo(NO_TRAIL);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("writingRoles")
+  void typeDifferentFromTheTrailEventOfTheSameSeqIsRefused(String role) throws Exception {
+    long seq = trailSeq(a, envelopeA);
+    assertThat(
+            insertAs(
+                role,
+                a.account(),
+                OutboxFixtures.v7(),
+                a,
+                envelopeA,
+                seq,
+                ENVELOPE_COMPLETED,
+                true))
+        .isEqualTo(NO_TRAIL);
+    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelopeA, seq))
+        .as("controle: o tipo da trilha")
+        .isNull();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("writingRoles")
+  void sequenceAheadOfTheTrailIsRefusedAndTheNextEventIsStillWritten(String role) throws Exception {
+    // A posição que o próximo evento do envelope vai usar: aceita, ela faria o INSERT legítimo
+    // seguinte cair em 23505 e o envelope ficar sem evento de webhook.
+    UUID envelope = OutboxFixtures.envelope(database, a);
+    app.startChain(a.account(), AuditScope.envelope(envelope));
+    OutboxEvent first =
+        app.appendAndOutbox(
+            a.account(),
+            a.actor(),
+            AuditScope.envelope(envelope),
+            ENVELOPE_CREATED,
+            Map.of(),
+            OutboxPayload.empty().status("in_progress"));
+    long ahead = first.sequence() + 1;
+    assertThat(
+            insertAs(
+                role,
+                a.account(),
+                OutboxFixtures.v7(),
+                a,
+                envelope,
+                ahead,
+                ENVELOPE_CANCELED,
+                true))
+        .isEqualTo(NO_TRAIL);
+    OutboxEvent next =
+        app.appendAndOutbox(
+            a.account(),
+            a.actor(),
+            AuditScope.envelope(envelope),
+            ENVELOPE_CANCELED,
+            Map.of(),
+            OutboxPayload.empty().status("canceled"));
+    assertThat(next.sequence()).isEqualTo(ahead);
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("writingRoles")
+  void multiRowInsertWithOneRowWithoutItsTrailEventLeavesNoRow(String role) throws Exception {
+    UUID envelope = OutboxFixtures.envelope(database, a);
+    app.startChain(a.account(), AuditScope.envelope(envelope));
+    long legitimate = trailSeq(a, envelope);
+    long created = trailSeq(a, envelope);
+    // Cada isca vai no mesmo INSERT que uma linha com o evento de trilha, e o atacante confirma.
+    Map<String, Object[]> baits = new LinkedHashMap<>();
+    baits.put("sem evento", new Object[] {nextSequence(), ENVELOPE_CREATED});
+    baits.put("tipo trocado", new Object[] {created, ENVELOPE_COMPLETED});
+    baits.put("à frente", new Object[] {created + 1, ENVELOPE_CANCELED});
+    for (Map.Entry<String, Object[]> bait : baits.entrySet()) {
+      long sequence = (Long) bait.getValue()[0];
+      String type = (String) bait.getValue()[1];
+      String failure =
+          OutboxFixtures.failureOf(
+              database,
+              role,
+              a.account(),
+              true,
+              connection -> {
+                UUID first = OutboxFixtures.v7();
+                UUID second = OutboxFixtures.v7();
+                OutboxFixtures.exec(
+                    connection,
+                    "INSERT INTO public.outbox_event (event_id, organization_id, account_id,"
+                        + " environment, envelope_id, sequence, type, payload, created_at)"
+                        + " VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, now()),"
+                        + " (?, ?, ?, ?, ?, ?, ?, ?::jsonb, now())",
+                    first,
+                    a.organizationId(),
+                    a.accountId(),
+                    PRODUCTION,
+                    envelope,
+                    legitimate,
+                    ENVELOPE_CREATED,
+                    OutboxFixtures.idsPayload(first, ENVELOPE_CREATED, envelope, a.accountId()),
+                    second,
+                    a.organizationId(),
+                    a.accountId(),
+                    PRODUCTION,
+                    envelope,
+                    sequence,
+                    type,
+                    OutboxFixtures.idsPayload(second, type, envelope, a.accountId()));
+              });
+      assertThat(failure).as(bait.getKey()).isEqualTo(NO_TRAIL);
+    }
+    try (Connection admin = database.admin()) {
+      assertThat(
+              OutboxFixtures.count(
+                  admin,
+                  "SELECT count(*) FROM public.outbox_event WHERE envelope_id = ?",
+                  envelope))
+          .isZero();
+    }
+    // Controle: a linha com o evento de trilha passa sozinha.
+    assertThat(insertAs(role, a.account(), OutboxFixtures.v7(), a, envelope, legitimate)).isNull();
+  }
+
+  @Test
+  void writerWithAnAppendedEventThatTheTrailDoesNotHaveIsRefused() throws Exception {
+    UUID envelope = OutboxFixtures.envelope(database, a);
+    app.startChain(a.account(), AuditScope.envelope(envelope));
+    // Retorno do append montado à mão, sem append na transação.
+    AppendedEvent forged =
+        new AppendedEvent(
+            PRODUCTION, AuditScope.envelope(envelope), 77, "0".repeat(64), ENVELOPE_CANCELED);
+    assertThatThrownBy(() ->
+            app.tenants()
+                .run(
+                    a.account(),
+                    status ->
+                        app.outbox().outbox(forged, OutboxPayload.empty().status("canceled"))))
+        .isInstanceOfSatisfying(
+            OutboxRejectedException.class,
+            e -> {
+              assertThat(e.reason()).isEqualTo(Reason.WRITE_FAILED);
+              assertThat(e.sqlState()).isEqualTo(NO_TRAIL);
+            })
+        .hasNoCause();
+    // O append real grava envelope.created, e o retorno repassado diz envelope.canceled.
+    assertThatThrownBy(() ->
+            app.tenants()
+                .run(
+                    a.account(),
+                    status ->
+                        ActorContext.run(
+                            a.actor(),
+                            () -> {
+                              AppendedEvent real =
+                                  app.trail()
+                                      .append(
+                                          AuditScope.envelope(envelope),
+                                          ENVELOPE_CREATED,
+                                          Map.of());
+                              app.outbox()
+                                  .outbox(
+                                      new AppendedEvent(
+                                          real.environment(),
+                                          real.scope(),
+                                          real.seq(),
+                                          real.hash(),
+                                          ENVELOPE_CANCELED),
+                                      OutboxPayload.empty().status("canceled"));
+                            })))
+        .isInstanceOfSatisfying(
+            OutboxRejectedException.class, e -> assertThat(e.sqlState()).isEqualTo(NO_TRAIL));
+    try (Connection admin = database.admin()) {
+      assertThat(
+              OutboxFixtures.count(
+                  admin,
+                  "SELECT count(*) FROM public.audit_event WHERE scope_type = 'envelope'"
+                      + " AND scope_id = ?",
+                  envelope))
+          .isZero();
+      assertThat(
+              OutboxFixtures.count(
+                  admin,
+                  "SELECT count(*) FROM public.outbox_event WHERE envelope_id = ?",
+                  envelope))
+          .isZero();
+    }
   }
 
   @Test

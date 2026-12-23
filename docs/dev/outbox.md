@@ -13,7 +13,7 @@ A `V19__outbox_event.sql` cria `outbox_event`, tabela de tenant com a política 
 | `envelope_id` | envelope do evento, obrigatório |
 | `sequence` | o `seq` do evento na trilha do envelope, de 1 a 2^53 - 1 |
 | `type` | tipo do evento, igual ao da trilha, no formato `<área>.<ação>` em minúsculas |
-| `payload` | `jsonb` com só ids, status, canal e destino mascarado; objeto de até 4096 bytes em texto |
+| `payload` | `jsonb` com só ids, status, canal e destino mascarado; objeto de até 4096 bytes, medidos sobre o texto do `jsonb` como o PostgreSQL o escreve (com espaço depois de `:` e de `,`), não sobre a forma canônica que o escritor monta |
 | `created_at` | instante do `Clock` da aplicação, sem `DEFAULT` do banco |
 | `dispatched_at` | nasce nulo; nenhum papel de runtime grava nem altera a coluna nesta versão |
 
@@ -21,8 +21,10 @@ Chaves e restrições:
 
 - `(envelope_id, sequence)` é única: o mesmo evento de trilha nunca gera duas linhas.
 - `(account_id, organization_id, environment)` referencia `account (id, organization_id, environment)`.
-- `(envelope_id, account_id, organization_id, environment)` referencia `envelope (id, account_id, organization_id, environment)`. O trio da linha é o do envelope: envelope de outra conta, de outra organização ou do outro ambiente é recusado com `23503`, mesmo quando a política aceita o tenant da linha. O mecanismo escolhido foi a chave composta, sem gatilho.
+- `(envelope_id, account_id, organization_id, environment)` referencia `envelope (id, account_id, organization_id, environment)`. O trio da linha é o do envelope: envelope de outra conta, de outra organização ou do outro ambiente é recusado com `23503`, mesmo quando a política aceita o tenant da linha. O mecanismo do trio é a chave composta.
 - `envelope_id NOT NULL`: evento de conta, de credencial ou de organização não tem linha aqui.
+- `outbox_event_payload_ids_check`: o `event_id`, o `type`, o `envelope_id` e o `account_id` do `payload` são iguais às colunas da mesma linha, em texto. Chave ausente, valor de outro tipo ou valor diferente é recusado com `23514`. O receptor deduplica pelo `event_id` do corpo, e o corpo sai do `payload`.
+- Gatilho `outbox_event_has_trail`: toda linha tem o evento de trilha do mesmo envelope, com `seq` igual ao `sequence`, o mesmo tipo e o mesmo trio de tenant. Sem ele, a linha é recusada com o SQLSTATE `OB001`. Isso recusa o evento que a trilha não tem, o tipo trocado e a `sequence` à frente da trilha, que ocuparia a posição do próximo evento do envelope e faria o `INSERT` legítimo seguinte cair em `23505`. A função é `SECURITY INVOKER`, com `search_path` fixo e nomes qualificados, e lê a trilha pela RLS de quem insere: evento invisível conta como ausente. O gatilho é `AFTER INSERT FOR EACH ROW`. Os `CHECK`, a unicidade e as chaves estrangeiras recusam antes dele, cada um com o próprio SQLSTATE. O gatilho só lê a trilha e não pega trava própria: a escrita em outro envelope continua sem espera, como o `OutboxConcurrencyIT` confere.
 - O `payload` fica com `SET STATISTICS 0`, porque leva destino mascarado (regra de estatísticas de `docs/dev/tenant-isolation.md`).
 
 Grants: `app_api`, `app_worker` e `app_seal` têm `SELECT` na tabela e `INSERT` nas colunas, menos `dispatched_at`. Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE`, e o `app_validator` não tem acesso. A mudança de `dispatched_at` vem com o despachante, por função própria.
@@ -115,7 +117,7 @@ Depois dos 30 dias, a linha de outbox já apagada aparece nessa consulta; a conf
 | `OutboxEligibilityIT` | O catálogo marca exatamente os oito tipos da lista fixa; cada um gera exatamente uma linha; evento de envelope sem a marca, de conta, de credencial e de organização é recusado antes de gravar; o `app_api` não insere linha sem `envelope_id`. |
 | `OutboxAtomicityIT` | O `ROLLBACK` não deixa nada e o `COMMIT` deixa negócio, trilha e outbox; a conexão encerrada pelo servidor antes da trilha, entre a trilha e o outbox e depois do outbox, e o `COMMIT` que não chega ao servidor, não deixam nada; o `COMMIT` com a confirmação perdida deixa os três. Em nenhum caso há trilha sem outbox nem outbox sem trilha, e o log não traz o payload. |
 | `OutboxConcurrencyIT` | 32 threads em 8 envelopes quentes e 256 frios, com um terço das transações desfeitas, até 200.000 transações confirmadas por rodada, em três rodadas; as contagens esperadas saem do plano sorteado antes da corrida e a conferência acima roda no fim de cada rodada. A escrita em outro envelope não espera, a do mesmo envelope espera só a trava da cabeça da trilha, e nenhuma trava consultiva fica retida. |
-| `OutboxAttackIT` | Matriz de grants fixa; `INSERT` direto de outro tenant, com envelope de outra conta ou do outro ambiente, com `event_id` repetido, com `(envelope_id, sequence)` repetido e com `event_id` fora da versão 7, pelos três papéis de runtime; `UPDATE`, `DELETE` e `TRUNCATE` recusados; isolamento entre conta irmã, outra organização e o outro ambiente; canários fora do payload e da tabela. |
+| `OutboxAttackIT` | Matriz de grants fixa; `INSERT` direto de outro tenant, com envelope de outra conta ou do outro ambiente, com `event_id` repetido, com `(envelope_id, sequence)` repetido, com `event_id` fora da versão 7 e sem o evento de trilha (`sequence` que a trilha não tem, tipo diferente do evento do mesmo `seq` e `sequence` à frente da trilha), pelos três papéis de runtime; o escritor com um retorno de `append` que a trilha não tem; `UPDATE`, `DELETE` e `TRUNCATE` recusados; isolamento entre conta irmã, outra organização e o outro ambiente; canários fora do payload e da tabela. |
 | `OutboxPayloadTest` | Lista fixa de campos por tipo; recusa tipada de tipo, campo e valor fora da lista; canários de dado pessoal em cada campo recusados. |
 | `OutboxDocsTest` | Os termos deste guia, de `docs/dev/tenant-isolation.md` e do README. |
 

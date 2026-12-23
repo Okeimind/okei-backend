@@ -1610,21 +1610,32 @@ class SchemaConstraintsIT {
     }
   }
 
+  /**
+   * Iscas do outbox, cada uma com o SQLSTATE e o nome da restrição que a recusa primeiro. O gatilho
+   * da trilha roda depois de todas, e o payload acompanha os ids da linha com a isca.
+   */
   static Stream<Arguments> outboxBaits() {
+    String version = "23514 outbox_event_event_id_check";
+    String sequence = "23514 outbox_event_sequence_check";
+    String type = "23514 outbox_event_type_check";
+    String payload = "23514 outbox_event_payload_check";
     return Stream.of(
-        Arguments.of("event_id versão 4", Map.of("event_id", UUID.randomUUID()), "23514"),
-        Arguments.of("sequence zero", Map.of("sequence", 0L), "23514"),
-        Arguments.of("sequence negativa", Map.of("sequence", -1L), "23514"),
-        Arguments.of("tipo em maiúsculas", Map.of("type", "Envelope.created"), "23514"),
-        Arguments.of("tipo sem ação", Map.of("type", "envelope"), "23514"),
-        Arguments.of("tipo com três partes", Map.of("type", "envelope.created.now"), "23514"),
-        Arguments.of("payload que não é objeto", Map.of("payload", "[]"), "23514"),
+        Arguments.of("event_id versão 4", Map.of("event_id", UUID.randomUUID()), version),
+        Arguments.of("sequence zero", Map.of("sequence", 0L), sequence),
+        Arguments.of("sequence negativa", Map.of("sequence", -1L), sequence),
+        Arguments.of("tipo em maiúsculas", Map.of("type", "Envelope.created"), type),
+        Arguments.of("tipo sem ação", Map.of("type", "envelope"), type),
+        Arguments.of("tipo com três partes", Map.of("type", "envelope.created.now"), type),
+        Arguments.of("payload que não é objeto", Map.of("payload", "[]"), payload),
+        Arguments.of("payload acima do teto", Map.of(PADDING, 4100), payload),
         Arguments.of(
-            "payload acima do teto",
-            Map.of("payload", "{\"a\": \"" + "x".repeat(4100) + "\"}"),
-            "23514"),
-        Arguments.of("ambiente desconhecido", Map.of("environment", "staging"), "23514"),
-        Arguments.of("conta de outra organização", Map.of("account_id", Y_PROD), "23503"));
+            "ambiente desconhecido",
+            Map.of("environment", "staging"),
+            "23514 outbox_event_environment_check"),
+        Arguments.of(
+            "conta de outra organização",
+            Map.of("account_id", Y_PROD),
+            "23503 outbox_event_account_fkey"));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1638,7 +1649,12 @@ class SchemaConstraintsIT {
           () -> {
             Map<String, @Nullable Object> row = outboxRow(admin);
             row.putAll(overrides);
-            assertThat(outboxFailure(admin, row)).isEqualTo(state);
+            // O payload acompanha os ids da linha com a isca, para que a recusa seja a da isca.
+            Object padding = row.remove(PADDING);
+            if (!overrides.containsKey("payload")) {
+              row.put("payload", outboxPayload(row, padding == null ? 0 : (Integer) padding));
+            }
+            assertThat(outboxRefusal(admin, row)).isEqualTo(state);
           });
     }
   }
@@ -1650,22 +1666,106 @@ class SchemaConstraintsIT {
           admin,
           () -> {
             Map<String, @Nullable Object> row = outboxRow(admin);
-            row.put("payload", "{\"a\": \"" + "x".repeat(4000) + "\"}");
+            row.put("payload", outboxPayload(row, 3800));
             insertOutbox(admin, row);
             Map<String, @Nullable Object> twin = new LinkedHashMap<>(row);
             twin.put("event_id", IDS.next());
+            twin.put("payload", outboxPayload(twin, 0));
             assertThat(outboxFailure(admin, twin)).isEqualTo("23505");
             Map<String, @Nullable Object> next = new LinkedHashMap<>(row);
             next.put("event_id", IDS.next());
             next.put("sequence", 2L);
+            next.put("payload", outboxPayload(next, 0));
             insertOutbox(admin, next);
           });
     }
   }
 
-  /** Linha válida, com um envelope novo de X gravado na transação corrente. */
+  static Stream<Arguments> outboxPayloadIdBaits() {
+    return Stream.of(
+        Arguments.of("event_id", "event_id diferente da coluna"),
+        Arguments.of("type", "tipo diferente da coluna"),
+        Arguments.of("envelope_id", "envelope diferente da coluna"),
+        Arguments.of("account_id", "conta diferente da coluna"),
+        Arguments.of("event_id", "sem event_id"),
+        Arguments.of("event_id", "event_id como número"));
+  }
+
+  @ParameterizedTest(name = "{1}")
+  @MethodSource("outboxPayloadIdBaits")
+  void outboxEventPayloadWithIdsDifferentFromTheColumnsIsRefused(String field, String description)
+      throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            Map<String, @Nullable Object> row = outboxRow(admin);
+            Map<String, @Nullable Object> ids = payloadIds(row);
+            if (description.startsWith("sem ")) {
+              ids.remove(field);
+            } else if (description.endsWith("como número")) {
+              ids.put(field, 7);
+            } else {
+              ids.put(field, field.equals("type") ? "envelope.completed" : IDS.next().toString());
+            }
+            row.put("payload", json(ids));
+            assertThat(outboxRefusal(admin, row)).isEqualTo("23514 outbox_event_payload_ids_check");
+            // Controle: a linha no formato do escritor passa.
+            row.put("payload", outboxPayload(row, 0));
+            insertOutbox(admin, row);
+          });
+    }
+  }
+
+  @Test
+  void outboxEventWithoutItsTrailEventIsRefusedByTheTrigger() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_triggerdef(t.oid) FROM pg_catalog.pg_trigger t"
+                      + " WHERE t.tgrelid = 'public.outbox_event'::regclass AND NOT t.tgisinternal"
+                      + " ORDER BY 1"))
+          .containsExactly(
+              "CREATE TRIGGER outbox_event_has_trail AFTER INSERT ON public.outbox_event FOR EACH"
+                  + " ROW EXECUTE FUNCTION outbox_event_has_trail()");
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT p.prosecdef || ' ' || array_to_string(p.proconfig, ',') || ' '"
+                      + " || pg_catalog.pg_get_userbyid(p.proowner)"
+                      + " FROM pg_catalog.pg_proc p"
+                      + " WHERE p.oid = 'public.outbox_event_has_trail()'::regprocedure"))
+          .containsExactly("false search_path=pg_catalog, pg_temp app_migrator");
+      inTransaction(
+          admin,
+          () -> {
+            // O administrador também passa pelo gatilho: o envelope tem trilha só até o seq 2.
+            Map<String, @Nullable Object> row = outboxRow(admin);
+            row.put("sequence", 3L);
+            row.put("payload", outboxPayload(row, 0));
+            assertThat(outboxFailure(admin, row)).isEqualTo("OB001");
+            row.put("sequence", 1L);
+            row.put("type", "envelope.completed");
+            row.put("payload", outboxPayload(row, 0));
+            assertThat(outboxFailure(admin, row)).isEqualTo("OB001");
+            row.put("type", "envelope.created");
+            row.put("payload", outboxPayload(row, 0));
+            insertOutbox(admin, row);
+          });
+    }
+  }
+
+  /** Chave das iscas que pede um payload com os ids e um campo de enchimento do tamanho dado. */
+  private static final String PADDING = "payload padding";
+
+  /**
+   * Linha válida, com um envelope novo de X e a trilha dele (dois {@code envelope.created}, seq 1 e
+   * 2) gravados na transação corrente.
+   */
   private static Map<String, @Nullable Object> outboxRow(Connection admin) throws SQLException {
     UUID envelope = EnvelopeFixtures.envelopeRow(admin, X, NOW);
+    EnvelopeFixtures.envelopeTrail(admin, X, envelope, "envelope.created", "envelope.created");
     Map<String, @Nullable Object> row = new LinkedHashMap<>();
     row.put("event_id", IDS.next());
     row.put("organization_id", X.organizationId());
@@ -1674,9 +1774,48 @@ class SchemaConstraintsIT {
     row.put("envelope_id", envelope);
     row.put("sequence", 1L);
     row.put("type", "envelope.created");
-    row.put("payload", "{}");
     row.put("created_at", NOW);
+    row.put("payload", outboxPayload(row, 0));
     return row;
+  }
+
+  /** Os quatro ids do payload, com os valores das colunas da linha. */
+  private static Map<String, @Nullable Object> payloadIds(Map<String, @Nullable Object> row) {
+    Map<String, @Nullable Object> ids = new LinkedHashMap<>();
+    ids.put("event_id", String.valueOf(row.get("event_id")));
+    ids.put("type", String.valueOf(row.get("type")));
+    ids.put("envelope_id", String.valueOf(row.get("envelope_id")));
+    ids.put("account_id", String.valueOf(row.get("account_id")));
+    return ids;
+  }
+
+  /** Payload no formato do escritor, com um campo {@code a} de enchimento quando dado. */
+  private static String outboxPayload(Map<String, @Nullable Object> row, int padding) {
+    Map<String, @Nullable Object> payload = payloadIds(row);
+    if (padding > 0) {
+      payload.put("a", "x".repeat(padding));
+    }
+    return json(payload);
+  }
+
+  private static String json(Map<String, @Nullable Object> fields) {
+    return io.github.okeimind.shared.Jcs.canonicalString(fields);
+  }
+
+  /** SQLSTATE e nome da restrição da gravação recusada; a transação continua, pelo savepoint. */
+  private static String outboxRefusal(Connection admin, Map<String, @Nullable Object> row)
+      throws SQLException {
+    var savepoint = admin.setSavepoint();
+    try {
+      EnvelopeFixtures.update(admin, outboxInsert(row), row.values().toArray());
+      throw new AssertionError("the outbox row was accepted");
+    } catch (PSQLException e) {
+      String constraint =
+          e.getServerErrorMessage() == null ? null : e.getServerErrorMessage().getConstraint();
+      return e.getSQLState() + (constraint == null ? "" : " " + constraint);
+    } finally {
+      admin.rollback(savepoint);
+    }
   }
 
   private static void insertOutbox(Connection admin, Map<String, @Nullable Object> row)

@@ -249,21 +249,32 @@ class StatisticsCatalogIT {
     }
   }
 
-  /** Um evento de outbox do envelope, com destino mascarado no payload. */
+  /**
+   * Um evento de outbox do envelope, com destino mascarado no payload, sobre o evento de trilha de
+   * seq 1 que {@link #trail} grava antes.
+   */
   private static void outbox(Connection admin, UUID organization, UUID account, UUID envelope)
       throws SQLException {
     UuidV7Generator ids = new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC));
+    UUID eventId = ids.next();
     try (PreparedStatement statement =
         admin.prepareStatement(
             "INSERT INTO public.outbox_event (event_id, organization_id, account_id, environment,"
                 + " envelope_id, sequence, type, payload, created_at)"
-                + " VALUES (?, ?, ?, 'production', ?, 1, 'otp.sent', ?::jsonb, now())")) {
-      statement.setObject(1, ids.next());
+                + " VALUES (?, ?, ?, 'production', ?, 1, 'signer.signed', ?::jsonb, now())")) {
+      statement.setObject(1, eventId);
       statement.setObject(2, organization);
       statement.setObject(3, account);
       statement.setObject(4, envelope);
       statement.setString(
-          5, "{\"channel\": \"email\", \"masked_destination\": \"c***@example.com\"}");
+          5,
+          "{\"event_id\": \""
+              + eventId
+              + "\", \"type\": \"signer.signed\", \"envelope_id\": \""
+              + envelope
+              + "\", \"account_id\": \""
+              + account
+              + "\", \"channel\": \"email\", \"masked_destination\": \"c***@example.com\"}");
       statement.executeUpdate();
     }
   }

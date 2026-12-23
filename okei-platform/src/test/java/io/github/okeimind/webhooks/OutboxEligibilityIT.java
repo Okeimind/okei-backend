@@ -20,6 +20,7 @@ import io.github.okeimind.webhooks.OutboxFixtures.Tenant;
 import io.github.okeimind.webhooks.OutboxRejectedException.Reason;
 import java.sql.Connection;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.AfterAll;
@@ -195,9 +196,18 @@ class OutboxEligibilityIT {
                     PRODUCTION,
                     null,
                     1,
-                    ACCOUNT_CREATED,
-                    "{}"));
+                    ACCOUNT_CREATED));
     assertThat(withoutEnvelope).isEqualTo("23502");
+
+    // O controle grava antes o evento de trilha do envelope: o banco não aceita outbox sem ele.
+    long seq =
+        app.append(
+                tenant.account(),
+                tenant.actor(),
+                AuditScope.envelope(envelope),
+                ENVELOPE_CREATED,
+                Map.of())
+            .seq();
 
     String control =
         OutboxFixtures.failureOf(
@@ -213,9 +223,8 @@ class OutboxEligibilityIT {
                     tenant.accountId(),
                     PRODUCTION,
                     envelope,
-                    1,
-                    ENVELOPE_CREATED,
-                    "{}"));
+                    seq,
+                    ENVELOPE_CREATED));
     assertThat(control).isNull();
   }
 
