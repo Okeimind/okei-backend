@@ -1540,7 +1540,12 @@ components:
       name: limit
       in: query
       required: false
-      description: Itens por página.
+      description: |
+        Itens por página. Fora de 1 a 100 recebe 422 `validation_failed`
+        nomeando `limit` com o motivo `out_of_range`; vazio ou fora do formato
+        de número decimal, com o motivo `invalid_format`. O valor nunca é
+        ajustado. Parâmetro de consulta de valor único repetido, como `limit`,
+        recebe 400 `bad_request` com o motivo `duplicate_parameter`.
       schema:
         type: integer
         minimum: 1
@@ -1713,7 +1718,10 @@ components:
         inclusive número com fração em campo inteiro e número fora da faixa do
         tipo. No `account_id`, o motivo é `required` (credencial de
         organização sem a conta-alvo numa operação de negócio),
-        `duplicate_parameter` ou `invalid_format`. A mesma `Idempotency-Key`
+        `duplicate_parameter` ou `invalid_format`. Nas listagens, o motivo é
+        `out_of_range` para `limit` fora de 1 a 100, `too_long` para filtro
+        acima do tamanho máximo e `invalid_format` para `limit` ou filtro fora
+        do formato, vazio ou com o caractere nulo. A mesma `Idempotency-Key`
         com outro pedido recebe `idempotency_key_reused`. O valor enviado
         nunca volta na resposta.
       headers:
@@ -1801,11 +1809,9 @@ components:
         - status: 400
           code: invalid_cursor
           description: Cursor de paginação inválido, de outra consulta ou de outra conta.
-          reserved: A paginação por cursor ainda não está implementada.
         - status: 400
           code: unknown_parameter
           description: Parâmetro de consulta que a operação não declara, nomeado em `fields`.
-          reserved: A conferência dos parâmetros das listagens ainda não está implementada.
         - status: 401
           code: unauthorized
           description: Credencial ausente, inválida, revogada ou expirada.
