@@ -78,4 +78,37 @@ class KeystoreDocsTest {
             "fsync",
             "KeystoreRewriteLoadIT");
   }
+
+  /**
+   * O ciclo de WAL: batimento, troca e {@code CHECKPOINT}, a fórmula de K, o estado, os grants, o
+   * alerta, o custo e os prazos do primário e do standby. O texto antigo, que dava o {@code pg_wal}
+   * como sem prazo e o job como inexistente, não volta.
+   */
+  @Test
+  void guideDescribesTheWalCycleAndTheDeadlinesOfThePrimaryAndTheStandby() throws Exception {
+    assertThat(guide())
+        .contains(
+            "ciclo de WAL",
+            "pg_switch_wal",
+            "CHECKPOINT",
+            "wal_cycle",
+            "24 h",
+            "48 h",
+            "batimento",
+            "pg_ls_waldir",
+            "pg_checkpoint",
+            "pending_since",
+            "beat",
+            "max_wal_size",
+            "wal_keep_size",
+            "wal_segment_size",
+            "keystore_wal_cycle_overdue",
+            "K = 18",
+            "288 MB",
+            "pg_read_server_files",
+            "prazo do standby não tem teste automatizado",
+            "provedor")
+        .doesNotContain(
+            "O `pg_wal` ativo não tem prazo hoje", "Esse job ainda não existe neste código");
+  }
 }

@@ -18,6 +18,11 @@ import org.jspecify.annotations.Nullable;
  * o papel {@code ks_maintainer}: ele lê a tabela e atualiza só as quatro colunas de estado. As 16
  * linhas nascem na migração; o papel não insere nem apaga. Cada gravação é uma transação própria,
  * logo depois da reescrita da partição, porque o {@code VACUUM FULL} não roda em transação.
+ *
+ * <p>A transação do sucesso também pede o ciclo de WAL ({@link KeystoreWalCycle}) quando a partição
+ * gravada era a última pendente do dia: nenhum resto fica sem reescrita bem-sucedida nas últimas 23
+ * h. Ela põe {@code pending_since} na linha {@code wal_cycle} da {@code maintenance_run}, só se
+ * estiver nulo, e uma queda entre as duas gravações não perde o pedido.
  */
 public final class SignerKeyRewriteRepository {
 
@@ -65,14 +70,53 @@ public final class SignerKeyRewriteRepository {
     return states;
   }
 
-  /** Reescrita concluída. Devolve false quando o resto não tem linha. */
+  /**
+   * Reescrita concluída e, na mesma transação, o pedido do ciclo de WAL se esta era a última
+   * partição pendente do dia. Devolve false quando o resto não tem linha; nesse caso nada muda.
+   */
   public boolean recordSuccess(int remainder, Instant at) throws SQLException {
-    return update(
-        "UPDATE public.signer_key_rewrite SET last_success_at = ?, last_attempt_at = ?,"
-            + " consecutive_failures = 0, last_error_code = NULL WHERE partition_remainder = ?",
-        remainder,
-        at,
-        null);
+    try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout)) {
+      connection.setAutoCommit(false);
+      try {
+        boolean recorded;
+        try (PreparedStatement statement =
+            connection.prepareStatement(
+                "UPDATE public.signer_key_rewrite SET last_success_at = ?, last_attempt_at = ?,"
+                    + " consecutive_failures = 0, last_error_code = NULL"
+                    + " WHERE partition_remainder = ?")) {
+          statement.setTimestamp(1, Timestamp.from(at));
+          statement.setTimestamp(2, Timestamp.from(at));
+          statement.setInt(3, remainder);
+          recorded = statement.executeUpdate() == 1;
+        }
+        if (recorded) {
+          requestWalCycle(connection, at);
+        }
+        connection.commit();
+        return recorded;
+      } catch (SQLException | RuntimeException e) {
+        connection.rollback();
+        throw e;
+      }
+    }
+  }
+
+  /**
+   * Põe {@code pending_since} na linha {@code wal_cycle} quando nenhum resto ficou sem reescrita
+   * bem-sucedida nas últimas 23 h. Um pedido que já existe não é adiantado.
+   */
+  private static void requestWalCycle(Connection connection, Instant at) throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            "UPDATE public.maintenance_run SET pending_since = ?"
+                + " WHERE task = ? AND pending_since IS NULL"
+                + " AND NOT EXISTS (SELECT 1 FROM public.signer_key_rewrite"
+                + " WHERE last_success_at IS NULL OR last_success_at <= ?)")) {
+      statement.setTimestamp(1, Timestamp.from(at));
+      statement.setString(2, KeystoreWalCycle.TASK);
+      statement.setTimestamp(3, Timestamp.from(at.minus(KeystoreRewrite.MIN_INTERVAL)));
+      statement.executeUpdate();
+    }
   }
 
   /**
@@ -80,28 +124,16 @@ public final class SignerKeyRewriteRepository {
    * resto não tem linha.
    */
   public boolean recordFailure(int remainder, Instant at, String errorCode) throws SQLException {
-    return update(
-        "UPDATE public.signer_key_rewrite SET last_attempt_at = ?,"
-            + " consecutive_failures = consecutive_failures + 1, last_error_code = ?"
-            + " WHERE partition_remainder = ?",
-        remainder,
-        at,
-        errorCode);
-  }
-
-  private boolean update(String sql, int remainder, Instant at, @Nullable String errorCode)
-      throws SQLException {
     try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout);
-        PreparedStatement statement = connection.prepareStatement(sql)) {
+        PreparedStatement statement =
+            connection.prepareStatement(
+                "UPDATE public.signer_key_rewrite SET last_attempt_at = ?,"
+                    + " consecutive_failures = consecutive_failures + 1, last_error_code = ?"
+                    + " WHERE partition_remainder = ?")) {
       connection.setAutoCommit(true);
-      int index = 1;
-      statement.setTimestamp(index++, Timestamp.from(at));
-      if (errorCode == null) {
-        statement.setTimestamp(index++, Timestamp.from(at));
-      } else {
-        statement.setString(index++, errorCode);
-      }
-      statement.setInt(index, remainder);
+      statement.setTimestamp(1, Timestamp.from(at));
+      statement.setString(2, errorCode);
+      statement.setInt(3, remainder);
       return statement.executeUpdate() == 1;
     }
   }
