@@ -59,7 +59,7 @@ class AuditOrganizationScopeIT {
     account = AuditFixtures.account(database, organization, PRODUCTION);
     sandboxAccount = AuditFixtures.account(database, organization, SANDBOX);
     operator = AuditActor.operator(UUID.randomUUID());
-    app = AuditApp.start(POSTGRES, database, "app_api", 2);
+    app = AuditApp.start(POSTGRES, database, "app_api", 2, AuditApp.FreePayloadApplication.class);
     for (String environment : List.of(PRODUCTION, SANDBOX)) {
       app.startChain(
           TenantScope.org(environment, organization), AuditScope.organization(organization));

@@ -575,7 +575,7 @@ class ChainVerifierIT {
               "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
                   + " organization_id, account_id, prev_hash, hash, event_type, occurred_at,"
                   + " actor_type, actor_id, payload) VALUES ('production', 'envelope', ?, ?,"
-                  + " ?, ?, ?, ?, 'envelope.viewed', ?, 'operator', 'op-bulk', ?::jsonb)")) {
+                  + " ?, ?, ?, ?, 'signer.viewed', ?, 'operator', 'op-bulk', ?::jsonb)")) {
         for (int i = 1; i <= count; i++) {
           Instant occurred = at.plusMillis(i).truncatedTo(ChronoUnit.MILLIS);
           Map<String, @Nullable Object> data = Map.of("n", (long) i);
@@ -588,7 +588,7 @@ class ChainVerifierIT {
                       scope,
                       i,
                       previous,
-                      "envelope.viewed",
+                      "signer.viewed",
                       occurred,
                       ActorType.OPERATOR,
                       "op-bulk",

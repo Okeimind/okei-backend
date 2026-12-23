@@ -54,7 +54,7 @@ class AuditTenantBindingIT {
     second = AuditFixtures.account(database, organization, PRODUCTION);
     operator = AuditActor.operator(UUID.randomUUID());
     ownCredential = AuditActor.credential(UUID.randomUUID(), first.accountId());
-    app = AuditApp.start(POSTGRES, database, "app_api", 2);
+    app = AuditApp.start(POSTGRES, database, "app_api", 2, AuditApp.FreePayloadApplication.class);
   }
 
   @AfterAll
@@ -134,8 +134,7 @@ class AuditTenantBindingIT {
     AuditScope scope = AuditScope.envelope(AuditFixtures.envelope(database, first));
     app.startChain(first.account(), scope);
     for (int i = 0; i < 3; i++) {
-      app.append(
-          first.account(), ownCredential, scope, "envelope.viewed", Map.of("view", (long) i));
+      app.append(first.account(), ownCredential, scope, "signer.viewed", Map.of("view", (long) i));
     }
     try (Connection admin = database.admin()) {
       AuditAppendConcurrencyIT.assertChain(AuditFixtures.events(admin, PRODUCTION, scope), 3);

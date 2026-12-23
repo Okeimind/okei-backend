@@ -548,6 +548,7 @@ class RlsCatalogIT {
               "12 true",
               "13 true",
               "14 true",
+              "16 true",
               "17 true",
               "1000 true");
       assertThat(
@@ -1382,6 +1383,7 @@ class RlsCatalogIT {
                 "claim_jobs(text,integer,interval) app_bootstrap",
                 "complete_job(uuid,uuid,timestamp with time zone) app_queue",
                 "fail_job(uuid,uuid,timestamp with time zone,text) app_queue",
+                "list_destroyed_key_events(uuid,integer) app_bootstrap",
                 "reschedule_job(uuid,uuid,interval,text) app_queue",
                 "resolve_credential(text) app_bootstrap");
         assertThat(tenantTablesWithoutForcedRls(second)).isEmpty();
