@@ -1,0 +1,138 @@
+# Limite de requisições
+
+O pacote `api.ratelimit` limita as requisições da `/v1` por credencial, com um balde de fichas do Bucket4j (8.23.0, `bucket4j_jdk17-postgresql`, Apache-2.0) e o estado na tabela `rate_limit_bucket` do PostgreSQL, compartilhada por todas as instâncias do papel `api`.
+
+## Balde por credencial
+
+Cada credencial tem um balde de 100 fichas, que se reabastece aos poucos a 600 por minuto: uma ficha a cada 100 ms, e o balde vazio volta cheio em 10 s. As 100 primeiras requisições passam de uma vez (a rajada); depois disso, passa uma a cada 100 ms.
+
+- Toda requisição em `/v1/**` com credencial resolvida (segredo, prefixo e validade conferidos) consome uma ficha, inclusive a que termina em 4xx ou 5xx e a que tem a transação do negócio desfeita: o 403 de organização ou conta desativada, o 404 e o 422 de `account_id`, o 403 de escopo e o 404 de recurso.
+- Com o balde esgotado, a resposta é o 429, no lugar do 403 de estado e do 404 e do 422 de `account_id`, e a conta-alvo não é consultada no banco.
+- A requisição recusada com 429 não consome outra ficha.
+- O 401 (credencial que não autentica) não consome ficha da credencial.
+- O balde é da credencial, separado por ambiente: outra credencial da mesma conta, da mesma organização ou de outra organização, e a chave `ak_test_` ao lado da `ak_live_`, têm cada uma o seu.
+- Nenhum balde é por IP. Trocar o endereço de origem ou o `X-Forwarded-For` não muda o balde da credencial.
+- A credencial de organização tem um balde só, qualquer que seja a conta-alvo.
+
+O limitador é consultado dentro da autenticação, pelo `CredentialCheckpoint` do `iam`: o filtro de chave da cadeia da `/v1/**` passa ao `ApiKeyAuthenticator` um ponto de controle que o autenticador chama logo depois de o segredo conferir e antes das checagens de organização, de conta e de conta-alvo. Os três cabeçalhos de limite restante entram na resposta assim que o limitador decide, antes de qualquer outra resposta da requisição. A ordem na requisição é `RequestIdValve`, `RequestIdFilter`, teto de corpo, cadeia de segurança (resolução da credencial e, logo depois, o limite), checagens de estado e de conta-alvo, e controller. A requisição limitada não chega ao controller, não abre transação de negócio e não grava registro de idempotência.
+
+## Política
+
+A `RateLimitPolicy` tem o limite por minuto e a rajada. O padrão é 600 por minuto com rajada de 100. Nenhuma política fica abaixo de 60 por minuto, a rajada fica entre 1 e o limite por minuto, e a construção recusa o resto.
+
+O `RateLimitPolicyResolver` lê os valores de uma `RateLimitPolicySource`. Valor que a política recusa vira o padrão e incrementa o contador `okei.ratelimit.invalid_policy`, sem rótulo. Por ora a fonte devolve sempre o padrão; o valor por conta, gravado e editável, entra com a coluna em `account`. A política faz parte da chave do balde: uma política nova começa num balde cheio.
+
+## Respostas e cabeçalhos
+
+Toda resposta a requisição com credencial resolvida, de sucesso ou de erro, traz os três cabeçalhos do contrato, calculados depois do consumo e tirados do balde que decidiu (o global ou o local):
+
+| Cabeçalho | Valor |
+|---|---|
+| `X-RateLimit-Limit` | Requisições por minuto da política (600) |
+| `X-RateLimit-Remaining` | Fichas no balde depois desta requisição |
+| `X-RateLimit-Reset` | Segundos, arredondados para cima, até o balde voltar a ter ficha; 0 quando ainda tem |
+
+Sem ficha, a resposta é 429 no modelo de erro, com `request_id`, o código `rate_limited`, os três cabeçalhos e `Retry-After`: segundos inteiros, arredondados para cima, entre 1 e a janela completa do balde (o tempo para ele encher do zero, 10 s no padrão e nunca acima de 60 s). Valor absurdo vindo do armazenamento fica nesse teto. O 429 sai de três origens: o balde global, o balde local e o grupo cheio da chave (abaixo), este sempre com `Retry-After: 1` e `X-RateLimit-Remaining: 0`. Ele é montado por `AccessErrorResponses.domain`, o mesmo montador que o `ApiExceptionHandler` usa para toda `DomainException`, e os cabeçalhos saem só de `RateLimitHeaders`.
+
+## Um comando por chave
+
+Cada instância tem no máximo um comando ao banco em voo por chave de balde (`api.internal.ratelimit.KeyCoalescer`). A primeira requisição de uma chave sem comando em voo leva o comando; as que chegam com ele em voo esperam juntas, na própria thread, sem vaga do executor e sem conexão. Quando o comando volta, o seguinte decide o grupo inteiro de uma vez: consome até n fichas num comando só (`tryConsumeAsMuchAsPossible(n)` do Bucket4j) e aprova as k primeiras, na ordem de chegada; as outras recebem 429 sem consumir ficha. Quem vence o prazo sai do grupo: não ocupa lugar nele nem gasta ficha no comando seguinte. A entrada da chave sai do mapa quando não há mais grupo, também quando o comando termina com um `Error`, que conta como `unavailable`.
+
+O grupo de espera de uma chave vai até a capacidade da política (100 no padrão). A requisição que seria a 101ª do grupo recebe 429 na hora, sem SQL, sem consumir ficha, e conta em `okei.ratelimit.decision` com `result=queue_full`. Um comando não aprova mais que a capacidade do balde, então nenhuma requisição além da 100ª do grupo passaria.
+
+Assim, a fila na linha do banco tem no máximo um comando por instância, qualquer que seja o tamanho da rajada. O prazo de 200 ms conta da chegada de cada requisição, com a espera no grupo incluída.
+
+## Pool e executor próprios
+
+O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSource`), com a URL, o usuário e a senha de `spring.datasource` (o papel `app_api`) e `okei.api.rate-limit.pool-size` conexões (padrão 4). Cada conexão nasce com `lock_timeout = 100ms` e `statement_timeout = 150ms` na sessão, pelo parâmetro `options` do driver, e com o nome de aplicação `okei-ratelimit`, que a distingue no `pg_stat_activity`. O pool só serve ao limitador: nada do negócio herda os dois tempos, e o limitador não tira conexão do pool do negócio. A espera por conexão do pool é o piso do HikariCP 7.1.0, 250 ms, e a requisição não espera por ela, porque o prazo de 200 ms corta antes. O `requestTimeout` do Bucket4j fica como teto de reserva entre os comandos. O limitador não muda configuração de sessão de outra conexão, e o `TenantContext` não entra nesse caminho.
+
+O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando.
+
+A vaga volta ao fim de cada comando. Se a chave tem um grupo à espera, a primeira requisição dele disputa a vaga de novo, na própria thread, atrás de quem já esperava (o semáforo é justo). Assim, P credenciais com tráfego contínuo atrasam as outras em um comando, sem ocupar todas as vagas. Quem disputa a vaga e vence o prazo sai em `saturated` e passa a vez à seguinte do grupo.
+
+## Disputa, indisponibilidade e balde local
+
+Cada consulta termina numa classe:
+
+| Classe | Quando | Quem decide | Sinal |
+|---|---|---|---|
+| `ok` | O comando voltou | Balde global | Nenhum |
+| `contended` | A trava da linha não veio no `lock_timeout` (SQLSTATE 55P03) | Balde local | Só a métrica |
+| `unavailable` | Erro de conexão, tabela ou privilégio ausente, `statement_timeout`, outro erro de SQL ou o prazo de 200 ms vencido com o comando em voo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
+| `saturated` | Sem vaga no executor dentro do prazo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
+
+O balde local da instância (`api.internal.ratelimit.LocalBuckets`) usa a mesma política e o mesmo relógio injetado. Ele nasce com o último saldo que a instância viu dessa chave no balde global, ou cheio se ela não viu nenhum, e fica em memória até encher de novo (10 s no padrão, a partir do vazio). O 429 dele é válido, com `Retry-After`, e os cabeçalhos saem dele. O mapa tem teto de `okei.api.rate-limit.local-max-keys` chaves (padrão 100.000), e o saldo visto de uma credencial saudável também ocupa lugar nele. As chaves que já encheram saem antes de uma chave nova entrar, por uma fila de vencimentos. A requisição só segue sem limite nenhum quando o teto está ocupado por baldes que ainda não encheram, e isso conta em `okei.ratelimit.decision` com `result=local_full`.
+
+As fichas gastas no balde local não chegam ao banco. Quando o banco volta a decidir, o balde local passa a valer o saldo visto no global menos o que foi gasto só nele e que o tempo ainda não repôs; uma disputa seguinte não recomeça do saldo cheio. As requisições que o banco aprova nesse intervalo seguem o balde global, e o saldo local pode ficar negativo, até uma capacidade. Nesse caso a chave leva até o dobro da janela (20 s no padrão) para encher.
+
+A métrica `okei.ratelimit.store_failure` leva `bucket` (a classe do balde, `credential` nesta metade) e `result` (`contended`, `unavailable` ou `saturated`), sem identificador. A linha de log `ratelimit_store_unavailable bucket=credential result=<resultado>` sai para `unavailable` e `saturated`, sem exceção, identificador nem endereço, porque a mensagem de um erro do banco pode trazer o valor da chave. A `contended` fica só na métrica: quem a provoca é a rajada, e uma linha por requisição faria do log um amplificador. O alerta sobre o sinal fica com a operação.
+
+No modo degradado, o pior caso por credencial é a capacidade vezes o número de instâncias, enquanto a degradação durar. A razão de não falhar fechado continua: o estado fica no mesmo PostgreSQL do negócio, e nenhum segredo depende do limitador para resistir a força bruta. O limitador protege capacidade e custo.
+
+Na montagem, o repositório roda uma vez em memória o comando de consumo do Bucket4j, para a carga das classes acontecer na subida e não pesar na primeira consulta.
+
+Uma requisição que venceu o prazo à espera de um comando já enviado ao banco é decidida pelo balde local, e o comando, quando volta, ainda conta a ficha dela no balde global. Se o balde local a aprovou, ela conta nos dois. O erro vai para o lado de limitar mais.
+
+## Estado e chave do balde
+
+A `V21__rate_limit_bucket.sql` cria `public.rate_limit_bucket`:
+
+| Coluna | Conteúdo |
+|---|---|
+| `key_hmac` | Chave do balde, 32 bytes, sem estatística do planejador |
+| `state` | Estado serializado pelo Bucket4j; nulo entre a criação da linha e a primeira gravação |
+| `expires_at` | Instante, pelo `Clock` da aplicação, em que o balde volta cheio; a linha vencida equivale a um balde novo |
+
+A tabela não tem tenant nem RLS, e só o `app_api` tem `SELECT`, `INSERT`, `UPDATE` e `DELETE` nela; `app_worker`, `app_seal` e `app_validator` não têm acesso. A limpeza em lote das linhas vencidas fica para um job do worker. O repositório (`api.internal.ratelimit.BucketStateRepository`) está na lista de exceções da regra de repositórios sem tenant do `ArchitectureTest`.
+
+A chave do balde é o HMAC-SHA256, com a chave de `okei.api.rate-limit.bucket-key`, da classe do balde, do ambiente, do identificador da credencial e da política. O identificador da credencial e o IP nunca vão em claro para a tabela: o espaço de IPv4 é pequeno, e um SHA-256 sem chave se inverte por varredura.
+
+A propriedade segue as regras do `HmacKeys`, as mesmas da chave do cursor (`docs/dev/paginacao.md`):
+
+| Situação | Subida |
+|---|---|
+| Texto com menos de 32 bytes em UTF-8 | Recusada |
+| Ausente ou em branco, fora do modo local | Recusada |
+| Igual à chave do cursor (`okei.api.paging.cursor-key`) | Recusada, nomeando as duas propriedades |
+| Ausente, no modo local | Sobe com uma chave nova de `SecureRandom` a cada subida, independente da do cursor |
+
+O valor vem do gerenciador de segredos, é o mesmo em todas as instâncias do `api` do ambiente e é gerado com pelo menos 256 bits aleatórios, por exemplo 32 bytes aleatórios em base64url (43 caracteres). Nenhuma mensagem de recusa traz o valor. Não há rotação com identificador: trocar a chave zera os baldes, o que só afrouxa o limite por uma janela. O `scripts/dev-credentials.sh` não gera a chave, porque o modo local a gera na subida. Nenhuma chave do `HmacKeys` vem do keystore nem do KMS.
+
+## Relógio
+
+O tempo do balde vem de um `TimeMeter` do Bucket4j sobre o `Clock` injetado, nunca do relógio do banco nem do sistema. O estado guarda o instante do último reabastecimento segundo o relógio da instância que gravou; com duas instâncias de relógios diferentes, o balde se reabastece pelo mais adiantado. O desvio aceitável entre instâncias é o do alerta de relógio, 1 s.
+
+## Papel
+
+O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfiguration` com `@Profile("api")`), e o teto de corpo da `/v1` também (`RequestBodyLimitConfiguration`). Os papéis `worker`, `seal` e `validator` não registram a cadeia da `/v1/**`, não leem a chave do balde e respondem 404 na `/v1` pela cadeia padrão. No ambiente local, a `/v1` é servida com `--spring.profiles.active=local,api`.
+
+## Propriedades
+
+| Propriedade | Padrão | Efeito |
+|---|---|---|
+| `okei.api.rate-limit.bucket-key` | | Chave do HMAC do balde; obrigatória no papel `api` fora do modo local |
+| `okei.api.rate-limit.store-timeout` | `200ms` | Prazo de cada requisição no limitador, contado da chegada, com a espera no grupo; vencido, decide o balde local |
+| `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
+| `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
+| `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
+| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves dos baldes locais da instância |
+
+## Testes
+
+| Teste | O que confere |
+|---|---|
+| `RateLimitPolicyTest` | Padrão de 600 por minuto e rajada de 100; recusa abaixo de 60, rajada menor que 1 e maior que o limite; a fonte-isca que devolve 10 vira o padrão e conta, sem rótulo. |
+| `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, e a chave do balde separada por ambiente. |
+| `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |
+| `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |
+| `RateLimitStoreFailureTest` | Gerenciador que lança, que devolve a tabela ausente, que devolve 55P03, que demora mais que o prazo e que segura a única vaga: o balde local decide (100 passam, a 101ª recebe 429); sinal só para `unavailable` e `saturated`; teto local cheio segue sem limite; o balde local nasce do último saldo visto. |
+| `RateLimitKeyConfigTest` | No papel `api` fora do modo local, sem a chave, com 31 bytes ou igual à do cursor a aplicação não sobe e a mensagem não traz valor; com 32 bytes e diferente, sobe; no modo local, as duas chaves geradas são diferentes; o tempo máximo padrão é 200 ms. |
+| `HmacKeysTest` | Lista literal de `HmacKeys.PROPERTIES`; propriedade fora da lista recusada; fora do modo local, sem a chave, recusa em qualquer perfil; chaves iguais recusadas. |
+| `ApiRoleRegistrationTest` | Nos quatro papéis: a cadeia da `/v1/**`, o filtro de chave, o limitador, o teto de corpo, a conta-alvo, a paginação e as rotas da `/v1` só no `api`; nos outros, 404 no modelo de erro, também para um `POST` acima de 256 KiB, e nenhuma chave de HMAC. |
+| `RateLimitIT` | Pela cadeia real, com o relógio simulado: 100 passam e a 101ª recebe 429; uma ficha em 100 ms; cheio em 10 s; consumo em 4xx, 5xx e transação desfeita; 404 de conta-alvo, 403 de conta desativada e 422 de `account_id` consomem e levam os cabeçalhos; com o balde esgotado, 429 sem consultar a conta-alvo; o 429 não consome; isolamento entre credenciais e ambientes; troca de endereço e de `X-Forwarded-For` sem efeito; sem privilégio na tabela, o balde local decide. |
+| `RateLimitStoreIT` | Linha só com o resumo de 32 bytes, o estado e o vencimento pelo relógio; os outros papéis não leem a tabela; linha travada e tabela ausente decididas pelo balde local, com o último saldo visto; 50 requisições simultâneas com uma conexão no pool do negócio terminam no prazo de produção. |
+| `RateLimitConcurrencyIT` | Com o prazo de produção, pool do negócio 10 e Tomcat com 200 threads: 200 simultâneas da mesma credencial dão no máximo 100 aprovadas, em três rodadas; com a linha travada, o balde local decide, nenhuma conexão do limitador espera além do `lock_timeout` com a margem, nenhuma conexão do negócio espera a linha e o executor fica em 4 threads; a vítima de outra credencial é decidida pelo balde global, sem atraso; tabela renomeada e privilégio retirado decididos pelo balde local, com o sinal; a 101ª do grupo recebe 429 na hora; cinco travas com um `ok` entre elas gastam a rajada local uma vez só; com o teto local de 5 chaves ocupado por credenciais já cheias, a sexta tem o seu balde. |
+| `RateLimitIdempotencyIT` | O `POST` com `Idempotency-Key` limitado não chama o serviço, não grava registro, não pega trava, não abre contexto de tenant e não manda comando ao pool do negócio. |
+| `RateLimitLogScanIT` | Em 200, 401, 404, 422, 429, 500 e com o armazenamento fora do ar, nenhuma linha de log nem resposta traz a credencial, o segredo, o canário ou a chave do balde; métricas só com os rótulos do balde e do resultado. |
+
+Os testes com banco sobem com o prazo de produção, 200 ms. O teste que precisa de outro prazo declara o valor e o motivo na própria classe: o grupo cheio da `RateLimitConcurrencyIT` sobe com `lock_timeout` e prazo de 5 s, para o teste segurar o comando da chave enquanto o grupo enche.

@@ -38,6 +38,14 @@ final class ContractConventions {
   static final String ACCOUNT_ID = "account_id";
 
   private static final String RESPONSES = "#/components/responses/";
+
+  /** Cabeçalhos de limite restante, como o contrato os escreve. */
+  static final List<String> RATE_LIMIT_HEADERS =
+      List.of("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset");
+
+  /** Respostas que saem antes do limite de requisições, sem os cabeçalhos dele. */
+  private static final Set<String> BEFORE_THE_LIMIT = Set.of("401", "413");
+
   private static final Pattern INSTANT = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}.*");
 
   private ContractConventions() {}
@@ -149,7 +157,8 @@ final class ContractConventions {
 
   /**
    * Respostas comuns: 429 em toda operação; 413 em toda operação com corpo; 409 com {@code
-   * Retry-After} em todo {@code POST}, pela {@code Idempotency-Key}.
+   * Retry-After} em todo {@code POST}, pela {@code Idempotency-Key}; os cabeçalhos de limite
+   * restante em toda resposta depois do limite.
    */
   static List<String> commonResponses(OpenApiContract contract) {
     List<String> problems = new ArrayList<>();
@@ -172,6 +181,29 @@ final class ContractConventions {
     }
     if (!contract.root().at("/components/responses/Conflict/headers").has("Retry-After")) {
       problems.add("409 response without Retry-After");
+    }
+    problems.addAll(rateLimitHeaders(contract));
+    return problems;
+  }
+
+  /**
+   * Toda resposta de operação, de sucesso ou de erro, declara os três cabeçalhos de limite
+   * restante, salvo o 401 e o 413, que vêm antes do limite.
+   */
+  static List<String> rateLimitHeaders(OpenApiContract contract) {
+    List<String> problems = new ArrayList<>();
+    for (Operation operation : contract.operations()) {
+      for (Map.Entry<String, JsonNode> response : operation.node().path("responses").properties()) {
+        if (BEFORE_THE_LIMIT.contains(response.getKey())) {
+          continue;
+        }
+        JsonNode headers = contract.resolve(response.getValue()).path("headers");
+        for (String header : RATE_LIMIT_HEADERS) {
+          if (!headers.has(header)) {
+            problems.add(operation + " " + response.getKey() + " response without " + header);
+          }
+        }
+      }
     }
     return problems;
   }

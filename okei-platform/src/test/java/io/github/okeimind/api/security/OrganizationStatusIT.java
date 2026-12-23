@@ -46,6 +46,8 @@ class OrganizationStatusIT extends ApiTestBase {
     if (second == null) {
       second =
           new SpringApplicationBuilder(OkeiApplication.class, ApiTestConfiguration.class)
+              .profiles("api")
+              .initializers(new io.github.okeimind.api.ApiRole.Initializer())
               .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
               .run(
                   "--server.port=0",

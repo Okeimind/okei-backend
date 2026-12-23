@@ -144,7 +144,7 @@ class OperatorDocsTest {
   void otherGuidesNameTheRoleAndTheTool() {
     assertThat(localEnvironment).contains("OKEI_DB_OPS_PASSWORD").contains("app_ops");
     assertThat(tenantIsolation).contains("| `app_ops` |");
-    assertThat(readme).contains("| `ops` |").contains("V20__operator_and_ops_role.sql");
+    assertThat(readme).contains("| `ops` |").contains("V22__operator_and_ops_role.sql");
   }
 
   /** Nenhum guia traz chave, senha nem identificador de rastreio da especificação privada. */

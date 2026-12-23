@@ -75,12 +75,13 @@ Todas saem no modelo de erro da API, com `request_id`. Os casos de 401 dão o me
 2. `key_id` e comparação do hash do segredo, sempre uma comparação: contra o hash do banco ou, quando o `key_id` não existe ou a credencial foi revogada, contra um resumo fixo sorteado na subida. Falha: 401.
 3. Prefixo igual ao ambiente da credencial: 401.
 4. Expiração conferida com o `Clock` a cada requisição, mesmo com a linha em cache: 401.
-5. Organização desativada: 403.
-6. Conta desativada: 403.
-7. Conta-alvo: 404 ou 403.
-8. Escopo de API da rota, pela segurança de método: 403.
+5. Ponto de controle de quem chama (`CredentialCheckpoint`): o limite de requisições da credencial consome uma ficha; com o balde esgotado, 429 (`docs/dev/rate-limit.md`).
+6. Organização desativada: 403.
+7. Conta desativada: 403.
+8. Conta-alvo: 404 ou 403.
+9. Escopo de API da rota, pela segurança de método: 403.
 
-O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401.
+O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401. O 401 não consome ficha da credencial; do passo 5 em diante, toda resposta consome e leva os cabeçalhos de limite restante, e com o balde esgotado a conta-alvo não é consultada.
 
 ### Comparação do segredo
 

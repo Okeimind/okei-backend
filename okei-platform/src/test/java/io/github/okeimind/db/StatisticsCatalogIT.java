@@ -56,6 +56,7 @@ class StatisticsCatalogIT {
           "job.lease_token",
           "operator.display_name",
           "outbox_event.payload",
+          "rate_limit_bucket.key_hmac",
           "signer.email_enc",
           "signer.email_masked",
           "signer.external_reference",

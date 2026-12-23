@@ -88,6 +88,7 @@ class ProfilesHealthTest {
     static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+      registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
   }
 
@@ -154,6 +155,7 @@ class ProfilesHealthTest {
         .profiles(profile)
         .web(WebApplicationType.NONE)
         .properties(TestCursorKeys.property())
+        .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
         .properties(
             "okei.tsa.production.url=https://203.0.113.10/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());

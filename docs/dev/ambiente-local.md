@@ -84,7 +84,7 @@ Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-cr
 
 A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
 
-1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V20 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
+1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V22 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 
@@ -117,7 +117,12 @@ O ambiente do tenant é diferente de `okei.environment`, que diz onde a aplicaç
 ./mvnw -pl okei-platform -am package -DskipTests
 OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   --spring.profiles.active=local
+# com a API em /v1, no papel api:
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,api
 ```
+
+Só o papel `api` registra a `/v1`: com `--spring.profiles.active=local` sozinho, ou com `local,worker`, a `/v1` responde 404. A API local sobe com `local,api`, e as chaves do HMAC do cursor e do balde do limite de requisições são geradas a cada subida, sem nada no `compose.env`.
 
 O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.environment` é recusada em qualquer perfil, e nenhum `application*.yml` do artefato define a propriedade: o perfil `local` sozinho não liga o modo local. O `scripts/dev-credentials.sh` não grava `OKEI_ENVIRONMENT` no `compose.env`, porque o perfil `local` importa esse arquivo e voltaria a ligar o modo local sozinho.
 

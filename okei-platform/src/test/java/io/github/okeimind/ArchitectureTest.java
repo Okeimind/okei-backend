@@ -170,33 +170,47 @@ class ArchitectureTest {
    * acrescenta a linha aqui.
    */
   private static final Map<String, String> NON_TENANT_REPOSITORIES =
-      Map.of(
-          "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
-          "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
-          "io.github.okeimind.files.internal.StorageLocationRepository",
-          "tabela sem tenant: rotas de storage em storage_location",
-          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
-          "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
-          "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
-          "porta do repositório do keystore separado, sem tenant",
-          "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository",
-          "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
-              + " instante e motivo da destruição de chave",
-          "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
-          "porta do repositório de signer_key_tombstone, sem tenant",
-          "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
-          "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
-              + " por resto de partição, sem chave nem key_ref; na mesma transação, o pedido do"
-              + " ciclo de WAL na linha wal_cycle da maintenance_run, também sem tenant, sem chave"
-              + " e sem key_ref",
-          "io.github.okeimind.iam.internal.JdbcOperatorRepository",
-          "tabela operator, sem tenant e sem RLS: o cadastro dos operadores da plataforma não"
-              + " pertence a organização nenhuma",
-          "io.github.okeimind.iam.internal.OperatorRepository",
-          "porta do repositório de operator, sem tenant",
-          "io.github.okeimind.audit.internal.DestroyedKeyEventCheck",
-          "lê só a função de bootstrap list_destroyed_key_events, sem tenant: key_ref opaco e"
-              + " quantidade de eventos signer.key_destroyed de todos os tenants");
+      Map.ofEntries(
+          Map.entry(
+              "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
+              "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant"),
+          Map.entry(
+              "io.github.okeimind.files.internal.StorageLocationRepository",
+              "tabela sem tenant: rotas de storage em storage_location"),
+          Map.entry(
+              "io.github.okeimind.api.internal.ratelimit.BucketStateRepository",
+              "tabela sem tenant: estado dos baldes do limite em rate_limit_bucket, só o resumo HMAC,"
+                  + " o estado serializado e o vencimento"),
+          Map.entry(
+              "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
+              "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta"),
+          Map.entry(
+              "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
+              "porta do repositório do keystore separado, sem tenant"),
+          Map.entry(
+              "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository",
+              "signer_key_tombstone no banco principal, sem tenant e sem RLS: só key_ref opaco,"
+                  + " instante e motivo da destruição de chave"),
+          Map.entry(
+              "io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository",
+              "porta do repositório de signer_key_tombstone, sem tenant"),
+          Map.entry(
+              "io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository",
+              "signer_key_rewrite no keystore separado, sem tenant e sem RLS: estado da reescrita"
+                  + " por resto de partição, sem chave nem key_ref; na mesma transação, o pedido do"
+                  + " ciclo de WAL na linha wal_cycle da maintenance_run, também sem tenant, sem chave"
+                  + " e sem key_ref"),
+          Map.entry(
+              "io.github.okeimind.iam.internal.JdbcOperatorRepository",
+              "tabela operator, sem tenant e sem RLS: o cadastro dos operadores da plataforma não"
+                  + " pertence a organização nenhuma"),
+          Map.entry(
+              "io.github.okeimind.iam.internal.OperatorRepository",
+              "porta do repositório de operator, sem tenant"),
+          Map.entry(
+              "io.github.okeimind.audit.internal.DestroyedKeyEventCheck",
+              "lê só a função de bootstrap list_destroyed_key_events, sem tenant: key_ref opaco e"
+                  + " quantidade de eventos signer.key_destroyed de todos os tenants"));
 
   /**
    * Geradores sem garantia criptográfica. O módulo {@code iam} tira o {@code key_id} e o segredo só

@@ -151,6 +151,18 @@ class RlsCatalogIT {
           "app_worker public.idempotency_record SELECT");
 
   /**
+   * Privilégios esperados dos papéis de runtime em rate_limit_bucket, a tabela sem tenant dos
+   * baldes do limite: só a API lê, cria, atualiza e apaga; app_worker, app_seal e app_validator
+   * ficam sem acesso.
+   */
+  private static final List<String> RATE_LIMIT_BUCKET_GRANTS =
+      List.of(
+          "app_api public.rate_limit_bucket DELETE",
+          "app_api public.rate_limit_bucket INSERT",
+          "app_api public.rate_limit_bucket SELECT",
+          "app_api public.rate_limit_bucket UPDATE");
+
+  /**
    * Privilégios esperados dos papéis de runtime em outbox_event: os três papéis que gravam trilha
    * leem e inserem, sem UPDATE, DELETE nem TRUNCATE; o app_validator fica sem acesso.
    */
@@ -587,7 +599,8 @@ class RlsCatalogIT {
               "15 true",
               "16 true",
               "19 true",
-              "20 true",
+              "21 true",
+              "22 true",
               "1000 true");
       assertThat(
               strings(
@@ -1210,6 +1223,40 @@ class RlsCatalogIT {
                 "app_seal public.idempotency_record SELECT",
                 "app_worker public.idempotency_record TRUNCATE"));
         assertThat(runtimeGrantsOn(admin, "public.idempotency_record"))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesHaveExactlyTheRateLimitBucketGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, "public.rate_limit_bucket"))
+          .containsExactlyInAnyOrderElementsOf(RATE_LIMIT_BUCKET_GRANTS);
+    }
+  }
+
+  /** Um acesso do worker, do selo ou do validador, ou um TRUNCATE da API, aparece na matriz. */
+  @Test
+  void rateLimitBucketGrantCheckPointsToTheOtherRoles() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT SELECT ON public.rate_limit_bucket TO app_worker");
+        statement.execute("GRANT UPDATE (state) ON public.rate_limit_bucket TO app_seal");
+        statement.execute("GRANT DELETE ON public.rate_limit_bucket TO app_validator");
+        statement.execute("GRANT TRUNCATE ON public.rate_limit_bucket TO app_api");
+
+        List<String> expected = new ArrayList<>(RATE_LIMIT_BUCKET_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_api public.rate_limit_bucket TRUNCATE",
+                "app_seal public.rate_limit_bucket UPDATE",
+                "app_validator public.rate_limit_bucket DELETE",
+                "app_worker public.rate_limit_bucket SELECT"));
+        assertThat(runtimeGrantsOn(admin, "public.rate_limit_bucket"))
             .containsExactlyInAnyOrderElementsOf(expected);
       } finally {
         admin.rollback();

@@ -4,6 +4,8 @@ import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.AuthenticationResult.Authenticated;
 import io.github.okeimind.iam.AuthenticationResult.Refusal;
+import io.github.okeimind.iam.CredentialCheckpoint;
+import io.github.okeimind.iam.CredentialIdentity;
 import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
@@ -70,6 +72,14 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
   @Override
   public AuthenticationResult authenticate(
       List<@Nullable String> authorizationValues, @Nullable String targetAccount) {
+    return authenticate(authorizationValues, targetAccount, CredentialCheckpoint.ADMIT_ALL);
+  }
+
+  @Override
+  public AuthenticationResult authenticate(
+      List<@Nullable String> authorizationValues,
+      @Nullable String targetAccount,
+      CredentialCheckpoint checkpoint) {
     Optional<PresentedKey> parsed = ApiKeyParser.parse(authorizationValues);
     if (parsed.isEmpty()) {
       return Refusal.UNAUTHENTICATED;
@@ -86,6 +96,15 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     if (!credential.environment().equals(presented.environment())
         || isExpired(credential.expiresAt())) {
       return Refusal.UNAUTHENTICATED;
+    }
+    CredentialIdentity identity =
+        new CredentialIdentity(
+            credential.id(),
+            credential.environment(),
+            credential.organizationId(),
+            credential.accountId());
+    if (!checkpoint.admit(identity)) {
+      return Refusal.LIMITED;
     }
     if (!ResolvedCredential.ACTIVE.equals(credential.organizationStatus())) {
       return Refusal.FORBIDDEN;

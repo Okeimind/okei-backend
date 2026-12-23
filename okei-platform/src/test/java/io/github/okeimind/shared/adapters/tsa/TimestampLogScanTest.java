@@ -57,6 +57,7 @@ class TimestampLogScanTest {
   @DynamicPropertySource
   static void cursorKey(DynamicPropertyRegistry registry) {
     registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+    registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
   }
 
   private static final MutableClock CLOCK = new MutableClock(TsaTestPki.START, ZoneOffset.UTC);

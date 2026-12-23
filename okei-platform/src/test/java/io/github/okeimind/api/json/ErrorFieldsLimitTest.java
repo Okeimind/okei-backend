@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.api.ApiProbe;
 import io.github.okeimind.api.ApiProbeController.Draft;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.RawHttp;
 import io.github.okeimind.api.RawHttp.Body;
 import io.github.okeimind.api.RawHttp.Response;
@@ -55,6 +56,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(ApiProbe.class)
+@ApiRole
 class ErrorFieldsLimitTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -222,6 +224,7 @@ class ErrorFieldsLimitTest {
   /** O corpo do gate, com o teto de corpo levantado só neste contexto. */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
       properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.max-request-body=64MB"})
