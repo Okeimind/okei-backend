@@ -765,6 +765,133 @@ class TenantContextIT {
     assertThat(labelsIn(TenantScope.account(PRODUCTION, ORG_X, Y1))).isEmpty();
   }
 
+  // Troca de escopo da ferramenta de operação
+
+  @Test
+  void switchToTheOtherEnvironmentOfTheOrganizationReadsItAndComesBack() {
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+    TenantScope sandbox = TenantScope.org(SANDBOX, ORG_X);
+
+    List<String> seen =
+        single
+            .tenants()
+            .call(
+                production,
+                status -> {
+                  List<String> labels = new ArrayList<>(single.bait().labels());
+                  labels.add("|");
+                  labels.addAll(
+                      single
+                          .tenants()
+                          .switchScope(
+                              sandbox,
+                              () -> {
+                                assertThat(single.tenants().currentScope()).isEqualTo(sandbox);
+                                return single.bait().labels();
+                              }));
+                  labels.add("|");
+                  assertThat(single.tenants().currentScope()).isEqualTo(production);
+                  labels.addAll(single.bait().labels());
+                  return labels;
+                });
+
+    assertThat(seen)
+        .containsExactly("x1-a", "x1-b", "x2", "|", "x3-sandbox", "|", "x1-a", "x1-b", "x2");
+  }
+
+  @Test
+  void writesInBothScopesOfTheSwitchBelongToTheSameTransaction() {
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+    TenantScope sandbox = TenantScope.org(SANDBOX, ORG_X);
+
+    single
+        .tenants()
+        .run(
+            production,
+            status -> {
+              single.bait().insert(ORG_X, X1, PRODUCTION, "switch-production");
+              single
+                  .tenants()
+                  .switchScope(
+                      sandbox,
+                      () -> {
+                        single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "switch-sandbox");
+                        return null;
+                      });
+              status.setRollbackOnly();
+            });
+
+    assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).doesNotContain("switch-production");
+    assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).containsExactly("x3-sandbox");
+  }
+
+  @Test
+  void switchAcceptsOnlyAnotherOrgScopeOfTheOpenOrganization() {
+    AtomicBoolean ran = new AtomicBoolean();
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+
+    for (TenantScope target :
+        List.of(
+            TenantScope.org(SANDBOX, ORG_Y),
+            TenantScope.org(PRODUCTION, ORG_Y),
+            TenantScope.account(SANDBOX, ORG_X, X3_SANDBOX))) {
+      single
+          .tenants()
+          .run(
+              production,
+              status ->
+                  assertRefused(
+                      Reason.SWITCH_REFUSED,
+                      () -> single.tenants().switchScope(target, () -> ran.getAndSet(true))));
+    }
+    single
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                assertRefused(
+                    Reason.SWITCH_REFUSED,
+                    () ->
+                        single
+                            .tenants()
+                            .switchScope(
+                                TenantScope.org(PRODUCTION, ORG_X), () -> ran.getAndSet(true))));
+    assertRefused(
+        Reason.NO_SCOPE,
+        () ->
+            single
+                .tenants()
+                .switchScope(TenantScope.org(SANDBOX, ORG_X), () -> ran.getAndSet(true)));
+
+    assertThat(ran).isFalse();
+  }
+
+  @Test
+  void failedWorkInTheSwitchLeavesTheTransactionWithoutTenantContext() {
+    int before = BaitRepository.bodyCalls();
+
+    single
+        .tenants()
+        .run(
+            TenantScope.org(PRODUCTION, ORG_X),
+            status -> {
+              assertThatThrownBy(() ->
+                      single
+                          .tenants()
+                          .switchScope(
+                              TenantScope.org(SANDBOX, ORG_X),
+                              () -> {
+                                throw new IllegalStateException("failure inside the switch");
+                              }))
+                  .hasMessage("failure inside the switch");
+              assertRefused(Reason.NOT_OPENED, () -> single.bait().labels());
+              status.setRollbackOnly();
+            });
+
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+    assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).containsExactly("x1-a", "x1-b", "x2");
+  }
+
   // Transação ativa e somente leitura
 
   @ParameterizedTest

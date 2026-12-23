@@ -1348,6 +1348,98 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 17: só a ferramenta de operação ({@code ops.cli}) troca o escopo de tenant dentro da
+   * transação. Nenhuma classe fora de {@code ops.cli} chama {@code TenantContext.switchScope}
+   * (chamada ou referência de método), direto, dentro de uma lambda, por outras classes da raiz em
+   * qualquer número de saltos nem por interface injetada: a busca desce de cada interface ou classe
+   * abstrata alcançada às implementações dela na raiz. A busca não entra em {@code ops.cli}; quem
+   * depende de {@code ops.cli} cai na regra 18.
+   */
+  static ArchRule onlyTheOpsToolSwitchesTheTenantScope(String root) {
+    String opsCli = root + ".ops.cli";
+    String tenantContext = root + ".tenancy.TenantContext";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "call TenantContext.switchScope, directly, in a lambda, through other classes or"
+                    + " through injected interfaces, only from ops.cli") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (isUnder(opsCli, origin.getPackageName())) {
+                  return;
+                }
+                forEachReachedAccess(
+                    root,
+                    origin,
+                    type -> isUnder(opsCli, type.getPackageName()),
+                    access -> callsMethodOf(access, tenantContext, "switchScope"),
+                    (path, access) ->
+                        events.add(
+                            SimpleConditionEvent.violated(
+                                origin, path + ": " + access.getDescription())));
+              }
+            });
+  }
+
+  /** Chamada ou referência a um método com o nome, num tipo atribuível ao tipo dado. */
+  private static boolean callsMethodOf(
+      JavaCodeUnitAccess<?> access, String ownerType, String method) {
+    return access.getName().equals(method)
+        && access.getTargetOwner().getAllClassesSelfIsAssignableTo().stream()
+            .anyMatch(type -> type.getName().equals(ownerType));
+  }
+
+  /**
+   * Percorre as classes da raiz que a origem alcança por dependência, descendo de cada interface ou
+   * classe abstrata às implementações dela na raiz, e entrega cada chamada ou referência de método
+   * que casa com o predicado, com o caminho até a classe que a faz. Lambdas ficam em métodos
+   * sintéticos da própria classe e entram nas chamadas dela. A busca não entra nas classes do
+   * predicado {@code stop}.
+   */
+  private static void forEachReachedAccess(
+      String root,
+      JavaClass origin,
+      java.util.function.Predicate<JavaClass> stop,
+      java.util.function.Predicate<JavaCodeUnitAccess<?>> matches,
+      java.util.function.BiConsumer<String, JavaCodeUnitAccess<?>> found) {
+    Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+    Deque<JavaClass> queue = new ArrayDeque<>();
+    reachedFrom.put(origin, origin);
+    queue.add(origin);
+    while (!queue.isEmpty()) {
+      JavaClass current = queue.poll();
+      List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+      accesses.addAll(current.getMethodCallsFromSelf());
+      accesses.addAll(current.getMethodReferencesFromSelf());
+      for (JavaCodeUnitAccess<?> access : accesses) {
+        if (matches.test(access)) {
+          found.accept(pathTo(origin, current, reachedFrom), access);
+        }
+      }
+      List<JavaClass> next = new ArrayList<>();
+      for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+        next.add(dependency.getTargetClass().getBaseComponentType());
+      }
+      if (current.isInterface()
+          || current
+              .getModifiers()
+              .contains(com.tngtech.archunit.core.domain.JavaModifier.ABSTRACT)) {
+        next.addAll(current.getAllSubclasses());
+      }
+      for (JavaClass target : next) {
+        if (isUnder(root, target.getPackageName())
+            && !stop.test(target)
+            && !reachedFrom.containsKey(target)) {
+          reachedFrom.put(target, current);
+          queue.add(target);
+        }
+      }
+    }
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1381,7 +1473,8 @@ class ArchitectureTest {
         Named.of("pure state machines", stateMachinesArePure(ROOT)),
         Named.of(
             "storage only through the environment component",
-            storagePortOnlyThroughTheEnvironmentComponent(ROOT)));
+            storagePortOnlyThroughTheEnvironmentComponent(ROOT)),
+        Named.of("scope switch only in ops.cli", onlyTheOpsToolSwitchesTheTenantScope(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1865,6 +1958,38 @@ class ArchitectureTest {
             base + "state.TwoHopContextMachine> via <" + base + "internal.ContextBridge",
             base + "state.TwoHopJdbcMachine> via <" + base + "internal.ConnectionBridge"),
         List.of(base + "state.PureMachine"));
+  }
+
+  @Test
+  void scopeSwitchOutsideTheOpsToolIsRejectedDirectlyInTwoHopsInALambdaAndThroughAnInterface() {
+    String base = FIXTURES + ".scopeswitch.";
+    assertViolations(
+        onlyTheOpsToolSwitchesTheTenantScope(FIXTURES + ".scopeswitch"),
+        fixtures("scopeswitch"),
+        List.of(
+            base + "envelopes.DirectSwitch>",
+            base + "envelopes.internal.SwitchHelper>",
+            base + "envelopes.TwoHopSwitch> via <" + base + "envelopes.internal.SwitchHelper>",
+            base + "webhooks.LambdaSwitch>",
+            base + "sealing.internal.SwitchingScopeHelper>",
+            base
+                + "sealing.InjectedSwitch> via <"
+                + base
+                + "sealing.ScopeHelper> via <"
+                + base
+                + "sealing.internal.SwitchingScopeHelper>"),
+        List.of(base + "envelopes.SingleScope", base + "ops.cli.StatusCommand"));
+  }
+
+  /** A regra 17 vale para o método real do contexto de tenant. */
+  @Test
+  void productionScopeSwitchIsTheMethodTheRuleNames() throws NoSuchMethodException {
+    assertThat(
+            io.github.okeimind.tenancy.TenantContext.class.getMethod(
+                "switchScope",
+                io.github.okeimind.tenancy.TenantScope.class,
+                java.util.function.Supplier.class))
+        .isNotNull();
   }
 
   @Test

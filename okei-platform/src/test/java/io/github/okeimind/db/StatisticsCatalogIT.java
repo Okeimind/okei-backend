@@ -54,6 +54,7 @@ class StatisticsCatalogIT {
           "idempotency_record.idempotency_key_sha256",
           "idempotency_record.request_sha256",
           "job.lease_token",
+          "operator.display_name",
           "signer.email_enc",
           "signer.email_masked",
           "signer.external_reference",
@@ -76,7 +77,7 @@ class StatisticsCatalogIT {
 
   /** Colunas da regra que não seguem um nome da lista acima. */
   private static final List<String> RULE_COLUMNS_BY_NAME =
-      List.of("audit_event.payload", "document.name");
+      List.of("audit_event.payload", "document.name", "operator.display_name");
 
   /** Colunas com nome da regra que não são da regra, cada uma com o motivo. */
   private static final Map<String, String> NAMES_OUTSIDE_THE_RULE =
@@ -131,6 +132,24 @@ class StatisticsCatalogIT {
       if (hasTable(admin, "idempotency_record")) {
         idempotencyRecord(admin, organization, account);
       }
+    }
+    if (hasTable(admin, "operator")) {
+      operators(admin);
+    }
+  }
+
+  /** Operadores com nomes distintos, gravados pelo administrador: a tabela não tem RLS. */
+  private static void operators(Connection admin) throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.operator (id, display_name, created_at) VALUES (?, ?, ?)")) {
+      for (int i = 0; i < 20; i++) {
+        statement.setObject(1, UUID.randomUUID());
+        statement.setString(2, "Operadora de teste " + i);
+        statement.setObject(3, OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
+        statement.addBatch();
+      }
+      statement.executeBatch();
     }
   }
 
@@ -412,7 +431,7 @@ class StatisticsCatalogIT {
   // Filtro de RLS do pg_stats
 
   @ParameterizedTest
-  @ValueSource(strings = {"app_api", "app_worker", "app_seal", "app_validator"})
+  @ValueSource(strings = {"app_api", "app_worker", "app_seal", "app_validator", "app_ops"})
   void runtimeRoleSeesNoTenantTableInPgStats(String role) throws SQLException {
     List<String> tenantTables =
         RlsCatalogIT.TENANT_TABLES.keySet().stream()
@@ -445,6 +464,27 @@ class StatisticsCatalogIT {
         execute(admin, "REVOKE ALL ON stats_probe.plain FROM " + role);
         execute(admin, "REVOKE ALL ON SCHEMA stats_probe FROM " + role);
       }
+    }
+  }
+
+  /**
+   * O nome de exibição do operador fica numa tabela sem RLS que o {@code app_ops} lê inteira: sem a
+   * estatística 0, {@code pg_stats} mostraria os nomes. Com operadores gravados e {@code ANALYZE},
+   * nem o {@code app_ops} nem o administrador veem a coluna; o estado, da mesma tabela, aparece
+   * para os dois, como controle.
+   */
+  @Test
+  void operatorDisplayNameHasNoSampleForTheOpsRoleNorForTheAdministrator() throws SQLException {
+    List<String> name = List.of("operator.display_name");
+    List<String> control = List.of("operator.status");
+    try (Connection admin = database.admin()) {
+      execute(admin, "ANALYZE public.operator");
+      assertThat(sampledColumns(admin, name)).isEmpty();
+      assertThat(sampledColumns(admin, control)).containsExactlyElementsOf(control);
+    }
+    try (Connection ops = database.connectAs("app_ops")) {
+      assertThat(sampledColumns(ops, name)).isEmpty();
+      assertThat(sampledColumns(ops, control)).containsExactlyElementsOf(control);
     }
   }
 

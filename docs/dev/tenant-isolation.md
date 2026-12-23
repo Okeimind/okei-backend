@@ -11,10 +11,11 @@ Toda tabela de tenant tem duas barreiras, independentes. A aplicação recusa o 
 | `app_worker` | sim | Runtime dos jobs, sempre com contexto de tenant. |
 | `app_seal` | sim | Runtime do selo, sempre com contexto de tenant. |
 | `app_validator` | sim | Runtime do validador público. Lê só a projeção pública, já mascarada. Não executa `open_tenant_context`. |
+| `app_ops` | sim | Ferramenta de operação em linha de comando, criado pela `V20__operator_and_ops_role.sql`. Sem `BYPASSRLS`; nas tabelas de tenant, sempre com contexto de tenant. Nunca é usado pelos perfis `api`, `worker`, `seal` e `validator`. |
 | `app_bootstrap` | não | Tem `BYPASSRLS` e é dono apenas das funções de bootstrap, as únicas consultas sem contexto de tenant. Ninguém conecta com ele. |
 | `app_queue` | não | Sem `BYPASSRLS`. É dono apenas das funções de transição da fila, criado pela `V6__bootstrap_and_queue_functions.sql`. Ninguém conecta com ele. |
 
-Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o dono do banco corrente (`datdba`), o `app_bootstrap`, o `app_queue`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
+Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`. Nenhum papel de runtime, nem o `app_ops`, nem o `app_migrator` é membro, direto ou por herança, de um papel privilegiado: o administrador, o dono do banco corrente (`datdba`), o `app_bootstrap`, o `app_queue`, o `app_migrator`, qualquer papel com um desses atributos ou dono de schema, tabela ou função da aplicação. Os atributos não passam por pertencimento, mas o membro pode fazer `SET ROLE` e chegar a eles. A migração não define senha: o ambiente cria a senha e a injeta.
 
 ## Quem aplica a V1
 
@@ -77,7 +78,9 @@ List<Envelope> envelopes =
 
 `currentScope()` devolve o escopo em que a chamada corrente roda, com a mesma conferência do interceptor dos repositórios de tenant: escopo declarado, transação ativa e o mesmo escopo aberto na transação física corrente. Faltando um deles, falha com a `TenantContextException` do motivo correspondente. É por ele que a trilha (`docs/dev/audit.md`) lê o ambiente, a organização e a conta, sem recebê-los de quem chama.
 
-A recusa é uma `TenantContextException` com um motivo (`NO_SCOPE`, `NO_TRANSACTION`, `NOT_OPENED`, `SCOPE_CHANGED`, `INVALID_SCOPE` ou `OPEN_FAILED`). A mensagem é fixa por motivo, sem organização, conta, valor de escopo nem texto de SQL, e o `toString()` do `TenantScope` não mostra os valores.
+`switchScope(escopo, trabalho)` é a exceção à regra de um escopo por transação, e serve só à ferramenta de operação: ela grava o estado da organização e um evento na cadeia da organização de cada ambiente numa transação única. Dentro de um `call` com escopo `org`, o método abre outro escopo `org` da mesma organização na mesma conexão, troca a marca da transação e o escopo declarado, roda o trabalho e reabre o escopo anterior. A função do banco sobrescreve as cinco variáveis, e `app.xact_id` continua a da transação. Escopo `account`, outra organização ou chamada a partir de escopo `account` são recusados com `SWITCH_REFUSED`, antes de qualquer SQL. Se o trabalho falha, a transação perde a marca, e todo repositório de tenant chamado depois nela recebe `NOT_OPENED`. O `ArchitectureTest` recusa a chamada fora de `ops.cli`, direta, em dois saltos, por lambda e por interface injetada.
+
+A recusa é uma `TenantContextException` com um motivo (`NO_SCOPE`, `NO_TRANSACTION`, `NOT_OPENED`, `SCOPE_CHANGED`, `INVALID_SCOPE`, `SWITCH_REFUSED` ou `OPEN_FAILED`). A mensagem é fixa por motivo, sem organização, conta, valor de escopo nem texto de SQL, e o `toString()` do `TenantScope` não mostra os valores.
 
 O escopo declarado fica num `ScopedValue` do JDK e vale só durante o trabalho, na thread que o declarou. Ele termina com o trabalho, com sucesso ou com exceção, sem passo de limpeza. Uma tarefa de executor, um `CompletableFuture`, uma thread nova, uma thread virtual ou o trabalhador do `ForkJoinPool` num `parallelStream` começam sem escopo e precisam declarar o delas. No `parallelStream`, os itens que rodam na thread que chamou têm o escopo e os outros falham: a falha é fechada, mas o resultado sai parcial.
 
@@ -192,7 +195,24 @@ CREATE POLICY tenant_isolation ON public.organization
   WITH CHECK ( /* a mesma expressão */ );
 ```
 
-`app_api`, `app_worker` e `app_seal` só leem as duas tabelas (`GRANT SELECT`); o `app_validator` não tem acesso. Nenhum papel de runtime grava nelas: a escrita chega com as rotas de conta e com a ferramenta de operação, cada uma com o grant por coluna dela. Até lá, os testes criam organizações e contas como administrador do banco.
+`app_api`, `app_worker` e `app_seal` só leem as duas tabelas (`GRANT SELECT`); o `app_validator` não tem acesso. Nenhum papel de runtime grava nelas. A organização nasce e muda de estado pela ferramenta de operação, com o `app_ops` (seção seguinte); a conta chega com as rotas de conta. Os testes também criam organizações e contas como administrador do banco.
+
+## Operadores e o papel app_ops
+
+`operator` guarda os operadores da plataforma: id, nome de exibição, estado (`active` ou `inactive`), `created_at`, `created_by` (nulo só no primeiro operador) e `status_changed_at` com `status_changed_by`. A tabela não tem tenant nem RLS. O nome de exibição nasce com `SET STATISTICS 0`, porque é dado pessoal numa tabela sem RLS que o `app_ops` lê. Os papéis `app_api`, `app_worker` e `app_seal` leem só `id` e `status`; o `app_validator` não tem acesso.
+
+Matriz do `app_ops`, com o privilégio de tabela revogado antes do de coluna:
+
+| Objeto | Privilégios do `app_ops` |
+|---|---|
+| `organization` | `SELECT (id, status)`, `INSERT (id, name, created_at)`, `UPDATE (status)` |
+| `api_credential` | `INSERT (id, organization_id, environment, name, key_id, secret_sha256, scopes, created_at)`; sem `SELECT`, `UPDATE` nem `DELETE`. Sem `account_id` nem `expires_at`, ele só grava credencial de organização sem expiração |
+| `operator` | `SELECT`, `INSERT (id, display_name, created_at, created_by)`, `UPDATE (status, status_changed_at, status_changed_by)` |
+| `audit_chain` | `SELECT`, `INSERT`, `UPDATE (last_seq, last_hash)` |
+| `audit_event` | `SELECT`, `INSERT` |
+| `open_tenant_context` | `EXECUTE`; nenhuma outra função da aplicação |
+
+Nenhum `DELETE`, nenhum `TRUNCATE`, nenhuma função de bootstrap nem de transição de fila.
 
 ## Credenciais de API
 
@@ -413,6 +433,7 @@ Toda tabela de tenant nova com `environment` entra na lista fixa do `Environment
 - nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
 - em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`; em `idempotency_record`, a matriz descrita em "Registro de idempotência";
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
+- o `app_ops` tem exatamente a matriz fixa no teste, em tabela, coluna e função, e os papéis de runtime leem só `id` e `status` de `operator`; uma isca para cada mutação da matriz (privilégio de tabela em `operator`, `SELECT` em `api_credential`, `EXECUTE` de função de bootstrap, `INSERT` em `organization` para o `app_api`, `BYPASSRLS` do `app_ops`);
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator`, do `app_bootstrap` ou do `app_queue`;
 - atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator`, do dono do banco corrente (`datdba`) ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel. A isca do dono do banco passa o banco a um papel sem atributo e o schema `public` ao `app_migrator`, numa transação desfeita;
 - as migrações rodam num segundo banco do mesmo cluster e reaplicam os atributos do `app_api` e do `app_queue`, e uma migração de teste no padrão acima cria objetos com dono `app_migrator`.

@@ -41,6 +41,40 @@ final class OpenedContexts {
   }
 
   /**
+   * Troca a marca da transação corrente pelo escopo que acabou de ser aberto na mesma conexão. Só a
+   * troca de escopo da ferramenta de operação chama.
+   */
+  static void replace(TenantScope scope) {
+    marker().scope = scope;
+    TransactionSynchronizationManager.unbindResourceIfPossible(KEY);
+    TransactionSynchronizationManager.bindResource(KEY, scope);
+  }
+
+  /**
+   * Tira a marca da transação corrente até o fim dela, depois de uma troca de escopo que falhou: o
+   * contexto do banco já não é conhecido, e nenhum repositório de tenant roda mais nesta transação.
+   */
+  static void clear() {
+    for (TransactionSynchronization synchronization :
+        TransactionSynchronizationManager.getSynchronizations()) {
+      if (synchronization instanceof Marker marker) {
+        marker.completing = true;
+      }
+    }
+    TransactionSynchronizationManager.unbindResourceIfPossible(KEY);
+  }
+
+  private static Marker marker() {
+    for (TransactionSynchronization synchronization :
+        TransactionSynchronizationManager.getSynchronizations()) {
+      if (synchronization instanceof Marker marker && !marker.completing) {
+        return marker;
+      }
+    }
+    throw new IllegalStateException("no tenant context marker in the current transaction");
+  }
+
+  /**
    * Sincronização da marca. Depois do {@code beforeCompletion}, a transação está terminando, e a
    * marca não volta mais: uma suspensão dentro de um {@code afterCommit}, como uma {@code
    * REQUIRES_NEW}, chama o {@code resume()} no fim e, sem essa guarda, devolveria a marca a uma
@@ -48,7 +82,7 @@ final class OpenedContexts {
    */
   private static final class Marker implements TransactionSynchronization {
 
-    private final TenantScope scope;
+    private TenantScope scope;
     private boolean completing;
 
     Marker(TenantScope scope) {

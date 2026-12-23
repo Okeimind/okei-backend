@@ -1,6 +1,7 @@
 package io.github.okeimind.tenancy;
 
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionStatus;
@@ -45,6 +46,24 @@ public interface TenantContext {
    *     TenantContextException.Reason#SCOPE_CHANGED})
    */
   TenantScope currentScope();
+
+  /**
+   * Troca, dentro da transação física corrente, o escopo aberto por outro escopo {@code org} da
+   * mesma organização, roda o trabalho e volta ao escopo anterior. Serve só à ferramenta de
+   * operação, que grava o estado da organização e um evento na cadeia de cada ambiente numa
+   * transação única; o {@code ArchitectureTest} recusa a chamada fora de {@code ops.cli}. No resto
+   * da aplicação, uma transação abre um escopo só.
+   *
+   * <p>A chamada roda dentro de {@link #call} e exige escopo declarado igual ao aberto na
+   * transação. Os dois escopos são {@code org} e da mesma organização; outra combinação é recusada
+   * com {@link TenantContextException.Reason#SWITCH_REFUSED} antes de qualquer SQL. A abertura no
+   * banco sobrescreve as cinco variáveis e mantém a marca da transação. Se o trabalho falhar, a
+   * transação perde a marca de escopo: nenhum repositório de tenant roda mais nela.
+   *
+   * @throws TenantContextException sem escopo aberto, com escopo declarado diferente do aberto ou
+   *     com a combinação recusada
+   */
+  <T extends @Nullable Object> T switchScope(TenantScope scope, Supplier<T> work);
 
   /** Executa o trabalho com o escopo numa transação {@code REQUIRED}. */
   default void run(TenantScope scope, Consumer<TransactionStatus> work) {

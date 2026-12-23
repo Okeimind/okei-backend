@@ -36,6 +36,17 @@ class RlsCatalogIT {
 
   private static final List<String> RUNTIME_ROLES =
       List.of("app_api", "app_worker", "app_seal", "app_validator");
+
+  /** Login da ferramenta de operação (perfil ops), sem BYPASSRLS, ao lado dos papéis de runtime. */
+  private static final String OPS = "app_ops";
+
+  /**
+   * Papéis de login da aplicação que nunca são donos, nunca esvaziam tabela de tenant, nunca mudam
+   * coluna de tenant e nunca chegam a papel privilegiado: os de runtime e o {@code app_ops}.
+   */
+  private static final List<String> APPLICATION_LOGIN_ROLES =
+      List.of("app_api", "app_worker", "app_seal", "app_validator", OPS);
+
   private static final String MIGRATOR = "app_migrator";
   private static final String BOOTSTRAP = "app_bootstrap";
   private static final String QUEUE = "app_queue";
@@ -314,7 +325,7 @@ class RlsCatalogIT {
                AND r.rolname::text = ANY (?)
              ORDER BY 1
             """)) {
-      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      statement.setArray(1, connection.createArrayOf("text", APPLICATION_LOGIN_ROLES.toArray()));
       return strings(statement);
     }
   }
@@ -354,7 +365,7 @@ class RlsCatalogIT {
    * ou função fora dos schemas do sistema. O membro chegaria ao privilégio por SET ROLE.
    */
   static List<String> rolesThatReachPrivilegedRoles(Connection connection) throws SQLException {
-    List<String> members = new ArrayList<>(RUNTIME_ROLES);
+    List<String> members = new ArrayList<>(APPLICATION_LOGIN_ROLES);
     members.add(MIGRATOR);
     try (PreparedStatement statement =
         connection.prepareStatement(
@@ -426,7 +437,7 @@ class RlsCatalogIT {
                   WHERE pg_catalog.has_table_privilege(role_name, t.oid, 'TRUNCATE')
                   ORDER BY 1
                 """)) {
-      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      statement.setArray(1, connection.createArrayOf("text", APPLICATION_LOGIN_ROLES.toArray()));
       return strings(statement);
     }
   }
@@ -560,6 +571,7 @@ class RlsCatalogIT {
               "14 true",
               "15 true",
               "16 true",
+              "20 true",
               "1000 true");
       assertThat(
               strings(
@@ -662,7 +674,7 @@ class RlsCatalogIT {
                   WHERE pg_catalog.has_column_privilege(role_name, t.oid, a.attnum, 'UPDATE')
                   ORDER BY 1
                 """)) {
-      statement.setArray(1, connection.createArrayOf("text", RUNTIME_ROLES.toArray()));
+      statement.setArray(1, connection.createArrayOf("text", APPLICATION_LOGIN_ROLES.toArray()));
       return strings(statement);
     }
   }
@@ -1208,10 +1220,177 @@ class RlsCatalogIT {
     }
   }
 
+  // Matriz do app_ops e da tabela operator
+
+  /**
+   * Matriz completa do {@code app_ops} nas relações do banco, fixa no teste e nunca derivada da
+   * migração. Privilégio de tabela como {@code tabela PRIVILÉGIO}; privilégio só de coluna como
+   * {@code tabela.coluna PRIVILÉGIO}.
+   */
+  private static final List<String> OPS_GRANTS =
+      List.of(
+          "public.api_credential.created_at INSERT",
+          "public.api_credential.environment INSERT",
+          "public.api_credential.id INSERT",
+          "public.api_credential.key_id INSERT",
+          "public.api_credential.name INSERT",
+          "public.api_credential.organization_id INSERT",
+          "public.api_credential.scopes INSERT",
+          "public.api_credential.secret_sha256 INSERT",
+          "public.audit_chain INSERT",
+          "public.audit_chain SELECT",
+          "public.audit_chain.last_hash UPDATE",
+          "public.audit_chain.last_seq UPDATE",
+          "public.audit_event INSERT",
+          "public.audit_event SELECT",
+          "public.operator SELECT",
+          "public.operator.created_at INSERT",
+          "public.operator.created_by INSERT",
+          "public.operator.display_name INSERT",
+          "public.operator.id INSERT",
+          "public.operator.status UPDATE",
+          "public.operator.status_changed_at UPDATE",
+          "public.operator.status_changed_by UPDATE",
+          "public.organization.created_at INSERT",
+          "public.organization.id INSERT",
+          "public.organization.id SELECT",
+          "public.organization.name INSERT",
+          "public.organization.status SELECT",
+          "public.organization.status UPDATE");
+
+  /** Únicas funções que o {@code app_ops} executa fora dos schemas do sistema. */
+  private static final List<String> OPS_FUNCTIONS =
+      List.of("public.open_tenant_context(text, text, uuid, uuid)");
+
+  /** Os papéis de runtime leem só id e status de operator; o validator não lê nada. */
+  private static final Map<String, List<String>> RUNTIME_OPERATOR_GRANTS =
+      Map.of(
+          "app_api", List.of("public.operator.id SELECT", "public.operator.status SELECT"),
+          "app_worker", List.of("public.operator.id SELECT", "public.operator.status SELECT"),
+          "app_seal", List.of("public.operator.id SELECT", "public.operator.status SELECT"),
+          "app_validator", List.of());
+
+  /**
+   * Privilégios do papel nas tabelas e visões fora dos schemas do sistema: o de tabela como {@code
+   * tabela PRIVILÉGIO} e o que só existe em coluna como {@code tabela.coluna PRIVILÉGIO}. Com
+   * {@code onlyTable}, só as linhas dessa tabela.
+   */
+  static List<String> privilegeMatrix(Connection connection, String role, String onlyTable)
+      throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            """
+            WITH relation AS (
+              SELECT c.oid, n.nspname || '.' || c.relname AS name
+                FROM pg_catalog.pg_class c
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+               WHERE c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                 AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+                 AND n.nspname NOT LIKE 'pg\\_toast%'
+                 AND (?::text IS NULL OR n.nspname || '.' || c.relname = ?::text)
+            )
+            SELECT r.name || ' ' || p.privilege
+              FROM relation r, unnest(?::text[]) AS p(privilege)
+             WHERE pg_catalog.has_table_privilege(?, r.oid, p.privilege)
+            UNION ALL
+            SELECT r.name || '.' || a.attname || ' ' || p.privilege
+              FROM relation r
+              JOIN pg_catalog.pg_attribute a
+                ON a.attrelid = r.oid AND a.attnum > 0 AND NOT a.attisdropped,
+                   unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS p(privilege)
+             WHERE pg_catalog.has_column_privilege(?, r.oid, a.attnum, p.privilege)
+               AND NOT pg_catalog.has_table_privilege(?, r.oid, p.privilege)
+             ORDER BY 1
+            """)) {
+      statement.setString(1, onlyTable);
+      statement.setString(2, onlyTable);
+      statement.setArray(3, connection.createArrayOf("text", TABLE_PRIVILEGES.toArray()));
+      statement.setString(4, role);
+      statement.setString(5, role);
+      statement.setString(6, role);
+      return strings(statement);
+    }
+  }
+
+  /** Funções fora dos schemas do sistema que o papel executa, com a assinatura. */
+  static List<String> executableFunctions(Connection connection, String role) throws SQLException {
+    try (PreparedStatement statement =
+        connection.prepareStatement(
+            """
+            SELECT n.nspname || '.' || p.proname
+                   || '(' || pg_catalog.oidvectortypes(p.proargtypes) || ')'
+              FROM pg_catalog.pg_proc p
+              JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+             WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+               AND pg_catalog.has_function_privilege(?, p.oid, 'EXECUTE')
+             ORDER BY 1
+            """)) {
+      statement.setString(1, role);
+      return strings(statement);
+    }
+  }
+
+  @Test
+  void opsRoleHasExactlyItsGrantMatrix() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(privilegeMatrix(admin, OPS, null)).containsExactlyElementsOf(OPS_GRANTS);
+      assertThat(executableFunctions(admin, OPS)).containsExactlyElementsOf(OPS_FUNCTIONS);
+    }
+  }
+
+  @Test
+  void runtimeRolesOnlyReadTheIdAndTheStatusOfOperators() throws SQLException {
+    try (Connection admin = database.admin()) {
+      for (Map.Entry<String, List<String>> role : RUNTIME_OPERATOR_GRANTS.entrySet()) {
+        assertThat(privilegeMatrix(admin, role.getKey(), "public.operator"))
+            .as(role.getKey())
+            .containsExactlyElementsOf(role.getValue());
+      }
+    }
+  }
+
+  /**
+   * Cada isca, numa transação desfeita, deixa a conferência vermelha: o privilégio de tabela em
+   * operator no lugar do de coluna, o SELECT em api_credential e o EXECUTE de uma função de
+   * bootstrap para o app_ops, o BYPASSRLS do app_ops e o INSERT em organization para o app_api.
+   */
+  @Test
+  void opsMatrixChecksPointToEachBait() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT UPDATE ON public.operator TO app_ops");
+        statement.execute("GRANT SELECT (key_id) ON public.api_credential TO app_ops");
+        statement.execute("GRANT EXECUTE ON FUNCTION public.resolve_credential(text) TO app_ops");
+        statement.execute("GRANT INSERT (name) ON public.organization TO app_api");
+        statement.execute("ALTER ROLE app_ops BYPASSRLS");
+
+        assertThat(privilegeMatrix(admin, OPS, null))
+            .contains("public.operator UPDATE", "public.api_credential.key_id SELECT")
+            .doesNotContain("public.operator.status UPDATE");
+        assertThat(executableFunctions(admin, OPS))
+            .containsExactly(
+                "public.open_tenant_context(text, text, uuid, uuid)",
+                "public.resolve_credential(text)");
+        assertThat(runtimeGrantsOnOrganizationAndAccount(admin))
+            .contains("app_api public.organization INSERT");
+        assertThat(
+                strings(admin, "SELECT rolbypassrls::text FROM pg_roles WHERE rolname = 'app_ops'"))
+            .containsExactly("true");
+      } finally {
+        admin.rollback();
+      }
+    }
+    try (Connection admin = database.admin()) {
+      assertThat(privilegeMatrix(admin, OPS, null)).containsExactlyElementsOf(OPS_GRANTS);
+    }
+  }
+
   // Papéis
 
   @ParameterizedTest
-  @ValueSource(strings = {"app_api", "app_worker", "app_seal", "app_validator", "app_migrator"})
+  @ValueSource(
+      strings = {"app_api", "app_worker", "app_seal", "app_validator", "app_ops", "app_migrator"})
   void loginRolesCannotBypassRowLevelSecurityNorAdministerTheCluster(String role)
       throws SQLException {
     RoleAttributes attributes = roles().get(role);
@@ -1231,7 +1410,7 @@ class RlsCatalogIT {
 
     assertThat(roles.keySet())
         .containsExactlyInAnyOrder(
-            "app_api", "app_worker", "app_seal", "app_validator", MIGRATOR, BOOTSTRAP, QUEUE);
+            "app_api", "app_worker", "app_seal", "app_validator", OPS, MIGRATOR, BOOTSTRAP, QUEUE);
     assertThat(roles.get(BOOTSTRAP).canLogin()).isFalse();
     assertThat(roles.get(BOOTSTRAP).bypassRls()).isTrue();
     assertThat(roles.get(BOOTSTRAP).superuser()).isFalse();
@@ -1434,6 +1613,7 @@ class RlsCatalogIT {
       assertThat(canExecute(admin, "app_worker")).isTrue();
       assertThat(canExecute(admin, "app_seal")).isTrue();
       assertThat(canExecute(admin, "app_validator")).isFalse();
+      assertThat(canExecute(admin, OPS)).isTrue();
       assertThat(
               strings(
                   admin,
