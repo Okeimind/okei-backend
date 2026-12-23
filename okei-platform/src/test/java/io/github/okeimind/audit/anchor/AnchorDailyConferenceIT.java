@@ -75,6 +75,21 @@ class AnchorDailyConferenceIT {
     assertThat(rig.checkpointer().run(SANDBOX).written().id()).isEqualTo(1);
   }
 
+  /**
+   * Checkpoints de {@code production} até o id dado, a 5 minutos um do outro, pelo job, a partir
+   * dos que já existem.
+   */
+  private void checkpointsThrough(long id) throws SQLException {
+    if (rig.ids(PRODUCTION).isEmpty()) {
+      twoCheckpoints();
+    }
+    for (long next = rig.ids(PRODUCTION).getLast() + 1; next <= id; next++) {
+      rig.append(a, 1);
+      rig.db.clock.advance(Duration.ofMinutes(5));
+      assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(next);
+    }
+  }
+
   @Test
   void intactTrailRaisesNoAlertAndMarksWhatWasConferred() throws SQLException {
     twoCheckpoints();
@@ -216,6 +231,30 @@ class AnchorDailyConferenceIT {
     assertThat(down.run(PRODUCTION).outcome()).isEqualTo(Outcome.WORM_UNAVAILABLE);
     rig.worm = worm;
     assertThat(conference.run(PRODUCTION).conferredThrough()).isEqualTo(2);
+  }
+
+  /**
+   * A parada pendente de outro id, de outro motivo ou de outro ambiente não dispensa a nova; a
+   * igual dispensa, também para outra instância.
+   */
+  @Test
+  void aPendingHaltOfAnotherIdReasonOrEnvironmentDoesNotReplaceTheNewOne() throws SQLException {
+    checkpointsThrough(4);
+    JdbcAnchorStore store = new JdbcAnchorStore(rig.worker);
+    Instant at = rig.db.clock.instant();
+    store.halt(PRODUCTION, HaltReason.CHECKPOINT_DIFFERS, 2, at);
+    store.halt(PRODUCTION, HaltReason.DATABASE_AHEAD, 3, at.plusSeconds(1));
+    store.halt(SANDBOX, HaltReason.CHECKPOINT_DIFFERS, 3, at);
+    rig.db.clock.advance(Duration.ofMinutes(1));
+    restampRow(3);
+
+    for (int instance = 0; instance < 2; instance++) {
+      assertThat(rig.conference().run(PRODUCTION).alerts()).hasSize(1);
+    }
+
+    assertThat(rig.halts(PRODUCTION))
+        .containsExactly("checkpoint_differs 2", "database_ahead 3", "checkpoint_differs 3");
+    assertThat(rig.halts(SANDBOX)).containsExactly("checkpoint_differs 3");
   }
 
   @Test

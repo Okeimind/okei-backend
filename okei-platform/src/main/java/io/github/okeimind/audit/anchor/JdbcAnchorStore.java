@@ -67,6 +67,17 @@ final class JdbcAnchorStore implements AnchorStore {
       "INSERT INTO public.audit_anchor_halt (environment, reason, checkpoint_id, halted_at)"
           + " VALUES (?, ?, ?, ?)";
 
+  private static final String INSERT_HALT_UNLESS_PENDING =
+      "INSERT INTO public.audit_anchor_halt (environment, reason, checkpoint_id, halted_at)"
+          + " SELECT n.environment, n.reason, n.checkpoint_id, n.halted_at"
+          + " FROM (VALUES (?::text, ?::text, ?::bigint, ?::timestamptz))"
+          + " AS n (environment, reason, checkpoint_id, halted_at)"
+          + " WHERE NOT EXISTS (SELECT 1 FROM public.audit_anchor_halt h"
+          + " WHERE h.environment = n.environment AND h.reason = n.reason"
+          + " AND h.checkpoint_id = n.checkpoint_id"
+          + " AND NOT EXISTS (SELECT 1 FROM public.audit_anchor_halt_ack a"
+          + " WHERE a.environment = h.environment AND a.halt_id = h.id))";
+
   private static final String ADVANCED_HEADS =
       "SELECT scope_type, scope_id, seq, hash FROM public.list_advanced_heads(?)";
 
@@ -348,6 +359,7 @@ final class JdbcAnchorStore implements AnchorStore {
           if (!match) {
             halt(
                 connection,
+                INSERT_HALT,
                 environment,
                 HaltReason.RESTORED_LEAF_MISMATCH,
                 checkpoint.id(),
@@ -362,19 +374,31 @@ final class JdbcAnchorStore implements AnchorStore {
     transaction(
         false,
         connection -> {
-          halt(connection, environment, reason, checkpointId, haltedAt);
+          halt(connection, INSERT_HALT, environment, reason, checkpointId, haltedAt);
+          return null;
+        });
+  }
+
+  @Override
+  public void haltUnlessPending(
+      String environment, HaltReason reason, long checkpointId, Instant haltedAt) {
+    transaction(
+        false,
+        connection -> {
+          halt(connection, INSERT_HALT_UNLESS_PENDING, environment, reason, checkpointId, haltedAt);
           return null;
         });
   }
 
   private static void halt(
       Connection connection,
+      String sql,
       String environment,
       HaltReason reason,
       long checkpointId,
       Instant haltedAt)
       throws SQLException {
-    try (PreparedStatement statement = connection.prepareStatement(INSERT_HALT)) {
+    try (PreparedStatement statement = connection.prepareStatement(sql)) {
       statement.setString(1, environment);
       statement.setString(2, reason.value());
       statement.setLong(3, checkpointId);

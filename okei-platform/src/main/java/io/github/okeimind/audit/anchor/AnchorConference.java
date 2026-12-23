@@ -36,8 +36,9 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>"Desde a conferência anterior" é o último id conferido por esta instância, guardado em memória
- * por ambiente: a primeira conferência depois da subida compara todos os checkpoints do ambiente.
- * Cada leitura do banco é uma transação curta; nenhuma fica aberta durante a WORM.
+ * por ambiente: a primeira conferência depois da subida compara todos os checkpoints do ambiente. A
+ * parada não é gravada de novo enquanto houver uma igual sem reconhecimento. Cada leitura do banco
+ * é uma transação curta; nenhuma fica aberta durante a WORM.
  */
 public final class AnchorConference {
 
@@ -180,9 +181,13 @@ public final class AnchorConference {
     return last;
   }
 
-  /** Divergência de conteúdo: alerta e parada do ambiente, em transação curta. */
+  /**
+   * Divergência de conteúdo: alerta sempre, e parada do ambiente, em transação curta, se não houver
+   * uma igual sem reconhecimento.
+   */
   private void diverge(String environment, List<Alert> alerts, long id, HaltReason reason) {
-    store.halt(environment, reason, id, clock.instant().truncatedTo(ChronoUnit.MICROS));
+    store.haltUnlessPending(
+        environment, reason, id, clock.instant().truncatedTo(ChronoUnit.MICROS));
     metrics.halted(environment, true);
     alert(environment, alerts, AnchorAlert.DIVERGENCE, id, reason.value());
   }

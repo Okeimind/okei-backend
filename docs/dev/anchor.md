@@ -176,7 +176,7 @@ A conferência diária (`AnchorConference`, agendada pelo `AnchorConferenceJob`)
 - Compara com a versão mais antiga da chave cada checkpoint gravado no banco desde a conferência anterior. Linha diferente do objeto gera `anchor_divergence` e grava a parada `checkpoint_differs`; linha sem chave, a parada `database_ahead`. A parada vale só no ambiente em que ocorreu, e o job para de gravar nele até o reconhecimento. A retenção de cada versão desses checkpoints precisa ir até o `created_at` mais o prazo; em modo compliance ela não encurta, e a data conferida uma vez continua valendo.
 - Intervalo acima de `okei.audit.verify.gap-limit` (1 h 15 min) entre os `genTime` de checkpoints consecutivos gera `anchor_gap`, sem parada.
 
-"Desde a conferência anterior" é o último id conferido pela instância, guardado em memória por ambiente. A primeira conferência depois da subida compara todos os checkpoints do ambiente; com mais de uma instância, cada uma compara a partir da própria marca. Com a WORM fora do ar, a conferência não confere nada e a marca fica.
+"Desde a conferência anterior" é o último id conferido pela instância, guardado em memória por ambiente. A primeira conferência depois da subida compara todos os checkpoints do ambiente; com mais de uma instância, cada uma compara a partir da própria marca. A parada pendente não é gravada de novo; reconhecida sem a linha corrigida, a conferência seguinte grava outra. Com a WORM fora do ar, a conferência não confere nada e a marca fica.
 
 ## Modo compliance
 
