@@ -137,7 +137,7 @@ O job emite `anchor_divergence`, `anchor_extra_version` e `anchor_restored_from_
 
 O adaptador local da WORM é um diretório com a regra no código: quem tem o sistema de arquivos apaga ou troca os arquivos, e o identificador de versão é sempre `1`. A escrita condicional do provedor, a listagem de versões pela API, o modo compliance e as permissões da identidade que grava em `checkpoints/` (sem apagar, sem mudar retenção, sem configurar o bucket) só o provedor real prova. Nos testes, o atacante é o administrador do banco, que nunca chama a WORM, e a WORM que acrescenta versões existe só em `src/test`.
 
-No perfil `local`, a WORM fica em `.okei-local/worm`, fora do Compose. Quem apaga o volume do banco (`docker compose down -v`) apaga também `.okei-local/worm/checkpoints/`; senão, a primeira rodada encontra checkpoints na WORM que o banco não tem e para com `checkpoints_missing`.
+No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fora do Compose, resolvida como caminho absoluto também quando a aplicação ou os testes rodam no diretório do módulo (vale o `.okei-local` que tem o `ports.env`). Ela sobrevive ao `docker compose down -v`. Quem apaga o volume do banco e sobe a aplicação à mão apaga também `.okei-local/worm/checkpoints/`; senão, a primeira rodada encontra checkpoints na WORM que o banco não tem e para com `checkpoints_missing`. O `LocalEnvironmentIT` faz essa limpeza sozinho quando encontra o banco novo, sem checkpoint nem parada.
 
 ## Riscos aceitos
 

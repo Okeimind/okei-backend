@@ -342,6 +342,12 @@ class LocalEnvironmentIT {
     @Test
     void writesASandboxCheckpointWithTheComposeTsaAndTheLocalWorm() throws Exception {
       assertThat(roleEnvironment.getActiveProfiles()).containsExactly("local", "worker");
+      Path wormDirectory =
+          io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration.directory(
+              roleEnvironment.getRequiredProperty(
+                  io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration.PROPERTY));
+      assertThat(wormDirectory).isEqualTo(LOCAL_DIR.resolve("worm"));
+      forgetCheckpointsOfAnOlderDatabase(wormDirectory);
       UUID organization = UUID.randomUUID();
       UUID account = UUID.randomUUID();
       try (Connection admin =
@@ -400,6 +406,35 @@ class LocalEnvironmentIT {
       assertThat(key).isEqualTo(String.format("checkpoints/sandbox/%020d", id));
       assertThat(worm.versions(key)).containsExactly(version);
       assertThat(worm.read(key, version)).isPresent();
+    }
+
+    /**
+     * A WORM local fica fora do Compose e sobrevive ao {@code down -v}. Com o banco novo (nenhum
+     * checkpoint nem parada), os checkpoints que a WORM ainda tem são de um banco anterior: o teste
+     * os apaga, para a rodada não parar com {@code checkpoints_missing}. Com o banco que já tem
+     * checkpoint, a WORM fica como está.
+     */
+    private void forgetCheckpointsOfAnOlderDatabase(Path wormDirectory) throws Exception {
+      try (Connection connection = workerDataSource.getConnection();
+          Statement statement = connection.createStatement();
+          ResultSet row =
+              statement.executeQuery(
+                  "SELECT (SELECT count(*) FROM public.audit_checkpoint)"
+                      + " + (SELECT count(*) FROM public.audit_anchor_halt)")) {
+        row.next();
+        if (row.getLong(1) > 0) {
+          return;
+        }
+      }
+      Path checkpoints = wormDirectory.resolve("checkpoints");
+      if (!Files.exists(checkpoints)) {
+        return;
+      }
+      try (java.util.stream.Stream<Path> files = Files.walk(checkpoints)) {
+        for (Path file : files.sorted(java.util.Comparator.reverseOrder()).toList()) {
+          Files.delete(file);
+        }
+      }
     }
   }
 

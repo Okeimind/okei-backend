@@ -35,7 +35,7 @@ docker compose --env-file .okei-local/ports.env down       # mantém os volumes 
 docker compose --env-file .okei-local/ports.env down -v    # apaga também os volumes
 ```
 
-A WORM local (`.okei-local/worm`) fica fora do Compose e sobrevive ao `down -v`. Quem apaga o volume do banco apaga também `.okei-local/worm/checkpoints/`: sem isso, o job de checkpoint do perfil `worker` encontra na WORM checkpoints que o banco novo não tem e para com `checkpoints_missing` (`docs/dev/anchor.md`).
+A WORM local (`.okei-local/worm` da raiz, também quando a aplicação ou os testes rodam no diretório do módulo) fica fora do Compose e sobrevive ao `down -v`. Quem apaga o volume do banco e sobe a aplicação à mão apaga também `.okei-local/worm/checkpoints/`: sem isso, o job de checkpoint do perfil `worker` encontra na WORM checkpoints que o banco novo não tem e para com `checkpoints_missing` (`docs/dev/anchor.md`). O `LocalEnvironmentIT` faz essa limpeza sozinho quando o banco é novo.
 
 ## Serviços e portas
 
