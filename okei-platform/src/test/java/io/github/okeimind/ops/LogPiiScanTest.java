@@ -431,6 +431,26 @@ class LogPiiScanTest {
    * key_ref}, o nome do gatilho a mais, o corpo da função trocada, o hash dele nem o {@code
    * proconfig}, e a falha do ciclo não traz nome de segmento do {@code pg_wal}.
    */
+  /**
+   * Caminhos de falha da ferramenta de operação (cadastro de operador, identidade recusada,
+   * provisionamento com a linha recusada na mensagem do driver, falha no {@code COMMIT}, falha
+   * inesperada e queda entre os dois eventos de estado): nenhum nome, argumento, linha recusada nem
+   * mensagem de exceção chega ao log nem às saídas, que trazem só o motivo e o SQLSTATE.
+   */
+  @Test
+  void opsToolFailurePathsLeaveNoCanaryInLogsNorInTheToolOutput() {
+    io.github.okeimind.ops.cli.OpsFailureLogScan scan =
+        io.github.okeimind.ops.cli.OpsFailureLogScan.run();
+
+    assertThat(scan.outputs).hasSize(8).allMatch(output -> output.startsWith("erro: "));
+    String output = String.join("", scan.lines) + String.join("", scan.outputs);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("tool values found in logs or outputs").isEmpty();
+    assertThat(output).doesNotContain("Failing row");
+  }
+
   @Test
   void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
       throws Exception {

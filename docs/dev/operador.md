@@ -86,6 +86,18 @@ A transação única usa a troca de escopo do `TenantContext` (`switchScope`), q
 
 Na API, o efeito vem pela `resolve_credential`, com o cache de 15 segundos: depois de desativar, a credencial da organização e as credenciais das contas dela recebem 403 em até 16 segundos em cada instância da aplicação, e voltam a 200 no mesmo prazo depois de reativar. As organizações irmãs não mudam. Com o contexto de outra organização, o `UPDATE (status)` da organização-alvo não muda nada, e o `app_api` recebe `42501`.
 
+## Regras de build
+
+O `ArchitectureTest` confere, com classes-isca em `archfixtures`:
+
+- o código de `ops.cli` e todo `main` de linha de comando não declaram ator por conta própria (`ActorContext`, `AuditActor.platform`, construtor de `AuditActor` ou `ActorType.PLATFORM`) e só chegam ao `AuditTrail.append` por um método que passa pela `OperatorIdentity`. A busca segue as chamadas método a método, em dois saltos ou mais (a ferramenta chama um serviço que grava), dentro de lambda e por interface injetada, descendo às implementações;
+- nenhum módulo depende de `ops.cli`, nem em dois saltos;
+- `ops.cli` não usa o pacote `internal` de outro módulo;
+- toda classe com `main` está na lista fixa do teste: `OkeiApplication` e `OpsTool`;
+- a troca de escopo do `TenantContext` só é chamada de `ops.cli`, direto, em dois saltos, por lambda e por interface injetada.
+
+O `append` já recusa o ator `platform` em tipo de evento que não é automático; as regras fecham o outro lado. O ArchUnit vê só o que o bytecode chama: reflexão e beans buscados por nome ficam com a revisão de código.
+
 ## Ferramenta interna nova
 
 Uma ferramenta interna nova fica em `ops.cli` e obtém o ator só pela `OperatorIdentity`: ela recebe o `--operator` do comando, abre a transação pelo `TenantContext` no escopo em que vai agir e chama `identity.call(operador, trabalho)` dentro dela. Nada de declarar ator por conta própria. Quando a ação é numa conta, a ferramenta abre o escopo `account` da conta, e o evento sai com `actor_type = operator`, `actor_id` do operador e `on_behalf_of` igual à conta, que o enxerga com a credencial dela; a conta irmã e outra organização não o veem. O ator e o `on_behalf_of` vêm do contexto, nunca de argumento da ação.

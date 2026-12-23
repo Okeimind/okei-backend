@@ -211,6 +211,10 @@ class ArchitectureTest {
           "java.util.random.RandomGenerator",
           "java.util.random.RandomGeneratorFactory");
 
+  /** Classes com {@code main} de linha de comando no código de produção. Lista fixa. */
+  static final Set<String> MAIN_CLASSES =
+      Set.of("io.github.okeimind.OkeiApplication", "io.github.okeimind.ops.cli.OpsTool");
+
   /** O comparador único do segredo da chave de API. */
   private static final String SECRET_COMPARATOR = "iam.internal.SecretComparator";
 
@@ -1447,6 +1451,305 @@ class ArchitectureTest {
     }
   }
 
+  /**
+   * Regra 18: nenhuma classe fora de {@code ops.cli} alcança {@code ops.cli}, direto ou por outras
+   * classes da raiz em qualquer número de saltos. A ferramenta de operação depende dos módulos, e
+   * nenhum módulo depende dela.
+   */
+  static ArchRule nothingDependsOnTheOpsTool(String root) {
+    String opsCli = root + ".ops.cli";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not reach ops.cli, directly or through other classes, from outside ops.cli") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (isUnder(opsCli, origin.getPackageName())) {
+                  return;
+                }
+                Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
+                Deque<JavaClass> queue = new ArrayDeque<>();
+                reachedFrom.put(origin, origin);
+                queue.add(origin);
+                while (!queue.isEmpty()) {
+                  JavaClass current = queue.poll();
+                  for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
+                    JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                    if (isUnder(opsCli, target.getPackageName())) {
+                      events.add(
+                          SimpleConditionEvent.violated(
+                              origin,
+                              pathTo(origin, current, reachedFrom)
+                                  + ": "
+                                  + dependency.getDescription()));
+                    } else if (isUnder(root, target.getPackageName())
+                        && !reachedFrom.containsKey(target)) {
+                      reachedFrom.put(target, current);
+                      queue.add(target);
+                    }
+                  }
+                }
+              }
+            });
+  }
+
+  /** Regra 19: {@code ops.cli} não usa o pacote {@code internal} de outro módulo. */
+  static ArchRule opsToolUsesNoInternalOfAnotherModule(String root) {
+    String opsCli = root + ".ops.cli";
+    return classes()
+        .that()
+        .resideInAPackage(opsCli + "..")
+        .should(
+            new ArchCondition<JavaClass>("not use the internal package of another module") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                for (Dependency dependency : origin.getDirectDependenciesFromSelf()) {
+                  JavaClass target = dependency.getTargetClass().getBaseComponentType();
+                  Optional<String> module = moduleOf(root, target.getPackageName());
+                  if (module.isPresent()
+                      && !module.get().equals("ops")
+                      && isUnder(
+                          root + "." + module.get() + ".internal", target.getPackageName())) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            dependency,
+                            dependency.getDescription()
+                                + " (internal of module "
+                                + module.get()
+                                + ")"));
+                  }
+                }
+              }
+            });
+  }
+
+  /**
+   * Regra 20: toda classe com {@code main} de linha de comando está na lista fixa: a aplicação e a
+   * ferramenta de operação.
+   */
+  static ArchRule onlyTheListedClassesHaveAMain(String root, Set<String> allowed) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>("have a command line main only if listed") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (hasMain(origin) && !allowed.contains(origin.getName())) {
+                  events.add(
+                      SimpleConditionEvent.violated(
+                          origin, origin.getName() + " has a main outside the fixed list"));
+                }
+              }
+            });
+  }
+
+  private static boolean hasMain(JavaClass type) {
+    return type.getMethods().stream().anyMatch(ArchitectureTest::isMain);
+  }
+
+  private static boolean isMain(JavaCodeUnit unit) {
+    return unit.getName().equals("main")
+        && unit.getModifiers().contains(com.tngtech.archunit.core.domain.JavaModifier.STATIC)
+        && unit.getRawParameterTypes().size() == 1
+        && unit.getRawParameterTypes().getFirst().getName().equals(String[].class.getName());
+  }
+
+  /**
+   * Regra 21: o código de {@code ops.cli} e todo {@code main} de linha de comando não declaram ator
+   * por conta própria ({@code ActorContext}, {@code AuditActor.platform}, o construtor de {@code
+   * AuditActor} ou {@code ActorType.PLATFORM}) e só chegam ao {@code AuditTrail.append} por um
+   * método que passa pela {@code OperatorIdentity}. A busca é por método: segue as chamadas e as
+   * referências de método em qualquer número de saltos, desce dos métodos de interface ou abstratos
+   * às implementações na raiz, e enxerga a lambda, cujas chamadas o ArchUnit atribui ao método que
+   * a contém. A busca não entra na {@code OperatorIdentity}, que declara o ator, nem no módulo
+   * {@code audit}, que é o próprio mecanismo do ator e da trilha e compara o tipo do ator.
+   */
+  static ArchRule opsToolDeclaresNoActorAndAppendsOnlyThroughTheOperatorIdentity(String root) {
+    String identity = root + ".iam.operator.OperatorIdentity";
+    String audit = root + ".audit";
+    String opsCli = root + ".ops.cli";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "declare no actor and reach audit append only through the OperatorIdentity,"
+                    + " from ops.cli and from every command line main") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                List<JavaCodeUnit> starts =
+                    isUnder(opsCli, origin.getPackageName())
+                        ? List.copyOf(origin.getCodeUnits())
+                        : origin.getMethods().stream()
+                            .filter(ArchitectureTest::isMain)
+                            .map(JavaCodeUnit.class::cast)
+                            .toList();
+                Set<String> reported = new HashSet<>();
+                for (JavaCodeUnit start : starts) {
+                  walkCodeUnits(
+                      root,
+                      start,
+                      unit ->
+                          unit.getOwner().getName().equals(identity)
+                              || isUnder(audit, unit.getOwner().getPackageName()),
+                      unit -> declaredActors(root, unit),
+                      (path, description) -> {
+                        if (reported.add(path + description)) {
+                          events.add(
+                              SimpleConditionEvent.violated(
+                                  origin,
+                                  "Class <" + origin.getName() + "> " + path + ": " + description));
+                        }
+                      });
+                  walkCodeUnits(
+                      root,
+                      start,
+                      unit ->
+                          callsIdentity(unit, identity)
+                              || isUnder(audit, unit.getOwner().getPackageName()),
+                      unit ->
+                          appendCalls(root, unit).stream()
+                              .map(access ->
+                                  access.getDescription() + " (outside the OperatorIdentity)")
+                              .toList(),
+                      (path, description) -> {
+                        if (reported.add(path + description)) {
+                          events.add(
+                              SimpleConditionEvent.violated(
+                                  origin,
+                                  "Class <" + origin.getName() + "> " + path + ": " + description));
+                        }
+                      });
+                }
+              }
+            });
+  }
+
+  private static boolean callsIdentity(JavaCodeUnit unit, String identity) {
+    return unit.getMethodCallsFromSelf().stream()
+            .anyMatch(call ->
+                call.getTargetOwner().getName().equals(identity)
+                    && (call.getName().equals("call") || call.getName().equals("run")))
+        || unit.getMethodReferencesFromSelf().stream()
+            .anyMatch(reference -> reference.getTargetOwner().getName().equals(identity));
+  }
+
+  private static List<JavaCodeUnitAccess<?>> appendCalls(String root, JavaCodeUnit unit) {
+    List<JavaCodeUnitAccess<?>> found = new ArrayList<>();
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(unit.getMethodCallsFromSelf());
+    accesses.addAll(unit.getMethodReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      if (callsMethodOf(access, root + ".audit.AuditTrail", "append")) {
+        found.add(access);
+      }
+    }
+    return found;
+  }
+
+  /** Declarações de ator feitas no método: chamada, referência ou acesso à constante. */
+  private static List<String> declaredActors(String root, JavaCodeUnit unit) {
+    String context = root + ".audit.ActorContext";
+    String actor = root + ".audit.AuditActor";
+    String type = root + ".audit.ActorType";
+    List<String> found = new ArrayList<>();
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(unit.getMethodCallsFromSelf());
+    accesses.addAll(unit.getMethodReferencesFromSelf());
+    accesses.addAll(unit.getConstructorCallsFromSelf());
+    accesses.addAll(unit.getConstructorReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      String owner = access.getTargetOwner().getName();
+      String name = access.getName();
+      if (owner.equals(context) && (name.equals("call") || name.equals("run"))
+          || owner.equals(actor) && (name.equals("platform") || name.equals("<init>"))) {
+        found.add(access.getDescription() + " (declares an actor)");
+      }
+    }
+    for (JavaFieldAccess access : unit.getFieldAccesses()) {
+      if (access.getTargetOwner().getName().equals(type) && access.getName().equals("PLATFORM")) {
+        found.add(access.getDescription() + " (declares the platform actor)");
+      }
+    }
+    return found;
+  }
+
+  /**
+   * Percorre os métodos que o método inicial alcança na raiz (chamadas, referências e as
+   * implementações dos métodos de interface ou abstratos) e entrega o que o detector achar em cada
+   * um, com o caminho. Não entra nos métodos do predicado {@code stop}, nem no inicial quando ele
+   * mesmo casa com o predicado.
+   */
+  private static void walkCodeUnits(
+      String root,
+      JavaCodeUnit start,
+      java.util.function.Predicate<JavaCodeUnit> stop,
+      java.util.function.Function<JavaCodeUnit, List<String>> detector,
+      java.util.function.BiConsumer<String, String> found) {
+    if (stop.test(start)) {
+      return;
+    }
+    Map<JavaCodeUnit, JavaCodeUnit> reachedFrom = new LinkedHashMap<>();
+    Deque<JavaCodeUnit> queue = new ArrayDeque<>();
+    reachedFrom.put(start, start);
+    queue.add(start);
+    while (!queue.isEmpty()) {
+      JavaCodeUnit current = queue.poll();
+      for (String description : detector.apply(current)) {
+        found.accept(unitPath(start, current, reachedFrom), description);
+      }
+      for (JavaCodeUnit target : calledCodeUnits(root, current)) {
+        if (!stop.test(target) && !reachedFrom.containsKey(target)) {
+          reachedFrom.put(target, current);
+          queue.add(target);
+        }
+      }
+    }
+  }
+
+  private static Set<JavaCodeUnit> calledCodeUnits(String root, JavaCodeUnit unit) {
+    Set<JavaCodeUnit> targets = new java.util.LinkedHashSet<>();
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(unit.getMethodCallsFromSelf());
+    accesses.addAll(unit.getMethodReferencesFromSelf());
+    accesses.addAll(unit.getConstructorCallsFromSelf());
+    accesses.addAll(unit.getConstructorReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      JavaClass owner = access.getTargetOwner();
+      if (!isUnder(root, owner.getPackageName())) {
+        continue;
+      }
+      String[] parameters =
+          access.getTarget().getRawParameterTypes().stream()
+              .map(JavaClass::getName)
+              .toArray(String[]::new);
+      owner
+          .tryGetCodeUnitWithParameterTypeNames(access.getName(), List.of(parameters))
+          .ifPresent(targets::add);
+      for (JavaClass subclass : owner.getAllSubclasses()) {
+        if (isUnder(root, subclass.getPackageName())) {
+          subclass
+              .tryGetCodeUnitWithParameterTypeNames(access.getName(), List.of(parameters))
+              .ifPresent(targets::add);
+        }
+      }
+    }
+    return targets;
+  }
+
+  private static String unitPath(
+      JavaCodeUnit start, JavaCodeUnit current, Map<JavaCodeUnit, JavaCodeUnit> reachedFrom) {
+    Deque<String> names = new ArrayDeque<>();
+    for (JavaCodeUnit step = current; !step.equals(start); step = reachedFrom.get(step)) {
+      names.addFirst(step.getFullName());
+    }
+    names.addFirst(start.getFullName());
+    return "<" + String.join("> via <", names) + ">";
+  }
+
   // Código de produção
 
   static Stream<Named<ArchRule>> productionRules() {
@@ -1481,7 +1784,15 @@ class ArchitectureTest {
         Named.of(
             "storage only through the environment component",
             storagePortOnlyThroughTheEnvironmentComponent(ROOT)),
-        Named.of("scope switch only in ops.cli", onlyTheOpsToolSwitchesTheTenantScope(ROOT)));
+        Named.of("scope switch only in ops.cli", onlyTheOpsToolSwitchesTheTenantScope(ROOT)),
+        Named.of("nothing depends on ops.cli", nothingDependsOnTheOpsTool(ROOT)),
+        Named.of(
+            "ops.cli without internal of other modules",
+            opsToolUsesNoInternalOfAnotherModule(ROOT)),
+        Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
+        Named.of(
+            "ops.cli actor only through the operator identity",
+            opsToolDeclaresNoActorAndAppendsOnlyThroughTheOperatorIdentity(ROOT)));
   }
 
   @ParameterizedTest(name = "{0}")
@@ -1965,6 +2276,82 @@ class ArchitectureTest {
             base + "state.TwoHopContextMachine> via <" + base + "internal.ContextBridge",
             base + "state.TwoHopJdbcMachine> via <" + base + "internal.ConnectionBridge"),
         List.of(base + "state.PureMachine"));
+  }
+
+  @Test
+  void opsToolDeclaringAnActorOrAppendingOutsideTheOperatorIdentityIsRejected() {
+    String base = FIXTURES + ".opstool.";
+    assertViolations(
+        opsToolDeclaresNoActorAndAppendsOnlyThroughTheOperatorIdentity(FIXTURES + ".opstool"),
+        fixtures("opstool"),
+        List.of(
+            base
+                + "ops.cli.DirectPlatform> <"
+                + base
+                + "ops.cli.DirectPlatform.run(java.lang.String)>: ",
+            base + "ops.cli.PlatformByEnum>",
+            base + "ops.cli.TwoHopPlatform> <",
+            base + "privacy.Purger.purge(java.lang.String)>: ",
+            base + "ops.cli.InjectedPlatform> <",
+            base + "privacy.internal.PlatformCleaner.clean(java.lang.String)>: ",
+            base + "ops.cli.AppendWithoutIdentity>",
+            base + "ops.cli.TwoHopAppend> <",
+            base + "envelopes.CancelService.cancel(java.lang.String)>: ",
+            base + "ops.cli.InjectedAppend> <",
+            base + "envelopes.internal.TrailArchive.archive(java.lang.String)>: ",
+            base + "envelopes.BatchMain>"),
+        List.of(
+            base + "ops.cli.IdentifiedCancel",
+            base + "ops.cli.Dispatcher",
+            base + "ops.cli.ToolMain",
+            base + "iam.operator.OperatorIdentity"));
+  }
+
+  @Test
+  void dependingOnTheOpsToolIsRejectedAlsoInTwoHops() {
+    String base = FIXTURES + ".opstool.";
+    assertViolations(
+        nothingDependsOnTheOpsTool(FIXTURES + ".opstool"),
+        fixtures("opstool"),
+        List.of(
+            base + "envelopes.internal.ToolBridge>",
+            base + "webhooks.UsesTheTool> via <" + base + "envelopes.internal.ToolBridge>"),
+        List.of(base + "envelopes.CancelService", base + "privacy.Purger"));
+  }
+
+  @Test
+  void opsToolUsingTheInternalOfAnotherModuleIsRejected() {
+    String base = FIXTURES + ".opstool.";
+    assertViolations(
+        opsToolUsesNoInternalOfAnotherModule(FIXTURES + ".opstool"),
+        fixtures("opstool"),
+        List.of(base + "ops.cli.InternalShortcut."),
+        List.of(base + "ops.cli.IdentifiedCancel", base + "ops.cli.Dispatcher"));
+  }
+
+  @Test
+  void mainOutsideTheFixedListIsRejected() {
+    String base = FIXTURES + ".opstool.";
+    assertViolations(
+        onlyTheListedClassesHaveAMain(FIXTURES + ".opstool", Set.of(base + "ops.cli.ToolMain")),
+        fixtures("opstool"),
+        List.of(base + "envelopes.BatchMain has a main outside the fixed list"),
+        List.of(base + "ops.cli.ToolMain"));
+  }
+
+  /** As regras 18 a 21 valem para as classes reais: os dois main e o mecanismo de identidade. */
+  @Test
+  void productionMainsAndOperatorIdentityAreTheOnesTheOpsRulesName() {
+    assertThat(
+            production.stream()
+                .filter(ArchitectureTest::hasMain)
+                .map(JavaClass::getName)
+                .collect(java.util.stream.Collectors.toSet()))
+        .isEqualTo(MAIN_CLASSES);
+    assertThat(production.contain(ROOT + ".iam.operator.OperatorIdentity")).isTrue();
+    assertThat(production.contain(ROOT + ".audit.ActorContext")).isTrue();
+    assertThat(production.contain(ROOT + ".audit.AuditTrail")).isTrue();
+    assertThat(production.containPackage(ROOT + ".ops.cli")).isTrue();
   }
 
   @Test
