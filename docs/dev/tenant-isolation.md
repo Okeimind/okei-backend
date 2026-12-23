@@ -260,6 +260,7 @@ Colunas da regra no banco principal:
 | `document.name` | `V10__envelopes.sql` | não precisa |
 | `signing_link.token_sha256`, `signing_session.session_sha256` | `V10__envelopes.sql` | não precisa |
 | `idempotency_record.idempotency_key_sha256`, `idempotency_record.request_sha256` | `V13__idempotency.sql`, que cria as colunas | não precisa |
+| `outbox_event.payload` | `V19__outbox_event.sql`, que cria a coluna | não precisa, a coluna nasce vazia |
 
 Ficam fora da regra, com o motivo na lista de exceções do teste: `audit_checkpoint.tsa_token` (carimbo público da TSA), `document.dtbs_sha256` (hash dos atributos assinados, que quem tem os bytes já conhece e que não aparece na validação pública) e `signer.key_ref` (UUID opaco da chave no keystore). Nenhuma delas é segredo, pseudônimo ou dado pessoal.
 
@@ -290,6 +291,10 @@ O índice único `(environment, owner_type, owner_id, method, route, idempotency
 As colunas de tenant são as do escopo em que a requisição rodou, para a linha passar pela política na transação do negócio. A credencial de conta grava `owner_type = 'account'` com `owner_id = account_id` (`CHECK`). A credencial de organização grava `owner_type = 'organization'` com `owner_id = organization_id` (`CHECK`) e `account_id` nulo no escopo `org`; quando age numa conta-alvo, a requisição roda no escopo `account` dela, e a linha leva essa conta em `account_id`. Por isso o escopo `account` de uma conta vê os registros da própria credencial de conta e os que a organização gravou agindo nessa conta, e não vê os da conta irmã nem os do escopo `org`. O escopo `org` vê todos os registros da organização no ambiente.
 
 `app_api` tem `SELECT`, `INSERT` e `DELETE` (troca do registro vencido), sem `UPDATE` nem `TRUNCATE`. `app_worker` tem `SELECT` e `DELETE`, para a limpeza dos vencidos. `app_seal` e `app_validator` não têm acesso.
+
+## Outbox
+
+A `V19__outbox_event.sql` cria `outbox_event`, tabela de tenant com a política padrão, RLS forçada, `account_id` e `envelope_id` obrigatórios, a chave composta para `account` e a chave composta para `envelope (id, account_id, organization_id, environment)`, que prende o trio da linha ao do envelope. `app_api`, `app_worker` e `app_seal` leem e inserem, sem `dispatched_at`; nenhum papel de runtime altera, apaga ou esvazia a tabela, e o `app_validator` não tem acesso. O escritor, o payload e a conferência com a trilha estão em `docs/dev/outbox.md`.
 
 ## Funções de bootstrap
 
@@ -411,7 +416,7 @@ Toda tabela de tenant nova com `environment` entra na lista fixa do `Environment
 - toda tabela de tenant tem uma única política, `tenant_isolation`, permissiva, para todos os comandos e todos os papéis, com `USING` e `WITH CHECK` iguais à expressão da variante dela (padrão, `account` ou `organization`). A expressão de cada variante fica fixa no teste, nunca lida das migrações: o teste cria uma política de referência com esse texto numa transação desfeita e compara a saída do `pg_get_expr`. Iscas cobrem política sem a condição de `app.xact_id`, segunda política permissiva, política `RESTRICTIVE`, `WITH CHECK` ausente, `ELSE true` no `CASE` do escopo, política só de `SELECT` ou só para um papel e tabela só com `organization_id` e sem RLS;
 - toda tabela de tenant com `account_id` tem a chave composta para `account (id, organization_id, environment)`, validada; onde `account_id` aceita nulo, e na própria `account`, há também `organization_id` para `organization (id)`. Uma isca tira o `WITH CHECK` e as duas chaves de `api_credential`, numa transação desfeita;
 - nenhum papel de runtime tem `UPDATE` em `organization_id`, `account_id` ou `environment` de tabela de tenant, nem no `id` de `organization` e de `account`;
-- em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`; em `idempotency_record`, a matriz descrita em "Registro de idempotência";
+- em `organization` e `account`, os papéis de runtime têm exatamente a matriz de grants fixa no teste: `SELECT` para `app_api`, `app_worker` e `app_seal`, e nada para o `app_validator`; em `idempotency_record`, a matriz descrita em "Registro de idempotência"; em `outbox_event`, a matriz descrita em "Outbox", com uma isca de `UPDATE (dispatched_at)`, de `DELETE` e de leitura pelo `app_validator`;
 - nenhum papel de runtime é dono de tabela, visão ou sequência, nem tem `TRUNCATE` em tabela de tenant;
 - toda relação da aplicação, salvo o histórico do Flyway, é do `app_migrator`, e toda função é do `app_migrator`, do `app_bootstrap` ou do `app_queue`;
 - atributos dos papéis, inclusive o `app_queue` sem login e sem `BYPASSRLS`; nenhum papel de runtime nem o `app_migrator` é membro, direto ou por herança, de papel com `SUPERUSER`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB` ou `REPLICATION`, do `app_bootstrap`, do `app_queue`, do `app_migrator`, do dono do banco corrente (`datdba`) ou de dono de schema, relação ou função da aplicação; e ausência de valores `app.*` ou `row_security` gravados por papel. A isca do dono do banco passa o banco a um papel sem atributo e o schema `public` ao `app_migrator`, numa transação desfeita;

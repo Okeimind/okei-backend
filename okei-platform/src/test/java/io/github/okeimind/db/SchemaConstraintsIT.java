@@ -1538,4 +1538,175 @@ class SchemaConstraintsIT {
         + String.join(", ", java.util.Collections.nCopies(row.size(), "?"))
         + ")";
   }
+
+  // outbox_event
+
+  /** Colunas do outbox, na ordem do catálogo. Lista fixa. */
+  private static final List<String> OUTBOX_COLUMNS =
+      List.of(
+          "event_id uuid not null",
+          "organization_id uuid not null",
+          "account_id uuid not null",
+          "environment text not null",
+          "envelope_id uuid not null",
+          "sequence bigint not null",
+          "type text not null",
+          "payload jsonb not null",
+          "created_at timestamp with time zone not null",
+          "dispatched_at timestamp with time zone null");
+
+  @Test
+  void outboxEventHasTheFixedColumnsWithoutDefaults() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.attname || ' ' || pg_catalog.format_type(a.atttypid, a.atttypmod)"
+                      + " || CASE WHEN a.attnotnull THEN ' not null' ELSE ' null' END"
+                      + " FROM pg_catalog.pg_attribute a"
+                      + " WHERE a.attrelid = 'public.outbox_event'::regclass"
+                      + " AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum"))
+          .containsExactlyElementsOf(OUTBOX_COLUMNS);
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT a.attname FROM pg_catalog.pg_attribute a"
+                      + " WHERE a.attrelid = 'public.outbox_event'::regclass"
+                      + " AND a.attnum > 0 AND (a.atthasdef OR a.attidentity <> ''"
+                      + " OR a.attgenerated <> '')"))
+          .as("sem DEFAULT: id e instantes vêm da aplicação")
+          .isEmpty();
+    }
+  }
+
+  @Test
+  void outboxEventIndexesAndKeysAreTheFixedDefinitions() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT pg_catalog.pg_get_indexdef(i.indexrelid) FROM pg_catalog.pg_index i"
+                      + " WHERE i.indrelid = 'public.outbox_event'::regclass ORDER BY 1"))
+          .containsExactly(
+              "CREATE INDEX outbox_event_tenant_idx ON public.outbox_event USING btree"
+                  + " (organization_id, account_id)",
+              "CREATE UNIQUE INDEX outbox_event_pkey ON public.outbox_event USING btree"
+                  + " (event_id)",
+              "CREATE UNIQUE INDEX outbox_event_sequence_key ON public.outbox_event USING btree"
+                  + " (envelope_id, sequence)");
+      assertThat(
+              strings(
+                  admin,
+                  "SELECT conname || ' ' || pg_catalog.pg_get_constraintdef(oid)"
+                      + " FROM pg_catalog.pg_constraint"
+                      + " WHERE conrelid = 'public.outbox_event'::regclass AND contype = 'f'"
+                      + " ORDER BY 1"))
+          .containsExactly(
+              "outbox_event_account_fkey FOREIGN KEY (account_id, organization_id, environment)"
+                  + " REFERENCES account(id, organization_id, environment)",
+              "outbox_event_envelope_fkey FOREIGN KEY (envelope_id, account_id, organization_id,"
+                  + " environment) REFERENCES envelope(id, account_id, organization_id,"
+                  + " environment)");
+    }
+  }
+
+  static Stream<Arguments> outboxBaits() {
+    return Stream.of(
+        Arguments.of("event_id versão 4", Map.of("event_id", UUID.randomUUID()), "23514"),
+        Arguments.of("sequence zero", Map.of("sequence", 0L), "23514"),
+        Arguments.of("sequence negativa", Map.of("sequence", -1L), "23514"),
+        Arguments.of("tipo em maiúsculas", Map.of("type", "Envelope.created"), "23514"),
+        Arguments.of("tipo sem ação", Map.of("type", "envelope"), "23514"),
+        Arguments.of("tipo com três partes", Map.of("type", "envelope.created.now"), "23514"),
+        Arguments.of("payload que não é objeto", Map.of("payload", "[]"), "23514"),
+        Arguments.of(
+            "payload acima do teto",
+            Map.of("payload", "{\"a\": \"" + "x".repeat(4100) + "\"}"),
+            "23514"),
+        Arguments.of("ambiente desconhecido", Map.of("environment", "staging"), "23514"),
+        Arguments.of("conta de outra organização", Map.of("account_id", Y_PROD), "23503"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("outboxBaits")
+  void outboxEventChecksRefuseTheirBaits(
+      String description, Map<String, @Nullable Object> overrides, String state)
+      throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            Map<String, @Nullable Object> row = outboxRow(admin);
+            row.putAll(overrides);
+            assertThat(outboxFailure(admin, row)).isEqualTo(state);
+          });
+    }
+  }
+
+  @Test
+  void outboxEventValidRowPassesAndTheSequenceIsUniquePerEnvelope() throws SQLException {
+    try (Connection admin = database.admin()) {
+      inTransaction(
+          admin,
+          () -> {
+            Map<String, @Nullable Object> row = outboxRow(admin);
+            row.put("payload", "{\"a\": \"" + "x".repeat(4000) + "\"}");
+            insertOutbox(admin, row);
+            Map<String, @Nullable Object> twin = new LinkedHashMap<>(row);
+            twin.put("event_id", IDS.next());
+            assertThat(outboxFailure(admin, twin)).isEqualTo("23505");
+            Map<String, @Nullable Object> next = new LinkedHashMap<>(row);
+            next.put("event_id", IDS.next());
+            next.put("sequence", 2L);
+            insertOutbox(admin, next);
+          });
+    }
+  }
+
+  /** Linha válida, com um envelope novo de X gravado na transação corrente. */
+  private static Map<String, @Nullable Object> outboxRow(Connection admin) throws SQLException {
+    UUID envelope = EnvelopeFixtures.envelopeRow(admin, X, NOW);
+    Map<String, @Nullable Object> row = new LinkedHashMap<>();
+    row.put("event_id", IDS.next());
+    row.put("organization_id", X.organizationId());
+    row.put("account_id", X.accountId());
+    row.put("environment", X.environment());
+    row.put("envelope_id", envelope);
+    row.put("sequence", 1L);
+    row.put("type", "envelope.created");
+    row.put("payload", "{}");
+    row.put("created_at", NOW);
+    return row;
+  }
+
+  private static void insertOutbox(Connection admin, Map<String, @Nullable Object> row)
+      throws SQLException {
+    EnvelopeFixtures.update(admin, outboxInsert(row), row.values().toArray());
+  }
+
+  /** SQLSTATE da gravação recusada; a transação continua, pelo savepoint. */
+  private static String outboxFailure(Connection admin, Map<String, @Nullable Object> row)
+      throws SQLException {
+    var savepoint = admin.setSavepoint();
+    try {
+      EnvelopeFixtures.update(admin, outboxInsert(row), row.values().toArray());
+      throw new AssertionError("the outbox row was accepted");
+    } catch (PSQLException e) {
+      return e.getSQLState();
+    } finally {
+      admin.rollback(savepoint);
+    }
+  }
+
+  private static String outboxInsert(Map<String, @Nullable Object> row) {
+    List<String> values = new ArrayList<>();
+    for (String column : row.keySet()) {
+      values.add(column.equals("payload") ? "?::jsonb" : "?");
+    }
+    return "INSERT INTO public.outbox_event ("
+        + String.join(", ", row.keySet())
+        + ") VALUES ("
+        + String.join(", ", values)
+        + ")";
+  }
 }

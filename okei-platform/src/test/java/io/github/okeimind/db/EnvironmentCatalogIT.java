@@ -69,6 +69,7 @@ class EnvironmentCatalogIT {
           "public.file",
           "public.idempotency_record",
           "public.job",
+          "public.outbox_event",
           "public.signature_field",
           "public.signer",
           "public.signing_link",
@@ -152,6 +153,8 @@ class EnvironmentCatalogIT {
                 admin, IDS, LOCATIONS.get(tenant.environment()), tenant, now));
         admin.commit();
         admin.setAutoCommit(true);
+        EnvelopeFixtures.insert(
+            admin, "outbox_event", rowFor(admin, "public.outbox_event", tenant, tenant));
       }
     }
   }
@@ -685,6 +688,19 @@ class EnvironmentCatalogIT {
         yield row;
       }
       case "idempotency_record" -> idempotencyRow(tenant, now);
+      case "outbox_event" -> {
+        Map<String, @Nullable Object> row = new LinkedHashMap<>();
+        row.put("event_id", IDS.next());
+        row.put("organization_id", tenant.organizationId());
+        row.put("account_id", tenant.accountId());
+        row.put("environment", tenant.environment());
+        row.put("envelope_id", ENVELOPES.get(parents).envelope());
+        row.put("sequence", 1L + Math.floorMod(IDS.next().getLeastSignificantBits(), 1_000_000L));
+        row.put("type", "envelope.created");
+        row.put("payload", jsonb("{}"));
+        row.put("created_at", now);
+        yield row;
+      }
       case "job" -> {
         Map<String, @Nullable Object> row = new LinkedHashMap<>();
         row.put("id", IDS.next());

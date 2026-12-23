@@ -54,6 +54,7 @@ class StatisticsCatalogIT {
           "idempotency_record.idempotency_key_sha256",
           "idempotency_record.request_sha256",
           "job.lease_token",
+          "outbox_event.payload",
           "signer.email_enc",
           "signer.email_masked",
           "signer.external_reference",
@@ -76,7 +77,7 @@ class StatisticsCatalogIT {
 
   /** Colunas da regra que não seguem um nome da lista acima. */
   private static final List<String> RULE_COLUMNS_BY_NAME =
-      List.of("audit_event.payload", "document.name");
+      List.of("audit_event.payload", "document.name", "outbox_event.payload");
 
   /** Colunas com nome da regra que não são da regra, cada uma com o motivo. */
   private static final Map<String, String> NAMES_OUTSIDE_THE_RULE =
@@ -127,6 +128,9 @@ class StatisticsCatalogIT {
       UUID envelope = envelope(admin, organization, account);
       if (hasTable(admin, "audit_event")) {
         trail(admin, organization, account, envelope);
+      }
+      if (hasTable(admin, "outbox_event")) {
+        outbox(admin, organization, account, envelope);
       }
       if (hasTable(admin, "idempotency_record")) {
         idempotencyRecord(admin, organization, account);
@@ -242,6 +246,25 @@ class StatisticsCatalogIT {
       admin.commit();
     } finally {
       admin.setAutoCommit(true);
+    }
+  }
+
+  /** Um evento de outbox do envelope, com destino mascarado no payload. */
+  private static void outbox(Connection admin, UUID organization, UUID account, UUID envelope)
+      throws SQLException {
+    UuidV7Generator ids = new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC));
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.outbox_event (event_id, organization_id, account_id, environment,"
+                + " envelope_id, sequence, type, payload, created_at)"
+                + " VALUES (?, ?, ?, 'production', ?, 1, 'otp.sent', ?::jsonb, now())")) {
+      statement.setObject(1, ids.next());
+      statement.setObject(2, organization);
+      statement.setObject(3, account);
+      statement.setObject(4, envelope);
+      statement.setString(
+          5, "{\"channel\": \"email\", \"masked_destination\": \"c***@example.com\"}");
+      statement.executeUpdate();
     }
   }
 
