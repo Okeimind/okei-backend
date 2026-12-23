@@ -12,6 +12,7 @@ import io.github.okeimind.api.ratelimit.RateLimitConfiguration;
 import io.github.okeimind.api.security.TargetAccountConfiguration;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
 import jakarta.servlet.Filter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -76,9 +77,10 @@ class ApiRoleRegistrationTest {
     }
   }
 
+  /** Fora do modo local, o worker só sobe com uma {@code WormPort} em modo compliance. */
   @Nested
   @ActiveProfiles("worker")
-  @Import(InMemoryKms.class)
+  @Import({InMemoryKms.class, CompliantWormConfiguration.class})
   class Worker extends RoleContext {
     Worker() {
       super("worker");
@@ -88,6 +90,7 @@ class ApiRoleRegistrationTest {
     static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       ProfilesHealthTest.registerTsa(registry);
       ProfilesHealthTest.registerKeystore(registry);
+      registry.add("okei.worm.minimum-retention", () -> "P3650D");
     }
   }
 
