@@ -8,10 +8,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -94,11 +96,12 @@ public final class AnchorConference {
   public Result run(String environment) {
     CheckpointWorm.prefix(environment);
     List<Alert> alerts = new ArrayList<>();
+    Set<Long> notCompliant = new HashSet<>();
     @Nullable Mark previous = marks.get(environment);
     long through = previous == null ? 0 : previous.id();
     try {
-      versions(environment, alerts);
-      Mark last = compareSince(environment, previous, alerts);
+      versions(environment, alerts, notCompliant);
+      Mark last = compareSince(environment, previous, alerts, notCompliant);
       if (last != null) {
         marks.put(environment, last);
         through = last.id();
@@ -121,7 +124,7 @@ public final class AnchorConference {
   }
 
   /** Versões de todas as chaves do ambiente e o modo de cada uma. */
-  private void versions(String environment, List<Alert> alerts) {
+  private void versions(String environment, List<Alert> alerts, Set<Long> notCompliant) {
     for (long id : worm.keys(environment).ids()) {
       List<String> versions = worm.versions(environment, id);
       if (versions.size() > 1) {
@@ -130,6 +133,7 @@ public final class AnchorConference {
       for (String version : versions) {
         if (!compliance.modeCompliant(worm.retention(environment, id, version))) {
           alert(environment, alerts, AnchorAlert.DIVERGENCE, id, NOT_COMPLIANT);
+          notCompliant.add(id);
           break;
         }
       }
@@ -138,7 +142,7 @@ public final class AnchorConference {
 
   /** Compara com a WORM os checkpoints gravados depois da marca e confere a lacuna entre eles. */
   private @Nullable Mark compareSince(
-      String environment, @Nullable Mark previous, List<Alert> alerts) {
+      String environment, @Nullable Mark previous, List<Alert> alerts, Set<Long> notCompliant) {
     Mark last = previous;
     for (long id : store.checkpointIdsAfter(environment, previous == null ? 0 : previous.id())) {
       Optional<StoredCheckpoint> found = store.checkpoint(environment, id);
@@ -159,7 +163,7 @@ public final class AnchorConference {
         if (!same) {
           diverge(environment, alerts, id, HaltReason.CHECKPOINT_DIFFERS);
         }
-        for (String version : versions) {
+        for (String version : notCompliant.contains(id) ? List.<String>of() : versions) {
           if (!compliance.versionCompliant(
               worm.retention(environment, id, version), row.header().createdAt())) {
             alert(environment, alerts, AnchorAlert.DIVERGENCE, id, NOT_COMPLIANT);

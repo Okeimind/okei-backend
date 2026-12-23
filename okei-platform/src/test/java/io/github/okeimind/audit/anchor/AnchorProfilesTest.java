@@ -58,6 +58,36 @@ class AnchorProfilesTest {
                 .doesNotHaveBean(AnchorConferenceJob.class));
   }
 
+  /** A conferência do carimbo guardado, sem rede, existe só no {@code worker}. */
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "seal", "api", "validator"})
+  void theStoredStampCheckExistsOnlyInTheWorker(String profile) {
+    new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withConfiguration(
+            org.springframework.boot.autoconfigure.AutoConfigurations.of(
+                io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration.class))
+        .withBean(
+            java.time.Clock.class,
+            () ->
+                java.time.Clock.fixed(
+                    Instant.parse("2026-12-19T10:00:00Z"), java.time.ZoneOffset.UTC))
+        .withBean(
+            io.micrometer.core.instrument.MeterRegistry.class,
+            io.micrometer.core.instrument.simple.SimpleMeterRegistry::new)
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile, "test"))
+        .withPropertyValues(
+            "okei.environment=test",
+            "okei.tsa.sandbox.url=http://127.0.0.1:9/tsa",
+            "okei.tsa.sandbox.trust-anchors="
+                + AnchorTestPki.get().anchorOf(AnchorTestPki.get().sandbox))
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(context.getBeansOfType(io.github.okeimind.shared.StoredTimestampCheck.class))
+              .as(profile)
+              .hasSize(profile.equals("worker") ? 1 : 0);
+        });
+  }
+
   @Test
   void keysAreOnlyUnderTheCheckpointPrefixOfTheEnvironment() {
     assertThat(CheckpointWorm.key("production", 1))

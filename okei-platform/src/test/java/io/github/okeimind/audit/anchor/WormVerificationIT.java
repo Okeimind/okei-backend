@@ -401,6 +401,55 @@ class WormVerificationIT {
     assertThat(full.checkpointFindings()).isEmpty();
   }
 
+  /**
+   * Caminhos de falha da verificação completa no log: nenhuma linha traz o carimbo, a chave da
+   * WORM, o {@code checkpoint_hash}, o id de escopo nem o hash da folha, nem os da linha nem os do
+   * objeto refeito.
+   */
+  @Test
+  void failurePathsLeaveNoTokenScopeOrWormKeyInTheLog() throws SQLException {
+    List<StoredCheckpoint> original = rows(PRODUCTION, 4);
+    worm.putIfAbsent(CheckpointWorm.key(PRODUCTION, 6), rig.wormObject(PRODUCTION, 4));
+    worm.appendVersion(CheckpointWorm.key(PRODUCTION, 2), new byte[] {'{', '}'});
+    rig.deleteCheckpoint(PRODUCTION, 4);
+    restampInPlace(1, TestStamps.foreign());
+    rig.compliance = new WormCompliance(Duration.ofDays(3650), false);
+    worm.retentionOfEveryVersion(
+        new io.github.okeimind.shared.WormRetention(
+            io.github.okeimind.shared.WormLockMode.GOVERNANCE, VersionAppendingWorm.RETAIN_UNTIL));
+
+    List<String> lines;
+    VerificationReport report;
+    try (io.github.okeimind.ops.CapturedLogs captured =
+        io.github.okeimind.ops.CapturedLogs.start()) {
+      report = rig.verifyWithWorm(PRODUCTION);
+      lines = captured.lines();
+    }
+
+    assertThat(report.passed()).isFalse();
+    assertThat(lines).anyMatch(line -> line.contains("anchor worm verify finished"));
+    List<String> forbidden = new ArrayList<>();
+    for (StoredCheckpoint row : original) {
+      forbidden.add(java.util.Base64.getEncoder().encodeToString(row.tsaToken()).substring(0, 40));
+      forbidden.add(row.wormKey());
+      forbidden.add(row.checkpointHash());
+      row.leaves()
+          .forEach(leaf -> {
+            forbidden.add(leaf.leaf().scope().id().toString());
+            forbidden.add(leaf.leaf().headHash());
+          });
+    }
+    forbidden.add(
+        java.util.Base64.getEncoder()
+            .encodeToString(rig.row(PRODUCTION, 1).orElseThrow().tsaToken())
+            .substring(0, 40));
+    for (String line : lines) {
+      for (String value : forbidden) {
+        assertThat(line).doesNotContain(value);
+      }
+    }
+  }
+
   // Apoio
 
   /** Controles que cada teste desliga, um por vez. */
