@@ -10,7 +10,7 @@ O método do controller recebe `@Idempotent(resource = "<tipo>")`, devolve `Resp
 @PostMapping("/envelopes")
 @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
 @Idempotent(resource = "envelope")
-ResponseEntity<?> create(@AuthenticationPrincipal RequestActor actor, @RequestBody NewEnvelope body) {
+ResponseEntity<?> create(@AuthenticationPrincipal RequestActor actor, @Valid @RequestBody NewEnvelope body) {
   EnvelopeCreated created = tenants.call(actor.scope(), status -> envelopes.create(body));
   return ResponseEntity.status(HttpStatus.CREATED).body(created);
 }

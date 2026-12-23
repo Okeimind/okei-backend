@@ -53,6 +53,12 @@ Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-p
 
 O `CryptoBoundaryTest` confere o pacote `privacy.crypto`, também com iscas: ele chega às chaves só pela interface pública do `KeyService`, nunca pelo pacote `privacy.internal`, pela `KmsPort`, por um pacote `keystore` ou por JDBC; não compara bytes nem texto com `Arrays.equals`, `String.equals` ou semelhantes; e nenhum método público dele recebe ou devolve chave, subchave ou `byte[]` além do texto cifrado e da imagem.
 
+Uma regra sobre os métodos de controller fica em teste próprio, com iscas em `archfixtures.validbody`, conferidas pelo nome da regra:
+
+| Teste | O que o teste recusa |
+|---|---|
+| `ValidRequestBodyRuleTest` | Parâmetro `@RequestBody` de método de controller, em qualquer caminho, sem `@Valid` ou `@Validated`. Sem uma das duas, o Spring lê o corpo e não aplica as restrições do DTO. |
+
 O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
 
 ### Limitações conhecidas do ArchitectureTest
@@ -99,8 +105,9 @@ O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3
 | `StrictBodyTest` | Corpo estrito pela aplicação real. |
 | `StrictJsonNestingTest` | O corpo no teto de 64 níveis de aninhamento é lido numa thread com 512 KiB de pilha, metade da pilha padrão do Linux x86_64; um nível acima é recusado pelo parser. |
 | `NestingCeilingDocsTest` | O README, o `docs/dev/api.md` e o contrato (bloco de limites do `info` e resposta `BadRequest`) citam o mesmo teto de aninhamento do `StrictJson.MAX_NESTING_DEPTH`. |
+| `BeanValidationContextTest` | Pela `/v1` real, o DTO com `@NotBlank` recebido por `@Valid` recusa o campo em branco ou ausente com 422 `validation_failed` e motivo `not_blank`, lista todos os campos inválidos, traz o `request_id` e não devolve valor enviado; com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes da idempotência. Falha quando o provedor de Bean Validation sai do classpath. |
 
-Como atualizar o contrato, a lista de exceções do teste de conformidade, as iscas e o corpo estrito estão em `docs/dev/api.md`.
+Como atualizar o contrato, a lista de exceções do teste de conformidade, as iscas, o corpo estrito e a validação de corpo estão em `docs/dev/api.md`.
 
 ## Idempotência
 

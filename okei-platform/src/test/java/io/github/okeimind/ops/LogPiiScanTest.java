@@ -245,6 +245,12 @@ class LogPiiScanTest {
           "/test/log-scan/strict",
           Map.of(),
           "{\"text\": %s}".formatted(phone.substring(1)));
+      call(
+          "validation-failed",
+          "POST",
+          "/test/log-scan/validated",
+          Map.of(),
+          "{\"label\": \" \", \"note\": \"%s\"}".formatted(secret));
       rawCall("invalid-percent-encoding", "/test/log-scan/otp?code=" + token + "%ZZ" + otp);
       call(
           "payload-too-large",
@@ -309,6 +315,7 @@ class LogPiiScanTest {
         .containsEntry("strict-unknown-field", 422)
         .containsEntry("strict-duplicate-field", 422)
         .containsEntry("strict-wrong-type", 422)
+        .containsEntry("validation-failed", 422)
         .containsEntry("invalid-percent-encoding", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
@@ -326,6 +333,21 @@ class LogPiiScanTest {
           .as(name)
           .doesNotContain(token, secret, apiKeyLike, "Bearer", "<html", "Tomcat");
     }
+  }
+
+  /**
+   * Corpo recusado pela Bean Validation: o 422 diz o campo e o motivo e não devolve o valor, que
+   * também não vai ao log ({@link #noInjectedValueReachesTheLogs()}).
+   */
+  @Test
+  void validationRefusalDoesNotEchoTheValue() {
+    String body = bodyByRequest.get("validation-failed");
+    assertThat(body)
+        .contains("\"code\":\"validation_failed\"")
+        .contains("{\"field\":\"label\",\"reason\":\"not_blank\"}")
+        .contains("{\"field\":\"note\",\"reason\":\"size\"}")
+        .contains("\"request_id\":\"")
+        .doesNotContain(secret);
   }
 
   @Test

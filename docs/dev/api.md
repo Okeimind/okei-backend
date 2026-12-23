@@ -171,11 +171,34 @@ O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres d
 
 O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido, em valor de tipo errado, no corpo acima do teto e em cabeçalho que o Tomcat recusa, e confere que nada chega ao log nem volta na resposta.
 
+## Validação de corpo
+
+O `okei-platform` tem o `spring-boot-starter-validation` (Hibernate Validator, versão do BOM do Spring Boot) em escopo `compile`. O DTO do corpo declara as restrições de Bean Validation (`@NotBlank`, `@Size` e as outras) e o parâmetro do controller leva `@Valid` (ou `@Validated`):
+
+```java
+record NewEnvelope(@NotBlank String title) {}
+
+@PostMapping("/envelopes")
+ResponseEntity<?> create(@Valid @RequestBody NewEnvelope body) { ... }
+```
+
+O `@Valid` é obrigatório em todo `@RequestBody` de controller: o `ValidRequestBodyRuleTest` recusa o build sem ele. Sem o `@Valid`, ou sem o provedor no classpath, o Spring lê o corpo e não aplica as restrições, e o campo inválido entra sem erro nem aviso.
+
+O corpo que viola uma restrição não chega ao método. A resposta é 422 `validation_failed`, com um item em `fields` por campo inválido, até 20, e o motivo em snake_case derivado do nome da restrição: `@NotBlank` dá `not_blank`, `@Size` dá `size`. O nome do campo é o do componente do record. A resposta traz o `request_id` e não traz o valor enviado nem a mensagem do provedor, e o valor também não vai ao log. A validação roda depois da leitura estrita: campo desconhecido, nome repetido e tipo errado continuam recusados por ela, antes das restrições. Com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes de qualquer acesso ao registro da idempotência.
+
+Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas rotas que as usam.
+
+| Teste | O que confere |
+|---|---|
+| `BeanValidationContextTest` | Pela `/v1` real, campo em branco e ausente com `not_blank`, dois campos inválidos na mesma resposta, nenhum valor enviado na resposta, o `request_id` igual ao `X-Request-Id`, o método do controller sem chamada e o 422 com `Idempotency-Key`. Falha quando o provedor sai do classpath. |
+| `ValidRequestBodyRuleTest` | `@RequestBody` sem `@Valid` ou `@Validated` em controller, com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
+
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,ValidRequestBodyRuleTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.
