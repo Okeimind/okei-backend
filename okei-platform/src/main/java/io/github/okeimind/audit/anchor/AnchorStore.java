@@ -27,6 +27,9 @@ interface AnchorStore {
 
   State read(String environment);
 
+  /** Ids dos checkpoints do ambiente maiores que {@code afterId}, em ordem crescente. */
+  List<Long> checkpointIdsAfter(String environment, long afterId);
+
   /** O checkpoint gravado com o id, com as folhas. */
   Optional<StoredCheckpoint> checkpoint(String environment, long id);
 

@@ -683,7 +683,18 @@ class LogPiiScanTest {
         .contains("reason=worm_object_invalid")
         .contains("reason=checkpoints_missing")
         .contains("reason=extra_version")
-        .contains("reason=database_ahead");
+        .contains("reason=database_ahead")
+        .contains("anchor conference: environment=production outcome=CONFERRED")
+        .contains(
+            "alert=anchor_divergence environment=production checkpoint_id=1"
+                + " reason=checkpoint_differs")
+        .contains("reason=worm_not_compliant")
+        .contains("alert=anchor_extra_version")
+        .contains("anchor conference: environment=production outcome=WORM_UNAVAILABLE")
+        .contains("worker refused");
+    assertThat(String.join("", scan.exceptionTexts))
+        .contains("okei.worm.provider.sandbox.bucket")
+        .contains("the WORM bucket of the sandbox environment");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }

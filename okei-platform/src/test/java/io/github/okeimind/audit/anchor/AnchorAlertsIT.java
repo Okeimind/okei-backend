@@ -162,6 +162,77 @@ class AnchorAlertsIT {
     assertThat(count("anchor_divergence", PRODUCTION)).isEqualTo(1);
   }
 
+  /**
+   * Conferência diária: lacuna, divergência com parada e versão extra saem como métrica e como log,
+   * com ambiente, id do checkpoint e motivo, sem valor sensível; o gauge acompanha a parada gravada
+   * pela conferência, só no ambiente dela, e depois do reconhecimento o job encontra a divergência
+   * e para de novo.
+   */
+  @Test
+  void dailyConferenceAlertsGoToTheMetricAndTheLogAndTheGaugeFollowsItsHalt() throws SQLException {
+    VersionAppendingWorm versioned = new VersionAppendingWorm();
+    rig.worm = versioned;
+    rig.compliance = new io.github.okeimind.shared.WormCompliance(Duration.ofDays(3650), false);
+    twoCheckpoints();
+    rig.db.clock.advance(Duration.ofHours(2));
+    rig.append(a, 1);
+    assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(3);
+    StoredCheckpoint third = rig.row(PRODUCTION, 3).orElseThrow();
+    byte[] other =
+        io.github.okeimind.audit.verify.TestStamps.of(AnchorTestPki.get().production)
+            .stamp(third.checkpointHash(), third.tsaGenTime());
+    rig.db.attack(admin ->
+        io.github.okeimind.audit.verify.VerifyDatabase.exec(
+            admin,
+            "UPDATE public.audit_checkpoint SET tsa_token = ? WHERE environment = ? AND id = 3",
+            other,
+            PRODUCTION));
+    versioned.appendVersion(CheckpointWorm.key(PRODUCTION, 1), new byte[] {'{', '}'});
+
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      rig.conference().run(PRODUCTION);
+      rig.conference().run(SANDBOX);
+      lines = captured.lines();
+    }
+
+    assertThat(count("anchor_gap", PRODUCTION)).isEqualTo(1);
+    assertThat(count("anchor_divergence", PRODUCTION)).isEqualTo(1);
+    assertThat(count("anchor_extra_version", PRODUCTION)).isEqualTo(1);
+    assertThat(count("anchor_divergence", SANDBOX)).isZero();
+    assertThat(halted(PRODUCTION)).isEqualTo(1);
+    assertThat(halted(SANDBOX)).isZero();
+    assertThat(alertLines(lines))
+        .containsExactlyInAnyOrder(
+            alertLine(
+                lines,
+                "alert=anchor_extra_version environment=production checkpoint_id=1"
+                    + " reason=extra_version"),
+            alertLine(
+                lines,
+                "alert=anchor_divergence environment=production checkpoint_id=3"
+                    + " reason=checkpoint_differs"),
+            alertLine(
+                lines, "alert=anchor_gap environment=production checkpoint_id=3 reason=none"));
+    assertNoSensitiveValue(lines, third);
+    assertNoSensitiveValue(lines, rig.row(PRODUCTION, 3).orElseThrow());
+
+    rig.acknowledge(PRODUCTION);
+    rig.append(a, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    rig.checkpointer().run(PRODUCTION);
+    assertThat(halted(PRODUCTION))
+        .as("o job encontra a divergência de novo e para, com o gauge em 1")
+        .isEqualTo(1);
+  }
+
+  private static String alertLine(List<String> lines, String fragment) {
+    return lines.stream()
+        .filter(line -> line.contains("anchor alert:") && line.contains(fragment))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("no alert line with " + fragment));
+  }
+
   private void twoCheckpoints() throws SQLException {
     a = rig.envelopeWithEvents(PRODUCTION, 3);
     rig.checkpointer().run(PRODUCTION);

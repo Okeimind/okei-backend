@@ -68,6 +68,17 @@ public final class AnchorMetrics {
         reason == null ? "none" : reason.value());
   }
 
+  /** Conta o alerta e grava a linha de log com um motivo que não é de parada. */
+  void alert(String environment, AnchorAlert alert, long checkpointId, String reason) {
+    counters.get(environment).get(alert).increment();
+    LOG.warn(
+        "anchor alert: alert={} environment={} checkpoint_id={} reason={}",
+        alert.value(),
+        environment,
+        checkpointId,
+        reason);
+  }
+
   /** Estado da parada do ambiente. */
   void halted(String environment, boolean value) {
     halted.get(environment).set(value ? 1 : 0);

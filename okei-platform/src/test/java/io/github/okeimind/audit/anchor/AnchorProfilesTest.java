@@ -38,7 +38,9 @@ class AnchorProfilesTest {
                 .hasNotFailed()
                 .hasSingleBean(AnchorJob.class)
                 .hasSingleBean(Checkpointer.class)
-                .hasSingleBean(AnchorMetrics.class));
+                .hasSingleBean(AnchorMetrics.class)
+                .hasSingleBean(AnchorConference.class)
+                .hasSingleBean(AnchorConferenceJob.class));
   }
 
   @ParameterizedTest
@@ -51,7 +53,9 @@ class AnchorProfilesTest {
                 .hasNotFailed()
                 .doesNotHaveBean(AnchorJob.class)
                 .doesNotHaveBean(Checkpointer.class)
-                .doesNotHaveBean(AnchorMetrics.class));
+                .doesNotHaveBean(AnchorMetrics.class)
+                .doesNotHaveBean(AnchorConference.class)
+                .doesNotHaveBean(AnchorConferenceJob.class));
   }
 
   @Test
@@ -107,7 +111,9 @@ class AnchorProfilesTest {
         .containsExactlyInAnyOrder(
             PACKAGE + ".CheckpointWorm",
             PACKAGE + ".Checkpointer",
-            PACKAGE + ".AnchorAutoConfiguration");
+            PACKAGE + ".AnchorAutoConfiguration",
+            PACKAGE + ".AnchorConference",
+            PACKAGE + ".WormVerifier");
     assertThat(accessors(classes, WormPort.class.getName()))
         .containsExactly(PACKAGE + ".CheckpointWorm");
     assertThat(dependents(classes, TimestampPort.class.getName()))
@@ -174,6 +180,19 @@ class AnchorProfilesTest {
     public List<String> versions(String key) {
       keys.add(key);
       return delegate.versions(key);
+    }
+
+    @Override
+    public Optional<io.github.okeimind.shared.WormRetention> retention(
+        String key, String versionId) {
+      keys.add(key);
+      return delegate.retention(key, versionId);
+    }
+
+    @Override
+    public io.github.okeimind.shared.WormBucketLock bucketLock(
+        io.github.okeimind.shared.WormEnvironment environment) {
+      return delegate.bucketLock(environment);
     }
   }
 }

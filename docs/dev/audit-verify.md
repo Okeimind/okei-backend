@@ -8,7 +8,7 @@ Este guia descreve o verificador da trilha do módulo `audit` (`audit.verify`): 
 |---|---|---|---|
 | Só da cadeia | `ChainVerifier` | eventos e cabeça de um escopo | A trilha de um envelope no contexto da conta, pela RLS. Não lê checkpoint e não diz se um evento está ancorado |
 | Só com o banco (`DATABASE_ONLY`) | `AuditVerifier` | eventos, cabeças, checkpoints e folhas de um ambiente | Diagnóstico e perícia com a conexão administrativa |
-| Com a WORM | ainda não existe | o banco e o export da WORM com as versões | A verificação completa. Chega depois e acrescenta as conferências contra a WORM |
+| Com a WORM (`WITH_WORM`) | `WormVerifier`, em `audit.anchor` | o banco, a WORM com as versões e as âncoras da TSA do ambiente | A verificação completa: este modo mais a igualdade nos dois sentidos com a WORM, as versões, o modo compliance e o carimbo guardado conferido contra as âncoras. Descrita em `docs/dev/anchor.md` |
 
 O relatório do modo só com o banco declara o modo e traz `notCovered` com o conjunto fechado `RESTAMPED_CHECKPOINT`, `DELETED_LAST_CHECKPOINTS` e `STAMP_FROM_ANOTHER_KEY`, a única lista do que o modo não cobre. Ao lado, diz `stamp_signature_checked: false`: neste modo o `genTime` e o resumo são lidos do token sem validar a assinatura nem a cadeia de certificados da TSA, e um carimbo de uma TSA com outra chave passa.
 
@@ -93,6 +93,8 @@ Conjunto fechado, em `Reason`:
 | `ANCHORED_EVENT_MISSING` | Folha que ancora um `seq` que sumiu |
 | `ANCHORED_HEAD_MISMATCH` | Cabeça recalculada no `seq` da folha diferente da folha |
 | `LEAF_FROM_OTHER_ENVIRONMENT` | Folha com a cabeça do escopo no outro ambiente |
+| `WORM_KEY_MISSING`, `CHECKPOINT_MISSING_IN_DATABASE`, `CHECKPOINT_DIFFERS_FROM_WORM`, `CHECKPOINT_MISSING_IN_WORM`, `WORM_EXTRA_VERSION`, `WORM_NOT_COMPLIANT` | Só na verificação completa, da comparação com a WORM (`docs/dev/anchor.md`) |
+| `STAMP_UNTRUSTED_TSA`, `STAMP_INVALID_SIGNATURE`, `STAMP_INVALID_TSA_CERTIFICATE` | Só na verificação completa, do carimbo guardado conferido contra as âncoras do ambiente |
 
 Sinais, que entram no relatório e não reprovam:
 
@@ -145,7 +147,7 @@ Nenhum papel de runtime tem `BYPASSRLS`, e não existe papel de leitura de audit
    ```
 
 3. Lê `passed`, `complete`, `checkpoint_findings`, `scopes`, `signals` e `not_covered`. Uma lacuna ou um evento retroativo pedem a conferência contra a WORM.
-4. A comparação com o export da WORM, com as versões de cada chave, e a validação do carimbo contra o TrustStore chegam com o modo completo; até lá, o relatório deste modo não prova sozinho que um checkpoint não foi trocado.
+4. O relatório deste modo não prova sozinho que um checkpoint não foi trocado. A comparação com o export da WORM, com as versões de cada chave, e a validação do carimbo contra o TrustStore do ambiente são da verificação completa (`WormVerifier`), que roda sobre a mesma conexão e está em `docs/dev/anchor.md`.
 
 ## Verificação
 
