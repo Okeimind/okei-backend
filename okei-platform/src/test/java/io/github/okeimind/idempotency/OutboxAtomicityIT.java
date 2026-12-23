@@ -7,8 +7,11 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.TestConfiguration;
@@ -102,15 +105,38 @@ class OutboxAtomicityIT extends IdempotencyTestBase {
     int calls = OutboxTestController.BUSINESS_CALLS.get();
 
     postAndLoseTheResponse(key);
+    // O primeiro pedido segue no servidor depois que o cliente fecha o socket. A repetição só sai
+    // depois que o COMMIT dele aparece no banco, com teto de espera: o teste prova que o primeiro
+    // COMMIT executou antes da repetição.
+    List<String> first = awaitEvents(before.size() + 1);
+    assertThat(first).as("primeiro COMMIT antes da repetição").hasSize(before.size() + 1);
+    assertThat(OutboxTestController.BUSINESS_CALLS.get()).isEqualTo(calls + 1);
+    List<String> created = new ArrayList<>(first);
+    created.removeAll(before);
+    String firstEnvelope = created.getFirst().split(" ")[0];
+
     HttpResponse<String> again = repeat(key);
 
     assertThat(again.statusCode()).isEqualTo(201);
     String envelope = id(again);
-    List<String> after = events();
-    assertThat(after).hasSize(before.size() + 1);
-    assertThat(after).contains(envelope + " 1 envelope.created");
+    assertThat(envelope)
+        .as("a repetição devolve o envelope do primeiro pedido")
+        .isEqualTo(firstEnvelope);
+    assertThat(events()).isEqualTo(first);
+    assertThat(first).contains(envelope + " 1 envelope.created");
     assertThat(trail(envelope)).isEqualTo(1);
     assertThat(OutboxTestController.BUSINESS_CALLS.get()).isEqualTo(calls + 1);
+  }
+
+  /** Eventos de outbox da conta até chegarem ao tamanho dado, com teto de 30 s. */
+  private List<String> awaitEvents(int size) {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    List<String> current = events();
+    while (current.size() < size && System.nanoTime() < deadline) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(20));
+      current = events();
+    }
+    return current;
   }
 
   @Test
