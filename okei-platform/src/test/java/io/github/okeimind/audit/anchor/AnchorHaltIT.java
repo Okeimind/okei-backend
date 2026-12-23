@@ -216,6 +216,111 @@ class AnchorHaltIT {
     assertThat(rig.halts(PRODUCTION)).containsExactly("restored_leaf_mismatch 2");
   }
 
+  /**
+   * Paradas e reconhecimentos são só de inserção também para o dono ({@code app_migrator}) e para o
+   * administrador: {@code UPDATE}, {@code DELETE} e {@code TRUNCATE} recebem {@code AT005} nas duas
+   * tabelas. O reconhecimento pela credencial administrativa continua entrando.
+   */
+  @Test
+  void haltAndAcknowledgementAreAppendOnlyForTheOwnerAndTheAdministrator() throws SQLException {
+    restoredLeafMismatch();
+    rig.acknowledge(PRODUCTION);
+    assertThat(count("audit_anchor_halt_ack")).isEqualTo(1);
+    List<String> attempts =
+        List.of(
+            "UPDATE public.audit_anchor_halt SET reason = 'extra_version'",
+            "DELETE FROM public.audit_anchor_halt",
+            "TRUNCATE public.audit_anchor_halt CASCADE",
+            "UPDATE public.audit_anchor_halt_ack SET operator_id = gen_random_uuid()",
+            "DELETE FROM public.audit_anchor_halt_ack",
+            "TRUNCATE public.audit_anchor_halt_ack");
+    for (String role : List.of("admin", "app_migrator")) {
+      for (String sql : attempts) {
+        try (Connection connection =
+                role.equals("admin") ? rig.db.database.admin() : rig.db.database.connectAs(role);
+            Statement statement = connection.createStatement()) {
+          assertThatThrownBy(() -> statement.execute(sql))
+              .as(role + ": " + sql)
+              .isInstanceOfSatisfying(
+                  SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("AT005"));
+        }
+      }
+    }
+    assertThat(rig.halts(PRODUCTION)).containsExactly("restored_leaf_mismatch 2");
+    assertThat(count("audit_anchor_halt_ack")).isEqualTo(1);
+  }
+
+  /**
+   * O ataque do gate: parada gravada e o administrador tentando apagá-la. O gatilho recusa, a
+   * parada fica de pé e a rodada seguinte não grava. O limite declarado: com o modo réplica do
+   * superusuário ({@code session_replication_role}), o gatilho não dispara, a parada some e o job
+   * volta a gravar; quem detecta é a verificação completa.
+   */
+  @Test
+  void haltDeletedByTheAdministratorStaysAndTheNextRoundDoesNotWrite() throws SQLException {
+    restoredLeafMismatch();
+    try (Connection admin = rig.db.database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("DELETE FROM public.audit_anchor_halt WHERE environment = ?")) {
+      statement.setString(1, PRODUCTION);
+      assertThatThrownBy(statement::executeUpdate)
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("AT005"));
+    }
+    rig.append(b, 1);
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    assertThat(rig.checkpointer().run(PRODUCTION).outcome()).isEqualTo(Outcome.HALTED);
+    assertThat(rig.halts(PRODUCTION)).containsExactly("restored_leaf_mismatch 2");
+    assertThat(rig.ids(PRODUCTION)).containsExactly(1L, 2L);
+
+    rig.db.attack(admin ->
+        io.github.okeimind.audit.verify.VerifyDatabase.exec(
+            admin, "DELETE FROM public.audit_anchor_halt WHERE environment = ?", PRODUCTION));
+    rig.db.clock.advance(Duration.ofMinutes(5));
+    assertThat(rig.checkpointer().run(PRODUCTION).outcome())
+        .as("limite: o modo réplica desliga o gatilho")
+        .isEqualTo(Outcome.WRITTEN);
+    assertThat(rig.db.verify(PRODUCTION).passed()).isFalse();
+  }
+
+  /** O operador de um reconhecimento não é trocado, nem pelo administrador. */
+  @Test
+  void operatorOfAnAcknowledgementCannotBeSwapped() throws SQLException {
+    restoredLeafMismatch();
+    rig.acknowledge(PRODUCTION);
+    String before = operators();
+    try (Connection admin = rig.db.database.admin();
+        Statement statement = admin.createStatement()) {
+      assertThatThrownBy(() ->
+              statement.executeUpdate(
+                  "UPDATE public.audit_anchor_halt_ack SET operator_id = gen_random_uuid()"))
+          .isInstanceOfSatisfying(
+              SQLException.class, e -> assertThat(e.getSQLState()).isEqualTo("AT005"));
+    }
+    assertThat(operators()).isEqualTo(before);
+  }
+
+  private static long count(String table) throws SQLException {
+    try (Connection admin = rig.db.database.admin();
+        Statement statement = admin.createStatement();
+        var row = statement.executeQuery("SELECT count(*) FROM public." + table)) {
+      row.next();
+      return row.getLong(1);
+    }
+  }
+
+  private static String operators() throws SQLException {
+    try (Connection admin = rig.db.database.admin();
+        Statement statement = admin.createStatement();
+        var row =
+            statement.executeQuery(
+                "SELECT string_agg(operator_id::text, ',' ORDER BY halt_id)"
+                    + " FROM public.audit_anchor_halt_ack")) {
+      row.next();
+      return row.getString(1);
+    }
+  }
+
   /** Com {@code production} parado, o {@code sandbox} segue gravando, pela mesma rodada do job. */
   @Test
   void haltOfOneEnvironmentDoesNotStopTheOther() throws SQLException {

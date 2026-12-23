@@ -122,7 +122,7 @@ Nenhum papel de runtime tem `INSERT` nessa tabela; o `app_worker` só a lê. Dep
 | `audit_anchor_halt` | `SELECT`, `INSERT` | nada |
 | `audit_anchor_halt_ack` | `SELECT` | nada |
 
-Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nessas tabelas. O gatilho `audit_checkpoint_immutable` recusa os três em `audit_checkpoint` e `audit_checkpoint_leaf` (`AT005`) também para o dono e o administrador. O limite: o dono desliga o gatilho, e quem detecta é a WORM, na verificação completa. Nenhuma das quatro tabelas tem dado de tenant.
+Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nessas tabelas. O gatilho `audit_checkpoint_immutable` recusa os três em `audit_checkpoint` e `audit_checkpoint_leaf`, e o `audit_anchor_halt_immutable` recusa os três em `audit_anchor_halt` e `audit_anchor_halt_ack` (`AT005`), também para o dono e o administrador: ninguém apaga uma parada nem troca o operador de um reconhecimento pelo SQL comum. O limite vale para as quatro tabelas: o dono desliga o gatilho (`ALTER TABLE ... DISABLE TRIGGER`), e o superusuário passa por ele com o modo réplica (`SET session_replication_role = replica`). Com a parada apagada assim, o job volta a gravar; quem detecta é a WORM, na verificação completa. Nenhuma das quatro tabelas tem dado de tenant.
 
 ## Alertas e métricas
 
@@ -156,7 +156,7 @@ A verificação completa contra a WORM, a conferência diária e a conferência 
 | `AnchorFailureIT` | WORM fora do ar sem carimbo, TSA fora do ar com o mesmo id na rodada seguinte, falha permanente da TSA sem repetir, escrita na WORM recusada e as duas quedas |
 | `AnchorTransactionIT` | TSA lenta e WORM lenta com um pool de uma conexão: sem sessão do job em transação no `pg_stat_activity` e conexão livre para outra thread |
 | `AnchorWormRestoreIT` | Os seis estados diante da WORM e os dois limites da conferência depois de regravar |
-| `AnchorHaltIT` | Três rodadas paradas, outra instância, reinício, reconhecimento, parada nova, papéis sem acesso ao reconhecimento e parada por ambiente |
+| `AnchorHaltIT` | Três rodadas paradas, outra instância, reinício, reconhecimento, parada nova, papéis sem acesso ao reconhecimento, paradas e reconhecimentos só de inserção para o dono e o administrador (com o limite do modo réplica) e parada por ambiente |
 | `AnchorRaceIT` | Duas rodadas sem a trava disputando o mesmo id |
 | `AnchorAlertsIT` | Conjunto fechado do contador, rótulos, gauge e log dos alertas sem valor sensível |
 | `AnchorProfilesTest` | Beans só no `worker`; só a `CheckpointWorm` fala com a `WormPort`, só com chaves de `checkpoints/{ambiente}/`; nenhum adaptador no pacote |

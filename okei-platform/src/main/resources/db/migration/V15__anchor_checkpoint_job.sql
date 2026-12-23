@@ -11,7 +11,8 @@
 -- id do checkpoint e o instante. audit_anchor_halt_ack guarda o reconhecimento de uma parada, com o
 -- id do operador e o instante. O job grava e lê paradas e só lê reconhecimentos; o reconhecimento
 -- entra pela credencial administrativa, pelo runbook. Uma parada vale enquanto não tiver
--- reconhecimento. Nenhuma das duas tem dado de tenant.
+-- reconhecimento. Nenhuma das duas tem dado de tenant, e o gatilho audit_anchor_halt_immutable
+-- recusa UPDATE, DELETE e TRUNCATE nas duas para todo papel.
 --
 -- Funções de bootstrap (SECURITY DEFINER, dono app_bootstrap, search_path fixo, nomes
 -- qualificados, EXECUTE só para o app_worker). Devolvem só tipo e id do escopo, seq e hash, sempre
@@ -89,6 +90,35 @@ CREATE TABLE public.audit_anchor_halt_ack (
 
 GRANT SELECT, INSERT ON public.audit_anchor_halt TO app_worker;
 GRANT SELECT ON public.audit_anchor_halt_ack TO app_worker;
+
+-- Paradas e reconhecimentos também são só de inserção, para todo papel: ninguém apaga a parada
+-- nem troca o operador de um reconhecimento sem antes desligar o gatilho.
+CREATE FUNCTION public.audit_anchor_halt_immutable()
+  RETURNS trigger
+  LANGUAGE plpgsql
+  SECURITY INVOKER
+  SET search_path = pg_catalog, pg_temp
+AS $$
+BEGIN
+  RAISE EXCEPTION USING ERRCODE = 'AT005', MESSAGE = 'anchor halts are append only';
+END;
+$$;
+
+CREATE TRIGGER audit_anchor_halt_immutable
+  BEFORE UPDATE OR DELETE ON public.audit_anchor_halt
+  FOR EACH ROW EXECUTE FUNCTION public.audit_anchor_halt_immutable();
+
+CREATE TRIGGER audit_anchor_halt_immutable_truncate
+  BEFORE TRUNCATE ON public.audit_anchor_halt
+  FOR EACH STATEMENT EXECUTE FUNCTION public.audit_anchor_halt_immutable();
+
+CREATE TRIGGER audit_anchor_halt_ack_immutable
+  BEFORE UPDATE OR DELETE ON public.audit_anchor_halt_ack
+  FOR EACH ROW EXECUTE FUNCTION public.audit_anchor_halt_immutable();
+
+CREATE TRIGGER audit_anchor_halt_ack_immutable_truncate
+  BEFORE TRUNCATE ON public.audit_anchor_halt_ack
+  FOR EACH STATEMENT EXECUTE FUNCTION public.audit_anchor_halt_immutable();
 
 -- Cabeças do ambiente que nenhum checkpoint do mesmo ambiente ancorou: antijunção com a folha pelo
 -- índice (environment, scope_type, scope_id, seq). Sem parâmetro de corte por instante: um evento
