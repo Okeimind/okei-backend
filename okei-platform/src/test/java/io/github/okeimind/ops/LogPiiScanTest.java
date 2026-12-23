@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.api.paging.PagingTestConfiguration;
+import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
@@ -45,6 +48,8 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -57,7 +62,8 @@ import tools.jackson.databind.json.JsonMapper;
  * da aplicação (cabeçalho com caractere de controle e acima do limite), em exceções lançadas por
  * filtro e em exceção concatenada ao texto da mensagem e numa thread solta que termina com exceção,
  * e nenhum deles aparece nas linhas de log capturadas, nem literal, nem codificado em URL, nem em
- * base64.
+ * base64. As listagens paginadas recebem o mesmo: cursor com cara de token, parâmetro desconhecido,
+ * {@code limit} e filtro com cara de CPF, em respostas 200, 400 e 422.
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
@@ -65,10 +71,16 @@ import tools.jackson.databind.json.JsonMapper;
 @Import({
   LogScanTestController.class,
   LogPiiScanTest.FailingFilters.class,
-  TestRoutesSecurity.class
+  TestRoutesSecurity.class,
+  PagingTestConfiguration.class
 })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LogPiiScanTest {
+
+  @DynamicPropertySource
+  static void cursorKey(DynamicPropertyRegistry registry) {
+    registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+  }
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
@@ -275,6 +287,30 @@ class LogPiiScanTest {
               + " HTTP/1.1\r\nHost: localhost\r\nX-Token: "
               + (token + secret + apiKeyLike).repeat(200)
               + "\r\nConnection: close\r\n\r\n");
+      Map<String, String> pagingCaller =
+          Map.of("Authorization", PagingTestConfiguration.accountAuthorization());
+      String paging = "/v1/test/paging/items?";
+      call("paging-ok", "GET", paging + "limit=5&external_reference=" + cpf, pagingCaller, null);
+      call("paging-invalid-cursor", "GET", paging + "cursor=" + token, pagingCaller, null);
+      call(
+          "paging-unknown-parameter",
+          "GET",
+          paging + "cpf=" + cpf + "&" + token + "=" + secret,
+          pagingCaller,
+          null);
+      call("paging-invalid-limit", "GET", paging + "limit=" + cpf, pagingCaller, null);
+      call(
+          "paging-too-long-filter",
+          "GET",
+          paging + "external_reference=" + cpf + token + secret + secret + secret + secret,
+          pagingCaller,
+          null);
+      call(
+          "paging-repeated-filter",
+          "GET",
+          paging + "external_reference=" + cpf + "&external_reference=" + token,
+          pagingCaller,
+          null);
       callWithRequestId("token-as-request-id", token);
       callWithRequestId("secret-as-request-id", secret);
       callWithRequestId("otp-as-request-id", otp);
@@ -317,6 +353,12 @@ class LogPiiScanTest {
         .containsEntry("strict-wrong-type", 422)
         .containsEntry("validation-failed", 422)
         .containsEntry("invalid-percent-encoding", 400)
+        .containsEntry("paging-ok", 200)
+        .containsEntry("paging-invalid-cursor", 400)
+        .containsEntry("paging-unknown-parameter", 400)
+        .containsEntry("paging-invalid-limit", 422)
+        .containsEntry("paging-too-long-filter", 422)
+        .containsEntry("paging-repeated-filter", 400)
         .containsEntry("token-as-request-id", 200)
         .containsEntry("secret-as-request-id", 200)
         .containsEntry("otp-as-request-id", 200)

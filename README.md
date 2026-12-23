@@ -94,7 +94,7 @@ O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3
 
 | Teste | O que confere |
 |---|---|
-| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, o escopo de cada método contra o `x-scopes` e o `@RequiresTargetAccount` contra o `x-target-account`. |
+| `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, o escopo de cada método contra o `x-scopes`, o `@RequiresTargetAccount` contra o `x-target-account` e, nas listagens, os parâmetros de consulta do `@Listing` e de `@RequestParam` contra os da operação; os valores de paginação do contrato contra as constantes do código. |
 | `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado, conteúdo público (sem identificador interno, host real nem dado pessoal) e as convenções: datas pelo `Timestamp`, paginação, marca de conta-alvo, respostas 409, 413 e 429 e o esquema `Error`. |
 | `ContractErrorModelTest` | Respostas de erro reais (404, 405, 413 do filtro e do parser, 415, JSON malformado, tipo errado, 503 com `Retry-After`, 500, 422 cortado, recusa do Tomcat e `/error` direto) validam contra o esquema `Error`; o catálogo `x-error-codes` bate com os códigos do código nos dois sentidos. |
 | `TomcatRefusalTest` | Requisição recusada pelo Tomcat antes dos filtros sai no modelo de erro, com `X-Request-Id` gerado, sem HTML; exceção de válvula do motor sai 500 no modelo, com o id do log. |
@@ -121,6 +121,21 @@ O módulo `idempotency` faz o `POST` anotado com `@Idempotent` produzir no máxi
 | `IdempotentPostRuleTest` | Todo `POST` sob `/v1/**` declara `@Idempotent` ou `@IdempotencyExempt` com motivo e entrada na lista fixa do teste, com iscas. |
 | `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos e 20 rodadas de 16 criam um recurso por chave; a mesma chave em outra conta, organização, ambiente, rota ou método não espera nem colide; a colisão da trava só dá 409; sem a trava, o índice único responde 409 ou 422 e não deixa um segundo recurso. |
 | `IdempotencyAttackIT` | Corpo, caminho e consulta diferentes; segredo de exibição única e dado pessoal fora do registro; recurso apagado ou invisível; falha depois da gravação e no commit; validade de 24 horas; cabeçalho malformado antes do banco; `GET`, `PUT` e `DELETE` sem registro; dono só do ator; escopo de API antes da repetição; `POST` sem chave sem registro e sem trava; nenhuma trava na conexão do pool de uma conexão; chave e corpo fora do log; ataques por SQL direto. |
+
+## Paginação
+
+O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(created_at, id)`, com `limit` de 1 a 100 (padrão 20) e a página seguinte pela comparação de linha no banco, sem `OFFSET`. O cursor é opaco, assinado por HMAC-SHA256 com a chave de `okei.api.paging.cursor-key` (obrigatória no perfil `api` fora do modo local, com pelo menos 32 bytes) e ligado ao ambiente, ao dono, à listagem, aos filtros, à direção e às variáveis de caminho; todo cursor inválido recebe o mesmo 400 `invalid_cursor`, e duas listagens com o mesmo recurso não sobem. Cada listagem declara com `@Listing` os parâmetros que aceita: nome desconhecido recebe 400 `unknown_parameter`, parâmetro de valor único repetido recebe 400 com o motivo `duplicate_parameter`, e o filtro de texto é igualdade exata com o valor ligado. O guia está em `docs/dev/paginacao.md`.
+
+| Teste | O que confere |
+|---|---|
+| `PagingAndFiltersTest` | `limit` em todas as formas e fronteiras; travessia sem repetir nem pular item, com instantes iguais, páginas de vários tamanhos e inserções entre as páginas; última página sem cursor; o limite conhecido da estabilidade. |
+| `CursorCodecTest` | Cursor adulterado bit a bit, truncado, acrescido, fora do base64url, com preenchimento, vazio, de versão desconhecida, longo, de outra chave e de outra ligação; comparação em tempo constante; pelo servidor, a mesma resposta byte a byte para todo cursor inválido, inclusive de outro dono, ambiente, listagem, filtro e direção, sem eco no log. |
+| `StrictQueryParametersTest` | Pelo servidor, nome desconhecido, com outra caixa, sufixo, vazio, sem valor, codificado uma e duas vezes, fora do alfabeto ou longo, os 10 primeiros, repetido, a ordem das recusas e nenhum valor na resposta nem no log. |
+| `PagingNoOffsetTest` | Sem `OFFSET` nem `skip` na paginação e nos repositórios que a usam, no fonte, nas classes e nas chamadas, com isca. |
+| `ListingResourcesTest` | Duas listagens com o mesmo recurso recusam a subida; recursos distintos passam. |
+| `CursorKeyConfigTest` | A subida sem a chave do cursor, em branco ou com 31 bytes é recusada no perfil `api` fora do modo local, sem o valor na mensagem; com 32 bytes sobe; o modo local gera a chave; duas chaves iguais são recusadas. |
+| `PagingKeysetIT` | No PostgreSQL 18, como `app_api`: microssegundo, ordem do banco para `uuid` nas fronteiras de sinal, filtro exato com curingas e injeção, tabela de tenant e o plano de uma página funda. |
+| `PagingTenantIT` | Pelas credenciais reais, a conta e a organização percorrem só o que a RLS mostra; cursor de outro dono ou ambiente recebe o 400 do cursor adulterado; cursor válido na posição de outra conta não mostra linha dela. |
 
 ## Kernel compartilhado
 

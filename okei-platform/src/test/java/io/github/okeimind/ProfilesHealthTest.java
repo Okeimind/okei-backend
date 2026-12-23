@@ -3,6 +3,8 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.audit.verify.AuditVerifier;
 import io.github.okeimind.audit.verify.ChainVerifier;
 import io.github.okeimind.audit.verify.TrailSource;
@@ -74,8 +76,9 @@ class ProfilesHealthTest {
     }
 
     @DynamicPropertySource
-    static void keystore(DynamicPropertyRegistry registry) {
+    static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
+      registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
     }
   }
 
@@ -133,6 +136,7 @@ class ProfilesHealthTest {
         .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .profiles(profile)
         .web(WebApplicationType.NONE)
+        .properties(TestCursorKeys.property())
         .properties(
             "okei.tsa.production.url=https://203.0.113.10/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());

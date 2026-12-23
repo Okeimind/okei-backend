@@ -1,5 +1,7 @@
 package io.github.okeimind.api.security;
 
+import io.github.okeimind.api.HmacKeys;
+import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.db.CredentialFixtures;
 import io.github.okeimind.db.CredentialFixtures.Credential;
 import io.github.okeimind.db.CredentialFixtures.Spec;
@@ -28,6 +30,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 final class ApiTestDatabase {
 
+  /** Chave do HMAC do cursor das aplicações de teste da API, gerada nesta execução. */
+  static final String CURSOR_KEY = TestCursorKeys.generated();
+
   private static ApiTestDatabase instance;
 
   private final PostgreSQLContainer container;
@@ -41,6 +46,7 @@ final class ApiTestDatabase {
     try (Connection admin = database.admin();
         Statement statement = admin.createStatement()) {
       statement.execute(resource("/db/tenant_bait.sql"));
+      statement.execute(resource("/db/paging_bait.sql"));
     }
     fixtures = ApiFixtures.create(this);
   }
@@ -67,6 +73,7 @@ final class ApiTestDatabase {
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> "4");
     registry.add("server.tomcat.threads.max", () -> "1");
     registry.add("server.tomcat.threads.min-spare", () -> "1");
+    registry.add(HmacKeys.CURSOR_KEY, () -> CURSOR_KEY);
   }
 
   ApiFixtures fixtures() {
@@ -144,6 +151,29 @@ final class ApiTestDatabase {
       statement.setString(5, label);
       statement.executeUpdate();
     }
+  }
+
+  /** Linha da isca paginada, gravada como administrador. Devolve o id. */
+  UUID insertPagedBait(
+      UUID organization, UUID account, String environment, Instant createdAt, String label)
+      throws SQLException {
+    UUID id = UUID.randomUUID();
+    try (Connection admin = admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "INSERT INTO paging_test.tenant_page_bait"
+                    + " (id, organization_id, account_id, environment, created_at, label)"
+                    + " VALUES (?, ?, ?, ?, ?, ?)")) {
+      statement.setObject(1, id);
+      statement.setObject(2, organization);
+      statement.setObject(3, account);
+      statement.setString(4, environment);
+      statement.setObject(
+          5, java.time.OffsetDateTime.ofInstant(createdAt, java.time.ZoneOffset.UTC));
+      statement.setString(6, label);
+      statement.executeUpdate();
+    }
+    return id;
   }
 
   void setOrganizationStatus(UUID organization, String status) throws SQLException {
