@@ -53,7 +53,12 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class RateLimitStoreFailureTest {
 
-  private static final Duration TIMEOUT = Duration.ofMillis(50);
+  /** Prazo curto do gerenciador lento. */
+  private static final Duration SHORT_TIMEOUT = Duration.ofMillis(50);
+
+  /** Prazo folgado dos gerenciadores que lançam na hora: a carga da máquina não vira demora. */
+  private static final Duration LONG_TIMEOUT = Duration.ofSeconds(10);
+
   private static final int REQUESTS = 150;
   private static final String REMOTE_ADDRESS = "203.0.113.77";
 
@@ -102,7 +107,7 @@ class RateLimitStoreFailureTest {
   @Test
   void slowStoreLetsTheRequestThroughAndReturnsItsConnection() throws Exception {
     SlowStore store = new SlowStore();
-    try (CredentialRateLimiter limiter = limiter(store)) {
+    try (CredentialRateLimiter limiter = limiter(store, SHORT_TIMEOUT)) {
       RateLimitFilter filter = new RateLimitFilter(limiter, JsonMapper.builder().build());
 
       for (int i = 0; i < 3; i++) {
@@ -168,13 +173,17 @@ class RateLimitStoreFailureTest {
   }
 
   private CredentialRateLimiter limiter(AbstractProxyManager<byte[]> store) {
+    return limiter(store, LONG_TIMEOUT);
+  }
+
+  private CredentialRateLimiter limiter(AbstractProxyManager<byte[]> store, Duration timeout) {
     byte[] key = new byte[32];
     new SecureRandom().nextBytes(key);
     return new CredentialRateLimiter(
         new BucketKeys(key),
         new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, registry),
         new BucketStateRepository(store),
-        new StoreGuard(TIMEOUT, registry));
+        new StoreGuard(timeout, registry));
   }
 
   /** Uma requisição pelo filtro; o controller de mentira responde 200. */
