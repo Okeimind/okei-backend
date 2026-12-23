@@ -1,13 +1,10 @@
 package io.github.okeimind.webhooks.internal.outbox;
 
 import io.github.okeimind.audit.AppendedEvent;
-import io.github.okeimind.audit.AuditCatalog;
-import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.webhooks.OutboxEvent;
 import io.github.okeimind.webhooks.OutboxOutsideTransactionException;
 import io.github.okeimind.webhooks.OutboxPayload;
 import io.github.okeimind.webhooks.OutboxRejectedException;
-import io.github.okeimind.webhooks.OutboxRejectedException.Reason;
 import io.github.okeimind.webhooks.OutboxWriter;
 import java.util.Objects;
 import java.util.UUID;
@@ -19,9 +16,11 @@ import org.springframework.transaction.IllegalTransactionStateException;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * {@link OutboxWriter} sobre o {@link OutboxRows}. Confere a transação, o tipo, o escopo e o
- * payload antes de qualquer SQL e traduz a recusa do proxy {@code MANDATORY} para {@link
- * OutboxOutsideTransactionException}.
+ * {@link OutboxWriter} sobre o {@link OutboxRows}. Confere a transação antes de qualquer SQL e
+ * traduz a recusa do proxy {@code MANDATORY} para {@link OutboxOutsideTransactionException}. As
+ * conferências de tipo, escopo e payload ficam dentro do {@link OutboxRows}, no proxy da transação:
+ * a recusa marca a transação de quem chama para desfazer, e o evento de trilha que veio antes não é
+ * confirmado sem a linha de outbox, mesmo que quem chama capture a exceção.
  *
  * <p>Toda recusa vai ao log com no máximo o motivo, o tipo do evento (só quando está no formato) e
  * o {@code event_id} já gerado. Nunca o payload, o tenant nem o texto do banco.
@@ -48,19 +47,6 @@ public final class CheckedOutboxWriter implements OutboxWriter {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
       throw refused("outside_transaction", type, null, new OutboxOutsideTransactionException());
     }
-    OutboxFields.TypeFields fields =
-        AuditCatalog.isWebhook(type) ? OutboxFields.of(type).orElse(null) : null;
-    if (fields == null) {
-      throw rejected(type, Reason.NOT_WEBHOOK_TYPE);
-    }
-    if (appended.scope().type() != AuditScope.Type.ENVELOPE) {
-      throw rejected(type, Reason.NOT_ENVELOPE_SCOPE);
-    }
-    try {
-      OutboxFields.check(fields, payload.fields());
-    } catch (OutboxRejectedException e) {
-      throw refused(e.reason().name(), type, null, e);
-    }
     UUID[] eventId = new UUID[1];
     try {
       return rows.write(appended, payload.fields(), eventId);
@@ -72,10 +58,6 @@ public final class CheckedOutboxWriter implements OutboxWriter {
     } catch (OutboxRejectedException e) {
       throw refused(e.reason().name(), type, eventId[0], e);
     }
-  }
-
-  private static OutboxRejectedException rejected(String type, Reason reason) {
-    return refused(reason.name(), type, null, new OutboxRejectedException(reason));
   }
 
   /** Registra a recusa sem dado do evento e devolve a exceção para o chamador lançar. */

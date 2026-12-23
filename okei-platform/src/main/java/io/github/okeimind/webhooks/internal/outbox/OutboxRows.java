@@ -1,6 +1,8 @@
 package io.github.okeimind.webhooks.internal.outbox;
 
 import io.github.okeimind.audit.AppendedEvent;
+import io.github.okeimind.audit.AuditCatalog;
+import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.shared.Jcs;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
@@ -23,8 +25,11 @@ import org.springframework.transaction.annotation.Transactional;
 
 /**
  * Gravação do outbox na transação de quem chama ({@code MANDATORY}): sem transação, o proxy recusa
- * antes de qualquer SQL. Toda falha do banco vira {@link OutboxRejectedException} só com o
- * SQLSTATE, sem a causa, porque o texto do PostgreSQL pode trazer a linha recusada.
+ * antes de qualquer SQL. Toda recusa sai deste método, pelo proxy, e marca a transação de quem
+ * chama para desfazer: o tipo fora da lista, o escopo que não é de envelope, o payload fora da
+ * lista do tipo e o contexto de tenant errado, todos antes do SQL, e a falha do banco. A falha do
+ * banco vira {@link OutboxRejectedException} só com o SQLSTATE, sem a causa, porque o texto do
+ * PostgreSQL pode trazer a linha recusada.
  */
 public class OutboxRows {
 
@@ -42,13 +47,24 @@ public class OutboxRows {
   }
 
   /**
-   * Grava o evento com o tenant do contexto, o envelope e o {@code seq} do {@code append}, um id
-   * novo e o instante do relógio, truncado em microssegundos como o banco guarda.
+   * Confere o tipo, o escopo, os campos e o contexto e grava o evento com o tenant do contexto, o
+   * envelope e o {@code seq} do {@code append}, um id novo e o instante do relógio, truncado em
+   * microssegundos como o banco guarda.
    *
    * @param eventId recebe o id gerado antes do {@code INSERT}, para o log de uma recusa
    */
   @Transactional(propagation = Propagation.MANDATORY)
   public OutboxEvent write(AppendedEvent appended, Map<String, String> fields, UUID[] eventId) {
+    String type = appended.type();
+    OutboxFields.TypeFields expected =
+        AuditCatalog.isWebhook(type) ? OutboxFields.of(type).orElse(null) : null;
+    if (expected == null) {
+      throw new OutboxRejectedException(Reason.NOT_WEBHOOK_TYPE);
+    }
+    if (appended.scope().type() != AuditScope.Type.ENVELOPE) {
+      throw new OutboxRejectedException(Reason.NOT_ENVELOPE_SCOPE);
+    }
+    OutboxFields.check(expected, fields);
     TenantScope tenant = tenants.currentScope();
     UUID accountId = tenant.accountId();
     if (tenant.level() != TenantScope.Level.ACCOUNT

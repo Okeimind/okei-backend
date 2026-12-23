@@ -64,7 +64,7 @@ Entra todo evento cujo tipo o catálogo da trilha (`AuditCatalog`) marca como de
 
 Todo payload leva também `event_id`, `type`, `envelope_id` e `account_id`, que o escritor acrescenta. Cada campo de tipo é obrigatório e nenhum outro entra.
 
-Recusas, todas com `OutboxRejectedException` antes de gravar e sem causa anexada:
+Recusas, todas com `OutboxRejectedException` antes de gravar e sem causa anexada. Toda recusa sai de dentro da gravação `MANDATORY`, inclusive as conferidas antes do SQL, e marca a transação de quem chama para desfazer: quem captura a exceção e segue recebe `UnexpectedRollbackException` no `COMMIT`, e o evento de trilha gravado antes não fica sem a linha de outbox.
 
 | Motivo | Quando |
 |---|---|
@@ -115,7 +115,7 @@ Depois dos 30 dias, a linha de outbox já apagada aparece nessa consulta; a conf
 |---|---|
 | `OutboxWriteIT` | Cada evento de webhook tem no outbox o mesmo `seq` e o mesmo tipo do evento de trilha da mesma transação, por junção entre `audit_event` e `outbox_event`, com lacunas onde a trilha gravou evento sem a marca; `created_at` e `occurred_at` do mesmo relógio em segundo inteiro, `.500` e microssegundos; o escritor sem transação recusa antes de gravar. |
 | `OutboxEligibilityIT` | O catálogo marca exatamente os oito tipos da lista fixa; cada um gera exatamente uma linha; evento de envelope sem a marca, de conta, de credencial e de organização é recusado antes de gravar; o `app_api` não insere linha sem `envelope_id`. |
-| `OutboxAtomicityIT` | O `ROLLBACK` não deixa nada e o `COMMIT` deixa negócio, trilha e outbox; a conexão encerrada pelo servidor antes da trilha, entre a trilha e o outbox e depois do outbox, e o `COMMIT` que não chega ao servidor, não deixam nada; o `COMMIT` com a confirmação perdida deixa os três. Em nenhum caso há trilha sem outbox nem outbox sem trilha, e o log não traz o payload. |
+| `OutboxAtomicityIT` | O `ROLLBACK` não deixa nada e o `COMMIT` deixa negócio, trilha e outbox; a recusa do escritor capturada por quem chama desfaz a transação inteira, um caso por motivo de recusa antes do SQL; a conexão encerrada pelo servidor antes da trilha, entre a trilha e o outbox e depois do outbox, e o `COMMIT` que não chega ao servidor, não deixam nada; o `COMMIT` com a confirmação perdida deixa os três. Em nenhum caso há trilha sem outbox nem outbox sem trilha, e o log não traz o payload. |
 | `OutboxConcurrencyIT` | 32 threads em 8 envelopes quentes e 256 frios, com um terço das transações desfeitas, até 200.000 transações confirmadas por rodada, em três rodadas; as contagens esperadas saem do plano sorteado antes da corrida e a conferência acima roda no fim de cada rodada. A escrita em outro envelope não espera, a do mesmo envelope espera só a trava da cabeça da trilha, e nenhuma trava consultiva fica retida. |
 | `OutboxAttackIT` | Matriz de grants fixa; `INSERT` direto de outro tenant, com envelope de outra conta ou do outro ambiente, com `event_id` repetido, com `(envelope_id, sequence)` repetido, com `event_id` fora da versão 7 e sem o evento de trilha (`sequence` que a trilha não tem, tipo diferente do evento do mesmo `seq` e `sequence` à frente da trilha), pelos três papéis de runtime; o escritor com um retorno de `append` que a trilha não tem; `UPDATE`, `DELETE` e `TRUNCATE` recusados; isolamento entre conta irmã, outra organização e o outro ambiente; canários fora do payload e da tabela. |
 | `OutboxPayloadTest` | Lista fixa de campos por tipo; recusa tipada de tipo, campo e valor fora da lista; canários de dado pessoal em cada campo recusados. |

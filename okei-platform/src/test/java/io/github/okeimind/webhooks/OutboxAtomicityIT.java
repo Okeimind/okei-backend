@@ -2,6 +2,7 @@ package io.github.okeimind.webhooks;
 
 import static io.github.okeimind.audit.AuditEventTypes.ENVELOPE_CREATED;
 import static io.github.okeimind.audit.AuditEventTypes.OTP_SENT;
+import static io.github.okeimind.audit.AuditEventTypes.SIGNER_ADDED;
 import static io.github.okeimind.webhooks.OutboxFixtures.PRODUCTION;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -12,6 +13,7 @@ import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.webhooks.OutboxFixtures.Tenant;
+import io.github.okeimind.webhooks.OutboxRejectedException.Reason;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -26,6 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.springframework.jdbc.datasource.DataSourceUtils;
+import org.springframework.transaction.UnexpectedRollbackException;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -35,7 +38,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * {@code ROLLBACK} não deixa nada, o {@code COMMIT} deixa os três, e a queda da conexão em cada
  * ponto da transação, encerrada pelo servidor ou com o {@code COMMIT} perdido pelo proxy, deixa o
  * estado fixo abaixo. Em nenhum caso há trilha sem outbox para tipo de webhook, nem outbox sem
- * trilha, e o log não traz nada do payload.
+ * trilha, e o log não traz nada do payload. A recusa do escritor capturada por quem chama também
+ * desfaz a transação.
  */
 @Testcontainers
 class OutboxAtomicityIT {
@@ -243,6 +247,84 @@ class OutboxAtomicityIT {
     assertThat(String.join("", lines)).doesNotContain(masked);
 
     // A aplicação continua gravando depois da queda.
+    UUID next = OutboxFixtures.v7();
+    business(next, masked(), null, false);
+    assertThat(state(next)).isEqualTo(new State(1, 2, 2, 0, 0));
+  }
+
+  /**
+   * Recusa do escritor antes do SQL que quem chama captura antes de seguir até o {@code COMMIT}.
+   */
+  enum CaughtRefusal {
+    UNKNOWN_FIELD,
+    MISSING_FIELD,
+    INVALID_FIELD,
+    NOT_WEBHOOK_TYPE,
+    NOT_ENVELOPE_SCOPE
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @EnumSource(CaughtRefusal.class)
+  void refusalCaughtByTheCallerStillUndoesTheTransaction(CaughtRefusal refusal) throws Exception {
+    // Quem chama grava a trilha, captura a recusa do escritor e segue: a transação foi marcada
+    // para desfazer, o COMMIT vira ROLLBACK e não sobra evento de trilha sem outbox.
+    UUID envelope = OutboxFixtures.v7();
+    UUID signer = UUID.randomUUID();
+    List<Reason> caught = new ArrayList<>();
+    assertThatThrownBy(() ->
+            app.tenants()
+                .run(
+                    tenant.account(),
+                    status ->
+                        ActorContext.run(
+                            tenant.actor(),
+                            () -> {
+                              insertEnvelope(envelope);
+                              app.trail().startChain(AuditScope.envelope(envelope));
+                              AppendedEvent created =
+                                  app.trail()
+                                      .append(
+                                          AuditScope.envelope(envelope),
+                                          ENVELOPE_CREATED,
+                                          Map.of());
+                              AppendedEvent target =
+                                  switch (refusal) {
+                                    case NOT_WEBHOOK_TYPE ->
+                                        app.trail()
+                                            .append(
+                                                AuditScope.envelope(envelope),
+                                                SIGNER_ADDED,
+                                                OutboxFixtures.trailData(SIGNER_ADDED, signer));
+                                    case NOT_ENVELOPE_SCOPE ->
+                                        new AppendedEvent(
+                                            created.environment(),
+                                            AuditScope.account(tenant.accountId()),
+                                            created.seq(),
+                                            created.hash(),
+                                            created.type());
+                                    default -> created;
+                                  };
+                              OutboxPayload payload =
+                                  switch (refusal) {
+                                    case UNKNOWN_FIELD ->
+                                        OutboxPayload.empty()
+                                            .status("in_progress")
+                                            .channel("email");
+                                    case MISSING_FIELD -> OutboxPayload.empty();
+                                    case INVALID_FIELD -> OutboxPayload.empty().status("viewed");
+                                    default -> OutboxPayload.empty().status("in_progress");
+                                  };
+                              try {
+                                app.outbox().outbox(target, payload);
+                              } catch (OutboxRejectedException e) {
+                                caught.add(e.reason());
+                              }
+                            })))
+        .isInstanceOf(UnexpectedRollbackException.class);
+    assertThat(caught).containsExactly(Reason.valueOf(refusal.name()));
+    assertThat(state(envelope)).isEqualTo(new State(0, 0, 0, 0, 0));
+
+    // Controle: a mesma transação sem a recusa confirma o envelope, a trilha e o outbox.
     UUID next = OutboxFixtures.v7();
     business(next, masked(), null, false);
     assertThat(state(next)).isEqualTo(new State(1, 2, 2, 0, 0));
