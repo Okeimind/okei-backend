@@ -133,7 +133,8 @@ class SignatureLogEntryTest {
 
   /**
    * Alfabeto de cada campo por literal: num valor válido, a primeira posição recebe todo caractere
-   * até U+FFFF e as outras, todo Latin-1. O conjunto dos aceitos precisa ser este.
+   * até U+06FF, que inclui os dígitos arábicos, e as outras, todo Latin-1. O conjunto dos aceitos
+   * precisa ser este. Os dígitos de largura total ficam no teste seguinte.
    */
   @ParameterizedTest(name = "{1}")
   @CsvSource({
@@ -151,7 +152,7 @@ class SignatureLogEntryTest {
     String valid = VALID.get(field);
     TreeSet<Character> accepted = new TreeSet<>();
     for (int position = 0; position < valid.length(); position++) {
-      int last = position == 0 ? 0xFFFF : 0xFF;
+      int last = position == 0 ? 0x06FF : 0xFF;
       for (int c = 0; c <= last; c++) {
         String changed = valid.substring(0, position) + (char) c + valid.substring(position + 1);
         if (accepted(field, changed)) {
@@ -179,6 +180,7 @@ class SignatureLogEntryTest {
             valid + "\n",
             "\"" + valid,
             valid + "\u0000",
+            "\uFF11" + valid.substring(1),
             valid.repeat(8),
             valid.toLowerCase() + valid.toUpperCase())) {
       assertThatThrownBy(() -> with(field, bad))
