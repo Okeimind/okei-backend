@@ -79,18 +79,88 @@ BEGIN
 END
 $$;
 
--- O papel é objeto do cluster: cria o que falta e reaplica os atributos, como a V1, para a
--- migração rodar em mais de um banco do mesmo cluster.
+-- O papel é objeto do cluster. O bloco segue o da V1: cria o papel que falta, recusa o que tem
+-- atributo ou filiação a mais e dá, com aviso, o atributo que falta.
 DO $$
+DECLARE
+  expected    record;
+  actual      record;
+  excess      text;
+  memberships text;
+  clauses     text;
 BEGIN
-  BEGIN
-    CREATE ROLE app_queue;
-  EXCEPTION WHEN duplicate_object THEN
-    NULL;
-  END;
-  ALTER ROLE app_queue NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  FOR expected IN
+    SELECT * FROM (VALUES
+      ('app_queue', false, false, ARRAY[]::text[])
+    ) AS role (name, can_login, bypass_rls, member_of)
+  LOOP
+    BEGIN
+      EXECUTE format('CREATE ROLE %I', expected.name)
+        || CASE WHEN expected.can_login THEN ' LOGIN' ELSE '' END
+        || CASE WHEN expected.bypass_rls THEN ' BYPASSRLS' ELSE '' END;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
+    SELECT rolsuper, rolreplication, rolcanlogin, rolcreatedb, rolcreaterole, rolbypassrls
+      INTO actual
+      FROM pg_catalog.pg_roles
+     WHERE rolname = expected.name;
+    SELECT pg_catalog.string_agg(attribute.name, ', ' ORDER BY attribute.name)
+      INTO excess
+      FROM (VALUES
+        ('SUPERUSER', actual.rolsuper),
+        ('REPLICATION', actual.rolreplication),
+        ('BYPASSRLS', actual.rolbypassrls AND NOT expected.bypass_rls),
+        ('CREATEROLE', actual.rolcreaterole),
+        ('CREATEDB', actual.rolcreatedb),
+        ('LOGIN', actual.rolcanlogin AND NOT expected.can_login)
+      ) AS attribute (name, present)
+     WHERE attribute.present;
+    IF excess IS NOT NULL THEN
+      RAISE EXCEPTION 'role % has the % attribute; remove it before this migration',
+        expected.name, excess;
+    END IF;
+    SELECT pg_catalog.string_agg(granted.rolname, ', ' ORDER BY granted.rolname)
+      INTO memberships
+      FROM pg_catalog.pg_auth_members m
+      JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid
+      JOIN pg_catalog.pg_roles member ON member.oid = m.member
+     WHERE member.rolname = expected.name
+       AND granted.rolname <> ALL (expected.member_of);
+    IF memberships IS NOT NULL THEN
+      RAISE EXCEPTION 'role % is a member of %; remove the membership before this migration',
+        expected.name, memberships;
+    END IF;
+    clauses := '';
+    IF expected.can_login AND NOT actual.rolcanlogin THEN
+      RAISE WARNING 'role % lacks the LOGIN attribute; this migration adds it', expected.name;
+      clauses := clauses || ' LOGIN';
+    END IF;
+    IF expected.bypass_rls AND NOT actual.rolbypassrls THEN
+      RAISE WARNING 'role % lacks the BYPASSRLS attribute; this migration adds it', expected.name;
+      clauses := clauses || ' BYPASSRLS';
+    END IF;
+    IF clauses <> '' THEN
+      EXECUTE format('ALTER ROLE %I', expected.name) || clauses;
+    END IF;
+  END LOOP;
 END
 $$;
+
+-- A troca de dono das funções, no fim desta migração, e os REVOKE e GRANT depois dela pedem de quem
+-- migra a filiação ao app_queue com herança, e do app_queue o CREATE no schema, como o
+-- app_bootstrap na V1.
+DO $$
+BEGIN
+  IF pg_catalog.pg_has_role(current_user, 'app_queue', 'MEMBER WITH ADMIN OPTION')
+      OR NOT pg_catalog.pg_has_role(current_user, 'app_queue', 'SET')
+      OR NOT pg_catalog.pg_has_role(current_user, 'app_queue', 'USAGE') THEN
+    GRANT app_queue TO CURRENT_USER WITH SET TRUE, INHERIT TRUE;
+  END IF;
+END
+$$;
+
+GRANT CREATE ON SCHEMA public TO app_queue;
 
 -- A claim_jobs muda de tipo de retorno, o que pede DROP e CREATE. Só o dono (app_bootstrap) ou o
 -- administrador a removem.

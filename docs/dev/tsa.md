@@ -52,11 +52,13 @@ Toda falha é uma subclasse de `TimestampException`, com `environment()`, `reaso
 
 Com HTTP 429 ou 503, o `Retry-After` em segundos ou em data HTTP vai em `retryAfter()`, contado a partir do `Clock` e limitado a `okei.tsa.max-retry-after`. Valor inválido, vencido ou zero é ignorado.
 
-A porta não repete pedido. Quem chama decide o retry, normalmente pela fila de jobs: o tratador devolve a `TimestampUnavailableException` e a fila reagenda o job com backoff; para as falhas não repetíveis, o tratador lança `PermanentJobFailureException` com a falha como causa, e o job vai a `failed` na hora, com a classe da causa.
+A porta não repete pedido. Quem chama decide o retry, normalmente pela fila de jobs: o tratador deixa sair a `TimestampUnavailableException` e a fila reagenda o job com backoff; para as falhas não repetíveis, o tratador lança `PermanentJobFailureException` com a falha como causa, e o job vai a `failed` na hora, com a classe da causa.
 
 ### Sem transação do banco
 
-A porta recusa a chamada quando há transação ativa na thread, antes de abrir conexão, para a espera pela TSA não prender uma conexão do banco. O tratador de job, que roda dentro da transação do job, chama a porta por um `TransactionTemplate` com `PROPAGATION_NOT_SUPPORTED`, ou por um método `@Transactional(propagation = NOT_SUPPORTED)` de outro bean. A transação do job fica suspensa durante a chamada, com a conexão dela ainda reservada; um fluxo que não pode reservar a conexão nesse intervalo precisa pedir o carimbo num job sem trabalho de banco em volta.
+A porta recusa a chamada quando há transação ativa na thread, antes de abrir conexão, para a espera pela TSA não prender uma conexão do banco. O tratador de job que pede carimbo implementa `PhasedJobHandler` e chama a porta em `call`, a segunda das três fases, que roda sem transação e sem conexão do pool. `prepare` lê e grava o que for do banco antes da chamada, e `apply` grava o carimbo depois dela, com o token de lease conferido. O guia do modo é `docs/dev/jobs.md`.
+
+O `callDeadline()` desse tratador é a soma de `okei.tsa.connect-timeout` e `okei.tsa.read-timeout`, e `okei.jobs.lease` precisa ser maior que ela somada aos prazos das outras duas fases; com os valores padrão, 15 segundos de chamada contra 5 minutos de lease.
 
 ## Configuração
 
@@ -121,7 +123,7 @@ A porta grava uma linha por chamada, com ambiente, resultado, motivo e duração
 | `TimestampPortIT` | Carimbo da TSA do `okei-devtools` (`DevPkiHttpServer` com o `DevTsa`) no loopback, com relógio simulado, nos três algoritmos; `certReq` e nonce novo no pedido; recusa de algoritmo e de resumo inválidos antes da conexão; o `TSPSource` do DSS |
 | `TimestampAttackIT` | Pela porta e pelo `TSPSource`: carimbo de outra AC, do certificado de selo, de TSA com `timeStamping` não crítico, de TSA vencida, do outro ambiente, com assinatura alterada e com a cadeia trocada; nonce de outro pedido, ausente, mais um e repetição de resposta; 10.000 pedidos sem nonce repetido; outro resumo, outro algoritmo e bit trocado; 50 chamadas simultâneas com duas respostas trocadas; política diferente, recusada com `accepted-policy` e aceita sem ela; isolamento entre ambientes; credencial só no `https` do ambiente; redirecionamento não seguido; DNS que alterna IP público e `127.0.0.1` nunca leva a conexão ao interno, a conexão vai só ao endereço aprovado e o TLS confere o nome da URL |
 | `TimestampFailureIT` | Conexão recusada, prazo de conexão, TSA muda, um byte de cada vez, 5xx, 429 e 503 com e sem `Retry-After`, resposta vazia, truncada e que não é DER, estados de indisponibilidade e de recusa, 4xx, resposta acima do limite (cortada sem ler o resto), ambiente sem configuração |
-| `TimestampJobRetryIT` | Com o PostgreSQL do Testcontainers e a fila de jobs: TSA fora do ar reagendada até voltar e terminar em `done`; carimbo inválido em `failed` na primeira tentativa, só com a classe do erro |
+| `TimestampJobRetryIT` | Com o PostgreSQL do Testcontainers e a fila de jobs: TSA fora do ar reagendada até voltar e terminar em `done`; carimbo inválido em `failed` na primeira tentativa, só com a classe do erro; a única conexão do worker livre enquanto a TSA não responde; o lease maior que os prazos da TSA |
 | `TimestampConfigTest` | Valores padrão, guarda de URL, credenciais, âncoras, política, bean só nos perfis `worker` e `seal` e a aplicação que não sobe sem a configuração |
 | `TimestampTransactionGuardTest` | Recusa com transação ativa, antes da rede; passagem fora de transação e em `NOT_SUPPORTED` |
 | `TimestampSkewMetricTest` | Desvio de 3 s, -5 s e de 6 min (recusado e publicado), tolerância configurável, contadores e rótulos fechados |
