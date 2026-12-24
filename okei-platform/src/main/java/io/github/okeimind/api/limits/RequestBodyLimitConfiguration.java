@@ -9,6 +9,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -37,6 +39,20 @@ public class RequestBodyLimitConfiguration {
   BinaryUploadRoutes binaryUploadRoutes(
       BinaryUploads uploads, ObjectProvider<RequestMappingInfoHandlerMapping> mappings) {
     return new BinaryUploadRoutes(uploads, mappings);
+  }
+
+  /** Recusa o corpo em operação que não o declara. */
+  @Bean
+  WebMvcConfigurer undeclaredBodyInterceptor(JsonMapper json) {
+    return new WebMvcConfigurer() {
+      @Override
+      public void addInterceptors(InterceptorRegistry registry) {
+        registry
+            .addInterceptor(new UndeclaredBodyInterceptor(json))
+            .addPathPatterns("/v1/**")
+            .order(Ordered.HIGHEST_PRECEDENCE);
+      }
+    };
   }
 
   @Bean

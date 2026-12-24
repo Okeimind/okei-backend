@@ -93,11 +93,25 @@ Os dois tetos ficam na propriedade `okei.api`:
 | `okei.api.max-request-body` | `256KB` (262.144 bytes) | Corpo acima do teto em toda a `/v1`: 413 `payload_too_large` |
 | `okei.api.max-error-fields` | `20` | Itens em `fields`; acima disso, corte e `fields_truncated: true` |
 
-O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da cadeia do Spring Security. Com `Content-Length` acima do teto, ele responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, cada uma com método, caminho e teto, hoje nenhuma; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos. O filtro a lê pelo bean `BinaryUploads`, o mesmo que a subida do papel `api` confere contra as rotas registradas: rota com parâmetro `BinaryBody` fora da lista, ou item da lista sem exatamente uma rota registrada com esse parâmetro, e a aplicação não sobe.
+O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da admissão e da cadeia do Spring Security. Ele confere primeiro o tipo do corpo, só pelos cabeçalhos:
+
+| Requisição | Resposta |
+|---|---|
+| Sem corpo | Segue, com qualquer `Content-Type` |
+| Corpo em `GET`, `HEAD` ou `DELETE` | 400 `bad_request` |
+| Corpo em outro método, com um só `Content-Type`: `application/json`, sem parâmetro ou com `charset=utf-8` | Segue para o teto |
+| Corpo numa operação de envio binário, com um dos tipos dela na lista | Segue |
+| Corpo com outro tipo, outro `charset`, outro parâmetro ou sem `Content-Type` | 415 `unsupported_media_type` |
+
+Há corpo quando o `Content-Length` é maior que zero ou há `Transfer-Encoding`. O corpo em pedaços conta mesmo que não traga nenhum byte, porque só a leitura diria isso, e o filtro não lê. Com o formulário e o multipart recusados aqui, o servidor nunca monta parâmetros nem partes a partir do corpo, seja qual for o código do controller.
+
+Depois do mapeamento da rota, o `UndeclaredBodyInterceptor` recusa com 400 a requisição com corpo numa operação que não o declara, isto é, cujo método não tem `@RequestBody` nem `BinaryBody`.
+
+Passado o tipo, vem o teto. Com `Content-Length` acima dele, o filtro responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, cada uma com método, caminho e teto, hoje nenhuma; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos. O filtro a lê pelo bean `BinaryUploads`, o mesmo que a subida do papel `api` confere contra as rotas registradas: rota com parâmetro `BinaryBody` fora da lista, ou item da lista sem exatamente uma rota registrada com esse parâmetro, e a aplicação não sobe.
 
 A segunda barreira é o parser: o `StrictJson` cria o parser com `StreamReadConstraints.maxDocumentLength` igual à mesma propriedade, e a recusa dele sai com o mesmo 413.
 
-Depois do 413 sem ler o corpo, o Tomcat responde com `Connection: close` e tenta descartar até 2 MiB do corpo declarado (`maxSwallowSize`) antes de fechar; se o cliente não manda o corpo, a conexão fica aberta até o tempo limite de leitura.
+Toda recusa do filtro sai com `Connection: close`, porque o corpo que ficou sem ler seria tomado pela requisição seguinte da mesma conexão. O 415 precisa que o filtro peça isso; no 400 e no 413 o Tomcat já fecharia. Antes de fechar, o Tomcat tenta descartar até 2 MiB do corpo declarado (`maxSwallowSize`); se o cliente não manda o corpo, a conexão fica aberta até o tempo limite de leitura.
 
 A lista `fields` é cortada num ponto só, o `ErrorResponses` do pacote `api.error`, para todo erro com campos, venha de onde vier. A leitura estrita também para: o `StrictParser` confere cada nome de campo no momento em que o lê, e o `BodyFields` guarda no máximo 21 campos recusados e interrompe a leitura no 21º.
 
@@ -160,7 +174,7 @@ O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `Stri
 | Nome repetido no mesmo objeto (`{"a": 1, "a": 2}`) | 422, `reason` `duplicate_field`; não vale nem o primeiro nem o último |
 | Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
 | Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto, número com fração onde se espera inteiro (sem truncar) e número fora da faixa do tipo | 422, `reason` `invalid_format` |
-| `Content-Type` diferente de `application/json` | 415 |
+| `Content-Type` diferente de `application/json`, ou com parâmetro que não seja `charset=utf-8` | 415, antes da autenticação |
 | Corpo vazio ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
 | JSON malformado | 400 `bad_request`, a não ser que a leitura chegue antes ao 21º campo recusado (desconhecido, repetido ou de tipo errado), que sai 422 |
 | Mais de 20 campos recusados | 422 com os 20 primeiros e `fields_truncated: true`; a leitura para no 21º |
@@ -245,7 +259,7 @@ Toda rota de controller começa por um segmento de texto fixo, como `/v1/...` ou
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

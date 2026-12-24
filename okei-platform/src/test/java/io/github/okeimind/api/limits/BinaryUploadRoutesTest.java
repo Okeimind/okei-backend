@@ -17,6 +17,7 @@ import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandl
  */
 class BinaryUploadRoutesTest {
 
+  private static final List<String> PDF = List.of("application/pdf");
   private static final String TWIN = "/v1/test/binary-variants/{id}/twin";
   private static final String EVERY_METHOD = "/v1/test/binary-variants/{id}/every-method";
 
@@ -50,6 +51,6 @@ class BinaryUploadRoutesTest {
   }
 
   private static BinaryUploads uploads(String method, String path) {
-    return new BinaryUploads(List.of(new BinaryUpload(method, path, DataSize.ofMegabytes(1))));
+    return new BinaryUploads(List.of(new BinaryUpload(method, path, DataSize.ofMegabytes(1), PDF)));
   }
 }

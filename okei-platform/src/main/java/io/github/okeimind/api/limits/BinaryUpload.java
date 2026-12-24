@@ -1,5 +1,6 @@
 package io.github.okeimind.api.limits;
 
+import java.util.List;
 import org.springframework.util.unit.DataSize;
 
 /**
@@ -8,8 +9,9 @@ import org.springframework.util.unit.DataSize;
  * @param method método HTTP, em maiúsculas
  * @param path padrão do caminho como o controller o registra, por exemplo {@code /v1/caminho/{id}}
  * @param limit teto do corpo da operação
+ * @param contentTypes valores de {@code Content-Type} que a operação aceita, sem parâmetro
  */
-public record BinaryUpload(String method, String path, DataSize limit) {
+public record BinaryUpload(String method, String path, DataSize limit, List<String> contentTypes) {
 
   public BinaryUpload {
     if (!method.matches("[A-Z]+")) {
@@ -20,6 +22,10 @@ public record BinaryUpload(String method, String path, DataSize limit) {
     }
     if (limit.toBytes() < 1) {
       throw new IllegalArgumentException("limit must be positive: " + method + " " + path);
+    }
+    contentTypes = List.copyOf(contentTypes);
+    if (contentTypes.isEmpty()) {
+      throw new IllegalArgumentException("content types must be listed: " + method + " " + path);
     }
   }
 

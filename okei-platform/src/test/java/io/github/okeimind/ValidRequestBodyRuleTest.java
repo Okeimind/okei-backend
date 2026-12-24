@@ -156,12 +156,14 @@ class ValidRequestBodyRuleTest {
   private static final BinaryUploads PRODUCTION_UPLOADS =
       new BinaryUploads(RequestBodyLimitFilter.BINARY_UPLOADS);
 
+  private static final List<String> PDF = List.of("application/pdf");
+
   /** Lista de teste, com as rotas de isca que podem receber o {@link BinaryBody}. */
   private static final BinaryUploads BAIT_UPLOADS =
       new BinaryUploads(
           List.of(
-              new BinaryUpload("PUT", "/v1/raw/{id}/content", DataSize.ofMegabytes(1)),
-              new BinaryUpload("PUT", "/v1/ordered/{id}/binary", DataSize.ofMegabytes(1))));
+              new BinaryUpload("PUT", "/v1/raw/{id}/content", DataSize.ofMegabytes(1), PDF),
+              new BinaryUpload("PUT", "/v1/ordered/{id}/binary", DataSize.ofMegabytes(1), PDF)));
 
   private static JavaClasses production;
 

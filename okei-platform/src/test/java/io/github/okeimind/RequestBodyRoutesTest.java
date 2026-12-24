@@ -60,8 +60,9 @@ class RequestBodyRoutesTest {
 
   private static final String DTO_ROUTE = "POST /v1/test/qa-body/dto";
   private static final String BINARY_PATH = "/v1/test/binary/{id}/content";
+  private static final List<String> PDF = List.of("application/pdf");
   private static final DataSize LIMIT = DataSize.ofMegabytes(1);
-  private static final BinaryUpload LISTED = new BinaryUpload("POST", BINARY_PATH, LIMIT);
+  private static final BinaryUpload LISTED = new BinaryUpload("POST", BINARY_PATH, LIMIT, PDF);
 
   @Autowired private ApplicationContext context;
   @Autowired private BinaryUploads uploads;
@@ -232,21 +233,21 @@ class RequestBodyRoutesTest {
 
     @Test
     void itemWithoutARouteIsRejected() {
-      assertThat(conflictsWith(new BinaryUpload("POST", "/v1/test/missing", LIMIT)))
+      assertThat(conflictsWith(new BinaryUpload("POST", "/v1/test/missing", LIMIT, PDF)))
           .containsExactly(
               "listed upload matches 0 registered routes with a BinaryBody: POST /v1/test/missing");
     }
 
     @Test
     void itemWithAnotherMethodIsRejected() {
-      assertThat(conflictsWith(new BinaryUpload("PUT", BINARY_PATH, LIMIT)))
+      assertThat(conflictsWith(new BinaryUpload("PUT", BINARY_PATH, LIMIT, PDF)))
           .containsExactly(
               "listed upload matches 0 registered routes with a BinaryBody: PUT " + BINARY_PATH);
     }
 
     @Test
     void itemOfARouteWithoutTheParameterIsRejected() {
-      assertThat(conflictsWith(new BinaryUpload("POST", "/v1/test/qa-body/dto", LIMIT)))
+      assertThat(conflictsWith(new BinaryUpload("POST", "/v1/test/qa-body/dto", LIMIT, PDF)))
           .containsExactly(
               "listed upload matches 0 registered routes with a BinaryBody: " + DTO_ROUTE);
     }
