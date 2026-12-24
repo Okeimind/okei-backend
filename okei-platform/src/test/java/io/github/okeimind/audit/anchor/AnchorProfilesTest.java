@@ -131,6 +131,7 @@ class AnchorProfilesTest {
     new org.springframework.boot.test.context.runner.ApplicationContextRunner()
         .withConfiguration(
             org.springframework.boot.autoconfigure.AutoConfigurations.of(
+                io.github.okeimind.shared.outbound.OutboundAutoConfiguration.class,
                 io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration.class))
         .withBean(
             java.time.Clock.class,
@@ -143,6 +144,7 @@ class AnchorProfilesTest {
         .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile, "test"))
         .withPropertyValues(
             "okei.environment=test",
+            "okei.outbound.allow-loopback=true",
             "okei.tsa.sandbox.url=http://127.0.0.1:9/tsa",
             "okei.tsa.sandbox.trust-anchors="
                 + AnchorTestPki.get().anchorOf(AnchorTestPki.get().sandbox))

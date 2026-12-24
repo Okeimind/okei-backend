@@ -13,6 +13,7 @@ import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
 import io.github.okeimind.testing.LocalProjectOwnership;
@@ -307,7 +308,8 @@ class LocalEnvironmentIT {
       properties = {
         "spring.datasource.username=app_worker",
         "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
-        "okei.jobs.poll-interval=1h"
+        "okei.jobs.poll-interval=1h",
+        "okei.outbound.allow-loopback=true"
       })
   class DestructionWithTheWorkerRole {
 
@@ -405,7 +407,8 @@ class LocalEnvironmentIT {
       properties = {
         "spring.datasource.username=app_worker",
         "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
-        "okei.jobs.poll-interval=1h"
+        "okei.jobs.poll-interval=1h",
+        "okei.outbound.allow-loopback=true"
       })
   class AnchorWithTheWorkerRole {
 
@@ -735,7 +738,8 @@ class LocalEnvironmentIT {
         MessageDigest.getInstance("SHA-256")
             .digest("porta do carimbo no ambiente local".getBytes(StandardCharsets.UTF_8));
     try (TsaTimestampAdapter port =
-        TsaTimestampAdapter.create(properties, clock, new SimpleMeterRegistry(), true)) {
+        TsaTimestampAdapter.create(
+            properties, clock, new SimpleMeterRegistry(), TestOutbound.localMode().build())) {
       for (TimestampEnvironment tsaEnvironment : TimestampEnvironment.values()) {
         TimestampResult result = port.timestamp(tsaEnvironment, "SHA-256", digest);
 

@@ -250,6 +250,46 @@ class ParentPomTest {
     assertThat(text(execution + "/*[local-name()='phase']")).isEqualTo(phase);
   }
 
+  /**
+   * O goal integration-test só roda os testes: quem falha o build é o verify. Os dois ficam na
+   * mesma execução do pom pai, na fase padrão de cada um, e nenhum módulo a troca.
+   */
+  @Test
+  void failsafeRunsAndThenVerifiesTheIntegrationTests() throws Exception {
+    String failsafe =
+        "//*[local-name()='plugin'][*[local-name()='artifactId']='maven-failsafe-plugin']";
+
+    assertThat(texts(pom, failsafe + "//*[local-name()='goal']"))
+        .containsExactly("integration-test", "verify");
+    assertThat(texts(pom, failsafe + "//*[local-name()='phase']")).isEmpty();
+    assertThat(
+            texts(
+                pom,
+                "/*[local-name()='project']/*[local-name()='build']/*[local-name()='plugins']"
+                    + "/*[local-name()='plugin']/*[local-name()='artifactId']"))
+        .contains("maven-failsafe-plugin");
+    for (String module : texts(pom, "//*[local-name()='module']")) {
+      Document modulePom = parse(root.resolve(module).resolve("pom.xml"));
+      assertThat(texts(modulePom, failsafe + "//*[local-name()='executions']"))
+          .as(module)
+          .isEmpty();
+    }
+  }
+
+  /** Com qualquer uma das duas formas, um teste que falha deixa o build verde. */
+  @Test
+  void noPomIgnoresTestFailures() throws Exception {
+    List<String> poms = new ArrayList<>(List.of("pom.xml"));
+    texts(pom, "//*[local-name()='module']").forEach(module -> poms.add(module + "/pom.xml"));
+
+    assertThat(poms).hasSizeGreaterThan(1);
+    for (String file : poms) {
+      assertThat(Files.readString(root.resolve(file)))
+          .as(file)
+          .doesNotContain("testFailureIgnore", "maven.test.failure.ignore");
+    }
+  }
+
   @Test
   void testSelectionDoesNotFailInModulesWithoutTheTest() throws Exception {
     assertThat(property("surefire.failIfNoSpecifiedTests")).isEqualTo("false");

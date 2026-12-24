@@ -26,17 +26,20 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
  * contexto do servidor e o do cliente que confia só nele. Usa a hora real do sistema só para a
  * validade do certificado TLS, que o cliente do JDK confere com a hora real.
  */
-final class TestTls {
+public final class TestTls {
 
   /** Nomes de teste da guarda de DNS, cobertos pelo certificado das espiãs. */
-  static final String REBINDING_HOST = "tsa-rebinding.test";
+  public static final String REBINDING_HOST = "tsa-rebinding.example.com";
 
-  static final String PINNED_HOST = "tsa-pinned.test";
+  public static final String PINNED_HOST = "tsa-pinned.test";
+
+  /** Receptor de webhook de teste; o certificado cobre também os subdomínios dele. */
+  public static final String HOOKS_HOST = "hooks.example.com";
 
   private static volatile TestTls instance;
 
-  final SSLContext server;
-  final SSLContext client;
+  public final SSLContext server;
+  public final SSLContext client;
 
   private TestTls() {
     try {
@@ -62,6 +65,8 @@ final class TestTls {
                 new GeneralName(GeneralName.dNSName, "localhost"),
                 new GeneralName(GeneralName.dNSName, REBINDING_HOST),
                 new GeneralName(GeneralName.dNSName, PINNED_HOST),
+                new GeneralName(GeneralName.dNSName, HOOKS_HOST),
+                new GeneralName(GeneralName.dNSName, "*." + HOOKS_HOST),
                 new GeneralName(GeneralName.iPAddress, "127.0.0.1")
               }));
       X509Certificate certificate =
@@ -92,7 +97,7 @@ final class TestTls {
     }
   }
 
-  static TestTls get() {
+  public static TestTls get() {
     TestTls current = instance;
     if (current == null) {
       synchronized (TestTls.class) {

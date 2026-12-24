@@ -16,6 +16,7 @@ import io.github.okeimind.shared.TimestampUnavailableException.Reason;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Expected;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.SkewHolder;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Verified;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -125,6 +126,35 @@ class TimestampFailureIT {
       assertUnavailable(call(server.uri()), Reason.READ_TIMEOUT);
       assertThat(Duration.ofNanos(System.nanoTime() - started)).isLessThan(Duration.ofSeconds(5));
       assertThat(server.written.get()).isLessThan(1000);
+    }
+  }
+
+  /**
+   * O prazo da troca é a soma dos dois. A resposta goteja por mais que o prazo de leitura, com cada
+   * byte dentro dele, e chega inteira: a falha é do conteúdo, e não do prazo.
+   */
+  @Test
+  void slowAnswerWithinTheSumOfTheDeadlinesIsReadWhole() {
+    try (RawServer server =
+            new RawServer((out, written) -> {
+              RawServer.writeAscii(
+                  out,
+                  "HTTP/1.1 200 OK\r\nContent-Type: application/timestamp-reply\r\n"
+                      + "Content-Length: 30\r\n\r\n");
+              for (int i = 0; i < 30; i++) {
+                Thread.sleep(100);
+                out.write(0x30);
+                out.flush();
+              }
+            });
+        TsaTimestampAdapter port =
+            PortBuilder.with(CLOCK)
+                .production(server.uri(), fixtures.anchorOf(fixtures.production))
+                .connectTimeout(Duration.ofSeconds(60))
+                .readTimeout(Duration.ofSeconds(2))
+                .maxResponseSize(MAX)
+                .build()) {
+      assertUnavailable(invoke(port, PRODUCTION), Reason.MALFORMED_RESPONSE);
     }
   }
 
@@ -319,8 +349,7 @@ class TimestampFailureIT {
         TsaEndpoint.read(
             PRODUCTION,
             PortBuilder.endpoint(spy.uri(), fixtures.anchorOf(fixtures.production)),
-            true,
-            TsaEndpoint.Resolver.system());
+            TestOutbound.localMode().build());
     TimestampResponseVerifier failing =
         new TimestampResponseVerifier(CLOCK, Duration.ofMinutes(5)) {
           @Override
@@ -331,14 +360,14 @@ class TimestampFailureIT {
     try (TsaTimestampAdapter port =
         new TsaTimestampAdapter(
             Map.of(PRODUCTION, endpoint),
-            new TsaHttpClient(
-                TestTls.get().client,
-                CONNECT,
-                READ,
-                (int) MAX.toBytes(),
-                Duration.ofMinutes(10),
+            TsaHttpClient.open(
+                PortBuilder.with(CLOCK)
+                    .connectTimeout(CONNECT)
+                    .readTimeout(READ)
+                    .maxResponseSize(MAX)
+                    .properties(),
                 CLOCK,
-                new GuardedDnsResolver(TsaEndpoint.Resolver.system(), address -> true)),
+                TestOutbound.localMode().build()),
             failing,
             new TsaMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()))) {
       TimestampException failure = invoke(port, PRODUCTION);
