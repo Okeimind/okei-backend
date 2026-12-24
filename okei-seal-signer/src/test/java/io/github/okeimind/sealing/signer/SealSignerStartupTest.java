@@ -8,6 +8,8 @@ import io.github.okeimind.sealing.protocol.SealEnvironment;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
+import java.time.Instant;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -311,6 +313,25 @@ class SealSignerStartupTest {
         TestCa.root("Outra AC", TestCa.Marker.NONE).certificate());
 
     assertRefused(rig::open, "okei.signer.channel.ca-file must have exactly one certificate");
+  }
+
+  /** As datas partem do relógio do sistema, que discorda do injetado nos dois casos. */
+  @Test
+  void theChannelCaIsWithinItsValidity() {
+    Instant now = Instant.now();
+    Instant from = now.minus(Duration.ofDays(1));
+    Instant until = now.plus(Duration.ofDays(1));
+    rig.certificates(
+        "okei.signer.channel.ca-file",
+        TestCa.root("AC do canal", TestCa.Marker.NONE, from, until).certificate());
+    String refusal = "okei.signer.channel.ca-file has a certificate outside its validity";
+
+    rig.clock.set(until.plusSeconds(60));
+    assertRefused(rig::open, refusal);
+    rig.clock.set(from.minusSeconds(60));
+    assertRefused(rig::open, refusal);
+    rig.clock.set(now);
+    assertThatCode(() -> rig.open().close()).doesNotThrowAnyException();
   }
 
   @Test

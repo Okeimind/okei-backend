@@ -60,7 +60,8 @@ class SealSignerDocsTest {
   void howEachSideAuthenticatesTheOther() {
     assertThat(section(guide, "Autenticação dos dois lados"))
         .contains("`urn:okei:role:seal:{ambiente}`", "`urn:okei:role:seal-signer:{ambiente}`")
-        .contains("TLS 1.2 ou 1.3", "própria AC do canal", "segunda conferência");
+        .contains("TLS 1.2 ou 1.3", "própria AC do canal", "segunda conferência")
+        .contains("pelo menos 2048 bits", "SHA-1", "validade da AC do canal");
   }
 
   @Test

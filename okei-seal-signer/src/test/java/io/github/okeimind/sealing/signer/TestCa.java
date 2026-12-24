@@ -31,6 +31,7 @@ import org.bouncycastle.asn1.x509.KeyUsage;
 import org.bouncycastle.cert.X509v3CertificateBuilder;
 import org.bouncycastle.cert.jcajce.JcaX509CertificateConverter;
 import org.bouncycastle.cert.jcajce.JcaX509v3CertificateBuilder;
+import org.bouncycastle.jce.provider.BouncyCastleProvider;
 import org.bouncycastle.operator.OperatorCreationException;
 import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 
@@ -39,6 +40,8 @@ final class TestCa {
 
   /** OID da marca, por literal: o teste não o lê do código que confere. */
   static final String MARKER_OID = "2.25.129685407192893312866876761888538411758";
+
+  private static final String SHA256 = "SHA256withRSA";
 
   static final Instant NOT_BEFORE = Instant.parse("2020-01-01T00:00:00Z");
   static final Instant NOT_AFTER = Instant.parse("2070-01-01T00:00:00Z");
@@ -88,7 +91,12 @@ final class TestCa {
 
   /** O que varia numa folha. */
   record Leaf(
-      String commonName, List<GeneralName> names, Instant notAfter, Marker marker, int keyBits) {
+      String commonName,
+      List<GeneralName> names,
+      Instant notAfter,
+      Marker marker,
+      int keyBits,
+      String signature) {
 
     static Leaf channel(String commonName, String... uris) {
       return new Leaf(
@@ -98,23 +106,28 @@ final class TestCa {
               .toList(),
           NOT_AFTER,
           Marker.NONE,
-          2048);
+          2048,
+          SHA256);
     }
 
     static Leaf seal(Marker marker) {
-      return new Leaf("Selo TESTE", List.of(), NOT_AFTER, marker, 2048);
+      return new Leaf("Selo TESTE", List.of(), NOT_AFTER, marker, 2048, SHA256);
     }
 
     Leaf withNames(GeneralName... others) {
-      return new Leaf(commonName, List.of(others), notAfter, marker, keyBits);
+      return new Leaf(commonName, List.of(others), notAfter, marker, keyBits, signature);
     }
 
     Leaf expiringAt(Instant instant) {
-      return new Leaf(commonName, names, instant, marker, keyBits);
+      return new Leaf(commonName, names, instant, marker, keyBits, signature);
     }
 
     Leaf withKeyBits(int bits) {
-      return new Leaf(commonName, names, notAfter, marker, bits);
+      return new Leaf(commonName, names, notAfter, marker, bits, signature);
+    }
+
+    Leaf signedWith(String algorithm) {
+      return new Leaf(commonName, names, notAfter, marker, keyBits, algorithm);
     }
   }
 
@@ -127,20 +140,29 @@ final class TestCa {
   }
 
   static TestCa root(String commonName, Marker marker) {
+    return root(commonName, marker, NOT_BEFORE, NOT_AFTER);
+  }
+
+  static TestCa root(String commonName, Marker marker, Instant notBefore, Instant notAfter) {
     KeyPair keys = newKeys(2048);
+    X500Name self = name(commonName);
     return new TestCa(
-        keys, List.of(build(commonName, keys, name(commonName), keys, NOT_AFTER, marker, null)));
+        keys,
+        List.of(build(commonName, keys, self, keys, notBefore, notAfter, marker, null, SHA256)));
   }
 
   /** Outro certificado autoassinado para a mesma chave, como numa renovação da AC. */
   X509Certificate reissued(String commonName) {
-    return build(commonName, keys, name(commonName), keys, NOT_AFTER, Marker.NONE, null);
+    return build(
+        commonName, keys, name(commonName), keys, NOT_BEFORE, NOT_AFTER, Marker.NONE, null, SHA256);
   }
 
   TestCa intermediate(String commonName, Marker marker) {
     KeyPair own = newKeys(2048);
     return new TestCa(
-        own, prepend(build(commonName, own, issuer(), keys, NOT_AFTER, marker, null)));
+        own,
+        prepend(
+            build(commonName, own, issuer(), keys, NOT_BEFORE, NOT_AFTER, marker, null, SHA256)));
   }
 
   Issued issue(Leaf leaf) {
@@ -153,9 +175,11 @@ final class TestCa {
                 own,
                 issuer(),
                 keys,
+                NOT_BEFORE,
                 leaf.notAfter(),
                 leaf.marker(),
-                leaf.names())));
+                leaf.names(),
+                leaf.signature())));
   }
 
   X509Certificate certificate() {
@@ -187,15 +211,17 @@ final class TestCa {
       KeyPair subject,
       X500Name issuerName,
       KeyPair issuer,
+      Instant notBefore,
       Instant notAfter,
       Marker marker,
-      List<GeneralName> names) {
+      List<GeneralName> names,
+      String signature) {
     try {
       X509v3CertificateBuilder builder =
           new JcaX509v3CertificateBuilder(
               issuerName,
               new BigInteger(126, RANDOM).setBit(126),
-              Date.from(NOT_BEFORE),
+              Date.from(notBefore),
               Date.from(notAfter),
               name(commonName),
               subject.getPublic());
@@ -216,12 +242,16 @@ final class TestCa {
             new Extension(new ASN1ObjectIdentifier(MARKER_OID), marker.critical(), marker.value()));
       }
       return new JcaX509CertificateConverter()
-          .getCertificate(
-              builder.build(
-                  new JcaContentSignerBuilder("SHA256withRSA").build(issuer.getPrivate())));
+          .getCertificate(builder.build(signer(signature).build(issuer.getPrivate())));
     } catch (IOException | GeneralSecurityException | OperatorCreationException e) {
       throw new IllegalStateException(e);
     }
+  }
+
+  /** O nome do RSASSA-PSS no Bouncy Castle não existe nos provedores do JDK. */
+  private static JcaContentSignerBuilder signer(String algorithm) {
+    JcaContentSignerBuilder builder = new JcaContentSignerBuilder(algorithm);
+    return algorithm.endsWith("MGF1") ? builder.setProvider(new BouncyCastleProvider()) : builder;
   }
 
   private static KeyPair newKeys(int bits) {

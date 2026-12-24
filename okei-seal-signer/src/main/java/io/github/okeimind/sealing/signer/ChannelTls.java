@@ -8,7 +8,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
 import java.security.KeyStore;
-import java.security.cert.Certificate;
 import java.security.cert.CertificateException;
 import java.security.cert.PKIXBuilderParameters;
 import java.security.cert.TrustAnchor;
@@ -68,6 +67,7 @@ final class ChannelTls {
     if (cas.size() != 1) {
       throw new StartupRefusedException(CA_FILE + " must have exactly one certificate");
     }
+    requireValid(cas.getFirst(), clock);
     Path keyStoreFile = properties.requiredPath(KEY_STORE_FILE);
     char[] password = password(properties.requiredPath(KEY_STORE_PASSWORD_FILE));
     try (InputStream in = Files.newInputStream(keyStoreFile)) {
@@ -82,6 +82,15 @@ final class ChannelTls {
       throw new StartupRefusedException(KEY_STORE_FILE + " could not be opened");
     } finally {
       Arrays.fill(password, '\0');
+    }
+  }
+
+  /** O validador do JDK não confere a validade da âncora, então ela é vista aqui. */
+  private static void requireValid(X509Certificate ca, Clock clock) {
+    try {
+      ca.checkValidity(Date.from(clock.instant()));
+    } catch (CertificateException e) {
+      throw new StartupRefusedException(CA_FILE + " has a certificate outside its validity");
     }
   }
 
@@ -130,7 +139,7 @@ final class ChannelTls {
   /** Lado servidor do TLS sobre a conexão aceita, ainda sem handshake. */
   SSLSocket wrap(Socket accepted) throws IOException, GeneralSecurityException {
     SSLContext context = SSLContext.getInstance("TLS");
-    context.init(ownIdentity, new TrustManager[] {new SealOnly(pkix(), client)}, null);
+    context.init(ownIdentity, new TrustManager[] {new SealOnly(pkix(), ca, client)}, null);
     SSLSocket socket =
         (SSLSocket) context.getSocketFactory().createSocket(accepted, (InputStream) null, true);
     SSLParameters parameters = socket.getSSLParameters();
@@ -150,14 +159,16 @@ final class ChannelTls {
     return (X509ExtendedTrustManager) factory.getTrustManagers()[0];
   }
 
-  /** Validador do JDK e, depois dele, a identidade do {@code seal} do ambiente. */
+  /** Validador do JDK e, depois dele, a identidade do {@code seal} e a força do certificado. */
   private static final class SealOnly extends X509ExtendedTrustManager {
 
     private final X509ExtendedTrustManager pkix;
+    private final X509Certificate ca;
     private final ChannelIdentity client;
 
-    SealOnly(X509ExtendedTrustManager pkix, ChannelIdentity client) {
+    SealOnly(X509ExtendedTrustManager pkix, X509Certificate ca, ChannelIdentity client) {
       this.pkix = pkix;
+      this.ca = ca;
       this.client = client;
     }
 
@@ -165,26 +176,35 @@ final class ChannelTls {
     public void checkClientTrusted(X509Certificate[] chain, String authType, Socket socket)
         throws CertificateException {
       pkix.checkClientTrusted(chain, authType, socket);
-      requireSeal(chain[0]);
+      requireSeal(chain);
     }
 
     @Override
     public void checkClientTrusted(X509Certificate[] chain, String authType, SSLEngine engine)
         throws CertificateException {
       pkix.checkClientTrusted(chain, authType, engine);
-      requireSeal(chain[0]);
+      requireSeal(chain);
     }
 
     @Override
     public void checkClientTrusted(X509Certificate[] chain, String authType)
         throws CertificateException {
       pkix.checkClientTrusted(chain, authType);
-      requireSeal(chain[0]);
+      requireSeal(chain);
     }
 
-    private void requireSeal(Certificate leaf) throws CertificateException {
-      if (!(leaf instanceof X509Certificate certificate) || !client.matches(certificate)) {
+    private void requireSeal(X509Certificate[] chain) throws CertificateException {
+      if (!client.matches(chain[0])) {
         throw new CertificateException("client identity refused");
+      }
+      if (!CertificateStrength.hasStrongRsaKey(chain[0])) {
+        throw new CertificateException("client key refused");
+      }
+      for (X509Certificate certificate : chain) {
+        // A autoassinatura da AC não é conferida por ninguém: ela já é a âncora.
+        if (!certificate.equals(ca) && !CertificateStrength.hasStrongSignature(certificate)) {
+          throw new CertificateException("client certificate signature refused");
+        }
       }
     }
 

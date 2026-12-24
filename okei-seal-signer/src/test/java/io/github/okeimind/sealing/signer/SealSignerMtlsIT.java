@@ -137,6 +137,12 @@ class SealSignerMtlsIT {
                   environment,
                   "a identidade num SAN do tipo DNS",
                   ca.issue(leaf().withNames(new GeneralName(GeneralName.dNSName, seal + own)))),
+              Arguments.of(
+                  environment, "RSA de 1024 bits", ca.issue(leaf(seal + own).withKeyBits(1024))),
+              Arguments.of(
+                  environment,
+                  "assinado com SHA-1",
+                  ca.issue(leaf(seal + own).signedWith("SHA1withRSA"))),
               Arguments.of(environment, "seal sem ambiente", ca.issue(leaf("urn:okei:role:seal"))),
               Arguments.of(environment, "seal com sufixo", ca.issue(leaf(seal + own + ":x"))),
               Arguments.of(

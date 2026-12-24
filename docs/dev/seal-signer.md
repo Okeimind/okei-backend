@@ -52,6 +52,8 @@ O canal é TLS 1.2 ou 1.3 com certificado de cliente. Cada ambiente tem a própr
 
 O servidor aceita só o cliente com cadeia válida até a AC do canal do ambiente dele e com esse SAN URI, exato e único. O nome do titular não é lido. São recusados, por exemplo, o `worker`, a `api`, o `validator` e o `seal` do outro ambiente.
 
+O certificado do cliente precisa ter chave RSA de pelo menos 2048 bits, e nenhum certificado da cadeia dele pode ser assinado com SHA-1. A validade da AC do canal é conferida na subida: vencida ou ainda não válida, o processo não sobe.
+
 O campo de ambiente do pedido é a segunda conferência: um pedido `sandbox` que chega à instância `production` é recusado antes do registro e da assinatura, e o inverso também.
 
 Não há retomada de sessão. O certificado é conferido em toda conexão, na hora do relógio do processo, sem consulta de revogação.
