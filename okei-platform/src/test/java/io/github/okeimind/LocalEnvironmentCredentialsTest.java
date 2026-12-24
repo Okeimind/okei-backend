@@ -4,7 +4,11 @@ import static io.github.okeimind.LocalEnvironmentFilesTest.ROOT;
 import static io.github.okeimind.LocalEnvironmentFilesTest.envValues;
 import static io.github.okeimind.LocalEnvironmentFilesTest.exec;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.shared.LocalCredentialsCheck;
+import io.github.okeimind.shared.MissingLocalCredentialsException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,9 +28,11 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.boot.SpringApplication;
 import org.springframework.boot.bootstrap.DefaultBootstrapContext;
 import org.springframework.boot.context.config.ConfigDataEnvironmentPostProcessor;
 import org.springframework.core.env.EnumerablePropertySource;
+import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.PropertySource;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.io.DefaultResourceLoader;
@@ -350,6 +356,115 @@ class LocalEnvironmentCredentialsTest {
     assertThat(after.remove("OKEI_DB_OPS_PASSWORD")).matches("[A-Za-z0-9]{32}");
     before.remove("OKEI_DB_OPS_PASSWORD");
     assertThat(after).isEqualTo(before);
+  }
+
+  // Credencial que falta na subida
+
+  /** A conferência da subida, com {@code okei.environment} e as propriedades dadas. */
+  private static void check(StandardEnvironment environment, String name, String... properties) {
+    Map<String, Object> values = new TreeMap<>(Map.of("okei.environment", name));
+    for (String property : properties) {
+      values.put(property, "from-the-environment");
+    }
+    environment.getPropertySources().addFirst(new MapPropertySource("test", values));
+    new LocalCredentialsCheck().postProcessEnvironment(environment, new SpringApplication());
+  }
+
+  @ParameterizedTest
+  @MethodSource("roles")
+  void aRoleWithoutItsFileIsRefusedAndTheMessageNamesTheFileTheVariablesAndTheScript(String role)
+      throws Exception {
+    Files.delete(roleFile(role));
+    StandardEnvironment environment = load("local", role);
+
+    assertThatThrownBy(() -> check(environment, "local"))
+        .isInstanceOf(MissingLocalCredentialsException.class)
+        .hasMessageContaining(".okei-local/roles/" + role + ".env")
+        .hasMessageContaining("scripts/dev-credentials.sh")
+        .satisfies(error -> assertThat(variables(error)).isEqualTo(CREDENTIALS.get(role)));
+  }
+
+  @Test
+  void theLocalProfileWithoutARoleAsksForTheApiFile() throws Exception {
+    Files.delete(roleFile("api"));
+    StandardEnvironment environment = load("local");
+
+    assertThatThrownBy(() -> check(environment, "local"))
+        .hasMessageContaining(".okei-local/roles/api.env");
+  }
+
+  @Test
+  void aVariableMissingFromTheRoleFileIsTheOnlyOneNamed() throws Exception {
+    List<String> lines = Files.readAllLines(roleFile("worker"));
+    Files.write(
+        roleFile("worker"),
+        lines.stream().filter(line -> !line.startsWith("OKEI_S3_SECRET_KEY=")).toList());
+    StandardEnvironment environment = load("local", "worker");
+
+    assertThatThrownBy(() -> check(environment, "local"))
+        .satisfies(error -> assertThat(variables(error)).containsExactly("OKEI_S3_SECRET_KEY"));
+  }
+
+  @ParameterizedTest
+  @MethodSource("roles")
+  void aRoleWithItsFileOrWithTheVariablesInTheEnvironmentIsAccepted(String role) throws Exception {
+    StandardEnvironment withFile = load("local", role);
+    assertThatCode(() -> check(withFile, "local")).doesNotThrowAnyException();
+
+    Files.delete(roleFile(role));
+    StandardEnvironment withVariables = load("local", role);
+    assertThatCode(
+            () -> check(withVariables, "local", CREDENTIALS.get(role).toArray(String[]::new)))
+        .doesNotThrowAnyException();
+  }
+
+  private static Set<String> variables(Throwable error) {
+    Set<String> names = new TreeSet<>();
+    Matcher matcher = Pattern.compile("OKEI_[A-Z0-9_]+").matcher(error.getMessage());
+    while (matcher.find()) {
+      names.add(matcher.group());
+    }
+    return names;
+  }
+
+  /** O processo real, num diretório sem {@code .okei-local/}: o que quem o roda lê na saída. */
+  @ParameterizedTest
+  @CsvSource({
+    "io.github.okeimind.OkeiApplication, validator",
+    "io.github.okeimind.OkeiApplication, api",
+    "io.github.okeimind.ops.cli.OpsTool, ops"
+  })
+  void theProcessWithoutTheRoleFileSaysWhatToRun(String main, String role) throws Exception {
+    Path empty = Files.createDirectories(copy.resolve("vazio/modulo"));
+    List<String> command =
+        new ArrayList<>(
+            List.of(
+                Path.of(System.getProperty("java.home"), "bin", "java").toString(),
+                "-cp",
+                System.getProperty("java.class.path"),
+                main));
+    if (role.equals("ops")) {
+      command.addAll(List.of("register-operator", "--bootstrap", "--name", "Teste"));
+    }
+    ProcessBuilder builder = new ProcessBuilder(command).directory(empty.toFile());
+    builder.redirectErrorStream(true);
+    builder.environment().keySet().removeIf(name -> name.startsWith("OKEI_"));
+    builder.environment().put("OKEI_ENVIRONMENT", "local");
+    builder
+        .environment()
+        .put("SPRING_PROFILES_ACTIVE", role.equals("ops") ? "local" : "local," + role);
+
+    Process process = builder.start();
+    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+
+    assertThat(process.waitFor()).isNotZero();
+    assertThat(output)
+        .contains(
+            // A ferramenta de operação repete o motivo na linha de erro dela, fora do log
+            (role.equals("ops") ? "erro: startup_failed (" : "")
+                + "Refusing to start: the local profile has no value for ")
+        .contains(".okei-local/roles/" + role + ".env")
+        .contains("scripts/dev-credentials.sh");
   }
 
   // Guia e README

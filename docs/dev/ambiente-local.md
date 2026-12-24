@@ -26,7 +26,7 @@ docker compose --env-file .okei-local/ports.env up -d --wait
 
 Um clone ou worktree tem um projeto: o `.okei-local/` de cada um guarda as próprias senhas, as próprias portas e o próprio material da PKI. Todo comando do Compose desse clone leva o mesmo `--env-file .okei-local/ports.env`; sem ele, o Compose usa o nome do diretório como projeto e as portas padrão.
 
-Sem os arquivos de `.okei-local/compose/`, o Compose falha antes de subir qualquer serviço. Sem os de `.okei-local/roles/`, a aplicação não sobe no perfil `local`, e o erro cita a variável que falta. Quem já tinha o `compose.env` de antes dos arquivos por serviço ou por papel roda `scripts/dev-credentials.sh` de novo, sem `--force`: as senhas continuam as mesmas. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
+Sem os arquivos de `.okei-local/compose/`, o Compose falha antes de subir qualquer serviço. Sem o arquivo do papel em `.okei-local/roles/`, a subida no perfil `local` é recusada, e a mensagem cita as variáveis que faltam, o arquivo e o `scripts/dev-credentials.sh`, que o grava. Quem já tinha o `compose.env` de antes dos arquivos por serviço ou por papel roda `scripts/dev-credentials.sh` de novo, sem `--force`: as senhas continuam as mesmas. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
 
 Para derrubar:
 

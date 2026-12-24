@@ -41,7 +41,7 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
   private static final Set<String> LOCAL_ENVIRONMENTS = Set.of("local", "test");
 
   /** Perfis de papel. O {@code ops} tem a própria recusa, em qualquer ambiente. */
-  private static final Set<String> ROLES = Set.of("api", "worker", "seal", "validator");
+  static final Set<String> ROLES = Set.of("api", "worker", "seal", "validator");
 
   private @Nullable Environment environment;
 
