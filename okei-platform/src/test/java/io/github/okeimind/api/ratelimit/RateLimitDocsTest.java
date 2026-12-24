@@ -64,6 +64,13 @@ class RateLimitDocsTest {
   }
 
   @Test
+  void keyIdLimitIsDeclaredApproximateAcrossInstances() {
+    assertThat(section("## Falhas de autenticação"))
+        .contains("O limite do `key_id` é aproximado entre instâncias")
+        .contains("K × 30 com K instâncias");
+  }
+
+  @Test
   void keyIdCeilingIsDeclaredApproximateAcrossInstances() {
     assertThat(section("### Teto de baldes por `key_id`"))
         .contains("(100.000)")

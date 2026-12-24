@@ -64,6 +64,7 @@ Toda falha de autenticação na `/v1/**` consome uma ficha de dois baldes: o do 
 
 - O balde do endereço contém quem testa muitas chaves; o do `key_id`, quem testa a mesma chave a partir de muitos endereços.
 - Toda falha conta nos dois, também no segundo quando o primeiro já esgotou.
+- O limite do `key_id` é aproximado entre instâncias: numa rajada de falhas simultâneas, ele pode chegar a K × 30 com K instâncias (60 com duas), porque cada uma pode decidir pelo próprio balde local.
 - A requisição sem uma chave no formato (cabeçalho ausente, malformado ou de outro esquema) não tem `key_id` e só conta no balde do endereço.
 - O `key_id` que existe e o que não existe têm a mesma resposta, no 401 e no 429, salvo o request id.
 - O 429 sai depois da comparação do segredo, que roda sempre, com o `key_id` que existe e com o que não existe (`docs/dev/credenciais-de-api.md`).
