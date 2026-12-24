@@ -35,6 +35,8 @@ Um intervalo de anos, uma trava longa ou um `cron` desligado parariam um control
 | `okei.audit.anchor.conference-lock-at-most-for` | maior que zero | 2 h |
 | `okei.audit.verify.gap-limit` | maior que zero | 1 h 15 min |
 | `okei.audit.verify.max-stamp-delay` | a resolução do `genTime` mais a diferença de relógio (`docs/dev/audit-verify.md`) | 5 min |
+| `okei.keystore.rewrite.retry-interval` | 1 min | 1 h |
+| `okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |
 | `okei.keystore.rewrite.cron` | nenhum | 1 h entre dois disparos |
 | `okei.privacy.destruction-verifier.cron` | nenhum | 1 dia entre dois disparos |
 

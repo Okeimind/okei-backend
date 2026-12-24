@@ -37,6 +37,8 @@ class SecurityScheduleLimitsTest {
   private static final String CONFERENCE_LOCK = "okei.audit.anchor.conference-lock-at-most-for";
   private static final String GAP = "okei.audit.verify.gap-limit";
   private static final String STAMP_DELAY = "okei.audit.verify.max-stamp-delay";
+  private static final String RETRY = "okei.keystore.rewrite.retry-interval";
+  private static final String LOCK_TIMEOUT = "okei.keystore.rewrite.lock-timeout";
   private static final String REWRITE = "okei.keystore.rewrite.cron";
   private static final String VERIFIER = "okei.privacy.destruction-verifier.cron";
 
@@ -74,7 +76,11 @@ class SecurityScheduleLimitsTest {
 
   // Durações
 
-  /** Propriedade, limite exato, um milissegundo além dele e o limite como sai na mensagem. */
+  /**
+   * Propriedade, limite exato, um passo além dele e o limite como sai na mensagem. O passo é de um
+   * milissegundo, e de um microssegundo no piso do prazo da trava: menos de 1 ms chegaria ao
+   * servidor como zero, que desliga o prazo.
+   */
   static Stream<Arguments> durationLimits() {
     return Stream.of(
         Arguments.of(INTERVAL, "10s", "9999ms", "between PT10S and PT1M"),
@@ -84,7 +90,11 @@ class SecurityScheduleLimitsTest {
         Arguments.of(CONFERENCE, "1d", "86400001ms", "between PT1H and PT24H"),
         Arguments.of(CONFERENCE_LOCK, "2h", "7200001ms", "at most PT2H"),
         Arguments.of(GAP, "75m", "4500001ms", "at most PT1H15M"),
-        Arguments.of(STAMP_DELAY, "5m", "300001ms", "at most PT5M"));
+        Arguments.of(STAMP_DELAY, "5m", "300001ms", "at most PT5M"),
+        Arguments.of(RETRY, "1m", "59999ms", "between PT1M and PT1H"),
+        Arguments.of(RETRY, "1h", "3600001ms", "between PT1M and PT1H"),
+        Arguments.of(LOCK_TIMEOUT, "1ms", "999us", "between PT0.001S and PT5S"),
+        Arguments.of(LOCK_TIMEOUT, "5s", "5001ms", "between PT0.001S and PT5S"));
   }
 
   @ParameterizedTest(name = "{0}: {1} sobe, {2} não")
@@ -103,7 +113,17 @@ class SecurityScheduleLimitsTest {
    * vazio: nenhum vira o padrão nem o limite mais próximo.
    */
   @ParameterizedTest(name = "{0}")
-  @ValueSource(strings = {INTERVAL, LOCK, CONFERENCE, CONFERENCE_LOCK, GAP, STAMP_DELAY})
+  @ValueSource(
+      strings = {
+        INTERVAL,
+        LOCK,
+        CONFERENCE,
+        CONFERENCE_LOCK,
+        GAP,
+        STAMP_DELAY,
+        RETRY,
+        LOCK_TIMEOUT
+      })
   void noOddValueIsAcceptedOrCorrected(String property) {
     for (String value :
         new String[] {
@@ -157,6 +177,8 @@ class SecurityScheduleLimitsTest {
     "OKEI_AUDIT_ANCHOR_CONFERENCE_INTERVAL," + CONFERENCE,
     "OKEI_AUDIT_ANCHOR_CONFERENCEINTERVAL," + CONFERENCE,
     "OKEI_AUDIT_VERIFY_GAPLIMIT," + GAP,
+    "OKEI_KEYSTORE_REWRITE_RETRYINTERVAL," + RETRY,
+    "OKEI_KEYSTORE_REWRITE_LOCKTIMEOUT," + LOCK_TIMEOUT,
     "OKEI_PRIVACY_DESTRUCTIONVERIFIER_CRON," + VERIFIER
   })
   void theValueIsReadFromTheEnvironmentVariableToo(String variable, String property) {
@@ -252,7 +274,9 @@ class SecurityScheduleLimitsTest {
     local.setActiveProfiles("worker", "test");
     local.setProperty("okei.environment", "test");
     for (String property :
-        new String[] {INTERVAL, LOCK, CONFERENCE, CONFERENCE_LOCK, GAP, STAMP_DELAY}) {
+        new String[] {
+          INTERVAL, LOCK, CONFERENCE, CONFERENCE_LOCK, GAP, STAMP_DELAY, RETRY, LOCK_TIMEOUT
+        }) {
       local.setProperty(property, "P3650D");
     }
     local.setProperty(REWRITE, "-");

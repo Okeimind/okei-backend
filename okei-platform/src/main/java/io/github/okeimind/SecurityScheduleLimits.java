@@ -51,7 +51,12 @@ final class SecurityScheduleLimits {
           new DurationLimit(
               "okei.audit.anchor.conference-lock-at-most-for", null, Duration.ofHours(2)),
           new DurationLimit("okei.audit.verify.gap-limit", null, Duration.ofMinutes(75)),
-          new DurationLimit("okei.audit.verify.max-stamp-delay", null, Duration.ofMinutes(5)));
+          new DurationLimit("okei.audit.verify.max-stamp-delay", null, Duration.ofMinutes(5)),
+          new DurationLimit(
+              "okei.keystore.rewrite.retry-interval", Duration.ofMinutes(1), Duration.ofHours(1)),
+          // O servidor recebe milissegundos inteiros, e zero desliga o prazo da trava
+          new DurationLimit(
+              "okei.keystore.rewrite.lock-timeout", Duration.ofMillis(1), Duration.ofSeconds(5)));
 
   static final List<CronLimit> CRONS =
       List.of(

@@ -134,6 +134,10 @@ class AnchorDocsTest {
                     .contains("`okei.audit.verify.max-stamp-delay`")
                     .endsWith("| 5 min |"),
             line ->
+                assertThat(line).contains("`okei.keystore.rewrite.retry-interval` | 1 min | 1 h |"),
+            line ->
+                assertThat(line).contains("`okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |"),
+            line ->
                 assertThat(line)
                     .contains("`okei.keystore.rewrite.cron`")
                     .endsWith("| 1 h entre dois disparos |"),

@@ -166,6 +166,8 @@ class OpsProfileIT {
             "okei.audit.anchor.interval", "P3650D",
             "okei.audit.anchor.conference-interval", "P3650D",
             "okei.audit.verify.gap-limit", "P3650D",
+            "okei.keystore.rewrite.retry-interval", "P3650D",
+            "okei.keystore.rewrite.lock-timeout", "P3650D",
             "okei.keystore.rewrite.cron", "-",
             "okei.privacy.destruction-verifier.cron", "-");
     try (ConfigurableApplicationContext context =

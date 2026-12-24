@@ -192,7 +192,16 @@ Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), i
 | `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |
 | `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |
 
-A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local os dois são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`. `okei.keystore.rewrite.retry-interval` não tem limite: com um valor longo, a partição que falhou só volta a ser tentada depois dele, e o que avisa é o `keystore_rewrite_overdue`.
+A nova tentativa e o prazo da trava da reescrita também têm limite, inclusivo:
+
+| Propriedade | Padrão | Piso | Teto |
+|---|---|---|---|
+| `okei.keystore.rewrite.retry-interval` | 15 min | 1 min | 1 h |
+| `okei.keystore.rewrite.lock-timeout` | 500 ms | 1 ms | 5 s |
+
+Acima de 1 h, as novas tentativas de uma partição não cabem no dia; abaixo de 1 min, a reescrita disputa a trava do keystore sem parar. Enquanto a reescrita espera a trava exclusiva, as transações do keystore na mesma partição ficam na fila atrás dela, e por isso o prazo é curto. Ele chega ao servidor em milissegundos inteiros, e zero desliga o prazo: abaixo de 1 ms a espera não teria fim.
+
+A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`.
 
 ### Estado da rodada
 

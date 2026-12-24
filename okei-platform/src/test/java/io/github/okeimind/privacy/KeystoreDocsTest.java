@@ -46,15 +46,17 @@ class KeystoreDocsTest {
         .doesNotContain("`SELECT`, `INSERT` e `DELETE` em `signer_key`");
   }
 
-  /** Uma linha por {@code cron}, com o padrão e o teto, e o que a recusa não cobre. */
+  /** Uma linha por propriedade, com o padrão e os limites, e o que a recusa não cobre. */
   @Test
-  void guideDescribesTheLimitsOfTheTwoSchedules() throws Exception {
+  void guideDescribesTheLimitsOfTheSchedules() throws Exception {
     assertThat(guide())
         .contains(
             "| `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |",
             "| `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |",
+            "| `okei.keystore.rewrite.retry-interval` | 15 min | 1 min | 1 h |",
+            "| `okei.keystore.rewrite.lock-timeout` | 500 ms | 1 ms | 5 s |",
             "Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`)",
-            "No modo local os dois são livres",
+            "No modo local as quatro são livres",
             "A recusa cobre a configuração e não o controle parado por outra causa");
   }
 

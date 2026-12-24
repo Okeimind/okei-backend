@@ -47,6 +47,18 @@ class KeyMaintenanceSchedulesTest {
     assertThat(verifier.zone()).isEqualTo("UTC");
   }
 
+  /** Os padrões da nova tentativa e do prazo da trava, no código, passam pela conferência. */
+  @Test
+  void theDefaultsOfTheRewriteAreWithinTheLimits() {
+    worker("production", "worker")
+        .withPropertyValues(
+            "okei.keystore.rewrite.retry-interval=" + KeystoreRewrite.DEFAULT_RETRY_INTERVAL,
+            "okei.keystore.rewrite.lock-timeout=" + KeystoreRewrite.DEFAULT_LOCK_TIMEOUT)
+        .run(context ->
+            assertThat(NestedExceptionUtils.getMostSpecificCause(context.getStartupFailure()))
+                .hasMessageContaining("needs a WormPort outside the local mode"));
+  }
+
   @ParameterizedTest
   @CsvSource({
     "okei.keystore.rewrite.cron,-",
