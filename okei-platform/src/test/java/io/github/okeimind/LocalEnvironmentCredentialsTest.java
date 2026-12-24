@@ -314,6 +314,44 @@ class LocalEnvironmentCredentialsTest {
     return values;
   }
 
+  @Test
+  void existingCredentialsAndMasterKeyGoBackToTheOwnerOnly() throws Exception {
+    List<Path> files = List.of(local.resolve("compose.env"), local.resolve("kms/master.key"));
+    for (Path file : files) {
+      Files.setPosixFilePermissions(file, PosixFilePermissions.fromString("rw-r--r--"));
+    }
+
+    run();
+
+    for (Path file : files) {
+      assertThat(PosixFilePermissions.toString(Files.getPosixFilePermissions(file)))
+          .as(file.getFileName().toString())
+          .isEqualTo("rw-------");
+    }
+  }
+
+  /** Sem a quebra no fim do arquivo, a variável acrescentada não pode colar na última linha. */
+  @Test
+  void aMissingVariableIsAddedToAFileWithoutTheLastLineBreak() throws Exception {
+    Path credentials = local.resolve("compose.env");
+    Map<String, String> before = envValues(credentials);
+    String lines =
+        String.join(
+            "\n",
+            Files.readAllLines(credentials).stream()
+                .filter(line -> !line.startsWith("OKEI_DB_OPS_PASSWORD="))
+                .toList());
+    assertThat(lines).endsWith("OKEI_S3_SECRET_KEY=" + before.get("OKEI_S3_SECRET_KEY"));
+    Files.writeString(credentials, lines);
+
+    run();
+
+    Map<String, String> after = envValues(credentials);
+    assertThat(after.remove("OKEI_DB_OPS_PASSWORD")).matches("[A-Za-z0-9]{32}");
+    before.remove("OKEI_DB_OPS_PASSWORD");
+    assertThat(after).isEqualTo(before);
+  }
+
   // Guia e README
 
   private static String section(String document, String title) throws Exception {

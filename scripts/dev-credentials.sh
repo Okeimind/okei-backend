@@ -19,7 +19,8 @@
 # Uso: scripts/dev-credentials.sh [--force]
 #
 # Sem --force, não refaz o compose.env existente; só acrescenta as variáveis que
-# faltam nele, como as que chegaram depois da primeira execução. Os bancos
+# faltam nele, como as que chegaram depois da primeira execução, e devolve a
+# permissão 600 a ele e à chave mestra. Os bancos
 # guardam a senha no volume na primeira subida; depois de --force, ou quando uma
 # variável de banco foi acrescentada, recrie os volumes com
 # docker compose --env-file .okei-local/ports.env down -v.
@@ -86,10 +87,15 @@ variables=(
 )
 
 if [ -e "$file" ] && [ "${1:-}" != "--force" ]; then
+  chmod 600 "$file"
   added=""
   for entry in "${variables[@]}"; do
     name="${entry%%:*}"
     if ! grep -qE "^$name=" "$file"; then
+      # Sem a quebra no fim do arquivo, a variável nova colaria na última linha.
+      if [ -n "$(tail -c 1 "$file")" ]; then
+        echo >>"$file"
+      fi
       echo "$name=$(secret "${entry##*:}")" >>"$file"
       added="$added $name"
     fi
@@ -140,6 +146,7 @@ master="$kms/master.key"
 mkdir -p "$kms"
 chmod 700 "$kms"
 if [ -e "$master" ]; then
+  chmod 600 "$master"
   echo "Chave mestra do KMS local já existe em $master; o arquivo não muda."
 else
   tmp="$(mktemp "$kms/master.key.XXXXXX")"
