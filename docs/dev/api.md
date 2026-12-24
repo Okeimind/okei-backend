@@ -126,12 +126,74 @@ OpenAPI: 36 planned operations out of 36
 
 O contrato só é publicado quando não sobra nenhuma operação `planned`.
 
+## Mudança no contrato e changelog
+
+O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. O CI passa a branch de destino no pull request e o commit anterior no push para a `main`.
+
+Para mudar o contrato:
+
+1. Mude o `docs/api/openapi.yaml`.
+2. Ponha uma entrada nova no topo do `docs/api/CHANGELOG.md`, com a data do dia, acima de todas as outras, mesmo que já exista uma com essa data:
+
+   ```markdown
+   ## 2026-12-24
+
+   - Adicionado: `getUsage` devolve também o total de páginas.
+   - Alterado: `Timestamp` tem outro exemplo.
+   ```
+
+3. Rode os testes. Toda mudança pede entrada, inclusive a de descrição e a de exemplo, e a falha diz os nomes que faltam: o `operationId` de cada operação e o nome de cada componente que mudou, ou a seção (`info`, `servers`, `tags`). A operação que só usa um componente alterado não precisa aparecer.
+
+O histórico só cresce. Mudar, apagar ou reordenar uma entrada que a referência já tem reprova o build, e pôr linha nova dentro ou embaixo dela também. Se a `main` ganhou entradas enquanto você trabalhava, a sua vai para cima delas no merge, com a data desse dia.
+
+### Mudança incompatível
+
+O teste olha a mudança do lado de quem já integra. No pedido, o contrato só pode ficar mais frouxo; na resposta, só pode prometer mais.
+
+| Reprova | Passa |
+|---|---|
+| Operação removida, método, caminho ou caminho-base alterado | Operação nova |
+| Campo removido da resposta, ou que deixa de ser obrigatório; tipo, formato ou nulo alterado; valor novo em enum | Campo opcional novo na resposta |
+| Campo removido do pedido (o corpo estrito passaria a recusá-lo); campo, parâmetro ou cabeçalho obrigatório novo, ou que passa a obrigatório | Campo ou parâmetro opcional novo |
+| Parâmetro removido ou renomeado; valor retirado de enum; restrição mais estreita; `default` alterado | Restrição mais larga no pedido |
+| Status de sucesso alterado; cabeçalho de resposta removido; resposta de erro removida | Resposta de erro nova |
+| Escopo a mais em `x-scopes` | Escopo a menos |
+| Código removido do catálogo de erros, ou com outro status | Código novo |
+
+A operação `planned` conta como as outras, porque o integrador já desenvolve contra ela. Uma diferença que nenhuma regra conhece também reprova; a regra que falta entra no `ContractCompatibility`, com um caso na tabela do teste.
+
+Até a primeira publicação do contrato, a mudança incompatível passa com uma linha `Incompatível` nova, que nomeia a operação ou o componente e traz a data em que o integrador foi avisado:
+
+```markdown
+- Incompatível: `Envelope` perde o `signing_order`.
+  Aviso ao integrador: 2026-12-24
+```
+
+Quem avisa o integrador e escreve essa data é o responsável pelo produto. Quem muda o código para nesse ponto e pede o aviso. Cada linha `Incompatível` leva o seu.
+
+Depois da publicação, a referência passa a ser a versão publicada e essa saída fecha: dentro da `/v1`, mudança incompatível reprova sempre, e só uma nova versão no caminho a admite.
+
+### O que o integrador pode esperar
+
+- Dentro da mesma versão, podem aparecer campo novo na resposta e código novo de erro. O integrador ignora o campo que não conhece e trata o código desconhecido pelo status.
+- Não mudam: as rotas, os campos que já existem, os tipos deles, os parâmetros aceitos, os escopos exigidos e os códigos de erro do catálogo.
+- O texto de `error.message` e as descrições podem mudar.
+
+### Conteúdo público
+
+O `PublicDocsHygieneTest` recusa, no contrato e no changelog, identificador interno, chave de API, token, e-mail fora de `example.com` e `.test`, IP fora das faixas de documentação e travessão.
+
 ## Testes do contrato
 
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. Na operação de listagem, compara o conjunto de parâmetros de consulta do contrato com o que o método declara no `@Listing` e em `@RequestParam`, e os valores de paginação do contrato com as constantes do código. |
 | `OpenApiLintTest` | Convenções (datas, paginação, conta-alvo, respostas 409, 413 e 429 e esquema `Error`), nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
+| `ContractCompatibilityTest` | O contrato contra o da versão de referência, pelo documento com os `$ref` resolvidos; a tabela do que reprova e do que passa, cada caso com um controle; a linha `Incompatível` com e sem o aviso; chave repetida e alias no YAML. |
+| `ContractBaselineTest` | A referência é um commit: branch, tag, hash e branch do remoto; a que não existe reprova, e o primeiro contrato passa. |
+| `ChangelogFormatTest` | O formato do changelog, com uma isca por regra. |
+| `ChangelogRuleTest` | Entrada nova com o nome de tudo o que mudou e histórico só de acréscimo. |
+| `PublicDocsHygieneTest` | Conteúdo que não pode sair no contrato nem no changelog. |
 | `ContractErrorModelTest` | Sondas de erro pelo servidor real contra o esquema `Error`, e o catálogo de códigos contra o código, nos dois sentidos, com iscas. |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
 | `StrictBodyTest` | Corpo estrito pela aplicação real, descrito abaixo. |
@@ -162,7 +224,7 @@ Qualquer outra rota fora de `/v1` também reprova o teste.
 
 O meta-esquema do OpenAPI 3.1 fica em `okei-platform/src/test/resources/openapi/oas-3.1/`, copiado de `spec.openapis.org` (OpenAPI Initiative, licença Apache-2.0): `schema-base/2025-11-23`, `schema/2025-11-23`, `dialect/2024-11-10` e `meta/2024-11-10`. O teste mapeia esses endereços para os arquivos locais, e o validador não busca nada na rede.
 
-A leitura do YAML usa o `jackson-dataformat-yaml` (versão do BOM do Spring Boot) e a validação usa o `com.networknt:json-schema-validator`, os dois em escopo `test`.
+A leitura do YAML passa primeiro pelo SnakeYAML, que recusa chave repetida e excesso de aliases com os limites padrão, e depois pelo `jackson-dataformat-yaml` (versão do BOM do Spring Boot), que monta a árvore. O contrato não usa alias nenhum: o Jackson o leria como texto, e o que se repete entra por `$ref`. A validação usa o `com.networknt:json-schema-validator`, os dois em escopo `test`.
 
 ## Corpo estrito
 
@@ -278,7 +340,7 @@ Um servlet próprio responderia antes do `DispatcherServlet`, também sem passar
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,StrictBodyAnnotationsRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,ServletRegistrationRuleTest,ApiServletMappingStartupTest,IdempotentPostRoutesTest'
+  -Dtest='ContractCompatibilityTest,ContractBaselineTest,ChangelogRuleTest,ChangelogFormatTest,PublicDocsHygieneTest,OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,StrictBodyAnnotationsRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,ServletRegistrationRuleTest,ApiServletMappingStartupTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.
