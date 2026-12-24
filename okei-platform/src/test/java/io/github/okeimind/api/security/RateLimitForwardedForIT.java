@@ -16,9 +16,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
+import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 /**
  * Limite por endereço numa rota pública de teste, pelo servidor real e com o banco: o {@code
@@ -26,12 +30,38 @@ import org.springframework.test.context.TestPropertySource;
  * a entrada mais à direita fora da lista; e o IPv6 conta pela rede de 64 bits. O proxy confiável é
  * um endereço de documentação, que o teste põe no lugar do endereço da conexão.
  */
-@Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
+@Import({
+  RemoteAddressFromTheTest.class,
+  TestRoutesSecurity.class,
+  PublicRouteTestController.class,
+  RateLimitForwardedForIT.StaticAsset.class
+})
 @TestPropertySource(properties = "okei.ratelimit.trusted-proxies=192.0.2.128/25")
 class RateLimitForwardedForIT extends ApiTestBase {
 
+  /** O papel {@code api} não serve arquivo: este faz as vezes do recurso de uma página. */
+  @TestConfiguration(proxyBeanMethods = false)
+  static class StaticAsset implements WebMvcConfigurer {
+
+    @Override
+    public void addResourceHandlers(ResourceHandlerRegistry registry) {
+      registry
+          .addResourceHandler("/test/public/*.txt")
+          .addResourceLocations("classpath:/static/test/public/");
+    }
+  }
+
   private static final String PROXY = "192.0.2.200";
   private static final int PER_MINUTE = 30;
+
+  /**
+   * O balde local guarda o gasto do teste anterior e decide se o banco passar do prazo: um minuto
+   * depois, ele está cheio.
+   */
+  @BeforeEach
+  void refillTheLocalBuckets() {
+    clock.advance(Duration.ofMinutes(1));
+  }
 
   @Test
   void forgedHeaderDoesNotChangeTheBucketOfTheConnection() {

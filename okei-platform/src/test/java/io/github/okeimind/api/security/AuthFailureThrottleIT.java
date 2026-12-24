@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.context.annotation.Import;
 
@@ -33,6 +34,15 @@ class AuthFailureThrottleIT extends ApiTestBase {
   private static final String PATH = "/v1/test/baits";
   private static final int PER_MINUTE = 30;
   private static final String ATTACKER = "203.0.113.7";
+
+  /**
+   * O balde local guarda o gasto do teste anterior e decide se o banco passar do prazo: um minuto
+   * depois, ele está cheio.
+   */
+  @BeforeEach
+  void refillTheLocalBuckets() {
+    clock.advance(Duration.ofMinutes(1));
+  }
 
   @Test
   void thirtyFirstFailureOfAnAddressIsA429() {
