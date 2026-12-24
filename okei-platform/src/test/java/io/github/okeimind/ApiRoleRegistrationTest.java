@@ -7,6 +7,7 @@ import io.github.okeimind.api.limits.RequestBodyLimitConfiguration;
 import io.github.okeimind.api.paging.PagingConfiguration;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
+import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitConfiguration;
 import io.github.okeimind.api.security.TargetAccountConfiguration;
@@ -189,9 +190,12 @@ class ApiRoleRegistrationTest {
               count(RateLimitConfiguration.class),
               CredentialRateLimiter.class,
               count(CredentialRateLimiter.class),
+              AuthFailureLimiter.class,
+              count(AuthFailureLimiter.class),
               RequestBodyLimitConfiguration.class,
               count(RequestBodyLimitConfiguration.class));
 
+      assertThat(context.containsBean("publicRouteLimitFilter")).as(role).isEqualTo(api());
       found.forEach((type, beans) ->
           assertThat(beans).as(role + " " + type.getSimpleName()).isEqualTo(api() ? 1 : 0));
     }

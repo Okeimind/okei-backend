@@ -53,6 +53,11 @@ final class RateLimitSignals {
     decision(bucketClass, "queue_full");
   }
 
+  /** A tabela não tinha lugar para o balde da chave, que gastou do transbordo da classe. */
+  void tableFull(BucketClass bucketClass) {
+    decision(bucketClass, "table_full");
+  }
+
   void localFull(BucketClass bucketClass) {
     decision(bucketClass, "local_full");
   }

@@ -49,7 +49,9 @@ info:
       `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
       Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
       cabeçalhos, no lugar dessas recusas. O 401 e o 413 vêm antes do limite
-      e não trazem os cabeçalhos.
+      e não trazem os cabeçalhos. Falhas de autenticação repetidas passam a
+      responder 429 com `Retry-After`, sem os cabeçalhos, no lugar do 401; a
+      credencial correta não é afetada.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -2001,7 +2003,9 @@ components:
         rajada de 100 por credencial, salvo ajuste da conta, nunca abaixo de
         60. A requisição recusada não conta no limite. Muitas requisições
         simultâneas da mesma credencial também recebem 429, com
-        `Retry-After: 1`, quando passam da rajada.
+        `Retry-After: 1`, quando passam da rajada. O 429 das falhas de
+        autenticação repetidas traz só o `Retry-After`: os cabeçalhos
+        `X-RateLimit-*` são da credencial.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'

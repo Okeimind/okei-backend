@@ -1,6 +1,7 @@
 package io.github.okeimind.api.ratelimit;
 
 import io.github.bucket4j.TimeMeter;
+import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import java.util.Objects;
 
@@ -20,8 +21,18 @@ final class ClassLimiters {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
+  /**
+   * O limitador de uma classe com teto de linhas na tabela: a chave que {@code admission} recusa
+   * gasta do balde {@code overflowKey}.
+   */
+  ClassLimiter of(
+      BucketClass bucketClass, int localMaxKeys, BucketAdmission admission, byte[] overflowKey) {
+    return new ClassLimiter(
+        bucketClass, store, new LocalBuckets(localMaxKeys, clock), signals, admission, overflowKey);
+  }
+
   /** O limitador da classe, com no máximo {@code localMaxKeys} chaves no mapa local dela. */
   ClassLimiter of(BucketClass bucketClass, int localMaxKeys) {
-    return new ClassLimiter(bucketClass, store, new LocalBuckets(localMaxKeys, clock), signals);
+    return of(bucketClass, localMaxKeys, BucketAdmission.ANY, new byte[0]);
   }
 }

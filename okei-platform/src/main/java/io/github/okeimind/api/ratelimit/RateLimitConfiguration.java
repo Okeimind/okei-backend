@@ -6,6 +6,8 @@ import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository.ClockTimeMeter;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LimiterDataSource;
+import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.IpFailures;
+import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.KeyIdFailures;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.DispatcherType;
@@ -61,7 +63,7 @@ public class RateLimitConfiguration {
       Clock clock) {
     DataSourceProperties database = dataSourceProperties.getIfAvailable();
     if (dataSource.getIfUnique() == null || database == null) {
-      return new LimiterStore(null, properties.storeTimeout(), () -> {});
+      return new LimiterStore(null, null, properties.storeTimeout(), () -> {});
     }
     HikariDataSource pool =
         LimiterDataSource.create(
@@ -78,6 +80,7 @@ public class RateLimitConfiguration {
             properties.localMaxKeys());
     return new LimiterStore(
         coalescer,
+        pool,
         properties.storeTimeout(),
         () -> {
           coalescer.close();
@@ -118,6 +121,31 @@ public class RateLimitConfiguration {
         properties::policyOf,
         routeClass ->
             limiters.of(BucketClass.of(routeClass), properties.localMaxKeysOf(routeClass)));
+  }
+
+  @Bean
+  AuthFailureLimiter authFailureLimiter(
+      BucketKeys keys,
+      ClientIpResolver addresses,
+      LimiterStore store,
+      ClassLimiters limiters,
+      AddressRateLimitProperties properties,
+      Clock clock) {
+    IpFailures perIp = properties.authFailures().perIp();
+    KeyIdFailures perKeyId = properties.authFailures().perKeyId();
+    PerMinutePolicy keyIdPolicy = new PerMinutePolicy(perKeyId.perMinute());
+    return new AuthFailureLimiter(
+        keys,
+        addresses,
+        limiters.of(BucketClass.AUTH_FAILURE_IP, perIp.localMaxKeys()),
+        new PerMinutePolicy(perIp.perMinute()),
+        limiters.of(
+            BucketClass.AUTH_FAILURE_KEY_ID,
+            perKeyId.localMaxKeys(),
+            store.ceiling(
+                keys.classPrefix(BucketClass.AUTH_FAILURE_KEY_ID), perKeyId.maxBuckets(), clock),
+            keys.overflow(BucketClass.AUTH_FAILURE_KEY_ID, keyIdPolicy)),
+        keyIdPolicy);
   }
 
   /**

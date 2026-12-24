@@ -40,6 +40,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 /**
  * Falha, disputa e falta de vaga do armazenamento dos baldes, com o gerenciador do Bucket4j trocado
@@ -272,6 +273,36 @@ class RateLimitStoreFailureTest {
     assertThat(localFull(BucketClass.CREDENTIAL)).isZero();
   }
 
+  /**
+   * Com o armazenamento fora do ar, as falhas de autenticação de um endereço continuam limitadas: a
+   * 31ª recebe 429 do balde local, e a credencial correta segue no balde dela.
+   */
+  @Test
+  void thirtyFirstFailureOfAnAddressIsRefusedByTheLocalBucket() {
+    ClassLimiters limiters = failingLimiters();
+    BucketKeys keys = new BucketKeys(newKey());
+    PerMinutePolicy policy = new PerMinutePolicy(30);
+    AuthFailureLimiter failures =
+        new AuthFailureLimiter(
+            keys,
+            AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(),
+            limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
+            policy,
+            limiters.of(BucketClass.AUTH_FAILURE_KEY_ID, 1_000),
+            policy);
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.setRemoteAddr("203.0.113.7");
+
+    for (int i = 0; i < 30; i++) {
+      assertThat(failures.failed(request, "key-" + i)).as("failure %d", i + 1).isEmpty();
+    }
+
+    assertThat(failures.failed(request, "key-31")).contains(Duration.ofSeconds(2));
+    ClassLimiter credentials = limiters.of(BucketClass.CREDENTIAL, 1_000);
+    assertThat(consume(credentials, newKey(), RateLimitPolicy.DEFAULT))
+        .isInstanceOf(RateLimitDecision.Allowed.class);
+  }
+
   /** Controle: com o armazenamento de pé, a mesma montagem decide pelo balde global. */
   @Test
   void workingStoreDecidesWithTheGlobalBucket() {
@@ -334,7 +365,7 @@ class RateLimitStoreFailureTest {
 
   private ClassLimiters limiters(AbstractProxyManager<byte[]> store, Duration timeout, int slots) {
     KeyCoalescer coalescer = new KeyCoalescer(new BucketStateRepository(store), slots, 1_000);
-    LimiterStore shared = new LimiterStore(coalescer, timeout, coalescer::close);
+    LimiterStore shared = new LimiterStore(coalescer, null, timeout, coalescer::close);
     opened.add(shared);
     return new ClassLimiters(shared, new RateLimitSignals(registry), new ClockTimeMeter(clock));
   }

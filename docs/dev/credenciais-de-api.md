@@ -81,7 +81,7 @@ Todas saem no modelo de erro da API, com `request_id`. Os casos de 401 dão o me
 8. Conta-alvo: 404 ou 403.
 9. Escopo de API da rota, pela segurança de método: 403.
 
-O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401. O 401 não consome ficha da credencial; do passo 5 em diante, toda resposta consome e leva os cabeçalhos de limite restante, e com o balde esgotado a conta-alvo não é consultada.
+O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401. O 401 não consome ficha da credencial, e conta nos limites de falhas do endereço e do `key_id` apresentado; com um deles esgotado, sai um 429 no lugar do 401, sempre depois da comparação do passo 2 (`docs/dev/rate-limit.md`). Do passo 5 em diante, toda resposta consome e leva os cabeçalhos de limite restante, e com o balde esgotado a conta-alvo não é consultada.
 
 ### Comparação do segredo
 
@@ -155,7 +155,6 @@ O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no lo
 
 ### O que fica para outras stories
 
-- Limite de tentativas por credencial e por IP: até ele chegar, tentativas inválidas repetidas não são limitadas. A defesa é o tamanho do segredo (256 bits) e do `key_id` (128 bits), a resposta igual para todo 401 e o 401 antes de qualquer acesso a dado.
 - Criar, listar, rotacionar e revogar credenciais pela API, e a gravação do último uso, que fica fora da requisição.
 
 ## Regras de build

@@ -10,11 +10,16 @@ import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorStatus;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.http.HttpHeaders;
 import org.springframework.mock.web.MockHttpServletRequest;
+import org.springframework.mock.web.MockHttpServletResponse;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Decisão e cota a partir do resultado do balde: o grupo de uma chave decidido num comando (as
@@ -117,6 +122,35 @@ class RateLimitDecisionTest {
             new RateLimitDecision.Limited(new RateLimitQuota(600, 0, 10), Duration.ofSeconds(10)));
     assertThat(ClassLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Full()))
         .isEqualTo(new RateLimitDecision.Unlimited());
+  }
+
+  /**
+   * Em toda classe e em toda origem do 429 (banco, balde local, transbordo e grupo cheio), o {@code
+   * Retry-After} é um inteiro entre 1 e a janela completa, com qualquer espera vinda do balde.
+   */
+  @ParameterizedTest
+  @ValueSource(longs = {5, 20, 30, 600})
+  void everyOriginOfA429HasARetryAfterWithinTheWindow(long perMinute) throws Exception {
+    BucketPolicy policy =
+        perMinute == 600 ? RateLimitPolicy.DEFAULT : new PerMinutePolicy(perMinute);
+    List<RateLimitDecision> refusals = new ArrayList<>();
+    refusals.add(ClassLimiter.queueFull(policy));
+    for (long wait : List.of(Long.MIN_VALUE, 0L, 1L, 1_500 * MILLI, Long.MAX_VALUE)) {
+      refusals.add(ClassLimiter.fromBatch(policy, 0, new Batch(1, 0, 0, wait, 0)));
+      refusals.add(ClassLimiter.fromLocal(policy, new LocalBuckets.Decision.Rejected(wait)));
+    }
+
+    for (RateLimitDecision refusal : refusals) {
+      Duration wait = ((RateLimitDecision.Limited) refusal).retryAfter();
+      MockHttpServletResponse response = new MockHttpServletResponse();
+      RateLimitResponses.writeRetryLater(
+          new MockHttpServletRequest(), response, wait, JsonMapper.builder().build());
+
+      assertThat(response.getStatus()).isEqualTo(429);
+      assertThat(response.getHeader("Retry-After")).isEqualTo(retryAfter(wait)).matches("[0-9]+");
+      assertThat(Long.parseLong(response.getHeader("Retry-After")))
+          .isBetween(1L, policy.window().toSeconds());
+    }
   }
 
   /** O mesmo identificador de credencial em dois ambientes cai em baldes diferentes. */

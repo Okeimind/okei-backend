@@ -1,5 +1,6 @@
 package io.github.okeimind.api.ratelimit;
 
+import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import io.github.okeimind.api.internal.ratelimit.StoreResult;
@@ -16,6 +17,9 @@ import java.util.Objects;
  * <p>Com o mapa local no teto, a chave nova segue sem limite ou gasta do balde de transbordo da
  * classe, conforme {@link BucketClass#whenFull()}. Nos dois casos a métrica conta {@code
  * local_full}.
+ *
+ * <p>A classe pode ter também um teto de linhas na tabela ({@link BucketAdmission}): a chave nova
+ * que não cabe gasta de um balde de transbordo na própria tabela, dividido por todas as instâncias.
  */
 final class ClassLimiter {
 
@@ -25,13 +29,22 @@ final class ClassLimiter {
   private final LimiterStore store;
   private final LocalBuckets local;
   private final RateLimitSignals signals;
+  private final BucketAdmission admission;
+  private final byte[] overflowKey;
 
   ClassLimiter(
-      BucketClass bucketClass, LimiterStore store, LocalBuckets local, RateLimitSignals signals) {
+      BucketClass bucketClass,
+      LimiterStore store,
+      LocalBuckets local,
+      RateLimitSignals signals,
+      BucketAdmission admission,
+      byte[] overflowKey) {
     this.bucketClass = Objects.requireNonNull(bucketClass, "bucketClass");
     this.store = Objects.requireNonNull(store, "store");
     this.local = Objects.requireNonNull(local, "local");
     this.signals = Objects.requireNonNull(signals, "signals");
+    this.admission = Objects.requireNonNull(admission, "admission");
+    this.overflowKey = overflowKey.clone();
   }
 
   /** O prazo da requisição que chega agora. */
@@ -41,11 +54,17 @@ final class ClassLimiter {
 
   /** Consome uma ficha do balde {@code key} até {@code deadlineNanos} e diz se passa. */
   RateLimitDecision consume(byte[] key, BucketPolicy policy, long deadlineNanos) {
+    return consume(key, policy, deadlineNanos, admission);
+  }
+
+  private RateLimitDecision consume(
+      byte[] key, BucketPolicy policy, long deadlineNanos, BucketAdmission admitted) {
     KeyCoalescer buckets = store.coalescer();
     if (buckets == null) {
       return new RateLimitDecision.Unlimited();
     }
-    StoreResult result = buckets.decide(key, policy.burst(), policy.perMinute(), deadlineNanos);
+    StoreResult result =
+        buckets.decide(key, policy.burst(), policy.perMinute(), deadlineNanos, admitted);
     return switch (result) {
       case StoreResult.Measured measured -> {
         StoreResult.Batch batch = measured.batch();
@@ -60,6 +79,10 @@ final class ClassLimiter {
       case StoreResult.QueueFull full -> {
         signals.queueFull(bucketClass);
         yield queueFull(policy);
+      }
+      case StoreResult.NoRoom noRoom -> {
+        signals.tableFull(bucketClass);
+        yield consume(overflowKey, policy, deadlineNanos, BucketAdmission.ANY);
       }
       case StoreResult.Failed failed -> {
         signals.storeFailure(bucketClass, failed.failure());

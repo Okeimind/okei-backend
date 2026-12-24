@@ -3,7 +3,10 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.IpFailures;
+import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.KeyIdFailures;
 import io.github.okeimind.shared.PublicRouteClass;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -48,6 +51,36 @@ class AddressRateLimitPropertiesTest {
     assertThatThrownBy(() -> bound.policyOf(PublicRouteClass.SIGN))
         .isInstanceOf(IllegalArgumentException.class)
         .hasMessage("rate limit per minute must be at least 1");
+  }
+
+  @Test
+  void authenticationFailuresHaveTheirDefaults() {
+    AddressRateLimitProperties.AuthFailures failures = bound(Map.of()).authFailures();
+
+    assertThat(failures.perIp()).isEqualTo(new IpFailures(30, 100_000));
+    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(30, 100_000, 100_000));
+  }
+
+  @Test
+  void authenticationFailuresHaveTheirProperties() {
+    AddressRateLimitProperties.AuthFailures failures =
+        bound(
+                Map.of(
+                    "okei.ratelimit.auth-failures.per-ip.per-minute", "11",
+                    "okei.ratelimit.auth-failures.per-ip.local-max-keys", "12",
+                    "okei.ratelimit.auth-failures.per-key-id.per-minute", "13",
+                    "okei.ratelimit.auth-failures.per-key-id.local-max-keys", "14",
+                    "okei.ratelimit.auth-failures.per-key-id.max-buckets", "15"))
+            .authFailures();
+
+    assertThat(failures.perIp()).isEqualTo(new IpFailures(11, 12));
+    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(13, 14, 15));
+  }
+
+  /** Os padrões, com as faixas e o prefixo dados. */
+  static AddressRateLimitProperties with(List<String> trustedProxies, int ipv6Prefix) {
+    return new AddressRateLimitProperties(
+        trustedProxies, ipv6Prefix, Map.of(), bound(Map.of()).authFailures());
   }
 
   static AddressRateLimitProperties bound(Map<String, String> properties) {

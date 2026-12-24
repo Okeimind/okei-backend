@@ -31,7 +31,8 @@ final class TestLimiters implements AutoCloseable {
       new KeyCoalescer(new BucketStateRepository(new Down()), 4, 1_000);
 
   TestLimiters() {
-    LimiterStore store = new LimiterStore(coalescer, Duration.ofSeconds(10), coalescer::close);
+    LimiterStore store =
+        new LimiterStore(coalescer, null, Duration.ofSeconds(10), coalescer::close);
     limiters = new ClassLimiters(store, new RateLimitSignals(registry), new ClockTimeMeter(clock));
   }
 

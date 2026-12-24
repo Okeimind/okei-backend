@@ -53,7 +53,7 @@ class PublicRouteLimitFilterTest {
     context.setServletContext(new MockServletContext());
     context.register(Routes.class);
     context.refresh();
-    AddressRateLimitProperties properties = new AddressRateLimitProperties(List.of(), 64, Map.of());
+    AddressRateLimitProperties properties = AddressRateLimitPropertiesTest.bound(Map.of());
     PublicRouteRateLimiter limiter =
         new PublicRouteRateLimiter(
             limiters.keys,

@@ -8,19 +8,22 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * Configuração do endereço do cliente e dos limites por endereço das rotas públicas, em {@code
- * okei.ratelimit}. O {@link #toString()} não mostra as faixas.
+ * Configuração do endereço do cliente, dos limites por endereço das rotas públicas e dos limites
+ * das falhas de autenticação, em {@code okei.ratelimit}. O {@link #toString()} não mostra as
+ * faixas.
  *
  * @param trustedProxies faixas, em CIDR, dos proxies cujo {@code X-Forwarded-For} vale; vazia, vale
  *     sempre o endereço da conexão
  * @param ipv6Prefix bits do IPv6 que identificam o balde, de 1 a 128
  * @param publicRoutes limite de cada classe de rota pública; a classe sem valor usa o padrão dela
+ * @param authFailures limites das falhas de autenticação da {@code /v1}
  */
 @ConfigurationProperties("okei.ratelimit")
 record AddressRateLimitProperties(
     @DefaultValue List<String> trustedProxies,
     @DefaultValue("64") int ipv6Prefix,
-    @DefaultValue Map<PublicRouteClass, RouteLimit> publicRoutes) {
+    @DefaultValue Map<PublicRouteClass, RouteLimit> publicRoutes,
+    @DefaultValue AuthFailures authFailures) {
 
   AddressRateLimitProperties {
     trustedProxies = List.copyOf(trustedProxies);
@@ -38,6 +41,35 @@ record AddressRateLimitProperties(
    * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
    */
   record RouteLimit(@Nullable Long perMinute, @DefaultValue("100000") int localMaxKeys) {}
+
+  /**
+   * Limites das falhas de autenticação.
+   *
+   * @param perIp balde de cada endereço
+   * @param perKeyId balde de cada {@code key_id} apresentado
+   */
+  record AuthFailures(@DefaultValue IpFailures perIp, @DefaultValue KeyIdFailures perKeyId) {}
+
+  /**
+   * Falhas de um endereço.
+   *
+   * @param perMinute falhas por minuto antes do 429, e o tamanho do balde
+   * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
+   */
+  record IpFailures(@DefaultValue("30") long perMinute, @DefaultValue("100000") int localMaxKeys) {}
+
+  /**
+   * Falhas de um {@code key_id} apresentado.
+   *
+   * @param perMinute falhas por minuto antes do 429, e o tamanho do balde
+   * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
+   * @param maxBuckets teto de baldes da classe na tabela; acima dele, o {@code key_id} novo gasta
+   *     do balde de transbordo
+   */
+  record KeyIdFailures(
+      @DefaultValue("30") long perMinute,
+      @DefaultValue("100000") int localMaxKeys,
+      @DefaultValue("100000") int maxBuckets) {}
 
   /** Teto padrão do mapa de baldes locais de uma classe, o mesmo do {@link RouteLimit}. */
   static final int DEFAULT_LOCAL_MAX_KEYS = 100_000;

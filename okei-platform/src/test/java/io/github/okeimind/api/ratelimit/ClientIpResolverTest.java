@@ -183,7 +183,7 @@ class ClientIpResolverTest {
   @Test
   void ipv6CountsByTheConfiguredPrefix() {
     ClientIpResolver resolver =
-        new AddressRateLimitProperties(List.of(), 56, Map.of()).clientIpResolver();
+        AddressRateLimitPropertiesTest.with(List.of(), 56).clientIpResolver();
 
     assertThat(bucket(resolver, "2001:db8:1:200::1"))
         .isEqualTo(bucket(resolver, "2001:db8:1:2ff::1"))
@@ -221,7 +221,7 @@ class ClientIpResolverTest {
   @ParameterizedTest
   @ValueSource(ints = {0, -1, 129})
   void prefixOutOfRangeIsRefused(int prefix) {
-    assertThatThrownBy(() -> new AddressRateLimitProperties(List.of(), prefix, Map.of()))
+    assertThatThrownBy(() -> AddressRateLimitPropertiesTest.with(List.of(), prefix))
         .hasMessage("okei.ratelimit.ipv6-prefix must be from 1 to 128");
   }
 
@@ -231,7 +231,7 @@ class ClientIpResolverTest {
 
     assertThat(address.toString()).isEqualTo("ClientAddress[redacted]");
     assertThat(IpRange.parse("192.0.2.128/25").toString()).doesNotContain("192.0.2");
-    assertThat(new AddressRateLimitProperties(PROXIES, 64, Map.of()).toString())
+    assertThat(AddressRateLimitPropertiesTest.with(PROXIES, 64).toString())
         .doesNotContain("192.0.2");
     assertThat(resolver(PROXIES).toString()).doesNotContain("192.0.2");
   }
@@ -241,7 +241,7 @@ class ClientIpResolverTest {
   }
 
   private static ClientIpResolver resolver(List<String> proxies) {
-    return new AddressRateLimitProperties(proxies, 64, Map.of()).clientIpResolver();
+    return AddressRateLimitPropertiesTest.with(proxies, 64).clientIpResolver();
   }
 
   private static MockHttpServletRequest from(String connection) {

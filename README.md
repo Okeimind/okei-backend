@@ -145,7 +145,7 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 
 ## Limite de requisições
 
-O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e sem depender do endereço; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; cada classe de balde tem o seu mapa local, e a credencial só segue sem limite com o mapa dela no teto. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. As rotas públicas dinâmicas são limitadas por endereço, com um balde por classe (`@PublicRouteLimit`): 30 por minuto na troca do token e do código e em assinar, 20 no validador por código e 5 no envio de arquivo. O endereço é o da conexão, ou o do `X-Forwarded-For` vindo de um proxy de `okei.ratelimit.trusted-proxies`. O guia está em `docs/dev/rate-limit.md`.
+O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e sem depender do endereço; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; cada classe de balde tem o seu mapa local, e a credencial só segue sem limite com o mapa dela no teto. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. As rotas públicas dinâmicas são limitadas por endereço, com um balde por classe (`@PublicRouteLimit`): 30 por minuto na troca do token e do código e em assinar, 20 no validador por código e 5 no envio de arquivo. Toda falha de autenticação conta em dois baldes de 30 por minuto, o do endereço e o do `key_id` apresentado; com um deles esgotado, sai 429 no lugar do 401, e a credencial correta nunca é recusada por eles. O endereço é o da conexão, ou o do `X-Forwarded-For` vindo de um proxy de `okei.ratelimit.trusted-proxies`. O guia está em `docs/dev/rate-limit.md`.
 
 | Propriedade | Padrão | Uso |
 |---|---|---|
@@ -158,6 +158,11 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde |
 | `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço nas classes `token-and-otp`, `sign`, `validate-by-code` e `validate-by-file` |
 | `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço |
+| `okei.ratelimit.auth-failures.per-ip.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
+| `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela; acima dele, um balde de transbordo |
 | `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 | Teste | O que confere |
@@ -173,13 +178,18 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
 | `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
+| `BucketCeilingTest` | Teto de baldes de `key_id` na tabela, com contagem uma vez por segundo e saída das linhas vencidas. |
+| `AuthFailureLimiterTest` | Baldes das falhas por endereço e por `key_id`, com a maior espera e o transbordo. |
+| `ApiKeyAuthenticationFilterTest` | 429 no lugar do 401 depois da autenticação; credencial correta sem consulta aos baldes das falhas. |
+| `AuthFailureThrottleIT` | Falhas de autenticação limitadas por endereço e por `key_id`, com a mesma resposta para o que existe e o que não existe. |
+| `AuthFailureCeilingIT` | `key_id` inventados não passam do teto da tabela. |
 | `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
 | `RateLimitStoreIT` | Conteúdo da tabela, acesso dos papéis, linha travada e tabela ausente pelo balde local, 50 requisições com uma conexão no pool do negócio. |
 | `RateLimitConcurrencyIT` | 200 simultâneas da mesma credencial dão no máximo 100 aprovadas; linha travada, vítima, armazenamento fora e grupo cheio, no prazo de produção. |
 | `RateLimitIdempotencyIT` | O `POST` limitado não grava idempotência nem abre transação de negócio. |
-| `RateLimitLogScanIT` | Credencial, segredo e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
+| `RateLimitLogScanIT` | Credencial, segredo, `key_id`, endereço e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
 
 ## Kernel compartilhado
 
