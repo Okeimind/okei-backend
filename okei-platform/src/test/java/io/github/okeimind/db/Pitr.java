@@ -29,8 +29,12 @@ public final class Pitr {
   /** Portas internas reservadas para os servidores restaurados. */
   public static final int[] RESTORE_PORTS = {5433, 5434, 5435, 5436};
 
-  private static final String ARCHIVE = "/tmp/wal-archive";
-  private static final String BASE = "/tmp/pitr/base";
+  /** Diretório do WAL arquivado, dentro do contêiner. */
+  public static final String ARCHIVE = "/tmp/wal-archive";
+
+  /** Diretório do backup-base, dentro do contêiner. */
+  public static final String BASE = "/tmp/pitr/base";
+
   private static final Pattern NAME = Pattern.compile("[a-z0-9_]{1,60}");
 
   private final PostgreSQLContainer container;
