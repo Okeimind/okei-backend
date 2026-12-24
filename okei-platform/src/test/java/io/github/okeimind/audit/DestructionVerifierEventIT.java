@@ -8,6 +8,11 @@ import io.github.okeimind.audit.internal.DestroyedKeyEventCheck;
 import io.github.okeimind.audit.internal.DestroyedKeyEventCheck.EventCount;
 import io.github.okeimind.audit.internal.DestroyedKeyEventCheck.EventCounts;
 import io.github.okeimind.audit.internal.KeyDestroyedEventHook;
+import io.github.okeimind.audit.verify.ChainResult;
+import io.github.okeimind.audit.verify.ChainVerifier;
+import io.github.okeimind.audit.verify.Finding;
+import io.github.okeimind.audit.verify.Reason;
+import io.github.okeimind.audit.verify.VerifierOptions;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.privacy.DestructionFixture;
@@ -21,7 +26,9 @@ import io.github.okeimind.privacy.KeyEnvironment;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.shared.MutableClock;
 import java.nio.file.Path;
+import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -186,6 +193,88 @@ class DestructionVerifierEventIT {
     assertThat(withoutItemThree().of(Alert.KEY_DESTRUCTION_INCOMPLETE)).doesNotContain(missing);
   }
 
+  /**
+   * O administrador apaga da trilha o evento de uma destruição que tinha a lápide e o evento. A
+   * cadeia reprova com a lacuna de {@code seq} no evento apagado, e o item 3 aponta a chave. Antes
+   * do ataque, a cadeia e o item 3 passam.
+   */
+  @ParameterizedTest(name = "relógio em {0}")
+  @ValueSource(
+      strings = {"2026-12-12T15:00:00Z", "2026-12-12T15:00:00.500Z", "2026-12-12T15:00:00.123456Z"})
+  void eventDeletedByTheAdministratorIsASeqGapAndFailsItemThree(String start) throws Exception {
+    app.clock().set(Instant.parse(start));
+    UUID control = signerKey(tenant);
+    destroyWithEvent(control, tenant);
+    UUID attacked = signerKey(tenant);
+    viewed(attacked, tenant);
+    destroyWithEvent(attacked, tenant);
+    viewed(attacked, tenant);
+    ChainResult before = chainOf(attacked, tenant);
+    assertThat(before.passed()).as("controle: a cadeia").isTrue();
+    assertThat(before.lastSeq()).isEqualTo(3);
+    assertThat(withItemThree().of(Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .as("controle: o item 3")
+        .doesNotContain(attacked, control);
+
+    try (Connection admin = fixture.main().admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("SET LOCAL session_replication_role = replica");
+        assertThat(
+                statement.executeUpdate(
+                    "DELETE FROM public.audit_event WHERE event_type = 'signer.key_destroyed'"
+                        + " AND payload->>'key_ref' = '"
+                        + attacked
+                        + "'"))
+            .isEqualTo(1);
+      }
+      admin.commit();
+    }
+
+    ChainResult after = chainOf(attacked, tenant);
+    assertThat(after.passed()).isFalse();
+    assertThat(after.firstInvalid()).map(Finding::seq).contains(2L);
+    assertThat(after.findings())
+        .filteredOn(finding -> finding.seq() == 2)
+        .extracting(Finding::reason)
+        .contains(Reason.SEQ_GAP);
+    assertThat(fixture.mainTombstone(attacked)).as("a lápide continua lá").isPresent();
+    DestructionVerifier.Report report = withItemThree();
+    assertThat(report.of(Alert.KEY_DESTRUCTION_INCOMPLETE))
+        .contains(attacked)
+        .doesNotContain(control);
+    assertThat(report.toInvestigate(Alert.KEY_DESTRUCTION_INCOMPLETE)).contains(attacked);
+    assertThat(withoutItemThree().of(Alert.KEY_DESTRUCTION_INCOMPLETE)).doesNotContain(attacked);
+  }
+
+  private static void viewed(UUID keyRef, Tenant owner) {
+    DestructionScope scope = SCOPES.get(keyRef);
+    app.append(
+        owner.account(),
+        AuditActor.operator(UUID.randomUUID()),
+        AuditScope.envelope(scope.trailScopeId()),
+        AuditEventTypes.SIGNER_VIEWED,
+        Map.of("signer_id", scope.signerId().toString()));
+  }
+
+  private static ChainResult chainOf(UUID keyRef, Tenant owner) throws SQLException {
+    try (Connection admin = fixture.main().admin()) {
+      admin.setAutoCommit(false);
+      admin.setTransactionIsolation(Connection.TRANSACTION_REPEATABLE_READ);
+      admin.setReadOnly(true);
+      try {
+        return ChainVerifier.over(admin, VerifierOptions.defaults(), app.clock())
+            .verify(owner.environment(), AuditScope.envelope(SCOPES.get(keyRef).trailScopeId()));
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Evento gravado por um {@code append} legítimo, sem lápide: a cadeia passa, porque o evento está
+   * encadeado como qualquer outro, e só o item 3 reprova.
+   */
   @Test
   void eventWithoutTombstoneFailsOnlyWithItemThree() throws Exception {
     UUID control = signerKey(tenant);
@@ -194,6 +283,9 @@ class DestructionVerifierEventIT {
     extraEvent(orphan, other);
 
     assertThat(fixture.mainTombstone(orphan)).isEmpty();
+    ChainResult chain = chainOf(orphan, other);
+    assertThat(chain.passed()).as("a cadeia não vê o evento forjado").isTrue();
+    assertThat(chain.lastSeq()).isEqualTo(1);
     assertThat(withItemThree().of(Alert.KEY_DESTRUCTION_INCOMPLETE))
         .contains(orphan)
         .doesNotContain(control);
