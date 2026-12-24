@@ -61,6 +61,24 @@ public class RawBodyController {
     return "";
   }
 
+  /** Isca: valor de uma lista fechada, que não é objeto. */
+  public enum Mood {
+    CALM
+  }
+
+  /** Isca: tipo que o leitor não instancia sozinho. */
+  public abstract static class Shape {}
+
+  @PostMapping("/enum")
+  public String enumValue(@Valid @RequestBody Mood body) {
+    return "";
+  }
+
+  @PostMapping("/abstract")
+  public String abstractType(@Valid @RequestBody Shape body) {
+    return "";
+  }
+
   /** Isca: sem anotação, o Spring liga o objeto pelos parâmetros da requisição. */
   @GetMapping("/implicit")
   public String implicit(Draft filter) {

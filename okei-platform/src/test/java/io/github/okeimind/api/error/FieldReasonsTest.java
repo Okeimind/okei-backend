@@ -35,6 +35,7 @@ import jakarta.validation.constraints.Size;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
@@ -78,6 +79,8 @@ class FieldReasonsTest {
       @NotEmpty List<String> notEmpty,
       @Size(min = 1) String sizeOneText,
       @Size(min = 1) List<String> sizeOneList,
+      @Size(min = 1) Map<String, String> sizeOneMap,
+      @Size(min = 1) int[] sizeOneArray,
       @Size(min = 3, max = 5) String sizeText,
       @Size(min = 2, max = 3) List<String> sizeList,
       @Min(10) int min,
@@ -118,6 +121,8 @@ class FieldReasonsTest {
         Arguments.of("notEmpty", List.of(), "required"),
         Arguments.of("sizeOneText", "", "required"),
         Arguments.of("sizeOneList", List.of(), "required"),
+        Arguments.of("sizeOneMap", Map.of(), "required"),
+        Arguments.of("sizeOneArray", new int[0], "required"),
         Arguments.of("sizeText", "", "required"),
         Arguments.of("sizeText", "ab", "too_short"),
         Arguments.of("sizeText", "abcdef", "too_long"),

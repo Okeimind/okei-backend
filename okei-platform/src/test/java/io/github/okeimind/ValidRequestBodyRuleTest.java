@@ -412,7 +412,7 @@ class ValidRequestBodyRuleTest {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (29 times)")
+              .contains("should " + DESCRIPTION + "' was violated (32 times)")
               .contains(
                   base
                       + "DraftController.rename("
@@ -462,6 +462,16 @@ class ValidRequestBodyRuleTest {
                   raw
                       + "tree(tools.jackson.databind.JsonNode) reads parameter 0 with @RequestBody"
                       + " of JsonNode, which is not a DTO",
+                  raw
+                      + "enumValue("
+                      + base
+                      + "RawBodyController$Mood) reads parameter 0 with @RequestBody of Mood, which"
+                      + " is not a DTO",
+                  raw
+                      + "abstractType("
+                      + base
+                      + "RawBodyController$Shape) reads parameter 0 with @RequestBody of Shape,"
+                      + " which is not a DTO",
                   raw + "any(java.lang.Object) reads parameter 0 with @RequestBody of Object,",
                   raw
                       + "implicit("
@@ -481,6 +491,9 @@ class ValidRequestBodyRuleTest {
                       + "file(org.springframework.web.multipart.MultipartFile) reads parameter 0 as"
                       + " a multipart file; use BinaryBody",
                   multipart + "files(java.util.List) reads parameter 0 as a multipart file;",
+                  multipart
+                      + "array([Lorg.springframework.web.multipart.MultipartFile;) reads parameter 0"
+                      + " as a multipart file;",
                   multipart
                       + "part(jakarta.servlet.http.Part) reads parameter 0 as a multipart file;",
                   multipart

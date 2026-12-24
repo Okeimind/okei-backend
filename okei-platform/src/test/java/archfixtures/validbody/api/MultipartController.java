@@ -25,6 +25,11 @@ public class MultipartController {
     return "";
   }
 
+  @PostMapping("/array")
+  public String array(@RequestParam("files") MultipartFile[] files) {
+    return "";
+  }
+
   @PostMapping("/part")
   public String part(@Valid @RequestPart("file") Part file) {
     return "";

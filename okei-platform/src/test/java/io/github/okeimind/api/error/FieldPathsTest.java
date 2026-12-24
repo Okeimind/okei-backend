@@ -260,6 +260,16 @@ class FieldPathsTest {
     assertThat(names(new Untyped(new Entry("")))).containsExactly("any_value");
   }
 
+  /** O caminho entra num elemento de um campo que não é lista: dali em diante não há nome. */
+  @Test
+  void propertyBeyondAFieldWithoutElementsIsReportedOnThatField() {
+    BeanPropertyBindingResult errors = new BeanPropertyBindingResult(new Entry("ok"), "body");
+    errors.addError(plain("displayName[0].innerInCode"));
+
+    assertThat(named(errors, JsonMapper.builder().build(), "jsonEndpoint"))
+        .containsExactly("display_name[0]");
+  }
+
   // Campos no objeto de fora
 
   record Flat(
