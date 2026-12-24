@@ -14,7 +14,7 @@ import java.util.stream.Stream;
  * obrigatório, e {@code nonRepudiation} é só permitido, por isso não é exigido.
  */
 enum SealCertificateRequirements {
-  KEY("the key must be RSA with at least 2048 bits"),
+  KEY("its key must be RSA, and no RSA key below the trust anchor may have less than 2048 bits"),
   SIGNATURE("no certificate below the trust anchor may be signed with SHA-1"),
   KEY_USAGE("the key usage must have digitalSignature"),
   NOT_A_CA("it must not be a certificate authority"),
@@ -46,7 +46,8 @@ enum SealCertificateRequirements {
       boolean production,
       Instant at) {
     X509Certificate seal = path.getFirst();
-    if (!CertificateStrength.hasStrongRsaKey(seal)) {
+    if (!CertificateStrength.hasStrongRsaKey(seal)
+        || !path.stream().allMatch(CertificateStrength::hasNoWeakRsaKey)) {
       return Optional.of(KEY);
     }
     if (!path.stream().allMatch(CertificateStrength::hasStrongSignature)) {

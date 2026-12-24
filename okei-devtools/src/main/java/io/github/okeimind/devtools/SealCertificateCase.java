@@ -20,7 +20,7 @@ public record SealCertificateCase(
 
   /** O que um certificado de selo precisa cumprir. */
   public enum Requirement {
-    /** Chave RSA de pelo menos 2048 bits. */
+    /** Selo com chave RSA, e nenhuma RSA abaixo da âncora com menos de 2048 bits. */
     KEY,
     /** Nenhum certificado abaixo da âncora assinado com SHA-1. */
     SIGNATURE,

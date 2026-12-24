@@ -6,7 +6,6 @@ import java.math.BigInteger;
 import java.security.GeneralSecurityException;
 import java.security.KeyPair;
 import java.security.KeyPairGenerator;
-import java.security.PrivateKey;
 import java.security.PublicKey;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
@@ -49,6 +48,7 @@ import org.bouncycastle.operator.jcajce.JcaContentSignerBuilder;
 public final class SealCertificateCases {
 
   private static final String SHA256 = "SHA256withRSA";
+  private static final String SHA256_EC = "SHA256withECDSA";
   private static final String SHA1 = "SHA1withRSA";
   private static final int CA_USAGE = KeyUsage.keyCertSign | KeyUsage.cRLSign;
   private static final Duration YEAR = Duration.ofDays(365);
@@ -56,9 +56,6 @@ public final class SealCertificateCases {
 
   private final SecureRandom random = new SecureRandom();
   private final Instant now;
-  private final KeyPair rootKeys = rsa(2048);
-  private final KeyPair intermediateKeys = rsa(2048);
-  private final KeyPair sealKeys = rsa(2048);
 
   private SealCertificateCases(Instant now) {
     this.now = now;
@@ -71,115 +68,130 @@ public final class SealCertificateCases {
 
   /** Um certificado da cadeia. {@code usage} nulo emite sem {@code keyUsage}. */
   private record Profile(
-      String signature, boolean authority, Integer usage, Instant notBefore, Instant notAfter) {
+      KeyPair keys,
+      String signature,
+      boolean authority,
+      Integer usage,
+      Instant notBefore,
+      Instant notAfter) {
+
+    Profile withKeys(KeyPair other) {
+      return new Profile(other, signature, authority, usage, notBefore, notAfter);
+    }
 
     Profile signedWith(String other) {
-      return new Profile(other, authority, usage, notBefore, notAfter);
+      return new Profile(keys, other, authority, usage, notBefore, notAfter);
     }
 
     Profile asAuthority() {
-      return new Profile(signature, true, usage | CA_USAGE, notBefore, notAfter);
+      return new Profile(keys, signature, true, usage | CA_USAGE, notBefore, notAfter);
     }
 
     Profile withUsage(Integer other) {
-      return new Profile(signature, authority, other, notBefore, notAfter);
+      return new Profile(keys, signature, authority, other, notBefore, notAfter);
     }
 
     Profile valid(Instant from, Instant until) {
-      return new Profile(signature, authority, usage, from, until);
+      return new Profile(keys, signature, authority, usage, from, until);
     }
   }
 
   private List<SealCertificateCase> cases() {
-    Profile ca = new Profile(SHA256, true, CA_USAGE, now.minus(YEAR), now.plus(YEAR));
+    Profile root = new Profile(rsa(2048), SHA256, true, CA_USAGE, now.minus(YEAR), now.plus(YEAR));
+    Profile ca = root.withKeys(rsa(2048));
     Profile seal =
-        new Profile(SHA256, false, KeyUsage.digitalSignature, now.minus(YEAR), now.plus(YEAR));
+        new Profile(
+            rsa(2048), SHA256, false, KeyUsage.digitalSignature, now.minus(YEAR), now.plus(YEAR));
     Instant yesterday = now.minus(DAY);
     Instant tomorrow = now.plus(DAY);
 
     List<SealCertificateCase> cases = new ArrayList<>();
-    cases.add(accepted("RSA 2048, SHA-256 e só digitalSignature", ca, ca, seal));
+    cases.add(accepted("RSA 2048, SHA-256 e só digitalSignature", root, ca, seal));
     cases.add(
         accepted(
             "perfil completo da ICP-Brasil",
-            ca,
+            root,
             ca,
             seal.withUsage(
                 KeyUsage.digitalSignature | KeyUsage.keyEncipherment | KeyUsage.nonRepudiation)));
-    cases.add(accepted("autoassinatura da âncora com SHA-1", ca.signedWith(SHA1), ca, seal));
-
-    cases.add(refused("RSA de 1024 bits", Requirement.KEY, ca, ca, seal, rsa(1024)));
-    cases.add(refused("chave EC", Requirement.KEY, ca, ca, seal, ec()));
+    cases.add(accepted("autoassinatura da âncora com SHA-1", root.signedWith(SHA1), ca, seal));
     cases.add(
-        refused("selo assinado com SHA-1", Requirement.SIGNATURE, ca, ca, seal.signedWith(SHA1)));
+        accepted(
+            "intermediária com chave EC", root, ca.withKeys(ec()), seal.signedWith(SHA256_EC)));
+
+    cases.add(refused("RSA de 1024 bits", Requirement.KEY, root, ca, seal.withKeys(rsa(1024))));
+    cases.add(refused("chave EC", Requirement.KEY, root, ca, seal.withKeys(ec())));
+    cases.add(
+        refused(
+            "intermediária com RSA de 1024 bits",
+            Requirement.KEY,
+            root,
+            ca.withKeys(rsa(1024)),
+            seal));
+    cases.add(
+        refused("selo assinado com SHA-1", Requirement.SIGNATURE, root, ca, seal.signedWith(SHA1)));
     cases.add(
         refused(
             "intermediária assinada com SHA-1",
             Requirement.SIGNATURE,
-            ca,
+            root,
             ca.signedWith(SHA1),
             seal));
-    cases.add(refused("AC como selo", Requirement.NOT_A_CA, ca, ca, seal.asAuthority()));
+    cases.add(refused("AC como selo", Requirement.NOT_A_CA, root, ca, seal.asAuthority()));
     cases.add(
         refused(
             "âncora vencida",
             Requirement.VALIDITY,
-            ca.valid(now.minus(YEAR), yesterday),
+            root.valid(now.minus(YEAR), yesterday),
             ca,
             seal));
     cases.add(
         refused(
             "âncora ainda não válida",
             Requirement.VALIDITY,
-            ca.valid(tomorrow, now.plus(YEAR)),
+            root.valid(tomorrow, now.plus(YEAR)),
             ca,
             seal));
     cases.add(
         refused(
             "intermediária vencida",
             Requirement.VALIDITY,
-            ca,
+            root,
             ca.valid(now.minus(YEAR), yesterday),
             seal));
     cases.add(
         refused(
-            "selo vencido", Requirement.VALIDITY, ca, ca, seal.valid(now.minus(YEAR), yesterday)));
+            "selo vencido",
+            Requirement.VALIDITY,
+            root,
+            ca,
+            seal.valid(now.minus(YEAR), yesterday)));
     cases.add(
         refused(
             "selo ainda não válido",
             Requirement.VALIDITY,
-            ca,
+            root,
             ca,
             seal.valid(tomorrow, now.plus(YEAR))));
     cases.add(
         refused(
             "keyUsage sem digitalSignature",
             Requirement.KEY_USAGE,
-            ca,
+            root,
             ca,
             seal.withUsage(KeyUsage.nonRepudiation | KeyUsage.keyEncipherment)));
-    cases.add(refused("sem keyUsage", Requirement.KEY_USAGE, ca, ca, seal.withUsage(null)));
+    cases.add(refused("sem keyUsage", Requirement.KEY_USAGE, root, ca, seal.withUsage(null)));
     return List.copyOf(cases);
   }
 
   private SealCertificateCase accepted(
       String name, Profile root, Profile intermediate, Profile seal) {
-    return build(name, Optional.empty(), root, intermediate, seal, sealKeys);
+    return build(name, Optional.empty(), root, intermediate, seal);
   }
 
   private SealCertificateCase refused(
       String name, Requirement broken, Profile root, Profile intermediate, Profile seal) {
-    return refused(name, broken, root, intermediate, seal, sealKeys);
-  }
-
-  private SealCertificateCase refused(
-      String name,
-      Requirement broken,
-      Profile root,
-      Profile intermediate,
-      Profile seal,
-      KeyPair keys) {
-    return build(name, Optional.of(broken), root, intermediate, seal, keys);
+    return build(name, Optional.of(broken), root, intermediate, seal);
   }
 
   private SealCertificateCase build(
@@ -187,29 +199,16 @@ public final class SealCertificateCases {
       Optional<Requirement> broken,
       Profile rootProfile,
       Profile intermediateProfile,
-      Profile sealProfile,
-      KeyPair keys) {
+      Profile sealProfile) {
     X500Name rootName = name("AC Raiz");
     X500Name intermediateName = name("AC Intermediária");
-    X509Certificate root =
-        issue(rootProfile, rootName, rootKeys.getPublic(), rootName, rootKeys.getPrivate());
+    X509Certificate root = issue(rootProfile, rootName, rootProfile, rootName);
     X509Certificate intermediate =
-        issue(
-            intermediateProfile,
-            intermediateName,
-            intermediateKeys.getPublic(),
-            rootName,
-            rootKeys.getPrivate());
-    X509Certificate seal =
-        issue(
-            sealProfile,
-            name("Selo"),
-            keys.getPublic(),
-            intermediateName,
-            intermediateKeys.getPrivate());
+        issue(intermediateProfile, intermediateName, rootProfile, rootName);
+    X509Certificate seal = issue(sealProfile, name("Selo"), intermediateProfile, intermediateName);
     return new SealCertificateCase(
         name,
-        new IssuedCertificate(seal, keys.getPrivate()),
+        new IssuedCertificate(seal, sealProfile.keys().getPrivate()),
         List.of(seal, intermediate, root),
         broken);
   }
@@ -219,11 +218,12 @@ public final class SealCertificateCases {
   }
 
   private X509Certificate issue(
-      Profile profile, X500Name subject, PublicKey key, X500Name issuer, PrivateKey issuerKey) {
+      Profile profile, X500Name subject, Profile issuer, X500Name issuerName) {
+    PublicKey key = profile.keys().getPublic();
     try {
       X509v3CertificateBuilder builder =
           new JcaX509v3CertificateBuilder(
-              issuer,
+              issuerName,
               new BigInteger(126, random).setBit(126),
               Date.from(profile.notBefore()),
               Date.from(profile.notAfter()),
@@ -245,7 +245,9 @@ public final class SealCertificateCases {
           new DERUTF8String(TestCertificateMarker.Origin.DEVTOOLS.id()));
       return new JcaX509CertificateConverter()
           .getCertificate(
-              builder.build(new JcaContentSignerBuilder(profile.signature()).build(issuerKey)));
+              builder.build(
+                  new JcaContentSignerBuilder(profile.signature())
+                      .build(issuer.keys().getPrivate())));
     } catch (GeneralSecurityException | OperatorCreationException | CertIOException e) {
       throw new IllegalStateException("could not issue a test certificate", e);
     }

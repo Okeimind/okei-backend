@@ -40,6 +40,11 @@ final class CertificateStrength {
         && key.getModulus().bitLength() >= MIN_RSA_BITS;
   }
 
+  /** O piso é só para RSA: chave de curva passa, qualquer que seja o tamanho em bits. */
+  static boolean hasNoWeakRsaKey(X509Certificate certificate) {
+    return !(certificate.getPublicKey() instanceof RSAPublicKey) || hasStrongRsaKey(certificate);
+  }
+
   static boolean hasStrongSignature(X509Certificate certificate) {
     String algorithm = certificate.getSigAlgOID();
     return RSASSA_PSS.equals(algorithm)

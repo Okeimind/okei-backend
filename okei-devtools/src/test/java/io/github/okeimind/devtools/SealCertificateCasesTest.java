@@ -32,8 +32,8 @@ class SealCertificateCasesTest {
     for (Requirement requirement : Requirement.values()) {
       assertThat(cases).anyMatch(item -> item.broken().equals(Optional.of(requirement)));
     }
-    assertThat(cases.stream().filter(SealCertificateCase::acceptedInProduction)).hasSize(3);
-    assertThat(cases.stream().filter(SealCertificateCase::acceptedOutsideProduction)).hasSize(9);
+    assertThat(cases.stream().filter(SealCertificateCase::acceptedInProduction)).hasSize(4);
+    assertThat(cases.stream().filter(SealCertificateCase::acceptedOutsideProduction)).hasSize(10);
   }
 
   @Test

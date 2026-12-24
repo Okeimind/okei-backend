@@ -147,13 +147,14 @@ O certificado de selo também precisa cumprir estes requisitos, na montagem do p
 
 | Requisito | Instância `production` | `sandbox` e `integration` |
 |---|---|---|
-| Chave RSA de pelo menos 2048 bits | Sim | Sim |
+| Certificado de selo com chave RSA | Sim | Sim |
+| Nenhuma chave RSA abaixo da âncora com menos de 2048 bits | Sim | Sim |
 | Nenhum certificado abaixo da âncora assinado com SHA-1 | Sim | Sim |
 | `keyUsage` presente, com `digitalSignature` | Sim | Sim |
 | O certificado de selo não é uma AC | Sim | Não |
 | Âncora e certificados dentro da validade | Sim | Só os certificados abaixo da âncora, e só na subida |
 
-A lista segue o perfil de selo eletrônico do DOC-ICP-04, versão 8.3, Anexo I, item 2. O `nonRepudiation` é permitido e não é exigido. A montagem do pacote não conhece a âncora do ambiente e usa a raiz que estiver no PKCS#12.
+Uma AC intermediária pode ter chave de curva; o certificado de selo não, porque o processo só assina com RSA. A lista segue o perfil de selo eletrônico do DOC-ICP-04, versão 8.3, Anexo I, item 2. O `nonRepudiation` é permitido e não é exigido. A montagem do pacote não conhece a âncora do ambiente e usa a raiz que estiver no PKCS#12.
 
 Os certificados aceitos e recusados estão numa tabela só, em `SealCertificateCases`, no `okei-devtools`. Quem mais precisar conferir o certificado de selo usa a mesma tabela no teste.
 
