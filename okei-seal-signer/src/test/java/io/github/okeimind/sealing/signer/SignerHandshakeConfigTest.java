@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.sealing.protocol.SealEnvironment;
-import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.List;
@@ -199,19 +198,11 @@ class SignerHandshakeConfigTest {
         SealNetworks.from(
             SignerProperties.of(Map.of(NETWORKS, "10.20.0.0/16 ::/64")), Deployment.OTHER);
 
-    assertThat(networks.contains(mapped("10.20.0.7"))).isTrue();
+    assertThat(networks.contains(SourceAddresses.mapped("10.20.0.7"))).isTrue();
     // O bloco IPv6 que tem a faixa dos mapeados não vale para IPv4.
-    assertThat(networks.contains(mapped("192.0.2.7"))).isFalse();
+    assertThat(networks.contains(SourceAddresses.mapped("192.0.2.7"))).isFalse();
     assertThat(networks.contains(InetAddress.ofLiteral("192.0.2.7"))).isFalse();
     assertThat(networks.contains(InetAddress.ofLiteral("::7"))).isTrue();
-  }
-
-  /** O JDK desfaz o mapeamento sozinho; só esta fábrica o mantém. */
-  private static InetAddress mapped(String ipv4) throws Exception {
-    byte[] bytes = new byte[16];
-    bytes[10] = bytes[11] = (byte) 0xff;
-    System.arraycopy(InetAddress.ofLiteral(ipv4).getAddress(), 0, bytes, 12, 4);
-    return Inet6Address.getByAddress(null, bytes, 0);
   }
 
   @ParameterizedTest

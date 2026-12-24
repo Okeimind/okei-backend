@@ -134,7 +134,7 @@ class SealSignerDocsTest {
         .contains("A rede só abre a porta do `seal-signer` para o `seal`")
         .contains("`okei.signer.seal-networks`", "`/16` em IPv4 e `/48` em IPv6")
         .contains("quatro blocos desse tamanho", "contam uma vez")
-        .contains("32 no total", "no máximo 4 por endereço", "a cada 60 s");
+        .contains("32 no total", "no máximo 4 por endereço", "cada `/64`", "a cada 60 s");
     for (HandshakeRefusal reason : HandshakeRefusal.values()) {
       assertThat(section).contains("| `" + reason + "` |");
     }

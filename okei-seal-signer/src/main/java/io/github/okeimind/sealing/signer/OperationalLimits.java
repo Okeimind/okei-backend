@@ -7,7 +7,8 @@ package io.github.okeimind.sealing.signer;
  * @param readTimeoutMillis prazo total da leitura do pedido
  * @param logTimeoutMillis espera pela gravação do registro
  * @param maxHandshakes handshakes ao mesmo tempo
- * @param maxHandshakesPerAddress handshakes ao mesmo tempo de um endereço de origem
+ * @param maxHandshakesPerAddress handshakes ao mesmo tempo de uma origem: um endereço IPv4 ou um
+ *     /64 em IPv6
  * @param reservedHandshakes parte de {@code maxHandshakes} que só o {@code seal} usa
  * @param maxConnections conexões autenticadas ao mesmo tempo
  */

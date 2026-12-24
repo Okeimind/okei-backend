@@ -11,7 +11,21 @@ final class SourceAddress {
   /** Bytes antes do IPv4 num endereço IPv4 mapeado em IPv6 ({@code ::ffff:a.b.c.d}). */
   private static final int MAPPED_PREFIX_BYTES = 12;
 
+  /** Metade de um endereço IPv6: o /64, que uma máquina sozinha costuma ter inteiro. */
+  private static final int IPV6_NETWORK_BYTES = 8;
+
   private SourceAddress() {}
+
+  /** A quem o limite por origem conta a conexão: o endereço em IPv4, e o /64 em IPv6. */
+  static InetAddress counted(InetAddress address) {
+    InetAddress source = unmapped(address);
+    if (!(source instanceof Inet6Address)) {
+      return source;
+    }
+    byte[] bytes = source.getAddress();
+    Arrays.fill(bytes, IPV6_NETWORK_BYTES, bytes.length, (byte) 0);
+    return of(bytes);
+  }
 
   /** O IPv4 de um endereço mapeado em IPv6; os outros voltam como vieram. */
   static InetAddress unmapped(InetAddress address) {

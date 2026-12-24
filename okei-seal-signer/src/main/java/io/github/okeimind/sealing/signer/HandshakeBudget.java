@@ -6,8 +6,9 @@ import java.util.Map;
 import java.util.Optional;
 
 /**
- * Vagas de handshake. Nelas ainda não se sabe quem é o cliente, então o endereço de origem limita
- * quanto cada um ocupa, e as últimas vagas ficam só para os blocos do {@code seal}.
+ * Vagas de handshake. Nelas ainda não se sabe quem é o cliente, então a origem ({@link
+ * SourceAddress#counted}) limita quanto cada um ocupa, e as últimas vagas ficam só para os blocos
+ * do {@code seal}.
  */
 final class HandshakeBudget {
 
@@ -15,7 +16,7 @@ final class HandshakeBudget {
   private final int perAddress;
   private final int reserved;
   private final SealNetworks seal;
-  private final Map<InetAddress, Integer> byAddress = new HashMap<>();
+  private final Map<InetAddress, Integer> byOrigin = new HashMap<>();
   private int taken;
 
   HandshakeBudget(OperationalLimits limits, SealNetworks seal) {
@@ -27,20 +28,22 @@ final class HandshakeBudget {
 
   /** Toma uma vaga, que volta por {@link #leave}, ou diz por que não há. */
   synchronized Optional<HandshakeRefusal> enter(InetAddress source) {
-    int own = byAddress.getOrDefault(source, 0);
+    InetAddress counted = SourceAddress.counted(source);
+    int own = byOrigin.getOrDefault(counted, 0);
     if (own >= perAddress) {
       return Optional.of(HandshakeRefusal.ADDRESS_LIMIT);
     }
     if (taken >= (seal.contains(source) ? total : total - reserved)) {
       return Optional.of(HandshakeRefusal.HANDSHAKE_LIMIT);
     }
-    byAddress.put(source, own + 1);
+    byOrigin.put(counted, own + 1);
     taken++;
     return Optional.empty();
   }
 
   synchronized void leave(InetAddress source) {
-    byAddress.compute(source, (address, own) -> own == null || own == 1 ? null : own - 1);
+    byOrigin.compute(
+        SourceAddress.counted(source), (origin, own) -> own == null || own == 1 ? null : own - 1);
     taken--;
   }
 }

@@ -173,6 +173,22 @@ class SignerHandshakeBudgetIT {
     assertThat(signed(attacker(1))).isTrue();
   }
 
+  /** Trocar de endereço dentro do /64 não dá mais vagas. */
+  @Test
+  void anIpv6NetworkHoldsAtMostFourHandshakes() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    for (int i = 0; i < PER_ADDRESS; i++) {
+      mute("2001:db8::" + (i + 1));
+    }
+
+    try (LogCapture capture = new LogCapture()) {
+      assertThat(SignerRig.drain(mute("2001:db8::9"))).isEmpty();
+      capture.await("reason=ADDRESS_LIMIT");
+    }
+    assertThat(signed("2001:db8:0:1::1")).isTrue();
+  }
+
   /** Sem endereço fictício: conta o que o sistema informa. */
   @Test
   void theLimitUsesTheAddressOfTheConnection() throws Exception {

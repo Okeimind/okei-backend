@@ -1,9 +1,11 @@
 package io.github.okeimind.sealing.signer;
 
 import java.io.IOException;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.net.Socket;
+import java.net.UnknownHostException;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -17,6 +19,14 @@ import javax.net.ssl.SSLSocket;
 final class SourceAddresses implements Function<Socket, InetAddress> {
 
   private final Map<Integer, InetAddress> byPort = new ConcurrentHashMap<>();
+
+  /** Um IPv4 mapeado em IPv6. O JDK desfaz o mapeamento sozinho; só esta fábrica o mantém. */
+  static InetAddress mapped(String ipv4) throws UnknownHostException {
+    byte[] bytes = new byte[16];
+    bytes[10] = bytes[11] = (byte) 0xff;
+    System.arraycopy(InetAddress.ofLiteral(ipv4).getAddress(), 0, bytes, 12, 4);
+    return Inet6Address.getByAddress(null, bytes, 0);
+  }
 
   @Override
   public InetAddress apply(Socket accepted) {
