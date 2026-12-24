@@ -1,0 +1,124 @@
+# Tratadores de job e o modo de três fases
+
+A fila, o lease, o backoff e as propriedades `okei.jobs.*` estão em "Fila de jobs", no `README.md`. Este guia diz como escrever o tratador de um tipo de job e, quando ele chama um serviço externo, como usar o modo de três fases.
+
+## Qual modo usar
+
+O modo vem da interface que o bean implementa. As duas são de `ops` e estendem `TypedJobHandler`.
+
+| Interface | Quando usar | Como roda |
+|---|---|---|
+| `JobHandler` | O trabalho fica no banco | `handle` roda dentro da transação do job, e o job é concluído na mesma transação |
+| `PhasedJobHandler<V, R>` | O tratador chama serviço externo: TSA, assinador do selo, provedor de mensagem, storage, WORM, KMS ou keystore | `prepare`, `call` e `apply`, cada um na sua fase |
+
+Um bean com as duas interfaces e dois beans para o mesmo tipo impedem a subida.
+
+O `PhasedJobHandler` só é aceito no perfil `worker`. Em qualquer outro perfil com a fila ligada, a aplicação que registra um não sobe.
+
+## As três fases
+
+| Fase | Método | Transação | Pode | Não pode |
+|---|---|---|---|---|
+| 1 | `prepare(job)` | Transação curta no escopo `account` do job, com `COMMIT` no fim | Gravar o que reconhece a repetição, limitar as tentativas, gerar o valor da chamada | Chamar serviço externo |
+| 2 | `call(job, value)` | Nenhuma, e nenhuma conexão do pool emprestada | Chamar o serviço e devolver o resultado | Usar o banco, abrir transação, devolver `null` |
+| 3 | `apply(job, value, result)` | Transação nova no mesmo escopo, com o prazo de `applyDeadline()` | Gravar o resultado | Chamar serviço externo |
+
+O `JobRunner` encadeia as fases:
+
+1. A fase 1 confere o lease antes de chamar `prepare` e de novo depois. Se outro worker pegou o job nesse meio tempo, a transação é desfeita e a chamada não acontece.
+2. A fase 2 começa depois do `COMMIT` da fase 1. A conexão já voltou ao pool, e uma chamada lenta não segura nenhuma.
+3. A fase 3 começa por `complete_job`, com o token de lease. Se o token não confere, `apply` não é chamado e nada é gravado: a tentativa atrasada não sobrescreve a que concluiu nem a que está rodando. Se confere, `apply` grava na mesma transação da conclusão, e a falha dele desfaz as duas coisas.
+
+Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma transação já aberta, porque a fase 1 ficaria sem `COMMIT` próprio.
+
+`job.attempt()` traz o número da tentativa, a partir de 1, nas três fases. O `prepare` que limita as repetições lança `PermanentJobFailureException` acima do limite, e o job vai a `failed` sem chamada. O limite de cada tipo é do tratador; `okei.jobs.max-attempts` continua valendo por cima.
+
+## O lease e a soma dos prazos
+
+`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. `applyDeadline()` é o prazo da transação da fase 3: o banco cancela o comando que passa dele e o job é repetido. O prazo conta em segundos, e a fração sobe.
+
+`okei.jobs.lease` precisa ser maior que a soma dos dois, e a aplicação não sobe se não for. O prazo de `call` quem faz valer é o cliente: o `JobRunner` não interrompe a chamada. A fase 1 também gasta lease e não entra na conta; por isso o lease leva folga e `prepare` é curto.
+
+Os jobs de três fases são reivindicados um por vez, cada um depois do fim do anterior, até `okei.jobs.batch-size` por volta. Assim o lease de um job não corre durante a chamada do job anterior. Dentro da mesma instância, os jobs do tipo rodam em sequência.
+
+## O valor que só existe em memória
+
+`prepare` devolve um `EphemeralValue<V>`, que o `JobRunner` guarda numa variável local, entrega a `call` e a `apply` e descarta quando a execução termina, com sucesso ou com falha. Serve ao segredo gerado para a chamada, como um código de uso único: `prepare` gera o código, grava só o HMAC dele e devolve o código no `EphemeralValue`; `call` o envia.
+
+O valor não vai para:
+
+- o `payload` do job nem coluna de tabela;
+- log, métrica nem mensagem de exceção;
+- campo do tratador, estático ou não. O bean é um só para todas as execuções, e o valor de uma apareceria na outra.
+
+O `toString()` do `EphemeralValue` não mostra o valor, ele não é serializável, e `get()` falha depois do descarte. A mensagem da exceção que sai de uma fase não vai para o log, para o `last_error` nem para a exceção que atravessa a transação. Isso não cobre o que o tratador escreve por conta própria: quem chama `get()` responde pelo destino do texto, inclusive pelo log do cliente que faz a chamada.
+
+O descarte solta a referência. O texto continua na memória do processo até o coletor de lixo passar.
+
+## O que acontece depois de uma queda
+
+O job de um worker que morreu fica com o lease. Quando o lease vence, outra execução o reivindica e começa de novo na fase 1.
+
+| Onde a execução parou | O que ficou | O que a repetição faz |
+|---|---|---|
+| Antes do `COMMIT` da fase 1 | Nada | Roda as três fases |
+| Entre a fase 1 e a fase 2 | O registro da fase 1. O valor antigo se perdeu com o processo | Gera um valor novo e grava o registro dele por cima |
+| Depois da entrega e antes da fase 3 | O registro da fase 1, e o serviço já recebeu a chamada | Gera um valor novo, grava por cima e chama de novo |
+
+No último caso o serviço recebe duas chamadas. Com um código de uso único, o destinatário recebe dois valores e só o último vale, porque o HMAC guardado é o do último. O modo não evita a segunda entrega: este é um limite declarado, e o tratador o contém com o limite de tentativas.
+
+`prepare` só sobrescreve o registro enquanto ele estiver pendente (`UPDATE ... WHERE status = 'pending'`). Se nenhuma linha mudou, alguém já o fechou, e o tratador encerra com `PermanentJobFailureException`.
+
+## Resultado e falha da chamada
+
+`call` devolve um resultado de domínio, e a fase 3 o grava. A recusa definitiva do serviço, como um destino que não existe, também é resultado: `apply` grava a recusa e o job termina em `done`.
+
+| O que `call` faz | O que acontece com o job |
+|---|---|
+| Devolve o resultado, aceito ou recusado | `apply` grava e o job termina em `done` |
+| Lança exceção | Falha técnica: volta à fila com o backoff, sem fase 3 |
+| Devolve `null` | O mesmo que lançar exceção |
+| Lança `PermanentJobFailureException` | `failed` na hora, com a classe da causa em `last_error`, sem fase 3 |
+
+A exceção de `prepare` e a de `apply` seguem as mesmas regras.
+
+## Exemplo
+
+```java
+@Component
+@Profile("worker")
+class CodeDeliveryHandler implements PhasedJobHandler<String, Delivery> {
+
+  @Override
+  public EphemeralValue<String> prepare(Job job) {
+    if (job.attempt() > ATTEMPT_LIMIT) {
+      throw new PermanentJobFailureException(new AttemptLimitException());
+    }
+    String code = codes.generate();
+    challenges.replacePendingHmac(job.payload().uuid("challengeId"), hmac.of(code));
+    return EphemeralValue.of(code);
+  }
+
+  @Override
+  public Delivery call(Job job, EphemeralValue<String> code) {
+    return provider.send(job.id(), code.get());
+  }
+
+  @Override
+  public void apply(Job job, EphemeralValue<String> code, Delivery delivery) {
+    challenges.record(job.payload().uuid("challengeId"), delivery);
+  }
+
+  // type(), callDeadline() e applyDeadline() ficam de fora do exemplo.
+}
+```
+
+## Testes
+
+| Teste | O que confere |
+|---|---|
+| `JobPhasesContractTest` | A ordem das fases, o que cada falha interrompe, o descarte do valor, a conta do lease na subida, a reivindicação de um job por vez e a recusa fora do perfil `worker` |
+| `JobPhasesIT` | Com o PostgreSQL do Testcontainers e um pool de uma conexão: outra thread usa a conexão durante a chamada, `pg_stat_activity` não mostra transação do worker, a tentativa atrasada não grava em nenhuma das duas transações, o resultado, as falhas e o prazo da fase 3 |
+| `JobPhasesMemoryValueIT` | O valor fora de todas as linhas do banco e do log em `DEBUG`, as quedas antes e depois da entrega (thread e processo mortos), o limite de tentativas e oito execuções ao mesmo tempo sem trocar valor |
+
+Todo tratador novo de três fases tem, para o tipo dele, o teste do pool e o do lease contra as propriedades do cliente.
