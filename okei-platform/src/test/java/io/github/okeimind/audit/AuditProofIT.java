@@ -392,6 +392,7 @@ class AuditProofIT {
     @BeforeEach
     void twoCheckpointsInEachEnvironment() throws SQLException {
       rig.reset();
+      rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.500Z"));
       worm = new VersionAppendingWorm();
       rig.worm = worm;
       rig.compliance = new WormCompliance(Duration.ofDays(3650), false);
@@ -543,6 +544,7 @@ class AuditProofIT {
     static void everyTypeThreeCheckpointsAndADestroyedKey(@TempDir Path directory)
         throws SQLException {
       rig.reset();
+      rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.123456Z"));
       MigratedPostgres database = rig.db.database;
       fixture =
           DestructionFixture.start(

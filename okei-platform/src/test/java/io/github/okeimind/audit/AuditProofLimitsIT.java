@@ -12,6 +12,7 @@ import io.github.okeimind.audit.verify.VerificationReport;
 import io.github.okeimind.db.MigratedPostgres;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -49,6 +50,7 @@ class AuditProofLimitsIT {
   @BeforeEach
   void oneAnchoredTrail() throws SQLException {
     rig.reset();
+    rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.123456Z"));
     scope = rig.envelopeWithEvents(PRODUCTION, 3);
     assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(1);
     assertThat(rig.verifyWithWorm(PRODUCTION).passed()).as("controle").isTrue();
