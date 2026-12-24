@@ -114,9 +114,7 @@ class RateLimitConcurrencyIT {
     http = new ApiHttp(port);
     db = ApiTestDatabase.get();
     f = db.fixtures();
-    db.clearRateLimitBuckets();
-    // Os baldes locais que outro teste gastou voltam cheios.
-    clock.advance(Duration.ofMinutes(1));
+    freshBuckets();
     callers = Executors.newFixedThreadPool(CONCURRENT + 20);
   }
 
@@ -129,7 +127,7 @@ class RateLimitConcurrencyIT {
   @Test
   void burstOfTwoHundredApprovesAtMostTheBurst() throws Exception {
     for (int round = 0; round < 3; round++) {
-      db.clearRateLimitBuckets();
+      freshBuckets();
       double[] before = failures();
 
       List<HttpResponse<String>> responses = burst(bearer(f.x1Key), CONCURRENT);
@@ -152,6 +150,44 @@ class RateLimitConcurrencyIT {
       assertThat(counts.approved).as("round %d", round).isEqualTo(BURST);
       assertThat(after).as("round %d", round).containsExactly(before);
     }
+  }
+
+  /**
+   * O banco para por mais que o prazo entre duas rodadas, como numa máquina parada: a rodada
+   * seguinte cai inteira no balde local, que voltou cheio com o relógio, e aprova até a rajada.
+   */
+  @Test
+  void roundAfterAPauseOfTheStoreApprovesUpToTheBurstAndNeverZero() throws Exception {
+    freshBuckets();
+    assertThat(Counts.of(burst(bearer(f.x1Key), CONCURRENT)).approved).isPositive();
+
+    freshBuckets();
+    List<HttpResponse<String>> responses;
+    try (Connection pause = db.admin();
+        Statement statement = pause.createStatement()) {
+      pause.setAutoCommit(false);
+      statement.execute("LOCK TABLE public.rate_limit_bucket IN ACCESS EXCLUSIVE MODE");
+      long pausedAt = System.nanoTime();
+      try {
+        responses = burst(bearer(f.x1Key), CONCURRENT);
+        while (System.nanoTime() - pausedAt < Duration.ofMillis(300).toNanos()) {
+          Thread.onSpinWait();
+        }
+      } finally {
+        pause.rollback();
+      }
+    }
+
+    Counts counts = Counts.of(responses);
+    assertThat(counts.approved).isPositive().isLessThanOrEqualTo(BURST);
+    assertThat(counts.other).isZero();
+    assertEvery429HasRetryAfter(responses);
+  }
+
+  /** Baldes globais e locais cheios: sem o avanço, a rodada herdaria o balde local gasto. */
+  private void freshBuckets() {
+    db.clearRateLimitBuckets();
+    clock.advance(Duration.ofMinutes(1));
   }
 
   /** (2) e (3) Linha travada por outra transação, e uma vítima de outra credencial. */
