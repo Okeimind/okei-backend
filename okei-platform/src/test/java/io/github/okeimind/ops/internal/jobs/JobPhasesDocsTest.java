@@ -181,6 +181,7 @@ class JobPhasesDocsTest {
   void transactionalEventListenerIsRefusedInAnyClass() {
     assertThat(section(guide, "Sincronização de transação em tratador"))
         .contains("recusa `@TransactionalEventListener` em qualquer classe de produção")
+        .contains("implementa `TransactionalApplicationListener`", "a chamada a `forPayload`")
         .contains("vai para o log com a mensagem e a causa");
   }
 

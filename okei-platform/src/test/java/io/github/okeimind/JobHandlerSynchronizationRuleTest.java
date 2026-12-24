@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.ArchRule;
 import io.github.okeimind.audit.AuditTrail;
 import io.github.okeimind.ops.EphemeralValue;
 import io.github.okeimind.ops.Job;
@@ -32,6 +33,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class JobHandlerSynchronizationRuleTest {
 
   private static final String BAITS = "archfixtures.jobsync";
+  private static final String LISTENERS = "archfixtures.txlisteners";
   private static final String FORMS = BAITS + ".sealing.SynchronizationForms$";
   private static final String LISTED = BAITS + ".tenancy.internal.OpenedScopes";
   private static final String OPENED_CONTEXTS =
@@ -158,35 +160,46 @@ class JobHandlerSynchronizationRuleTest {
         .contains("entry <" + LISTED + "> without a reason");
   }
 
-  // @TransactionalEventListener, em qualquer classe
+  // Listener de fase de transação, em qualquer classe
 
   @ParameterizedTest
   @ValueSource(strings = {"Direct", "InAnotherPhase", "Composed"})
   void transactionalEventListenerIsRejectedInAnyClass(String form) {
-    assertThat(listenerViolations()).contains("TransactionListeners$" + form + ".on(");
+    assertThat(violationsOf(ArchitectureTest.noTransactionalEventListener(LISTENERS)))
+        .contains("TransactionListeners$" + form + ".on(");
+  }
+
+  /** O mesmo listener sem a anotação: a interface, o adaptador e o método de fábrica. */
+  @ParameterizedTest
+  @ValueSource(strings = {"Implements", "ExtendsTheAdapter", "CreatesTheAdapter", "ForPayload"})
+  void transactionalApplicationListenerIsRejectedInAnyClass(String form) {
+    assertThat(violationsOf(ArchitectureTest.noTransactionalApplicationListener(LISTENERS)))
+        .contains("TransactionListeners$" + form);
   }
 
   @Test
   void plainEventListenerIsAccepted() {
-    assertThat(listenerViolations()).doesNotContain("TransactionListeners$Plain");
+    assertThat(
+            violationsOf(ArchitectureTest.noTransactionalEventListener(LISTENERS))
+                + violationsOf(ArchitectureTest.noTransactionalApplicationListener(LISTENERS)))
+        .doesNotContain("TransactionListeners$Plain");
   }
 
-  private static String listenerViolations() {
-    String root = "archfixtures.txlisteners";
-    JavaClasses listeners = new ClassFileImporter().importPackages(root);
-    Throwable thrown =
-        catchThrowable(() -> ArchitectureTest.noTransactionalEventListener(root).check(listeners));
+  private static String violationsOf(ArchRule rule) {
+    JavaClasses listeners = new ClassFileImporter().importPackages(LISTENERS);
+    Throwable thrown = catchThrowable(() -> rule.check(listeners));
     assertThat(thrown).isInstanceOf(AssertionError.class);
     return thrown.getMessage();
   }
 
-  /** As duas regras rodam sobre o código de produção no {@link ArchitectureTest}. */
+  /** As três regras rodam sobre o código de produção no {@link ArchitectureTest}. */
   @Test
-  void bothRulesRunOnTheProductionCode() {
+  void theRulesRunOnTheProductionCode() {
     assertThat(ArchitectureTest.productionRules().map(Named::getName))
         .contains(
             "three-phase handlers without transaction synchronization",
-            "no transactional event listener");
+            "no transactional event listener",
+            "no transactional application listener");
   }
 
   // Código de produção, com um tratador que o alcança

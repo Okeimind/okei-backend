@@ -69,6 +69,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalApplicationListener;
 import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
@@ -1795,6 +1796,20 @@ class ArchitectureTest {
         .beMetaAnnotatedWith(TransactionalEventListener.class);
   }
 
+  /**
+   * Regra 25: o mesmo da regra 24, escrito por código. Nenhuma classe depende de {@code
+   * TransactionalApplicationListener}: não o implementa, não usa nem estende o adaptador dele e não
+   * chama {@code forPayload}.
+   */
+  static ArchRule noTransactionalApplicationListener(String root) {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + "..")
+        .should()
+        .dependOnClassesThat()
+        .areAssignableTo(TransactionalApplicationListener.class);
+  }
+
   private static boolean isEntry(String entry, JavaClass type) {
     return type.getName().equals(entry) || type.getName().startsWith(entry + "$");
   }
@@ -2314,6 +2329,7 @@ class ArchitectureTest {
             "three-phase handlers without transaction synchronization",
             phasedHandlersRegisterNoSynchronization(ROOT, SYNCHRONIZATIONS_WITH_A_REASON)),
         Named.of("no transactional event listener", noTransactionalEventListener(ROOT)),
+        Named.of("no transactional application listener", noTransactionalApplicationListener(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of(
             "ops.cli actor only through the operator identity",
