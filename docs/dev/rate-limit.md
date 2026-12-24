@@ -65,7 +65,7 @@ Toda falha de autenticação na `/v1/**` consome uma ficha de dois baldes: o do 
 - Toda falha conta nos dois, também no segundo quando o primeiro já esgotou.
 - A requisição sem uma chave no formato (cabeçalho ausente, malformado ou de outro esquema) não tem `key_id` e só conta no balde do endereço.
 - O `key_id` que existe e o que não existe têm a mesma resposta, no 401 e no 429, salvo o request id.
-- O 429 sai depois da comparação do segredo, que roda sempre (`docs/dev/credenciais-de-api.md`). O tempo de resposta não separa a chave conhecida da desconhecida.
+- O 429 sai depois da comparação do segredo, que roda sempre, com o `key_id` que existe e com o que não existe (`docs/dev/credenciais-de-api.md`).
 - A credencial correta nunca consulta esses baldes. Quem gasta os do endereço ou os do `key_id` de um cliente não tira a API dele.
 
 O `KeyAuthenticator` informa a falha ao `CredentialCheckpoint` (`failed`), e o filtro de chave consulta o `AuthFailureLimiter`. Os dois consumos dividem o prazo de 200 ms.
