@@ -114,7 +114,7 @@ class BeanValidationTestController {
   @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
   @Idempotent(resource = "test_note")
   ResponseEntity<?> createTagged(
-      @Valid @RequestBody NewNote body, @RequestParam("tag") @Size(max = 8) String tag) {
+      @RequestParam("tag") @Size(max = 8) String tag, @Valid @RequestBody NewNote body) {
     return create(body);
   }
 
@@ -136,14 +136,14 @@ class BeanValidationTestController {
         .body(new NoteCreated(UUID.randomUUID(), body.w01()));
   }
 
-  /** Dois parâmetros com restrição, declarados depois do corpo e fora da ordem alfabética. */
+  /** Dois parâmetros com restrição, declarados fora da ordem alfabética. */
   @PostMapping("/wide-between")
   @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
   @Idempotent(resource = "test_note")
   ResponseEntity<?> createWideBetween(
-      @Valid @RequestBody Wide body,
       @RequestParam("until") @Size(max = 2) String until,
-      @RequestParam("after") @Size(max = 2) String after) {
+      @RequestParam("after") @Size(max = 2) String after,
+      @Valid @RequestBody Wide body) {
     return createWide(body);
   }
 
@@ -155,15 +155,6 @@ class BeanValidationTestController {
       @RequestParam("count") int count,
       @RequestParam("size") int size,
       @Valid @RequestBody NewNote body) {
-    return create(body);
-  }
-
-  /** Parâmetro sem restrição, declarado depois do corpo. */
-  @PostMapping("/counted-after")
-  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
-  @Idempotent(resource = "test_note")
-  ResponseEntity<?> createCountedAfter(
-      @Valid @RequestBody NewNote body, @RequestParam("count") int count) {
     return create(body);
   }
 }

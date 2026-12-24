@@ -79,6 +79,10 @@ import org.springframework.web.multipart.MultipartFile;
  * {@link BinaryBody} só entra em rota da lista de operações binárias. O {@link
  * RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
  *
+ * <p>Também sob a {@code /v1}, o corpo é o último parâmetro ligado à requisição. O Spring MVC lê os
+ * argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro
+ * ausente, ao contrário do que o contrato diz. Depois dele só vêm os {@link #AFTER_BODY_TYPES}.
+ *
  * <p>Só as classes de {@link #BODY_READER_CLASSES} leem o corpo da requisição. A regra vale para
  * toda classe de produção, para o controller não passar a requisição a uma classe de apoio que leia
  * o corpo por ele.
@@ -99,6 +103,13 @@ class ValidRequestBodyRuleTest {
    */
   static final Set<Class<?>> RESOLVED_TYPES =
       Set.of(PageRequest.class, HttpServletRequest.class, HttpServletResponse.class);
+
+  /**
+   * Tipos que podem vir depois do corpo, porque não recusam a requisição. O {@link PageRequest}
+   * fica de fora: ele lê a query string e recusa cursor, filtro e {@code limit} inválidos.
+   */
+  private static final Set<Class<?>> AFTER_BODY_TYPES =
+      Set.of(HttpServletRequest.class, HttpServletResponse.class);
 
   /** Anotações que dizem de onde vem o valor de um parâmetro que não é corpo. */
   private static final List<Class<? extends Annotation>> VALUE_BINDINGS =
@@ -136,17 +147,20 @@ class ValidRequestBodyRuleTest {
   static final String DESCRIPTION =
       "validate every body parameter of a controller method (@RequestBody, @RequestPart,"
           + " @ModelAttribute) with @Valid or @Validated in the default group, read no body through"
-          + " HttpEntity and, under /v1, take the body only as a @RequestBody DTO";
+          + " HttpEntity and, under /v1, take the body only as a @RequestBody DTO"
+          + " declared after every request parameter";
 
   static final String READS_DESCRIPTION = "not read the request body outside the closed list";
 
   private static final BinaryUploads PRODUCTION_UPLOADS =
       new BinaryUploads(RequestBodyLimitFilter.BINARY_UPLOADS);
 
-  /** Lista de teste, com a única rota de isca que pode receber o {@link BinaryBody}. */
+  /** Lista de teste, com as rotas de isca que podem receber o {@link BinaryBody}. */
   private static final BinaryUploads BAIT_UPLOADS =
       new BinaryUploads(
-          List.of(new BinaryUpload("PUT", "/v1/raw/{id}/content", DataSize.ofMegabytes(1))));
+          List.of(
+              new BinaryUpload("PUT", "/v1/raw/{id}/content", DataSize.ofMegabytes(1)),
+              new BinaryUpload("PUT", "/v1/ordered/{id}/binary", DataSize.ofMegabytes(1))));
 
   private static JavaClasses production;
 
@@ -271,7 +285,24 @@ class ValidRequestBodyRuleTest {
         return Optional.of(position + "with " + name + " without @Valid or @Validated");
       }
     }
-    return v1 ? problemUnderV1(parameter).map(text -> position + text) : Optional.empty();
+    return v1
+        ? problemUnderV1(parameter)
+            .or(() -> problemAfterTheBody(parameter))
+            .map(text -> position + text)
+        : Optional.empty();
+  }
+
+  /** O parâmetro vem depois do corpo e pode recusar a requisição. */
+  private static Optional<String> problemAfterTheBody(Parameter parameter) {
+    boolean afterBody =
+        Arrays.stream(parameter.getDeclaringExecutable().getParameters())
+            .limit(indexOf(parameter))
+            .anyMatch(earlier ->
+                earlier.getAnnotation(RequestBody.class) != null
+                    || BinaryBody.class.isAssignableFrom(earlier.getType()));
+    return afterBody && !AFTER_BODY_TYPES.contains(parameter.getType())
+        ? Optional.of("after the body; declare the body last")
+        : Optional.empty();
   }
 
   private static Optional<String> problemUnderV1(Parameter parameter) {
@@ -371,6 +402,8 @@ class ValidRequestBodyRuleTest {
     String entities = base + "EntityController.";
     String raw = base + "RawBodyController.";
     String multipart = base + "MultipartController.";
+    String ordered = base + "BodyOrderController.";
+    String draft = base + "DraftController$Draft";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
 
     assertThatThrownBy(() -> requestBodiesAreValidated(FIXTURES, BAIT_UPLOADS).check(fixtures))
@@ -379,7 +412,7 @@ class ValidRequestBodyRuleTest {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (24 times)")
+              .contains("should " + DESCRIPTION + "' was violated (29 times)")
               .contains(
                   base
                       + "DraftController.rename("
@@ -453,6 +486,30 @@ class ValidRequestBodyRuleTest {
                   multipart
                       + "unbound(org.springframework.web.multipart.MultipartFile) reads parameter 0"
                       + " as a multipart file;")
+              .contains(
+                  ordered
+                      + "queryAfter("
+                      + draft
+                      + ", java.lang.String) reads parameter 1 after the body; declare the body"
+                      + " last",
+                  ordered
+                      + "pathAfter("
+                      + draft
+                      + ", jakarta.servlet.http.HttpServletRequest, java.lang.String) reads"
+                      + " parameter 2 after the body;",
+                  ordered
+                      + "headerAfter("
+                      + draft
+                      + ", java.lang.String) reads parameter 1 after the body;",
+                  ordered
+                      + "pageAfter("
+                      + draft
+                      + ", io.github.okeimind.api.paging.PageRequest) reads parameter 1 after the"
+                      + " body;",
+                  ordered
+                      + "afterBinary(io.github.okeimind.api.BinaryBody, java.lang.String) reads"
+                      + " parameter 1 after the body;")
+              .doesNotContain(ordered + "bodyLast(")
               .doesNotContain(raw + "listedUpload(")
               .doesNotContain(raw + "page(")
               .doesNotContain(raw + "servlet(")

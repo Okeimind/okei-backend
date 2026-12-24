@@ -300,23 +300,12 @@ class BeanValidationContextTest {
         .containsExactly("count:invalid_format");
     assertThat(fields(refused(post(counted + "?size=x&count=x", "{}", Map.of()))))
         .containsExactly("count:invalid_format");
+    // Ausente, com um corpo que a leitura estrita recusaria.
+    assertThat(fields(refused(post(WIDE_BETWEEN, "{\"other\": 1}", Map.of()))))
+        .containsExactly("until:required");
     // Ausente junto de outro presente e fora da regra.
     assertThat(fields(refused(post(WIDE_BETWEEN + "?until=long", wideBody(3), Map.of()))))
         .containsExactly("after:required");
-  }
-
-  /**
-   * Sem restrição em parâmetro, o corpo é validado ao ser lido: declarado antes, a recusa dele sai
-   * primeiro, também sozinha. Por isso o guia manda declarar os parâmetros antes do corpo.
-   */
-  @Test
-  void bodyDeclaredBeforeAnUnconstrainedParameterIsRefusedFirst() throws Exception {
-    JsonNode body = refused(post("/v1/test/validation/counted-after?count=x", "{}", Map.of()));
-
-    assertThat(fields(body)).noneMatch(item -> item.startsWith("count:")).isNotEmpty();
-    // A leitura estrita do corpo declarado antes também recusa antes de olhar o parâmetro.
-    assertThat(fields(refused(post(WIDE_BETWEEN, "{\"other\": 1}", Map.of()))))
-        .containsExactly("other:unknown_field");
   }
 
   /** Itens de {@code count} campos a partir do {@code w<first>}, na ordem da declaração. */
