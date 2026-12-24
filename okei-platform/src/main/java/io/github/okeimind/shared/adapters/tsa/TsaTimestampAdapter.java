@@ -99,7 +99,10 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
     }
     return new TsaTimestampAdapter(
         endpoints,
-        TsaHttpClient.open(properties, clock, outbound),
+        TsaHttpClient.open(
+            properties,
+            clock,
+            outbound.onPortsOf(endpoints.values().stream().map(TsaEndpoint::url).toList())),
         new TimestampResponseVerifier(clock, properties.maxSkew()),
         new TsaMetrics(registry));
   }

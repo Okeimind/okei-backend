@@ -79,10 +79,10 @@ public final class OutboundHttp implements AutoCloseable {
 
   private static final Logger LOG = LoggerFactory.getLogger(OutboundHttp.class);
 
-  /** Conexões por destino: cobre as chamadas simultâneas de uma instância sem fila no pool. */
+  /** Conexões por destino, neste cliente; o total é o dobro. */
   private static final int MAX_CONNECTIONS = 64;
 
-  /** Consultas de DNS simultâneas; as que excedem esperam dentro do próprio prazo. */
+  /** Consultas de DNS simultâneas, neste cliente; as que excedem esperam no próprio prazo. */
   private static final int MAX_LOOKUPS = 32;
 
   /** A tentativa em curso na thread, lida pelo resolvedor. Sem ela, nenhuma conexão abre. */

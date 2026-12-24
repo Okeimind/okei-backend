@@ -135,6 +135,16 @@ class OutboundDocsTest {
   }
 
   @Test
+  void eachUseHasItsOwnResources() {
+    assertThat(section(guide, "Uma instância por uso"))
+        .contains("| Consultas de DNS simultâneas | 32 | 32 |")
+        .contains("| Conexões abertas | 128, até 64 por nome | 128, até 64 por nome |")
+        .contains("| Portas | `okei.outbound.ports` | As das URLs configuradas da TSA |")
+        .contains("não abre a mesma porta para integrador", "`readConfigured`", "`onPortsOf`");
+    assertThat(tsa).contains("numa instância só dela").doesNotContain("numa porta de");
+  }
+
+  @Test
   void loopbackReleaseIsOnlyForTheLocalMode() {
     assertThat(section(guide, "Loopback no modo local"))
         .contains("`okei.outbound.allow-loopback=true`", "`127.0.0.0/8`", "`::1`")

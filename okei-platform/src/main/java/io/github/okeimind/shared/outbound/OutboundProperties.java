@@ -16,7 +16,7 @@ import org.springframework.util.unit.DataSize;
  * @param maxHeaderSize tamanho máximo do cabeçalho da resposta, somados nomes e valores
  * @param maxHeaders quantidade máxima de cabeçalhos da resposta
  * @param maxUrlLength comprimento máximo da URL
- * @param ports portas aceitas fora do loopback liberado
+ * @param ports portas aceitas nos webhooks, fora do loopback liberado; as da TSA vêm da URL dela
  * @param allowLoopback libera {@code 127.0.0.0/8} e {@code ::1}; só no modo local
  */
 @ConfigurationProperties("okei.outbound")

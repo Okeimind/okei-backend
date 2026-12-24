@@ -167,17 +167,19 @@ final class TsaEndpoint {
 
   /**
    * Lê a URL com as regras da saída e, fora do modo local, confere já na subida para onde o nome
-   * resolve. A conexão confere de novo.
+   * resolve. A conexão confere de novo. A porta é a que a URL traz: ela vem de quem opera a
+   * plataforma, e não abre nada para os webhooks.
    */
   private static OutboundUrl readUrl(String prefix, String value, OutboundClients outbound) {
     OutboundUrl url;
     try {
-      url = outbound.read(value.strip());
+      url = outbound.readConfigured(value.strip());
     } catch (RefusedUrlException e) {
       throw new IllegalStateException(prefix + refusal(e.reason(), outbound.rules()));
     }
     if (!outbound.rules().localMode()) {
       outbound
+          .onPortsOf(List.of(url))
           .check(url)
           .ifPresent(reason -> {
             throw new IllegalStateException(
@@ -201,7 +203,7 @@ final class TsaEndpoint {
               : ".url must use https outside the local and test environments";
       case IP_LITERAL, RESERVED_NAME -> INTERNAL_ADDRESS + ", nor use an IP address as the host";
       case FRAGMENT -> ".url must not have a fragment";
-      case PORT -> ".url port is not in okei.outbound.ports";
+      case PORT -> ".url port is not valid";
       case HOST -> ".url must have a domain name as the host";
       case TOO_LONG, ILLEGAL_CHARACTER, MALFORMED -> ".url is not a valid URL";
     };

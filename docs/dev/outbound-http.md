@@ -58,7 +58,7 @@ O `OutboundUrl` não consulta DNS, e por isso serve também a quem não tem egre
 | `ip_literal` | O host é um IP, em qualquer forma: decimal, hexadecimal, octal, abreviada ou IPv6; também quando seria público |
 | `reserved_name` | `localhost` e os nomes terminados em `.localhost`, `.internal`, `.local`, `.test` e `.invalid` |
 | `host` | Host vazio, de um rótulo só, acima de 253 caracteres, com caractere não aceito num nome ou com o último rótulo começado por dígito (`1.2.3.4a`), que o `URI` do Java não reconhece como host |
-| `port` | Porta fora de `okei.outbound.ports` |
+| `port` | Porta fora de `okei.outbound.ports`; na URL configurada da TSA, só porta inválida |
 
 A URL aceita na leitura ainda passa pela política de endereços a cada conexão.
 
@@ -66,7 +66,7 @@ A URL aceita na leitura ainda passa pela política de endereços a cada conexão
 
 O cliente é o Apache HttpClient 5 clássico, em HTTP/1.1, com um `DnsResolver` próprio. A cada conexão nova:
 
-1. a porta é conferida de novo contra `okei.outbound.ports`;
+1. a porta é conferida de novo contra a lista do cliente;
 2. o nome passa pela `HostRule` e é resolvido uma vez;
 3. se qualquer endereço da resposta é recusado, a tentativa inteira falha com `blocked_address`, mesmo que os outros sejam públicos;
 4. a resposta com mais de 16 endereços também falha com `blocked_address`, sem conexão: o cliente tenta um endereço depois do outro, e uma lista longa faria a plataforma abrir centenas de conexões contra terceiros;
@@ -88,14 +88,27 @@ O cliente ignora os proxies das propriedades da JVM, não guarda cookie, não re
 | `okei.outbound.max-header-size` | `16KB` | Soma dos nomes e valores dos cabeçalhos da resposta |
 | `okei.outbound.max-headers` | `100` | Quantidade de cabeçalhos da resposta |
 | `okei.outbound.max-url-length` | `2048` | Comprimento da URL |
-| `okei.outbound.ports` | `443` | Portas aceitas, separadas por vírgula |
+| `okei.outbound.ports` | `443` | Portas aceitas nos webhooks, separadas por vírgula; não valem para a TSA |
 | `okei.outbound.allow-loopback` | `false` | Só no modo local (abaixo) |
 
 O prazo total é contado desde o começo da tentativa e não se renova a cada byte: um destino que manda um byte por vez é cortado. A consulta de DNS roda em outra thread, e a tentativa volta no prazo mesmo com a consulta travada. Vencido o prazo, nenhum outro endereço do nome é tentado.
 
 No `send`, o corpo é lido até o teto e descartado; com o teto atingido, a conexão é fechada sem ler o resto. No `exchange`, o corpo acima do teto é a falha `response_too_large`, como o cabeçalho acima dos tetos nas duas formas. O corpo comprimido é lido como veio, sem descompressão.
 
-A TSA usa os próprios prazos e o próprio teto de corpo (`okei.tsa.*`, em `docs/dev/tsa.md`) e os mesmos tetos de cabeçalho.
+## Uma instância por uso
+
+A política de endereços, a leitura da URL e os tetos de cabeçalho são os mesmos para todos. Cada uso tem o próprio `OutboundHttp`, e nada do que se esgota é dividido:
+
+| Recurso, por instância | Webhooks | TSA |
+|---|---|---|
+| Consultas de DNS simultâneas | 32 | 32 |
+| Conexões abertas | 128, até 64 por nome | 128, até 64 por nome |
+| Prazos e teto do corpo | `okei.outbound.*` | `okei.tsa.*`, em `docs/dev/tsa.md` |
+| Portas | `okei.outbound.ports` | As das URLs configuradas da TSA |
+
+Um integrador que prende as consultas de DNS ou responde em gotas esgota só a instância dos webhooks. Dentro dela, a entrega que não consegue vaga falha: com `timeout`, se faltou consulta de DNS, ou com `connect`, se faltou conexão. A consulta presa continua ocupando a vaga depois do fim da tentativa, porque a consulta do sistema não se interrompe.
+
+A URL da TSA é lida com `readConfigured`, em qualquer porta válida, e o cliente dela sai de `onPortsOf`. Abrir a porta de uma TSA não abre a mesma porta para integrador. Um uso novo cria a própria instância com `OutboundClients.open`.
 
 ## Papéis
 
@@ -163,6 +176,7 @@ Resposta 4xx e 5xx não conta como falha aqui: o cliente entrega o código a que
 | `OutboundClientRuleTest` | Regra de build, com iscas em `archfixtures.outbound` |
 | `SsrfGuardIT` | 1.000 tentativas com DNS alternado e redirecionamento para cinco destinos, pelo contador de conexões do receptor |
 | `OutboundHttpIT` | Prazo total, DNS travado, resposta de 1 GiB, tetos de cabeçalho, bomba de descompressão com memória limitada, proxies da JVM e TLS antigo |
-| `TsaEndpointTest`, `TsaOutboundIT` | A TSA pela mesma guarda e pelo mesmo cliente |
+| `TsaEndpointTest`, `TsaOutboundIT` | A TSA pela mesma guarda, com as portas da URL dela |
+| `TsaIsolationIT` | Com a instância dos webhooks esgotada, no DNS e nas conexões, a TSA carimba |
 
 Os receptores rodam no loopback, com certificado gerado em memória. Nos testes, `127.0.0.1` faz o papel do endereço público e `::1` o do interno; nenhum teste sai para a internet.

@@ -28,7 +28,6 @@ final class PortBuilder {
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private boolean localOrTest = true;
   private HostLookup resolver = HostLookup.system();
-  private Integer[] ports = {443};
   private @Nullable Predicate<InetAddress> approvedAddress;
 
   private PortBuilder(Clock clock) {
@@ -106,12 +105,6 @@ final class PortBuilder {
     return this;
   }
 
-  /** Portas aceitas fora do modo local, no lugar da 443. */
-  PortBuilder ports(Integer... values) {
-    ports = values;
-    return this;
-  }
-
   SimpleMeterRegistry registry() {
     return registry;
   }
@@ -131,6 +124,6 @@ final class PortBuilder {
     if (approvedAddress != null) {
       outbound.policy(approvedAddress);
     }
-    return outbound.lookup(resolver).ports(ports).tls(TestTls.get().client).build();
+    return outbound.lookup(resolver).tls(TestTls.get().client).build();
   }
 }

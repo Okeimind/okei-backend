@@ -551,7 +551,6 @@ class TimestampAttackIT {
                         "senha-" + UUID.randomUUID(),
                         fixtures.anchorOf(fixtures.production)))
                 .outsideLocalAndTest()
-                .ports(internalTsa.port())
                 .resolver(rebinding)
                 .approvedAddress(address ->
                     address.equals(publicAddress) || AddressPolicy.publicOnly().test(address))

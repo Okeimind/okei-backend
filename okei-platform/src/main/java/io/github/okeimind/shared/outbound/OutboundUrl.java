@@ -57,6 +57,15 @@ public final class OutboundUrl {
    * @throws RefusedUrlException com o motivo, se a URL não é aceita
    */
   public static OutboundUrl read(String text, OutboundRules rules) {
+    return read(text, rules, false);
+  }
+
+  /** Como {@link #read(String, OutboundRules)}, em qualquer porta válida. */
+  static OutboundUrl readOnAnyPort(String text, OutboundRules rules) {
+    return read(text, rules, true);
+  }
+
+  private static OutboundUrl read(String text, OutboundRules rules, boolean anyPort) {
     if (text.length() > rules.maxUrlLength()) {
       throw new RefusedUrlException(Reason.TOO_LONG);
     }
@@ -95,7 +104,7 @@ public final class OutboundUrl {
     int port = colon < 0 ? defaultPort : readPort(authority.substring(colon + 1));
     // Com o loopback liberado, o nome pode resolver para ele em qualquer porta; quem confere é a
     // guarda da conexão, que só aceita porta fora da lista no loopback.
-    if (!rules.loopback() && !rules.ports().contains(port)) {
+    if (!anyPort && !rules.loopback() && !rules.ports().contains(port)) {
       throw new RefusedUrlException(Reason.PORT);
     }
     try {

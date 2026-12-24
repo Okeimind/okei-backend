@@ -4,14 +4,21 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
 import java.security.NoSuchAlgorithmException;
+import java.util.Collection;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
+import java.util.stream.Collectors;
 import javax.net.ssl.SSLContext;
 
 /**
  * Cria os clientes de saída, todos com a mesma política de endereços, a mesma leitura de URL e os
- * mesmos tetos de cabeçalho. Cada uso tem o próprio {@link OutboundHttp}, com o próprio pool: um
- * receptor de webhook lento não prende conexão da TSA.
+ * mesmos tetos de cabeçalho. Cada uso tem o próprio {@link OutboundHttp}, com executor de DNS, pool
+ * de conexões, prazos e lista de portas só dele: um integrador que prende as consultas e as
+ * conexões esgota a instância dos webhooks, e a TSA continua.
+ *
+ * <p>As portas de {@code okei.outbound.ports} são as dos webhooks. A TSA fala só com as portas das
+ * URLs configuradas dela ({@link #readConfigured} e {@link #onPortsOf}).
  */
 public final class OutboundClients {
 
@@ -71,6 +78,25 @@ public final class OutboundClients {
     return new OutboundClients(properties, rules, lookup, rule, policy, tls, registry);
   }
 
+  /**
+   * Os mesmos clientes, com a lista de portas trocada pelas portas das URLs dadas. Sem URL, só a
+   * 443.
+   */
+  public OutboundClients onPortsOf(Collection<OutboundUrl> urls) {
+    Set<Integer> ports =
+        urls.isEmpty()
+            ? Set.of(443)
+            : urls.stream().map(OutboundUrl::port).collect(Collectors.toUnmodifiableSet());
+    return new OutboundClients(
+        properties,
+        new OutboundRules(ports, rules.maxUrlLength(), rules.localMode(), rules.loopback()),
+        lookup,
+        hosts,
+        policy,
+        tls,
+        registry);
+  }
+
   /** Regras em vigor, para a leitura da URL. */
   public OutboundRules rules() {
     return rules;
@@ -79,6 +105,14 @@ public final class OutboundClients {
   /** Lê a URL com as regras em vigor. */
   public OutboundUrl read(String url) {
     return OutboundUrl.read(url, rules);
+  }
+
+  /**
+   * Lê uma URL da configuração da plataforma, em qualquer porta. Para URL de integrador, use {@link
+   * #read}. Quem conecta é um cliente criado com {@link #onPortsOf}.
+   */
+  public OutboundUrl readConfigured(String url) {
+    return OutboundUrl.readOnAnyPort(url, rules);
   }
 
   /**
