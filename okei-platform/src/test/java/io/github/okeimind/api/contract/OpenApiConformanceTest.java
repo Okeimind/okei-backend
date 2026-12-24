@@ -2,6 +2,7 @@ package io.github.okeimind.api.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
@@ -19,14 +20,28 @@ import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.api.paging.Direction;
 import io.github.okeimind.api.paging.InvalidCursorException;
+import io.github.okeimind.api.paging.ListingDeclaration;
+import io.github.okeimind.api.paging.ListingDeclaration.FilterDeclaration;
 import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.paging.UnknownParameterException;
 import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import io.github.okeimind.api.ratelimit.RateLimitPolicy;
 import io.github.okeimind.api.ratelimit.RateLimitResponses;
+import io.github.okeimind.shared.DomainException;
+import io.github.okeimind.shared.FieldViolation;
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.tenancy.TenantScope;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -41,6 +56,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -131,14 +148,103 @@ class OpenApiConformanceTest {
             "400 `bad_request`",
             "`" + Paging.OUT_OF_RANGE + "`",
             "`" + Paging.INVALID_FORMAT + "`");
-    assertThat(
-            contract
-                .root()
-                .at("/components/responses/ValidationFailed/description")
-                .asString()
-                .replaceAll("\\s+", " "))
+    assertThat(validationFailedText())
         .contains(
             "`" + Paging.OUT_OF_RANGE + "` para `limit`", "`" + Paging.TOO_LONG + "` para filtro");
+  }
+
+  /** Motivos das regras de campo, na ordem do contrato. */
+  private static final List<String> FIELD_REASONS =
+      List.of("required", "too_short", "too_long", "out_of_range", "invalid_format");
+
+  /** Os outros motivos do 422: os da leitura do corpo, do {@code account_id} e das listagens. */
+  private static final Set<String> OTHER_REASONS =
+      Set.of("unknown_field", "duplicate_field", "duplicate_parameter");
+
+  /** Nomes em snake_case do texto que não são motivo: propriedades, parâmetros e códigos. */
+  private static final Set<String> OTHER_NAMES =
+      Set.of(
+          "validation_failed",
+          "fields_truncated",
+          "account_id",
+          "idempotency_key_reused",
+          "fields",
+          "field",
+          "limit",
+          "true");
+
+  @Test
+  void validationFailedDescribesTheReasonsOfTheFieldRules() {
+    String text = validationFailedText();
+
+    for (String reason : FIELD_REASONS) {
+      assertThat(text).as(reason).contains("`" + reason + "`");
+    }
+    assertThat(text)
+        .contains(
+            "nesta ordem: `required`, `too_short`, `too_long`, `out_of_range`, `invalid_format`.")
+        .contains("na ordem dos campos no esquema da operação")
+        .contains(
+            "Um parâmetro ausente ou fora do tipo declarado é recusado antes de o corpo ser"
+                + " conferido. Entre os parâmetros que a operação liga um a um (caminho, consulta e"
+                + " cabeçalho), a resposta traz só o primeiro nessa situação. Os parâmetros de"
+                + " paginação e de filtro de uma listagem são conferidos juntos, e a resposta traz"
+                + " todos os que falharam, na ordem em que a operação os declara.");
+    assertThat(unknownReasons(text)).isEmpty();
+    assertThat(unknownReasons(text + " O motivo `not_blank` ou `size`."))
+        .containsExactly("not_blank", "size");
+  }
+
+  /** O tipo e a presença do corpo, com o mesmo texto no catálogo e na resposta comum. */
+  @Test
+  void bodyTypeAndUnexpectedBodyAreDescribedInTheCatalogAndInTheResponses() {
+    String type =
+        "Corpo com `Content-Type` diferente do que a operação aceita: `application/json`, com"
+            + " `charset=utf-8` ou sem parâmetro, ou o tipo declarado na operação de envio"
+            + " binário.";
+    String unexpected = "com corpo em operação sem corpo e em `GET`, `HEAD` ou `DELETE`";
+
+    assertThat(catalogText("unsupported_media_type")).isEqualTo(type);
+    assertThat(responseText("UnsupportedMediaType")).isEqualTo(type);
+    assertThat(catalogText("bad_request"))
+        .isEqualTo(
+            "Requisição malformada ou que o servidor não consegue ler, ou " + unexpected + ".");
+    assertThat(responseText("BadRequest"))
+        .startsWith("Requisição " + unexpected + ", ou malformada");
+  }
+
+  private String catalogText(String code) {
+    for (var entry : contract.root().at("/components/schemas/Error/x-error-codes")) {
+      if (code.equals(entry.path("code").asString(""))) {
+        return entry.path("description").asString();
+      }
+    }
+    throw new AssertionError("no catalog entry for " + code);
+  }
+
+  /** Nomes entre crases que não são motivo conhecido nem outro nome do contrato. */
+  private static List<String> unknownReasons(String text) {
+    return Pattern.compile("`([a-z]+(?:_[a-z]+)*)`")
+        .matcher(text)
+        .results()
+        .map(match -> match.group(1))
+        .filter(name ->
+            !FIELD_REASONS.contains(name)
+                && !OTHER_REASONS.contains(name)
+                && !OTHER_NAMES.contains(name))
+        .toList();
+  }
+
+  private String validationFailedText() {
+    return responseText("ValidationFailed");
+  }
+
+  private String responseText(String name) {
+    return contract
+        .root()
+        .at("/components/responses/" + name + "/description")
+        .asString()
+        .replaceAll("\\s+", " ");
   }
 
   /**
@@ -168,6 +274,81 @@ class OpenApiConformanceTest {
     assertThat(ContractConventions.rateLimitHeaders(contract)).isEmpty();
   }
 
+  /** Em toda listagem, os itens do 422 saem na ordem em que o contrato declara os parâmetros. */
+  @Test
+  void listingRefusalsFollowTheParameterOrderOfTheContract() {
+    Map<String, List<String>> declared = listingParameters(contract);
+
+    assertThat(declared)
+        .containsOnlyKeys(
+            "listEnvelopes",
+            "listWebhookEndpoints",
+            "listWebhookDeliveries",
+            "listAccounts",
+            "listCredentials",
+            "getUsage");
+    assertThat(declared.get("listEnvelopes")).containsExactly("limit", "external_reference");
+    assertThat(declared.get("getUsage")).containsExactly("limit", "period");
+    declared.forEach(
+        (operation, names) -> assertThat(refusedParameters(names)).as(operation).isEqualTo(names));
+  }
+
+  @Test
+  void filterDeclaredBeforeTheLimitDoesNotMatchTheOrderOfTheRefusals() {
+    OpenApiContract bait = contract.copy();
+    ArrayNode parameters = (ArrayNode) bait.root().at("/paths/~1envelopes/get").path("parameters");
+    parameters.insert(0, parameters.remove(parameters.size() - 1));
+    List<String> names = listingParameters(bait).get("listEnvelopes");
+
+    assertThat(names).containsExactly("external_reference", "limit");
+    assertThat(refusedParameters(names)).isNotEqualTo(names);
+  }
+
+  /**
+   * O {@code limit} e os filtros de cada operação com {@code limit}, na ordem do contrato. O {@code
+   * account_id} é conferido antes, pela autenticação, e o {@code cursor} tem resposta própria.
+   */
+  private static Map<String, List<String>> listingParameters(OpenApiContract contract) {
+    Map<String, List<String>> listings = new LinkedHashMap<>();
+    for (OpenApiContract.Operation operation : contract.operations()) {
+      List<String> names = new ArrayList<>();
+      for (JsonNode parameter : operation.parameters()) {
+        JsonNode resolved = contract.resolve(parameter);
+        String name = resolved.path("name").asString("");
+        if (resolved.path("in").asString("").equals("query")
+            && !name.equals(Paging.ACCOUNT_ID)
+            && !name.equals(Paging.CURSOR)) {
+          names.add(name);
+        }
+      }
+      if (names.contains(Paging.LIMIT)) {
+        listings.put(operation.operationId(), names);
+      }
+    }
+    return listings;
+  }
+
+  /** Os itens que o leitor da listagem devolve com todos inválidos, na consulta ao contrário. */
+  private static List<String> refusedParameters(List<String> names) {
+    List<FilterDeclaration> filters =
+        names.stream()
+            .filter(name -> !name.equals(Paging.LIMIT))
+            .map(name -> FilterDeclaration.exact(name, 255))
+            .toList();
+    ListingDeclaration listing =
+        new ListingDeclaration("test_items", Direction.NEWEST_FIRST, filters, true);
+    String query =
+        names.reversed().stream().map(name -> name + "=").collect(Collectors.joining("&"));
+    TenantScope scope = TenantScope.account("production", UUID.randomUUID(), UUID.randomUUID());
+    byte[] key = new byte[32];
+    new SecureRandom().nextBytes(key);
+
+    DomainException refused =
+        catchThrowableOfType(
+            DomainException.class, () -> new Paging(key).read(query, listing, scope));
+    return refused.fields().stream().map(FieldViolation::field).toList();
+  }
+
   // Iscas do contrato quebrado
 
   @Test
@@ -180,6 +361,38 @@ class OpenApiConformanceTest {
         .contains(
             "GET /v1/envelopes/{id} (getEnvelope) 200 response without X-RateLimit-Reset",
             "GET /v1/envelopes/{id} (getEnvelope) 404 response without X-RateLimit-Remaining");
+  }
+
+  /** Status que sai antes do limite, com um dos cabeçalhos: o contrato promete o que não vem. */
+  @Test
+  void responseBeforeTheLimitWithTheRateLimitHeadersFails() {
+    for (String name :
+        List.of("BadRequest", "Unauthorized", "PayloadTooLarge", "UnsupportedMediaType")) {
+      OpenApiContract bait = contract.copy();
+      node(bait, "/components/responses/" + name + "/headers").putObject("X-RateLimit-Limit");
+      String status =
+          switch (name) {
+            case "BadRequest" -> "400";
+            case "Unauthorized" -> "401";
+            case "PayloadTooLarge" -> "413";
+            default -> "415";
+          };
+
+      assertThat(ContractConventions.rateLimitHeaders(bait))
+          .as(name)
+          .isNotEmpty()
+          .allMatch(problem ->
+              problem.endsWith(" " + status + " response before the limit with X-RateLimit-Limit"));
+    }
+
+    OpenApiContract admission = contract.copy();
+    ObjectNode responses = node(admission, "/paths/~1envelopes~1{id}/get/responses");
+    responses.set("503", responses.get("200").deepCopy());
+
+    assertThat(ContractConventions.rateLimitHeaders(admission))
+        .contains(
+            "GET /v1/envelopes/{id} (getEnvelope) 503 response before the limit with"
+                + " X-RateLimit-Limit");
   }
 
   @Test

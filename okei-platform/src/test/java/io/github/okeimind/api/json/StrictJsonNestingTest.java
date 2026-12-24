@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayInputStream;
+import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
@@ -51,6 +52,18 @@ class StrictJsonNestingTest {
       assertThatThrownBy(() -> read(body))
           .isInstanceOf(StreamConstraintsException.class)
           .hasMessageContaining("Document nesting depth (" + (StrictJson.MAX_NESTING_DEPTH + 1));
+    }
+  }
+
+  /** A leitura do corpo já decodificado usa outro parser, com o mesmo teto. */
+  @Test
+  void ceilingAlsoHoldsWhenTheBodyIsReadAsText() {
+    for (String body : bodies(StrictJson.MAX_NESTING_DEPTH)) {
+      assertThat(STRICT.<Object>read(MAP, new StringReader(body))).isNotNull();
+    }
+    for (String body : bodies(StrictJson.MAX_NESTING_DEPTH + 1)) {
+      assertThatThrownBy(() -> STRICT.read(MAP, new StringReader(body)))
+          .isInstanceOf(StreamConstraintsException.class);
     }
   }
 

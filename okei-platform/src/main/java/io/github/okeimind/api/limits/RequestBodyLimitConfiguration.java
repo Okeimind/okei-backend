@@ -2,12 +2,17 @@ package io.github.okeimind.api.limits;
 
 import io.github.okeimind.api.ApiLimits;
 import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.ListableBeanFactory;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.Ordered;
+import org.springframework.web.servlet.config.annotation.InterceptorRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+import org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -24,12 +29,45 @@ public class RequestBodyLimitConfiguration {
   /** Ordem do filtro: depois do filtro de request id, antes de qualquer outro. */
   public static final int ORDER = Ordered.HIGHEST_PRECEDENCE + 20;
 
+  /** Lista única das operações binárias, lida pelo filtro e pela conferência das rotas. */
+  @Bean
+  BinaryUploads binaryUploads() {
+    return new BinaryUploads(RequestBodyLimitFilter.BINARY_UPLOADS);
+  }
+
+  /** Recusa a subida quando a lista e as rotas registradas não batem. */
+  @Bean
+  BinaryUploadRoutes binaryUploadRoutes(
+      BinaryUploads uploads, ObjectProvider<RequestMappingInfoHandlerMapping> mappings) {
+    return new BinaryUploadRoutes(uploads, mappings);
+  }
+
+  /** Recusa a subida quando outro mapeamento, que não o dos controllers, atende a {@code /v1}. */
+  @Bean
+  ControllerRoutesOnly controllerRoutesOnly(ListableBeanFactory beans) {
+    return new ControllerRoutesOnly(beans);
+  }
+
+  /** Recusa o corpo em operação que não o declara. */
+  @Bean
+  WebMvcConfigurer undeclaredBodyInterceptor(JsonMapper json) {
+    return new WebMvcConfigurer() {
+      @Override
+      public void addInterceptors(InterceptorRegistry registry) {
+        registry
+            .addInterceptor(new UndeclaredBodyInterceptor(json))
+            .addPathPatterns("/v1/**")
+            .order(Ordered.HIGHEST_PRECEDENCE);
+      }
+    };
+  }
+
   @Bean
   FilterRegistrationBean<RequestBodyLimitFilter> requestBodyLimitFilter(
-      ApiLimits limits, JsonMapper json) {
+      ApiLimits limits, JsonMapper json, BinaryUploads uploads) {
     FilterRegistrationBean<RequestBodyLimitFilter> registration =
         new FilterRegistrationBean<>(
-            new RequestBodyLimitFilter(limits.maxRequestBody().toBytes(), json));
+            new RequestBodyLimitFilter(limits.maxRequestBody().toBytes(), json, uploads));
     registration.addUrlPatterns("/v1/*");
     registration.setOrder(ORDER);
     registration.setDispatcherTypes(DispatcherType.REQUEST);

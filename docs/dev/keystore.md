@@ -4,7 +4,7 @@ Este guia descreve o material de chave que protege o dado pessoal do signatário
 
 ## Keystore
 
-O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador da instância, porque a V1 cria os papéis.
+O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador do banco, dono dele, porque a V1 cria os papéis; ele não precisa ser superusuário, e as pré-condições estão em `docs/dev/implantacao-das-migracoes.md`.
 
 | Tabela | Colunas |
 |---|---|
@@ -14,7 +14,7 @@ O keystore é uma segunda instância PostgreSQL, com credenciais próprias e mig
 | `maintenance_run` | `task` (`signer_key_rewrite` ou `wal_cycle`), `succeeded_at` (nulo até a primeira conclusão), `pending_since`, `beat`: estado das tarefas de manutenção; a reescrita por partição não grava mais na linha `signer_key_rewrite`, e a linha `wal_cycle` guarda o ciclo de WAL (V8) |
 | `signer_key_rewrite` | `partition_remainder` (0 a 15, chave primária), `last_success_at`, `last_attempt_at`, `consecutive_failures`, `last_error_code`: estado da reescrita de cada partição; as 16 linhas nascem na V6 |
 
-A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`; a V4 tira as colunas secretas das estatísticas do planejador; a V5 cria a `maintenance_run` e os prazos de sessão do `ks_app`; a V6 particiona a `signer_key`, cria a `signer_key_rewrite` e faz o `ks_app` planejar cada comando com os valores (`plan_cache_mode = force_custom_plan`). A V7 refaz as duas `secret_column_statistics` sobre `pg_inherits`, sem travar as partições. A V8 abre a `maintenance_run` para o ciclo de WAL (`CHECK` de `task` com `wal_cycle`, `succeeded_at` nulável, `pending_since` e `beat bigint NOT NULL DEFAULT 0`, e a linha `wal_cycle`) e dá ao `ks_maintainer` os grants do WAL. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`; a V4 tira as colunas secretas das estatísticas do planejador; a V5 cria a `maintenance_run` e os prazos de sessão do `ks_app`; a V6 particiona a `signer_key`, cria a `signer_key_rewrite` e faz o `ks_app` planejar cada comando com os valores (`plan_cache_mode = force_custom_plan`). A V7 refaz as duas `secret_column_statistics` sobre `pg_inherits`, sem travar as partições. A V8 abre a `maintenance_run` para o ciclo de WAL (`CHECK` de `task` com `wal_cycle`, `succeeded_at` nulável, `pending_since` e `beat bigint NOT NULL DEFAULT 0`, e a linha `wal_cycle`) e dá ao `ks_maintainer` os grants do WAL. A V9 confere que ele ficou com os três direitos da V8 e falha nomeando o que falta. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
 
 | Papel | Uso | Grants |
 |---|---|---|
@@ -44,7 +44,7 @@ A leitura por `key_ref` toca só a partição dele: o plano poda as outras, e as
 
 O keystore e o `KeyService` existem só nos perfis `api`, `worker` e `seal`, que importam o `application-keystore.yml` (tamanho do pool e prazo de conexão). O pool vem de `okei.keystore.datasource.url`, `.username` e `.password`, com o papel `ks_app`; ele nunca é o `DataSource` primário, não entra no health e só abre conexão na primeira consulta. Sem URL, usuário e senha, sem nenhum `KmsPort`, ou com a URL igual à do banco principal, esses perfis não sobem. No perfil `validator` não há bean nem leitura de `okei.keystore.*`, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`, o keystore, a `KmsPort`, a `WormPort` ou o pacote `shared.adapters.worm`.
 
-Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador da instância.
+Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador do banco (`docs/dev/implantacao-das-migracoes.md`).
 
 ## Chave do signatário
 
@@ -169,7 +169,7 @@ O `DestructionVerifier` (`privacy`, sem tenant) cobra:
 | 3 | `key_destruction_incomplete` | Toda lápide do principal tem exatamente um evento `signer.key_destroyed`, e todo evento desse tipo tem a lápide | Não se corrige repetindo a destruição; investigação |
 | 4 | `anchor_extra_version` | Cada chave de `tombstones/` tem uma única versão | Não se corrige; investigação |
 
-O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check` da `audit`, que soma achados sem mudar os outros itens e lê os eventos pela função `list_destroyed_key_events` (`docs/dev/audit.md`). Os achados dele caem no mesmo alerta do item 2, mas repetir a destruição não os corrige: com a lápide já gravada o gancho não é chamado, e um evento sem lápide ganharia um segundo evento. Por isso a cobrança se declara não corrigível, o relatório lista esses `key_ref` em `toInvestigate`, e o log leva uma linha própria do alerta com `correctable=false` e a contagem; a linha com `correctable=true` conta só os achados que a repetição corrige. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result` e uma linha de log por alerta com o nome e a contagem. O `worker` roda o verificador uma vez por dia (`okei.privacy.destruction-verifier.cron`, padrão `0 30 3 * * *` em UTC), com ShedLock; quem chama também o roda ao fim de cada lote do expurgo e no fim do runbook.
+O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check` da `audit`, que soma achados sem mudar os outros itens e lê os eventos pela função `list_destroyed_key_events` (`docs/dev/audit.md`). Os achados dele caem no mesmo alerta do item 2, mas repetir a destruição não os corrige: com a lápide já gravada o gancho não é chamado, e um evento sem lápide ganharia um segundo evento. Por isso a cobrança se declara não corrigível, o relatório lista esses `key_ref` em `toInvestigate`, e o log leva uma linha própria do alerta com `correctable=false` e a contagem; a linha com `correctable=true` conta só os achados que a repetição corrige. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result`, o gauge `okei.privacy.destruction.verifier.last.success` com o instante da última verificação que chegou ao fim, com ou sem achado (ausente depois da subida até a primeira), e uma linha de log por alerta com o nome e a contagem. O `worker` roda o verificador uma vez por dia (`okei.privacy.destruction-verifier.cron`, padrão `0 30 3 * * *` em UTC), com ShedLock; quem chama também o roda ao fim de cada lote do expurgo e no fim do runbook.
 
 ## Reescrita diária
 
@@ -183,9 +183,31 @@ As rodadas são de 15 em 15 minutos (`okei.keystore.rewrite.cron`, padrão `0 */
 
 Conta como sucesso só a reescrita que trocou o arquivo da partição (o `relfilenode` mudou), não copiou tupla morta e deixou as colunas secretas sem estatística. Uma transação aberta antes da destruição, que ainda enxerga a tupla morta, faz a reescrita copiá-la; o `VERBOSE` informa "dead row versions cannot be removed yet", a partição sai como `DEAD_ROWS_KEPT`, conta como reescrita incompleta e é tentada de novo, e o relógio das 24 h dela não reinicia. A estimativa de tupla morta do catálogo (`n_dead_tup`) não decide nada: toda partição vencida é reescrita. O autovacuum também segura a partição enquanto roda (por exemplo logo depois de muitas inserções): com o `lock_timeout` de 500 ms, menor que o `deadlock_timeout` de 1 s que faria o servidor cancelar o autovacuum, a reescrita dessa partição perde a trava e é tentada de novo no intervalo. Sem `MAINTAIN` numa partição, o `VACUUM` só avisa e pula; a reescrita vê o arquivo igual e conta `NOT_REWRITTEN`. Para nenhuma sessão do runtime segurar o horizonte de limpeza, o `ks_app` tem `idle_in_transaction_session_timeout` de 60 s e `statement_timeout` de 30 s (V5); slots de replicação e sessões de administração ficam com o alerta de horizonte da operação. O `MAINTAIN` também deixa o `ks_maintainer` fazer `LOCK TABLE`, `CLUSTER` e `REINDEX` nas partições: com essa credencial dá para prender uma partição, o que é indisponibilidade, não acesso a chave.
 
+### Limites dos agendamentos
+
+Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), inválido, que nunca dispara ou que deixa passar mais que o teto entre dois disparos, medidos em UTC nos 366 dias seguintes à subida:
+
+| Propriedade | Padrão | Maior intervalo entre disparos |
+|---|---|---|
+| `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |
+| `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |
+
+A nova tentativa e o prazo da trava da reescrita também têm limite, inclusivo:
+
+| Propriedade | Padrão | Piso | Teto |
+|---|---|---|---|
+| `okei.keystore.rewrite.retry-interval` | 15 min | 1 min | 1 h |
+| `okei.keystore.rewrite.lock-timeout` | 500 ms | 1 ms | 5 s |
+
+Acima de 1 h, as novas tentativas de uma partição não cabem no dia; abaixo de 1 min, a reescrita disputa a trava do keystore sem parar. Enquanto a reescrita espera a trava exclusiva, as transações do keystore na mesma partição ficam na fila atrás dela, e por isso o prazo é curto. Ele chega ao servidor em milissegundos inteiros, e zero desliga o prazo: abaixo de 1 ms a espera não teria fim.
+
+A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora e a conta da janela estão em `docs/dev/anchor.md`.
+
 ### Estado da rodada
 
 O estado de cada partição fica na tabela `signer_key_rewrite` do keystore, uma linha por resto: `last_success_at`, `last_attempt_at`, `consecutive_failures` e `last_error_code` (código fixo: `lock_timeout`, `dead_rows_kept`, `secret_statistics`, `not_rewritten` ou `failed`, nunca a mensagem do servidor). Como o `VACUUM FULL` não roda em transação, o estado é gravado numa transação própria logo depois de cada partição. Se o `worker` cai no meio da rodada, a execução seguinte, no mesmo dia, reescreve só as partições que faltam; uma queda entre a reescrita e a gravação faz a partição ser reescrita de novo, o que é inofensivo. Se o servidor derruba a sessão do `VACUUM FULL`, a partição fica intacta (mesmo arquivo e mesmas linhas) e a nova tentativa conclui. Partição que o catálogo lista sem linha na tabela é tratada como nunca reescrita. O `ks_maintainer` lê a tabela e atualiza só as quatro colunas de estado; não insere, não apaga e não muda o resto. O `ks_app` não tem acesso.
+
+Um `last_success_at` ou `last_attempt_at` no futuro, gravado com o relógio adiantado, conta como prazo vencido: a partição é reescrita na rodada seguinte, em vez de esperar a data passar. Se essa reescrita falha, a partição sai na hora como atrasada, porque a data não diz quando foi a última. No ciclo de WAL vale o mesmo para a nova tentativa e para o atraso do `pending_since`. A rodada soma um em `okei.security.control.clock.anomaly` (`docs/dev/anchor.md`).
 
 ### Ciclo de WAL
 
@@ -214,7 +236,8 @@ As métricas da reescrita têm um rótulo só, `partition`, com o resto da parti
 |---|---|
 | `okei.keystore.rewrite.duration` | Duração da reescrita bem-sucedida de cada partição, que é o tempo de `ACCESS EXCLUSIVE` dela; o limiar do histograma é o teto de 5 s |
 | `okei.keystore.rewrite.slow` e o log `keystore_rewrite_slow` | Reescrita de uma partição acima do teto de 5 s |
-| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida de cada partição, em segundos desde a época. O alerta de verdade é sobre ela: agora menos o valor de cada partição acima de 24 h, o que pega também o agendamento que não roda |
+| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida de cada partição, em segundos desde a época. A série da partição não existe enquanto ela não tem reescrita gravada |
+| `okei.keystore.rewrite.round.last.success` | Instante em que a rodada do dia terminou, em segundos desde a época, sem rótulo: o da última partição que faltava, pela mesma regra que pede o ciclo de WAL. É o valor do controle no `security_control_stale`, que pega também o agendamento que não roda (`docs/dev/anchor.md`) |
 | `okei.keystore.rewrite.overdue.flag`, `okei.keystore.rewrite.overdue` e o log `keystore_rewrite_overdue` | Sinal da própria rodada, partição a partição: a última reescrita bem-sucedida da partição tem 24 h ou mais (ou a subida da instância, se nunca houve uma). O limite é 24 h exatas por partição, sem margem; o reinício não zera a contagem |
 | `okei.keystore.rewrite.failures` | Reescritas de uma partição que falharam |
 | `okei.keystore.rewrite.incomplete` e `okei.keystore.rewrite.dead.rows.kept` | Reescrita que teve de copiar tupla morta, e quantas; não conta como sucesso |
@@ -224,8 +247,10 @@ As métricas da reescrita têm um rótulo só, `partition`, com o resto da parti
 | `okei.keystore.wal.cycle.overdue.flag`, `okei.keystore.wal.cycle.overdue` e o log `keystore_wal_cycle_overdue` | Ciclo de WAL pendente há 24 h ou mais, contadas de `pending_since` (o fim da rodada), sem margem, como o da reescrita; inclui o segmento retido por slot ou `wal_keep_size`. O flag volta a 0 na conclusão |
 | `okei.keystore.wal.cycle.switches` | Trocas de segmento feitas pelo ciclo |
 | `okei.keystore.wal.cycle.ring` | O K lido no último ciclo |
-| `okei.keystore.wal.cycle.last.success` | Instante da última conclusão do ciclo, em segundos desde a época (0 se nunca concluiu) |
+| `okei.keystore.wal.cycle.last.success` | Instante da última conclusão do ciclo, em segundos desde a época. A série não existe enquanto nenhum ciclo concluiu |
 | `okei.keystore.wal.cycle.failures` | Tentativas do ciclo que não concluíram |
+
+Na subida do `worker`, antes da primeira rodada, os três instantes de conclusão saem do estado gravado no keystore. Se a subida cai no meio de uma rodada do dia, ou com uma partição atrasada, o fim da última rodada inteira não está gravado, e o `okei.keystore.rewrite.round.last.success` mostra o instante da partição mais antiga. Com alguma partição sem nenhuma reescrita gravada, ele não existe. Com o keystore fora do ar na subida, os três aparecem na primeira rodada que o ler.
 
 As métricas do ciclo de WAL não têm rótulo. Nenhuma métrica, log ou mensagem de falha do ciclo traz LSN, nome de segmento ou nome de arquivo do `pg_wal`; a falha sai com o desfecho (`RETAINED`, `NO_SWITCH`, `RING_NOT_PASSED` ou `FAILED`), o número de trocas e o SQLSTATE.
 

@@ -208,12 +208,13 @@ public final class DestructionLogScan {
             destroyed, back.accountId(), back.environment(), back.wrapped(), back.kekVersion()));
     CALLER.info(
         "verifier {}",
-        new DestructionVerifier(repository, tombstones, worm, registry, List.of()).verify());
+        new DestructionVerifier(repository, tombstones, worm, registry, clock, List.of()).verify());
     WormPort broken = mock(WormPort.class);
     when(broken.list(org.mockito.ArgumentMatchers.anyString()))
         .thenThrow(new IllegalStateException("worm unavailable"));
     attempt(() ->
-        new DestructionVerifier(repository, tombstones, broken, registry, List.of()).verify());
+        new DestructionVerifier(repository, tombstones, broken, registry, clock, List.of())
+            .verify());
 
     // Reescrita sem a trava, 24 h depois da última
     DataSource locked = mock(DataSource.class);
@@ -223,6 +224,15 @@ public final class DestructionLogScan {
         new KeystoreRewrite(locked, clock, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
     clock.advance(Duration.ofHours(24));
     CALLER.info("rewrite {}", rewrite.run());
+
+    // Keystore fora do ar na leitura dos instantes gravados, na subida
+    DataSource refused = mock(DataSource.class);
+    when(refused.getConnection())
+        .thenThrow(
+            new SQLException(
+                "refused with " + canaries.get("wrapped key").iterator().next(), "08006"));
+    new KeystoreRewrite(refused, clock, registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT)
+        .publishLastSuccesses();
 
     // Reescrita por partição e verificação de partições, com o canário nas mensagens do servidor
     String wrappedCanary = canaries.get("wrapped key").iterator().next();

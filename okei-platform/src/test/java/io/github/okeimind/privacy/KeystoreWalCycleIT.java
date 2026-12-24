@@ -337,7 +337,9 @@ class KeystoreWalCycleIT {
     assertThat(late.overdue()).isTrue();
     assertThat(overdueFlag(registry)).isEqualTo(1);
     assertThat(registry.get(KeystoreWalCycle.OVERDUE_METRIC).counter().count()).isEqualTo(1);
-    assertThat(registry.get(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge().value()).isZero();
+    assertThat(registry.find(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge())
+        .as("sem ciclo concluído, a série não existe")
+        .isNull();
 
     admin("SELECT pg_drop_replication_slot('" + SLOT + "')");
     clock.advance(KeystoreRewrite.DEFAULT_RETRY_INTERVAL);

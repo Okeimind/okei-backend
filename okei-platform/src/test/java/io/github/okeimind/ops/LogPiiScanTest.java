@@ -388,8 +388,8 @@ class LogPiiScanTest {
     String body = bodyByRequest.get("validation-failed");
     assertThat(body)
         .contains("\"code\":\"validation_failed\"")
-        .contains("{\"field\":\"label\",\"reason\":\"not_blank\"}")
-        .contains("{\"field\":\"note\",\"reason\":\"size\"}")
+        .contains("{\"field\":\"label\",\"reason\":\"required\"}")
+        .contains("{\"field\":\"note\",\"reason\":\"too_long\"}")
         .contains("\"request_id\":\"")
         .doesNotContain(secret);
   }
@@ -461,7 +461,8 @@ class LogPiiScanTest {
 
     assertThat(scan.lines).isNotEmpty();
     assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
-    assertThat(scan.meterTexts).isNotEmpty();
+    assertThat(String.join("\n", scan.meterTexts))
+        .contains("okei.privacy.destruction.verifier.last.success");
     assertThat(scan.canaries)
         .containsOnlyKeys(
             "master key",
@@ -484,6 +485,7 @@ class LogPiiScanTest {
     assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
+        .contains("keystore last successes not read at startup")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
         .contains("signer_key partition kek fails trigger")
@@ -743,11 +745,14 @@ class LogPiiScanTest {
         .as("controle: o corpo de erro do provedor traz os canários")
         .contains(scan.canaries.get("key"), scan.canaries.get("access key"));
     assertThat(output).doesNotContain("<Error>", "AWSAccessKeyId", "Authorization", "X-Amz-");
-    assertThat(scan.metricTags).isNotEmpty();
+    assertThat(String.join("\n", scan.metricTags))
+        .contains("okei.anchor.checkpoint.last.success", "okei.anchor.conference.last.success");
     assertThat(String.join("", scan.controlLines)).contains(scan.canaries.get("token"));
     assertThat(String.join("", scan.lines))
         .contains("outcome=STAMP_UNAVAILABLE")
         .contains("anchor stamp refused")
+        .contains("anchor last checkpoint not read at startup")
+        .contains("security control clock anomaly: control=checkpoint")
         .contains("outcome=WORM_UNAVAILABLE")
         .contains("anchor round failed")
         .contains("reason=restored_leaf_mismatch")
@@ -842,6 +847,37 @@ class LogPiiScanTest {
             scan.eventIds.stream()
                 .map(id -> "outbox write refused: reason=WRITE_FAILED type=otp.sent event_id=" + id)
                 .toList());
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
+   * Job em três fases, com o valor da primeira fase na mensagem da exceção de cada fase: sucesso,
+   * falha em cada uma, repetição e lease que não confere. A fila registra o id, o tipo, a tentativa
+   * e a classe do erro. O valor não chega ao log, ao erro gravado na fila nem à exceção que
+   * atravessa a transação.
+   */
+  @Test
+  void valueOfAPhasedJobStaysOutOfLogsRecordedErrorsAndExceptions() {
+    JobPhasesLogScan scan = JobPhasesLogScan.run();
+
+    assertThat(scan.canaries).hasSize(6).doesNotHaveDuplicates();
+    assertThat(scan.applied).as("execuções que gravaram: sucesso e repetição").isEqualTo(2);
+    assertThat(scan.exceptionTexts).as("prepare, apply e lease").hasSize(3);
+    assertThat(scan.recordedErrors)
+        .containsExactly(
+            "java.lang.IllegalStateException",
+            "java.lang.IllegalStateException",
+            "java.lang.IllegalStateException");
+    assertThat(String.join("", scan.controlLines))
+        .as("controle")
+        .contains(scan.canaries.getFirst());
+    String output =
+        String.join("", scan.lines) + String.join("", scan.exceptionTexts) + scan.valueTexts;
+    assertThat(output)
+        .contains("failed on attempt 1", "lost its lease before finishing")
+        .doesNotContain(scan.canaries);
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }

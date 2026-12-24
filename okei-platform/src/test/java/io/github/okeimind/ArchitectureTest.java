@@ -64,10 +64,15 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.web.HttpRequestHandler;
+import org.springframework.web.servlet.function.HandlerFunction;
+import org.springframework.web.servlet.function.RouterFunction;
 
 /**
  * Regras de fronteira entre os módulos do okei-platform.
@@ -100,6 +105,14 @@ class ArchitectureTest {
           "usage",
           "api",
           "ops");
+
+  /** Tipos do Spring que atendem uma requisição sem ser método de controller. */
+  private static final List<Class<?>> ROUTES_OUTSIDE_CONTROLLERS =
+      List.of(
+          RouterFunction.class,
+          HandlerFunction.class,
+          HttpRequestHandler.class,
+          org.springframework.web.servlet.mvc.Controller.class);
 
   /**
    * Tipos de acesso a banco: a classe que usa um tipo atribuível a um deles é um repositório (DAO).
@@ -900,6 +913,37 @@ class ArchitectureTest {
    * org.springframework.security} no nome, para a isca poder imitá-lo antes de ele chegar ao
    * classpath.
    */
+  /**
+   * Toda rota é de método de controller. As regras do corpo, da idempotência, do escopo e do
+   * primeiro segmento partem dele, e uma rota funcional ou um tratador ligado pelo nome do bean
+   * escaparia de todas.
+   */
+  static ArchRule routesComeOnlyFromControllers(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not implement nor provide a route outside the controllers") {
+              @Override
+              public void check(JavaClass type, ConditionEvents events) {
+                for (Class<?> route : ROUTES_OUTSIDE_CONTROLLERS) {
+                  if (type.isAssignableTo(route)) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            type, type.getName() + " implements " + route.getName()));
+                  }
+                  type.getMethods().stream()
+                      .filter(method -> method.getRawReturnType().isAssignableTo(route))
+                      .forEach(method ->
+                          events.add(
+                              SimpleConditionEvent.violated(
+                                  method, method.getFullName() + " returns " + route.getName())));
+                }
+              }
+            });
+  }
+
   static ArchRule iamDependsOnNeitherTheWebNorSpringSecurity(String root) {
     return noClasses()
         .that()
@@ -1596,6 +1640,119 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 22: nenhum tratador de job suspende a transação do job. Com {@code NOT_SUPPORTED}, a
+   * transação fica parada e a conexão dela continua emprestada durante a chamada externa. A busca
+   * parte de cada classe que implementa {@code ops.TypedJobHandler}, segue as classes da raiz em
+   * qualquer número de saltos e desce de cada tipo alcançado aos subtipos dele. Os tratadores são a
+   * exceção: a busca lê as interfaces e as bases do tratador, sem descer aos outros. Recusa:
+   *
+   * <ul>
+   *   <li>anotação de método ou de classe com um atributo {@code NOT_SUPPORTED}, dado no uso ou no
+   *       padrão, nela ou numa anotação que a compõe. Com {@code @AliasFor}, o valor fica na
+   *       anotação composta, e não no {@code @Transactional};
+   *   <li>definição de transação própria, que implementa {@code getPropagationBehavior};
+   *   <li>o uso da constante {@code Propagation.NOT_SUPPORTED} em código;
+   *   <li>a propagação escolhida por código, por {@code setPropagationBehavior}, {@code
+   *       setPropagationBehaviorName} ou pelo construtor de {@code DefaultTransactionDefinition}
+   *       que recebe o número. O compilador copia a constante, e a regra não vê qual valor foi: por
+   *       isso recusa todos.
+   * </ul>
+   */
+  static ArchRule jobHandlersDoNotSuspendTheTransaction(String root) {
+    String handler = root + ".ops.TypedJobHandler";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not suspend the job transaction, directly, through other classes or through"
+                    + " injected interfaces, when they are job handlers") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (origin.isInterface() || !isSubtypeOf(origin, handler)) {
+                  return;
+                }
+                forEachReachedClass(
+                    root,
+                    origin,
+                    type -> false,
+                    // De uma interface ou base de tratador a busca chegaria aos outros tratadores.
+                    type -> !isSubtypeOf(type, handler),
+                    (path, type) -> {
+                      for (String suspension : transactionSuspensions(type)) {
+                        events.add(SimpleConditionEvent.violated(origin, path + ": " + suspension));
+                      }
+                    });
+              }
+            });
+  }
+
+  private static boolean isSubtypeOf(JavaClass type, String supertype) {
+    return type.getAllClassesSelfIsAssignableTo().stream()
+        .anyMatch(candidate -> candidate.getName().equals(supertype));
+  }
+
+  /** Os pontos da classe que suspendem a transação, ou que escolhem a propagação por código. */
+  private static List<String> transactionSuspensions(JavaClass type) {
+    List<String> found = new ArrayList<>();
+    if (carriesNotSupported(type.getAnnotations(), new HashSet<>())) {
+      found.add("class annotated with NOT_SUPPORTED");
+    }
+    for (JavaCodeUnit unit : type.getCodeUnits()) {
+      if (carriesNotSupported(unit.getAnnotations(), new HashSet<>())) {
+        found.add(unit.getFullName() + " annotated with NOT_SUPPORTED");
+      }
+      if (unit.getName().equals("getPropagationBehavior")
+          && type.isAssignableTo(TransactionDefinition.class)) {
+        found.add(unit.getFullName() + " chooses the propagation");
+      }
+    }
+    for (JavaFieldAccess access : type.getFieldAccessesFromSelf()) {
+      if (access.getTargetOwner().getName().equals(Propagation.class.getName())
+          && access.getName().equals(Propagation.NOT_SUPPORTED.name())) {
+        found.add(access.getDescription());
+      }
+    }
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(type.getMethodCallsFromSelf());
+    accesses.addAll(type.getMethodReferencesFromSelf());
+    accesses.addAll(type.getConstructorCallsFromSelf());
+    accesses.addAll(type.getConstructorReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      boolean setter =
+          access.getName().equals("setPropagationBehavior")
+              || access.getName().equals("setPropagationBehaviorName");
+      boolean constructor =
+          access.getName().equals("<init>")
+              && access.getTargetOwner().isAssignableTo(DefaultTransactionDefinition.class)
+              && access.getTarget().getRawParameterTypes().stream()
+                  .anyMatch(parameter -> parameter.getName().equals("int"));
+      if (setter || constructor) {
+        found.add(access.getDescription());
+      }
+    }
+    return found;
+  }
+
+  /** Se a anotação, ou uma que a compõe, tem o valor em algum atributo, dado ou padrão. */
+  private static boolean carriesNotSupported(
+      Set<? extends JavaAnnotation<?>> annotations, Set<String> visited) {
+    for (JavaAnnotation<?> annotation : annotations) {
+      if (annotation.getProperties().values().stream()
+          .anyMatch(value ->
+              value instanceof JavaEnumConstant constant
+                  && constant.name().equals(Propagation.NOT_SUPPORTED.name()))) {
+        return true;
+      }
+      JavaClass type = annotation.getRawType();
+      if (visited.add(type.getName()) && carriesNotSupported(type.getAnnotations(), visited)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Chamada ou referência a um método com o nome, num tipo atribuível ao tipo dado. */
   private static boolean callsMethodOf(
       JavaCodeUnitAccess<?> access, String ownerType, String method) {
@@ -1617,28 +1774,48 @@ class ArchitectureTest {
       java.util.function.Predicate<JavaClass> stop,
       java.util.function.Predicate<JavaCodeUnitAccess<?>> matches,
       java.util.function.BiConsumer<String, JavaCodeUnitAccess<?>> found) {
+    forEachReachedClass(
+        root,
+        origin,
+        stop,
+        type ->
+            type.isInterface()
+                || type.getModifiers()
+                    .contains(com.tngtech.archunit.core.domain.JavaModifier.ABSTRACT),
+        (path, current) -> {
+          List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+          accesses.addAll(current.getMethodCallsFromSelf());
+          accesses.addAll(current.getMethodReferencesFromSelf());
+          for (JavaCodeUnitAccess<?> access : accesses) {
+            if (matches.test(access)) {
+              found.accept(path, access);
+            }
+          }
+        });
+  }
+
+  /**
+   * O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. De um
+   * tipo aceito por {@code descend}, segue também para os subtipos.
+   */
+  private static void forEachReachedClass(
+      String root,
+      JavaClass origin,
+      java.util.function.Predicate<JavaClass> stop,
+      java.util.function.Predicate<JavaClass> descend,
+      java.util.function.BiConsumer<String, JavaClass> reached) {
     Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
     Deque<JavaClass> queue = new ArrayDeque<>();
     reachedFrom.put(origin, origin);
     queue.add(origin);
     while (!queue.isEmpty()) {
       JavaClass current = queue.poll();
-      List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
-      accesses.addAll(current.getMethodCallsFromSelf());
-      accesses.addAll(current.getMethodReferencesFromSelf());
-      for (JavaCodeUnitAccess<?> access : accesses) {
-        if (matches.test(access)) {
-          found.accept(pathTo(origin, current, reachedFrom), access);
-        }
-      }
+      reached.accept(pathTo(origin, current, reachedFrom), current);
       List<JavaClass> next = new ArrayList<>();
       for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
         next.add(dependency.getTargetClass().getBaseComponentType());
       }
-      if (current.isInterface()
-          || current
-              .getModifiers()
-              .contains(com.tngtech.archunit.core.domain.JavaModifier.ABSTRACT)) {
+      if (descend.test(current)) {
         next.addAll(current.getAllSubclasses());
       }
       for (JavaClass target : next) {
@@ -1994,6 +2171,9 @@ class ArchitectureTest {
         Named.of(
             "ops.cli without internal of other modules",
             opsToolUsesNoInternalOfAnotherModule(ROOT)),
+        Named.of(
+            "job handlers without suspended transaction",
+            jobHandlersDoNotSuspendTheTransaction(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of(
             "ops.cli actor only through the operator identity",
@@ -2463,6 +2643,32 @@ class ArchitectureTest {
             base + "iam.internal.DefaultGeneratorKeyIds",
             base + "iam.internal.UuidV7KeyIds"),
         List.of(base + "iam.internal.SecureKeyIds", base + "envelopes.EnvelopeSampler"));
+  }
+
+  @Test
+  void routesOfProductionComeOnlyFromControllers() {
+    routesComeOnlyFromControllers(ROOT).check(production);
+  }
+
+  @Test
+  void routeOutsideTheControllersIsRejected() {
+    String base = FIXTURES + ".functionalroute.";
+    String function = "org.springframework.web.servlet.function.";
+    assertThat(
+            routesComeOnlyFromControllers(FIXTURES + ".functionalroute")
+                .evaluate(fixtures("functionalroute"))
+                .getFailureReport()
+                .getDetails())
+        .containsExactlyInAnyOrder(
+            base + "FunctionalRoutes.functionalRoute() returns " + function + "RouterFunction",
+            base + "OtherFunctionalRoutes.pageRoute() returns " + function + "RouterFunction",
+            base + "OwnRouterFunction implements " + function + "RouterFunction",
+            base + "OwnHandlerFunction implements " + function + "HandlerFunction",
+            base + "OwnHttpRequestHandler implements org.springframework.web.HttpRequestHandler",
+            base + "OwnServletController implements org.springframework.web.servlet.mvc.Controller",
+            base
+                + "LambdaHandler.lambdaHandler() returns"
+                + " org.springframework.web.HttpRequestHandler");
   }
 
   @Test

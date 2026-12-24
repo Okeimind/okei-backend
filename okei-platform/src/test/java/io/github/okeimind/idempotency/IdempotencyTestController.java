@@ -84,9 +84,9 @@ class IdempotencyTestController {
   @Idempotent(resource = RESOURCE)
   ResponseEntity<?> create(
       @AuthenticationPrincipal RequestActor actor,
-      @Valid @RequestBody CreateWidget body,
       @RequestHeader(name = TestHolds.HEADER, required = false) @Nullable String hold,
-      @RequestHeader(name = FAIL, required = false) @Nullable String fail) {
+      @RequestHeader(name = FAIL, required = false) @Nullable String fail,
+      @Valid @RequestBody CreateWidget body) {
     return createIn(actor, body, hold, fail);
   }
 
@@ -96,8 +96,8 @@ class IdempotencyTestController {
   @Idempotent(resource = RESOURCE)
   ResponseEntity<?> createOther(
       @AuthenticationPrincipal RequestActor actor,
-      @Valid @RequestBody CreateWidget body,
-      @RequestHeader(name = TestHolds.HEADER, required = false) @Nullable String hold) {
+      @RequestHeader(name = TestHolds.HEADER, required = false) @Nullable String hold,
+      @Valid @RequestBody CreateWidget body) {
     return createIn(actor, body, hold, null);
   }
 
