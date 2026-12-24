@@ -132,7 +132,8 @@ class SecurityScheduleLimitsIT {
         Arguments.of("okei.keystore.rewrite.cron", "-"),
         Arguments.of("okei.keystore.rewrite.cron", "0 0 0 1 * *"),
         Arguments.of("okei.privacy.destruction-verifier.cron", "-"),
-        Arguments.of("okei.privacy.destruction-verifier.cron", "0 0 0 1 * *"));
+        Arguments.of("okei.privacy.destruction-verifier.cron", "0 0 0 1 * *"),
+        Arguments.of("okei.privacy.destruction-verifier.cron", "0 30 3 * 1 *"));
   }
 
   @ParameterizedTest(name = "{0}={1}")
