@@ -34,13 +34,17 @@
 -- não existe (a criação simultânea em outro banco do mesmo cluster chega como unique_violation, e
 -- não como duplicate_object); lê o pg_roles e emite ALTER ROLE só com as cláusulas que diferem,
 -- então um papel criado por outro administrador com os atributos certos passa sem que quem migra
--- tenha ADMIN sobre ele; e confere SUPERUSER e REPLICATION sem alterar, porque só um superusuário
--- os tira: com um dos dois, a migração falha nomeando o papel e o atributo.
+-- tenha ADMIN sobre ele; confere SUPERUSER e REPLICATION sem alterar, porque só um superusuário
+-- os tira: com um dos dois, a migração falha nomeando o papel e o atributo; e confere a filiação.
+-- O app_ops não é membro de papel nenhum (lista esperada vazia): um app_ops pré-criado como
+-- membro do app_migrator assumiria o dono das tabelas e tiraria a RLS forçada, e a migração falha
+-- nomeando o papel e cada papel a mais.
 
 DO $$
 DECLARE
-  actual  record;
-  clauses text := '';
+  actual      record;
+  clauses     text := '';
+  memberships text;
 BEGIN
   BEGIN
     CREATE ROLE app_ops;
@@ -56,6 +60,16 @@ BEGIN
   END IF;
   IF actual.rolreplication THEN
     RAISE EXCEPTION 'role app_ops has the REPLICATION attribute; remove it before this migration';
+  END IF;
+  SELECT pg_catalog.string_agg(granted.rolname, ', ' ORDER BY granted.rolname)
+    INTO memberships
+    FROM pg_catalog.pg_auth_members m
+    JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid
+    JOIN pg_catalog.pg_roles member ON member.oid = m.member
+   WHERE member.rolname = 'app_ops';
+  IF memberships IS NOT NULL THEN
+    RAISE EXCEPTION 'role app_ops is a member of %; remove the membership before this migration',
+      memberships;
   END IF;
   IF NOT actual.rolcanlogin THEN
     clauses := clauses || ' LOGIN';

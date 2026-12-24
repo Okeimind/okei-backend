@@ -131,6 +131,46 @@ class OpsRoleMigrationIT {
   }
 
   /**
+   * O papel pré-criado como membro de outro papel passaria pela conferência de atributos e poderia
+   * assumir o papel a mais (aqui o dono das tabelas): a migração falha nomeando o papel e a
+   * filiação, e não cria nada.
+   */
+  @Test
+  void roleThatIsAMemberOfAnotherRoleMakesTheMigrationFailNamingTheMembership()
+      throws SQLException {
+    String database = databaseAtTheVersionBefore();
+    superuser("postgres", "CREATE ROLE app_ops LOGIN", "GRANT app_migrator TO app_ops");
+
+    assertThatThrownBy(() -> migrateAsAdministrator(database))
+        .satisfies(failure ->
+            assertThat(messages(failure)).contains("role app_ops is a member of app_migrator"));
+    assertThat(superuserQuery(database, "SELECT (to_regclass('public.operator') IS NULL)::text"))
+        .isEqualTo("true");
+  }
+
+  /**
+   * O papel que o próprio administrador criou antes, com um atributo a mais, perde o atributo na
+   * migração: o administrador tem {@code ADMIN} sobre ele e emite só a cláusula que difere.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"CREATEDB", "CREATEROLE", "BYPASSRLS"})
+  void extraAttributeOfAnExistingRoleIsRemoved(String attribute) throws SQLException {
+    String database = databaseAtTheVersionBefore();
+    try (Connection connection = connect("postgres", ADMIN, adminPassword);
+        Statement statement = connection.createStatement()) {
+      statement.execute("CREATE ROLE app_ops LOGIN " + attribute);
+    }
+    assertThat(attributes()).contains(attribute.toLowerCase(java.util.Locale.ROOT) + "=true");
+
+    migrateAsAdministrator(database);
+
+    assertThat(attributes())
+        .isEqualTo(
+            "login=true super=false createdb=false createrole=false"
+                + " replication=false bypassrls=false");
+  }
+
+  /**
    * Outra sessão cria o papel e só confirma depois que a migração chegou ao {@code CREATE ROLE}: a
    * migração espera a linha do catálogo e recebe {@code unique_violation}, e não {@code
    * duplicate_object}. Ela segue e termina.
