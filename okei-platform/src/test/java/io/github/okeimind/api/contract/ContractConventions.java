@@ -181,6 +181,9 @@ final class ContractConventions {
         List.of("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset")) {
       if (!tooMany.has(header)) {
         problems.add("429 response without " + header);
+      } else if (RATE_LIMIT_HEADERS.contains(header)
+          && !TooManyRequestsContract.optional(tooMany.path(header))) {
+        problems.add("429 response with " + header + " not declared optional");
       }
     }
     if (!contract.root().at("/components/responses/Conflict/headers").has("Retry-After")) {

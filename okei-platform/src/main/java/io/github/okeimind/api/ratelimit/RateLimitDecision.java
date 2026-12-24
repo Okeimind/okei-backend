@@ -29,8 +29,8 @@ public sealed interface RateLimitDecision {
   }
 
   /**
-   * Sem limite: o armazenamento falhou ou demorou mais que o tempo máximo, ou a aplicação não tem
-   * banco. A requisição segue sem os cabeçalhos da cota.
+   * Sem limite: o banco não decidiu e o mapa local da classe não tem lugar para a chave, ou a
+   * aplicação não tem banco. A requisição segue sem os cabeçalhos da cota.
    */
   record Unlimited() implements RateLimitDecision {}
 }

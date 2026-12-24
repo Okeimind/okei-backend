@@ -110,6 +110,44 @@ class KeyCoalescerTest {
         .containsExactly(true, true, true, true, true, true, true, true, true, false);
   }
 
+  /** A chave que a admissão recusa sai sem comando de consumo, e a que ela aceita consome. */
+  @Test
+  void keyWithoutRoomInTheTableConsumesNothing() {
+    GateStore store = new GateStore();
+    store.open.countDown();
+    KeyCoalescer coalescer = coalescer(store, 1);
+    long deadline = System.nanoTime() + FAR;
+
+    assertThat(coalescer.decide(key(20), 100, 600, deadline, key -> false))
+        .isInstanceOf(StoreResult.NoRoom.class);
+    assertThat(store.commands.get()).isZero();
+    assertThat(coalescer.decide(key(22), 100, 600, deadline, key -> true))
+        .isInstanceOf(StoreResult.Measured.class);
+    assertThat(store.order).containsExactly(id(key(22)));
+  }
+
+  /** A admissão que falha conta como falha do armazenamento e devolve a vaga. */
+  @Test
+  void failingAdmissionIsAStoreFailure() {
+    GateStore store = new GateStore();
+    store.open.countDown();
+    KeyCoalescer coalescer = coalescer(store, 1);
+    long deadline = System.nanoTime() + FAR;
+
+    assertThat(
+            coalescer.decide(
+                key(21),
+                100,
+                600,
+                deadline,
+                key -> {
+                  throw new IllegalStateException("count failed");
+                }))
+        .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.UNAVAILABLE));
+    assertThat(coalescer.decide(key(21), 100, 600, deadline))
+        .isInstanceOf(StoreResult.Measured.class);
+  }
+
   @Test
   void otherKeysDoNotWaitForAHeldKey() throws Exception {
     GateStore store = new GateStore();
