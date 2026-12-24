@@ -2,6 +2,7 @@ package io.github.okeimind.api.ratelimit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.api.ratelimit.BucketClass.WhenFull;
 import java.net.InetAddress;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -35,10 +36,19 @@ class AddressLimiterTest {
     AddressLimiter noIpv6 = limiter(bucketClass, new AddressAdmission(key -> true, key -> false));
     AddressLimiter noIpv4 = limiter(bucketClass, new AddressAdmission(key -> false, key -> true));
 
+    // Sem lugar, cada endereço novo tem o destino da classe, e não um balde só dele.
+    RateLimitDecision ipv6 = null;
+    RateLimitDecision ipv4 = null;
     for (int i = 0; i < PER_MINUTE * 2; i++) {
-      consume(noIpv6, "2001:db8:1:" + i + "::1");
-      consume(noIpv4, "198.51.100." + i);
+      ipv6 = consume(noIpv6, "2001:db8:1:" + i + "::1");
+      ipv4 = consume(noIpv4, "198.51.100." + i);
     }
+    Class<? extends RateLimitDecision> withoutRoom =
+        bucketClass.whenFull() == WhenFull.OVERFLOW
+            ? RateLimitDecision.Limited.class
+            : RateLimitDecision.Unlimited.class;
+    assertThat(ipv6).isInstanceOf(withoutRoom);
+    assertThat(ipv4).isInstanceOf(withoutRoom);
 
     assertOwnBucket(noIpv6, "203.0.113.7");
     // O mapeado é o IPv4, com o balde que ele acabou de gastar.
