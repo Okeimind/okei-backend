@@ -4,8 +4,8 @@
 -- operator não tem tenant e não tem RLS: o cadastro dos operadores não pertence a organização
 -- nenhuma. A mudança do cadastro fica na própria linha (created_by, status_changed_at,
 -- status_changed_by), sem evento de trilha. created_by é nulo só no primeiro operador, criado
--- com --bootstrap (índice único parcial), e nunca é o próprio operador. created_at e status_changed_at vêm do Clock da aplicação, sem DEFAULT do
--- relógio do banco.
+-- com --bootstrap (índice único parcial), e nunca é o próprio operador. created_at e
+-- status_changed_at vêm do Clock da aplicação, sem DEFAULT do relógio do banco.
 --
 -- display_name é dado pessoal em claro numa tabela sem RLS que o app_ops lê. Nasce com
 -- SET STATISTICS 0: o ANALYZE não guarda amostra dele em pg_statistic, e pg_stats não o mostra.

@@ -171,6 +171,27 @@ class OpsRoleMigrationIT {
   }
 
   /**
+   * O papel criado por outro administrador com um atributo a mais: o administrador que migra não
+   * tem {@code ADMIN} sobre ele e não consegue tirar o atributo. A migração falha com a recusa do
+   * PostgreSQL, que nomeia o papel, em vez de passar com o atributo no lugar, e não cria nada.
+   */
+  @Test
+  void extraAttributeOfARoleCreatedByAnotherAdministratorMakesTheMigrationFail()
+      throws SQLException {
+    String database = databaseAtTheVersionBefore();
+    superuser("postgres", "CREATE ROLE app_ops LOGIN CREATEDB");
+
+    assertThatThrownBy(() -> migrateAsAdministrator(database))
+        .satisfies(failure ->
+            assertThat(messages(failure))
+                .contains("permission denied to alter role")
+                .contains("\"app_ops\""));
+    assertThat(attributes()).contains("createdb=true");
+    assertThat(superuserQuery(database, "SELECT (to_regclass('public.operator') IS NULL)::text"))
+        .isEqualTo("true");
+  }
+
+  /**
    * Outra sessão cria o papel e só confirma depois que a migração chegou ao {@code CREATE ROLE}: a
    * migração espera a linha do catálogo e recebe {@code unique_violation}, e não {@code
    * duplicate_object}. Ela segue e termina.
