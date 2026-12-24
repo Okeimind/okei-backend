@@ -6,15 +6,18 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.okeimind.shared.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.InstantSource;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -90,6 +93,42 @@ class BucketCreationRateTest {
         total += each.get(30, TimeUnit.SECONDS);
       }
       assertThat(total).isEqualTo(50);
+    } finally {
+      callers.shutdownNow();
+    }
+  }
+
+  /**
+   * Duas criações nunca estão na conta ao mesmo tempo. Quem lê o relógio espera por outra leitura
+   * simultânea, que só acontece sem a trava; com ela, a espera termina sozinha.
+   */
+  @Test
+  void onlyOneCreationIsCountedAtATime() throws Exception {
+    CountDownLatch bothInside = new CountDownLatch(2);
+    AtomicInteger inside = new AtomicInteger();
+    AtomicInteger mostInside = new AtomicInteger();
+    InstantSource meeting =
+        () -> {
+          mostInside.accumulateAndGet(inside.incrementAndGet(), Math::max);
+          bothInside.countDown();
+          try {
+            bothInside.await(1, TimeUnit.SECONDS);
+          } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+          }
+          inside.decrementAndGet();
+          return clock.instant();
+        };
+    BucketCreationRate rate =
+        new BucketCreationRate(key -> false, 1, meeting.withZone(ZoneOffset.UTC));
+    ExecutorService callers = Executors.newFixedThreadPool(2);
+    try {
+      Future<Boolean> first = callers.submit(() -> rate.admits(key(1)));
+      Future<Boolean> second = callers.submit(() -> rate.admits(key(2)));
+
+      assertThat(List.of(first.get(30, TimeUnit.SECONDS), second.get(30, TimeUnit.SECONDS)))
+          .containsExactlyInAnyOrder(true, false);
+      assertThat(mostInside).hasValue(1);
     } finally {
       callers.shutdownNow();
     }
