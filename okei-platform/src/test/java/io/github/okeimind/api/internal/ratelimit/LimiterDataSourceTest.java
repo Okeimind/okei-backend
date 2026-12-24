@@ -1,7 +1,9 @@
 package io.github.okeimind.api.internal.ratelimit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -12,6 +14,7 @@ import java.sql.Driver;
 import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.Properties;
 import java.util.logging.Logger;
@@ -66,6 +69,39 @@ class LimiterDataSourceTest {
     assertThatIllegalArgumentException()
         .isThrownBy(() -> pool(4, 0))
         .withMessage("okei.api.rate-limit.pool-minimum-idle must be at least 1");
+  }
+
+  /**
+   * Com a única conexão emprestada, quem pede outra desiste em 250 ms. O teste mede contra {@link
+   * #AMPLE}, 40 vezes maior, para não depender da carga, e longe dos 30 s que são o padrão do
+   * HikariCP.
+   */
+  @Test
+  void busyPoolGivesUpWaitingForAConnection() throws Exception {
+    try (HikariDataSource pool = pool(1, 1);
+        Connection busy = borrow(pool)) {
+      assertThat(busy).isNotNull();
+      assertTimeoutPreemptively(
+          AMPLE,
+          () ->
+              assertThatExceptionOfType(SQLTransientConnectionException.class)
+                  .isThrownBy(pool::getConnection));
+      assertThat(pool.getConnectionTimeout()).isEqualTo(250);
+    }
+  }
+
+  /** A primeira conexão, que pode passar dos 250 ms enquanto o pool a abre. */
+  private static Connection borrow(HikariDataSource pool) throws SQLException {
+    long until = System.nanoTime() + AMPLE.toNanos();
+    while (true) {
+      try {
+        return pool.getConnection();
+      } catch (SQLTransientConnectionException notYet) {
+        if (System.nanoTime() > until) {
+          throw notYet;
+        }
+      }
+    }
   }
 
   private static HikariDataSource pool(int size, int minimumIdle) {
