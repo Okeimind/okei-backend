@@ -47,6 +47,10 @@ abstract class ApiTestBase {
   @DynamicPropertySource
   static void properties(DynamicPropertyRegistry registry) {
     ApiTestDatabase.register(registry);
+    // Quem confere o saldo exato não pode cair no balde local por lentidão da máquina. Os valores
+    // de produção ficam com o RateLimitConcurrencyIT e o OneBusinessConnection.
+    registry.add("okei.api.rate-limit.statement-timeout", () -> "5s");
+    registry.add("okei.api.rate-limit.store-timeout", () -> "5s");
   }
 
   @BeforeEach
