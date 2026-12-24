@@ -107,6 +107,19 @@ class ProofCoverageTest {
         "audit.AuditActorIT#appendWithoutActorFailsBeforeAnySqlAndWritesNothing",
         "audit.AuditApiShapeTest#noPublicMethodOfTheModuleTakesTheActorOrOnBehalfOf");
     control(
+        "operador conferido antes de ser o ator da ferramenta de operação",
+        "ops.cli.OperationToolIdentityIT"
+            + "#everyCommandRefusesEveryBadIdentityTheSameWayAndWritesNothing",
+        "ops.cli.OperationToolIdentityIT"
+            + "#operatorDeactivatedBetweenRunsStopsCountingInTheNextRunOfTheSameProcess",
+        "ArchitectureTest"
+            + "#opsToolDeclaringAnActorOrAppendingOutsideTheOperatorIdentityIsRejected");
+    control(
+        "cabeça conferida antes de trocar de escopo na mesma transação",
+        "ops.cli.ScopeSwitchTrailIT#failedHeadCheckInsideTheSwitchUndoesTheWholeTransaction",
+        "ops.cli.ScopeSwitchTrailIT"
+            + "#eventInProductionThenInSandboxThenInProductionCommitsThreeChainedEvents");
+    control(
         "catálogo de tipos e campos",
         "audit.AuditPayloadTest#personalCanaryIsRefusedInEveryFieldOfEveryType",
         "audit.AuditPayloadTest#unknownTypeIsRefusedEvenWithAnEmptyPayload");
@@ -273,7 +286,7 @@ class ProofCoverageTest {
   @Test
   void everyControlHasATestThatRuns() {
     assertThat(problems(CONTROLS)).isEmpty();
-    assertThat(CONTROLS).hasSize(29);
+    assertThat(CONTROLS).hasSize(31);
   }
 
   @Test
