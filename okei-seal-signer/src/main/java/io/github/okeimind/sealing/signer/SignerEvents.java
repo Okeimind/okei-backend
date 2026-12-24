@@ -49,6 +49,10 @@ final class SignerEvents {
     logger.log(System.Logger.Level.INFO, line("signer_stopped"));
   }
 
+  void stoppedAccepting() {
+    logger.log(System.Logger.Level.ERROR, line("accept_loop_ended"));
+  }
+
   void signed(UUID requestId, SignRequest request) {
     logger.log(
         System.Logger.Level.INFO,

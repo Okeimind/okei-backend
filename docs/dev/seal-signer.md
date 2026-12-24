@@ -150,6 +150,10 @@ Estes valores têm teto, conferido na subida fora do modo local:
 
 O `read-timeout-ms` é um prazo só para o handshake e a leitura do pedido. Mandar um byte de cada vez não o renova.
 
+O limite de conexões decide quantas threads o processo pede ao sistema. Com `max-connections` em 32, são até 64 além das que ele já usa parado: 32 das conexões e 32 da gravação do registro. O limite de threads ou de processos de onde ele roda precisa cobrir a soma.
+
+Quando o sistema nega uma thread, a conexão é fechada sem resposta e o processo segue atendendo. Se ele deixar de aceitar conexões sem ter sido parado, sai com código 1, para que a política de reinício o suba de novo.
+
 As mensagens de recusa nomeiam a propriedade e nunca trazem o valor.
 
 ## O que a simulação local não prova
@@ -163,7 +167,7 @@ As duas dependem das permissões do provedor e precisam de teste próprio lá.
 
 ```bash
 ./mvnw -B -pl okei-signer-protocol,okei-seal-signer -am verify \
-  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT,SignerStopLogIT' \
+  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT,SignerStopLogIT,SignerAcceptLoopIT' \
   -Dfailsafe.failIfNoSpecifiedTests=false
 ```
 
@@ -177,3 +181,4 @@ Nenhum deles precisa de Docker. O servidor sobe em loopback, com material gerado
 | `SealSignerAnchorIT` | Âncoras e a tabela de origem das ACs de teste |
 | `KeyCustodyScanIT` | Varredura de arquivos e saídas do processo |
 | `SignerStopLogIT` | Parada do processo real: código de saída e o que fica no log |
+| `SignerAcceptLoopIT` | Falhas de atendimento que não param o processo, e a saída quando ele para de aceitar |

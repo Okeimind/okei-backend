@@ -20,8 +20,10 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.function.UnaryOperator;
 import javax.net.ssl.KeyManager;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -61,6 +63,10 @@ final class SignerRig implements AutoCloseable {
   final Map<String, String> properties = new HashMap<>();
   final AtomicInteger signings = new AtomicInteger();
   volatile Consumer<Thread> onSign = thread -> {};
+
+  /** Troca as threads das conexões. */
+  UnaryOperator<ExecutorService> connections = UnaryOperator.identity();
+
   private SealSigner signer;
 
   SignerRig(SealEnvironment environment, Path directory) {
@@ -145,13 +151,15 @@ final class SignerRig implements AutoCloseable {
         keys,
         port,
         clock,
-        opener,
-        real ->
-            (algorithm, digest) -> {
-              signings.incrementAndGet();
-              onSign.accept(Thread.currentThread());
-              return real.sign(algorithm, digest);
-            });
+        new SealSigner.Parts(
+            opener,
+            real ->
+                (algorithm, digest) -> {
+                  signings.incrementAndGet();
+                  onSign.accept(Thread.currentThread());
+                  return real.sign(algorithm, digest);
+                },
+            connections.apply(SealSignerServer.platformThreads())));
   }
 
   int port() {

@@ -111,6 +111,14 @@ class SealSignerDocsTest {
   }
 
   @Test
+  void threadsThatTheConnectionLimitAsksFor() {
+    int connections = OperationalLimits.DEFAULT_CONNECTIONS;
+    assertThat(section(guide, "Configuração"))
+        .contains("`max-connections` em " + connections, "até " + 2 * connections + " além")
+        .contains("sai com código 1");
+  }
+
+  @Test
   void noPlanningIdentifierNorStoryName() {
     assertThat(guide)
         .doesNotContainPattern(Pattern.compile("\\b(FR|NFR|ADR|DP|ARCH|OKEI|EP)-[0-9]"))

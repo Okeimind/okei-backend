@@ -9,6 +9,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Arrays;
+import java.util.concurrent.ExecutorService;
 import java.util.function.UnaryOperator;
 
 /**
@@ -51,17 +52,27 @@ public final class SealSigner implements AutoCloseable {
   /** Sobe com as portas dadas. Um adaptador {@link LocalOnly} só é aceito no modo local. */
   public static SealSigner start(
       SignerProperties properties, PfxKeyPort keys, SignatureLogPort log, Clock clock) {
-    return start(properties, keys, log, clock, SealKey::fromPkcs12, UnaryOperator.identity());
+    return start(properties, keys, log, clock, Parts.standard());
   }
 
-  /** O {@code opener} e o {@code signing} deixam o teste observar a abertura e a assinatura. */
+  /** O que o teste troca para observar ou quebrar a instância. */
+  record Parts(
+      PfxPackage.Pkcs12Opener opener,
+      UnaryOperator<DigestSigning> signing,
+      ExecutorService connections) {
+
+    static Parts standard() {
+      return new Parts(
+          SealKey::fromPkcs12, UnaryOperator.identity(), SealSignerServer.platformThreads());
+    }
+  }
+
   static SealSigner start(
       SignerProperties properties,
       PfxKeyPort keys,
       SignatureLogPort log,
       Clock clock,
-      PfxPackage.Pkcs12Opener opener,
-      UnaryOperator<DigestSigning> signing) {
+      Parts parts) {
     Deployment deployment = Deployment.from(properties);
     SealEnvironment environment = environment(properties);
     OperationalLimits limits = OperationalLimits.from(properties, deployment);
@@ -69,16 +80,18 @@ public final class SealSigner implements AutoCloseable {
     AnchorPolicy anchors = AnchorPolicy.from(properties, deployment, environment);
     ChannelTls tls = ChannelTls.from(properties, environment, clock);
     InetSocketAddress address = address(properties);
-    SealKey key = openKey(properties, environment, keys, opener);
+    SealKey key = openKey(properties, environment, keys, parts.opener());
     anchors.requireAccepted(key.chain(), clock.instant());
 
     SignerEvents events = new SignerEvents(environment);
     SignatureRecorder recorder =
         new SignatureRecorder(log, environment, key.certificate(), clock, limits);
     SignRequestHandler handler =
-        new SignRequestHandler(environment, recorder, signing.apply(new DigestSigner(key)), events);
+        new SignRequestHandler(
+            environment, recorder, parts.signing().apply(new DigestSigner(key)), events);
     try {
-      SealSignerServer server = SealSignerServer.start(address, tls, handler, events, limits);
+      SealSignerServer server =
+          SealSignerServer.start(address, tls, handler, events, limits, parts.connections());
       events.ready(server.port());
       return new SealSigner(server, recorder, events);
     } catch (IOException e) {
@@ -139,6 +152,14 @@ public final class SealSigner implements AutoCloseable {
   /** Porta em que o processo escuta. */
   public int port() {
     return server.port();
+  }
+
+  /** Roda a ação se o processo deixar de aceitar conexões sem {@link #close}. */
+  void whenAcceptingStops(Runnable action) {
+    server.whenAcceptingStops(() -> {
+      events.stoppedAccepting();
+      action.run();
+    });
   }
 
   @Override

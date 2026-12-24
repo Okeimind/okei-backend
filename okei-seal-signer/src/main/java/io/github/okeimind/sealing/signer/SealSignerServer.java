@@ -9,9 +9,9 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
-import java.security.GeneralSecurityException;
 import java.util.Arrays;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -20,6 +20,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 
@@ -39,6 +40,9 @@ final class SealSignerServer implements AutoCloseable {
   private static final int BACKLOG = 50;
   private static final int CLOSE_WAIT_SECONDS = 5;
 
+  /** Sem descritores ou threads livres, a volta seguinte falharia na hora, e o laço giraria. */
+  private static final long PAUSE_AFTER_FAILURE_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
+
   private final ServerSocket listener;
   private final ChannelTls tls;
   private final SignRequestHandler handler;
@@ -46,23 +50,26 @@ final class SealSignerServer implements AutoCloseable {
   private final int readTimeoutMillis;
   private final Semaphore permits;
   private final Set<Socket> open = ConcurrentHashMap.newKeySet();
-  private final ExecutorService connections =
-      Executors.newThreadPerTaskExecutor(
-          Thread.ofPlatform().name("seal-signer-connection-", 0).factory());
+  private final ExecutorService connections;
+  private final CompletableFuture<Void> stoppedAccepting = new CompletableFuture<>();
   private final ScheduledThreadPoolExecutor deadlines =
       new ScheduledThreadPoolExecutor(
           1, Thread.ofPlatform().daemon().name("seal-signer-deadline").factory());
+
+  private volatile boolean closing;
 
   private SealSignerServer(
       ServerSocket listener,
       ChannelTls tls,
       SignRequestHandler handler,
       SignerEvents events,
-      OperationalLimits limits) {
+      OperationalLimits limits,
+      ExecutorService connections) {
     this.listener = listener;
     this.tls = tls;
     this.handler = handler;
     this.events = events;
+    this.connections = connections;
     this.readTimeoutMillis = limits.readTimeoutMillis();
     this.permits = new Semaphore(limits.maxConnections());
     this.deadlines.setRemoveOnCancelPolicy(true);
@@ -73,7 +80,8 @@ final class SealSignerServer implements AutoCloseable {
       ChannelTls tls,
       SignRequestHandler handler,
       SignerEvents events,
-      OperationalLimits limits)
+      OperationalLimits limits,
+      ExecutorService connections)
       throws IOException {
     ServerSocket listener = new ServerSocket();
     try {
@@ -82,9 +90,21 @@ final class SealSignerServer implements AutoCloseable {
       listener.close();
       throw e;
     }
-    SealSignerServer server = new SealSignerServer(listener, tls, handler, events, limits);
+    SealSignerServer server =
+        new SealSignerServer(listener, tls, handler, events, limits, connections);
     Thread.ofPlatform().name("seal-signer-accept").start(server::acceptLoop);
     return server;
+  }
+
+  /** Uma thread de plataforma por conexão. */
+  static ExecutorService platformThreads() {
+    return Executors.newThreadPerTaskExecutor(
+        Thread.ofPlatform().name("seal-signer-connection-", 0).factory());
+  }
+
+  /** Roda a ação se o laço de aceitação acabar sem {@link #close}, mesmo que já tenha acabado. */
+  void whenAcceptingStops(Runnable action) {
+    stoppedAccepting.thenRun(action);
   }
 
   int port() {
@@ -92,15 +112,31 @@ final class SealSignerServer implements AutoCloseable {
   }
 
   private void acceptLoop() {
-    while (!listener.isClosed()) {
-      try {
-        accept(listener.accept());
-      } catch (IOException e) {
-        // Fechado pelo close(), ou falha de uma conexão só: a próxima volta decide.
-        if (!listener.isClosed()) {
-          events.refused(SignerEvents.Reason.CONNECTION_FAILED);
+    try {
+      while (!listener.isClosed()) {
+        try {
+          accept(listener.accept());
+        } catch (Throwable e) {
+          // Também Error, como a falta de threads do sistema: perde-se a conexão, e não o laço.
+          if (!listener.isClosed()) {
+            report(SignerEvents.Reason.CONNECTION_FAILED);
+            LockSupport.parkNanos(PAUSE_AFTER_FAILURE_NANOS);
+          }
         }
       }
+    } finally {
+      if (!closing) {
+        stoppedAccepting.complete(null);
+      }
+    }
+  }
+
+  /** O log também pode falhar quando falta memória, e isso não derruba quem chama. */
+  private void report(SignerEvents.Reason reason) {
+    try {
+      events.refused(reason);
+    } catch (Throwable e) {
+      // Sem onde registrar.
     }
   }
 
@@ -113,8 +149,9 @@ final class SealSignerServer implements AutoCloseable {
     open.add(socket);
     try {
       connections.execute(() -> serve(socket));
-    } catch (RuntimeException e) {
+    } catch (Throwable e) {
       release(socket);
+      throw e;
     }
   }
 
@@ -130,8 +167,8 @@ final class SealSignerServer implements AutoCloseable {
         // A mensagem da exceção pode trazer o que veio pela conexão; só o motivo vai ao log.
         events.refused(reason(e, deadline));
       }
-    } catch (GeneralSecurityException | RuntimeException e) {
-      events.refused(SignerEvents.Reason.INTERNAL_ERROR);
+    } catch (Throwable e) {
+      report(SignerEvents.Reason.INTERNAL_ERROR);
     } finally {
       release(socket);
     }
@@ -194,6 +231,7 @@ final class SealSignerServer implements AutoCloseable {
   /** Para de aceitar, espera os pedidos em curso e fecha o que sobrar. */
   @Override
   public void close() {
+    closing = true;
     try {
       listener.close();
     } catch (IOException e) {
