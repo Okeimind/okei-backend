@@ -61,6 +61,7 @@ class ValidRequestBodyRuleTest {
         new ClassFileImporter()
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             .withImportOption(location -> !location.contains("/io/github/okeimind/devtools/"))
+            .withImportOption(new SealSignerArtifact())
             .importPackages(ROOT);
   }
 
