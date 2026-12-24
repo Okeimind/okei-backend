@@ -4,20 +4,18 @@ import io.github.okeimind.api.ApiLimits;
 import io.github.okeimind.api.json.BodyFieldsException;
 import io.github.okeimind.api.json.FieldNames;
 import io.github.okeimind.shared.DomainException;
-import io.github.okeimind.shared.ErrorCodes;
 import io.github.okeimind.shared.ErrorResponse;
 import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
-import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import org.apache.tomcat.util.http.InvalidParameterException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.MessageSourceResolvable;
-import org.springframework.core.MethodParameter;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -27,31 +25,27 @@ import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.firewall.RequestRejectedException;
-import org.springframework.validation.Errors;
-import org.springframework.validation.FieldError;
-import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
-import org.springframework.web.bind.annotation.PathVariable;
-import org.springframework.web.bind.annotation.RequestHeader;
-import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.InputCoercionException;
 import tools.jackson.databind.exc.MismatchedInputException;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Converte toda exceção que chega ao Spring MVC no {@link ErrorResponse}.
  *
  * <ul>
  *   <li>Corpo ou parâmetro inválido: 422 com {@code validation_failed} e os campos em {@code
- *       fields}. O nome do campo da Bean Validation sai pelo {@link FieldPaths}, sem a chave de
- *       mapa, que vem do cliente.
+ *       fields}. Os das regras de campo saem do {@link ValidationFields}: o nome do JSON, sem a
+ *       chave de mapa, que vem do cliente, um item por campo e a ordem do esquema.
  *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado (inclusive número com
  *       fração em campo inteiro e número fora da faixa do tipo): 422 com {@code validation_failed},
  *       um item por campo, na ordem do corpo, com o motivo {@code unknown_field}, {@code
@@ -78,19 +72,23 @@ import tools.jackson.databind.exc.MismatchedInputException;
 public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
-  private static final String BODY_FIELD = "body";
-  private static final String INVALID = "invalid";
 
   private final int maxFields;
+  private final ValidationFields fields;
 
-  /** Com os tetos padrão. */
+  /** Com os tetos padrão e sem motivo próprio. */
   public ApiExceptionHandler() {
-    this(ApiLimits.defaults());
+    this(ApiLimits.defaults(), JsonMapper.builder().build(), List.of());
   }
 
   @Autowired
-  public ApiExceptionHandler(ApiLimits limits) {
+  ApiExceptionHandler(ApiLimits limits, JsonMapper json, ObjectProvider<OwnReason> ownReasons) {
+    this(limits, json, ownReasons.stream().toList());
+  }
+
+  private ApiExceptionHandler(ApiLimits limits, JsonMapper json, List<OwnReason> ownReasons) {
     this.maxFields = limits.maxErrorFields();
+    this.fields = new ValidationFields(json, ownReasons);
   }
 
   @ExceptionHandler(DomainException.class)
@@ -157,7 +155,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpHeaders headers,
       HttpStatusCode status,
       WebRequest request) {
-    return validationFailed(fieldsOf(exception.getBindingResult()), headers, request);
+    return validationFailed(fields.of(exception), headers, request);
   }
 
   @Override
@@ -166,21 +164,27 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpHeaders headers,
       HttpStatusCode status,
       WebRequest request) {
-    List<FieldViolation> fields = new ArrayList<>();
-    for (ParameterValidationResult result : exception.getParameterValidationResults()) {
-      if (result instanceof Errors errors) {
-        fields.addAll(fieldsOf(errors));
-      } else {
-        String name = parameterName(result.getMethodParameter());
-        for (MessageSourceResolvable error : result.getResolvableErrors()) {
-          fields.add(new FieldViolation(name, reasonOf(error.getCodes())));
-        }
-      }
+    if (exception.isForReturnValue()) {
+      return invalidReturnValue(exception, headers, request);
     }
-    for (MessageSourceResolvable error : exception.getCrossParameterValidationResults()) {
-      fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes())));
-    }
-    return validationFailed(fields, headers, request);
+    return validationFailed(fields.of(exception), headers, request);
+  }
+
+  /**
+   * O valor que o controller devolveu não cumpre a regra dele: a falha é do servidor, e a resposta
+   * é o 500 comum. O log leva só a operação e o tipo da falha, porque a exceção traz o nome do
+   * método e a mensagem da restrição.
+   */
+  private ResponseEntity<Object> invalidReturnValue(
+      HandlerMethodValidationException exception, HttpHeaders headers, WebRequest request) {
+    HttpServletRequest servlet = servletRequest(request);
+    LOG.error(
+        "Invalid return value in {} {}: {}",
+        servlet.getMethod(),
+        servlet.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE),
+        exception.getClass().getSimpleName());
+    return respond(
+        ErrorResponses.forStatus(servlet, 500), headers, HttpStatus.INTERNAL_SERVER_ERROR);
   }
 
   @Override
@@ -190,7 +194,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpStatusCode status,
       WebRequest request) {
     return validationFailed(
-        List.of(new FieldViolation(exception.getParameterName(), "required")), headers, request);
+        List.of(new FieldViolation(exception.getParameterName(), FieldReasons.REQUIRED)),
+        headers,
+        request);
   }
 
   @Override
@@ -220,17 +226,22 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     if (cause instanceof JacksonException value
         && (value instanceof MismatchedInputException || value instanceof InputCoercionException)
         && !value.getPath().isEmpty()) {
-      return List.of(new FieldViolation(FieldNames.forResponse(pathOf(value)), "invalid_format"));
+      return List.of(
+          new FieldViolation(FieldNames.forResponse(pathOf(value)), FieldReasons.INVALID_FORMAT));
     }
     return List.of();
   }
 
-  /** Caminho do campo no formato {@code lista[1].nome}. */
+  /**
+   * Caminho do campo no formato {@code lista[1].nome}, com {@code []} no lugar da chave de mapa.
+   */
   private static String pathOf(JacksonException exception) {
     StringBuilder path = new StringBuilder();
     for (var reference : exception.getPath()) {
       String name = reference.getPropertyName();
-      if (name != null) {
+      if (name != null && isMap(reference.from())) {
+        path.append("[]");
+      } else if (name != null) {
         if (!path.isEmpty()) {
           path.append('.');
         }
@@ -240,6 +251,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       }
     }
     return path.toString();
+  }
+
+  /** O Jackson guarda o mapa em leitura, ou a classe dele, em cada passo do caminho. */
+  private static boolean isMap(@Nullable Object owner) {
+    return owner instanceof Map
+        || owner instanceof Class<?> type && Map.class.isAssignableFrom(type);
   }
 
   @Override
@@ -252,7 +269,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     if (name == null) {
       return super.handleTypeMismatch(exception, headers, status, request);
     }
-    return validationFailed(List.of(new FieldViolation(name, "invalid_format")), headers, request);
+    return validationFailed(
+        List.of(new FieldViolation(name, FieldReasons.INVALID_FORMAT)), headers, request);
   }
 
   @Override
@@ -285,53 +303,6 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         .headers(headers)
         .contentType(MediaType.APPLICATION_JSON)
         .body(typed);
-  }
-
-  private static List<FieldViolation> fieldsOf(Errors errors) {
-    List<FieldViolation> fields = new ArrayList<>();
-    for (FieldError error : errors.getFieldErrors()) {
-      fields.add(new FieldViolation(FieldPaths.of(error), reasonOf(error.getCodes())));
-    }
-    errors
-        .getGlobalErrors()
-        .forEach(error -> fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes()))));
-    return fields;
-  }
-
-  /** O código mais genérico do erro, em snake_case: {@code NotBlank} vira {@code not_blank}. */
-  private static String reasonOf(String @Nullable [] codes) {
-    if (codes == null || codes.length == 0) {
-      return INVALID;
-    }
-    return ErrorCodes.toSnakeCase(codes[codes.length - 1], INVALID);
-  }
-
-  /** Nome público do parâmetro: o da anotação de binding, quando há, senão o do código. */
-  private static String parameterName(MethodParameter parameter) {
-    RequestParam requestParam = parameter.getParameterAnnotation(RequestParam.class);
-    if (requestParam != null) {
-      return firstNonEmpty(requestParam.name(), requestParam.value(), parameter);
-    }
-    RequestHeader requestHeader = parameter.getParameterAnnotation(RequestHeader.class);
-    if (requestHeader != null) {
-      return firstNonEmpty(requestHeader.name(), requestHeader.value(), parameter);
-    }
-    PathVariable pathVariable = parameter.getParameterAnnotation(PathVariable.class);
-    if (pathVariable != null) {
-      return firstNonEmpty(pathVariable.name(), pathVariable.value(), parameter);
-    }
-    return firstNonEmpty("", "", parameter);
-  }
-
-  private static String firstNonEmpty(String name, String value, MethodParameter parameter) {
-    if (!name.isEmpty()) {
-      return name;
-    }
-    if (!value.isEmpty()) {
-      return value;
-    }
-    String declared = parameter.getParameterName();
-    return declared == null ? BODY_FIELD : declared;
   }
 
   private static HttpServletRequest servletRequest(WebRequest request) {

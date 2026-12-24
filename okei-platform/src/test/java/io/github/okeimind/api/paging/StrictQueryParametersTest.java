@@ -47,6 +47,23 @@ class StrictQueryParametersTest extends PagingHttpTestBase {
     assertThat(json(response).path("data")).hasSize(5);
   }
 
+  /** A ordem dos itens é a da declaração da listagem, e não a da consulta. */
+  @Test
+  void invalidLimitAndFilterAreRefusedTogetherInTheDeclaredOrder() {
+    RawHttp.Response response =
+        get(Caller.ACCOUNT_A, ITEMS + "?external_reference=" + "r".repeat(256) + "&limit=0");
+
+    assertThat(response.status()).isEqualTo(422);
+    JsonNode error = json(response).path("error");
+    assertThat(error.path("code").asString()).isEqualTo("validation_failed");
+    assertThat(
+            error
+                .path("fields")
+                .valueStream()
+                .map(item -> item.path("field").asString() + ":" + item.path("reason").asString()))
+        .containsExactly("limit:out_of_range", "external_reference:too_long");
+  }
+
   @Test
   void unknownNameIsRefusedAndNamed() {
     assertUnknown(get(Caller.ACCOUNT_A, ITEMS + "?status=" + canary), "status");

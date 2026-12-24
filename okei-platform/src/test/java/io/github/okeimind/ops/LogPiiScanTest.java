@@ -388,8 +388,8 @@ class LogPiiScanTest {
     String body = bodyByRequest.get("validation-failed");
     assertThat(body)
         .contains("\"code\":\"validation_failed\"")
-        .contains("{\"field\":\"label\",\"reason\":\"not_blank\"}")
-        .contains("{\"field\":\"note\",\"reason\":\"size\"}")
+        .contains("{\"field\":\"label\",\"reason\":\"required\"}")
+        .contains("{\"field\":\"note\",\"reason\":\"too_long\"}")
         .contains("\"request_id\":\"")
         .doesNotContain(secret);
   }
