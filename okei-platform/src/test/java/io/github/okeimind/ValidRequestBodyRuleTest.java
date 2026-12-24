@@ -44,6 +44,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.HttpEntity;
+import org.springframework.http.HttpInputMessage;
+import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
@@ -77,7 +79,9 @@ import org.springframework.web.multipart.MultipartFile;
  * {@link BinaryBody} só entra em rota da lista de operações binárias. O {@link
  * RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
  *
- * <p>Nenhum controller, em qualquer caminho, lê o corpo pelo {@code HttpServletRequest}.
+ * <p>Só as classes de {@link #BODY_READER_CLASSES} leem o corpo da requisição. A regra vale para
+ * toda classe de produção, para o controller não passar a requisição a uma classe de apoio que leia
+ * o corpo por ele.
  */
 class ValidRequestBodyRuleTest {
 
@@ -113,6 +117,18 @@ class ValidRequestBodyRuleTest {
       List.of(
           "java.", "jakarta.", "tools.jackson.", "com.fasterxml.jackson.", "org.springframework.");
 
+  /**
+   * Classes de produção que leem o corpo da requisição: o filtro do teto, a requisição que ele
+   * entrega com o corpo já lido, a captura do corpo para a idempotência e o leitor estrito de JSON.
+   * Os dois últimos leem pela mensagem do Spring. Lista fechada.
+   */
+  private static final Set<String> BODY_READER_CLASSES =
+      Set.of(
+          "io.github.okeimind.api.limits.RequestBodyLimitFilter",
+          "io.github.okeimind.api.limits.BufferedBodyRequest",
+          "io.github.okeimind.idempotency.internal.RequestBodyCapture",
+          "io.github.okeimind.api.json.StrictJsonHttpMessageConverter");
+
   /** Métodos do {@code HttpServletRequest} que entregam o corpo. */
   private static final Set<String> BODY_READERS =
       Set.of("getInputStream", "getReader", "getPart", "getParts");
@@ -122,7 +138,7 @@ class ValidRequestBodyRuleTest {
           + " @ModelAttribute) with @Valid or @Validated in the default group, read no body through"
           + " HttpEntity and, under /v1, take the body only as a @RequestBody DTO";
 
-  static final String READS_DESCRIPTION = "not read the body from the HttpServletRequest";
+  static final String READS_DESCRIPTION = "not read the request body outside the closed list";
 
   private static final BinaryUploads PRODUCTION_UPLOADS =
       new BinaryUploads(RequestBodyLimitFilter.BINARY_UPLOADS);
@@ -169,36 +185,27 @@ class ValidRequestBodyRuleTest {
             });
   }
 
-  static ArchRule controllersDoNotReadTheRequestBody(String root) {
+  static ArchRule onlyListedClassesReadTheRequestBody(String root, Set<String> readers) {
     return classes()
         .that()
         .resideInAPackage(root + "..")
-        .and(DescribedPredicate.describe("are controllers", ValidRequestBodyRuleTest::inController))
         .should(
             new ArchCondition<JavaClass>(READS_DESCRIPTION) {
               @Override
-              public void check(JavaClass controller, ConditionEvents events) {
-                bodyReads(controller)
-                    .forEach(text -> events.add(SimpleConditionEvent.violated(controller, text)));
+              public void check(JavaClass type, ConditionEvents events) {
+                if (!readers.contains(type.getName())) {
+                  bodyReads(type)
+                      .forEach(text -> events.add(SimpleConditionEvent.violated(type, text)));
+                }
               }
             });
   }
 
-  /** O próprio controller ou uma classe declarada dentro dele. */
-  private static boolean inController(JavaClass type) {
-    return ControllerMappings.isController(type)
-        || type.getEnclosingClass().map(ValidRequestBodyRuleTest::inController).orElse(false);
-  }
-
-  /** Chamadas que leem o corpo pela requisição, na classe e nas superclasses dela. */
-  static List<String> bodyReads(JavaClass controller) {
-    return Stream.concat(Stream.of(controller), controller.getAllRawSuperclasses().stream())
-        .flatMap(type ->
-            Stream.<JavaCodeUnitAccess<?>>concat(
-                type.getMethodCallsFromSelf().stream(),
-                type.getMethodReferencesFromSelf().stream()))
-        .filter(access -> BODY_READERS.contains(access.getTarget().getName()))
-        .filter(access -> access.getTargetOwner().isAssignableTo(ServletRequest.class))
+  /** Chamadas e referências de método da classe que leem o corpo da requisição. */
+  static List<String> bodyReads(JavaClass type) {
+    return Stream.<JavaCodeUnitAccess<?>>concat(
+            type.getMethodCallsFromSelf().stream(), type.getMethodReferencesFromSelf().stream())
+        .filter(ValidRequestBodyRuleTest::readsTheBody)
         .map(access ->
             access.getOrigin().getFullName()
                 + " reads the body with "
@@ -207,6 +214,17 @@ class ValidRequestBodyRuleTest {
         .distinct()
         .sorted()
         .toList();
+  }
+
+  /** Leitura pela API do Servlet ou pela mensagem do Spring; a resposta de um cliente HTTP não. */
+  private static boolean readsTheBody(JavaCodeUnitAccess<?> access) {
+    JavaClass owner = access.getTargetOwner();
+    String name = access.getTarget().getName();
+    return owner.isAssignableTo(ServletRequest.class)
+        ? BODY_READERS.contains(name)
+        : name.equals("getBody")
+            && owner.isAssignableTo(HttpInputMessage.class)
+            && !owner.isAssignableTo(ClientHttpResponse.class);
   }
 
   /**
@@ -333,8 +351,12 @@ class ValidRequestBodyRuleTest {
   }
 
   @Test
-  void productionControllersDoNotReadTheRequestBody() {
-    controllersDoNotReadTheRequestBody(ROOT).check(production);
+  void onlyTheListedProductionClassesReadTheRequestBody() {
+    onlyListedClassesReadTheRequestBody(ROOT, BODY_READER_CLASSES).check(production);
+
+    assertThat(
+            production.stream().filter(type -> !bodyReads(type).isEmpty()).map(JavaClass::getName))
+        .containsExactlyInAnyOrderElementsOf(BODY_READER_CLASSES);
   }
 
   /** Nenhuma operação do contrato recebe corpo binário ainda. */
@@ -451,11 +473,12 @@ class ValidRequestBodyRuleTest {
     String request = "(jakarta.servlet.http.HttpServletRequest) reads the body with ";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
 
-    assertThatThrownBy(() -> controllersDoNotReadTheRequestBody(FIXTURES).check(fixtures))
+    assertThatThrownBy(
+            () -> onlyListedClassesReadTheRequestBody(FIXTURES, Set.of()).check(fixtures))
         .isInstanceOf(AssertionError.class)
         .satisfies(error ->
             assertThat(error.getMessage())
-                .contains("should " + READS_DESCRIPTION + "' was violated (5 times)")
+                .contains("should " + READS_DESCRIPTION + "' was violated (7 times)")
                 .contains(
                     reader + "stream" + request + "getInputStream of the request",
                     reader + "text" + request + "getReader of the request",
@@ -464,8 +487,10 @@ class ValidRequestBodyRuleTest {
                     FIXTURES
                         + ".api.RequestReaderController$Helper.read"
                         + request
-                        + "getInputStream of the request")
-                .doesNotContain("RawBodyController"));
+                        + "getInputStream of the request",
+                    FIXTURES + ".support.BodyText.of" + request + "getReader of the request",
+                    FIXTURES + ".support.BodyText.first" + request + "getBody of the request")
+                .doesNotContain("RawBodyController", "ForwardingController"));
   }
 
   /**
