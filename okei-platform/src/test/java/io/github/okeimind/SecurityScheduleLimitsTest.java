@@ -5,8 +5,10 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.shared.MutableClock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
@@ -22,6 +24,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 import org.springframework.mock.env.MockEnvironment;
+import org.springframework.scheduling.support.CronExpression;
 
 /**
  * Os pisos e os tetos dos agendamentos de segurança, um caso por propriedade e por limite, com a
@@ -206,7 +209,9 @@ class SecurityScheduleLimitsTest {
         Arguments.of(
             REWRITE,
             "PT1H",
-            new String[] {"0 */15 * * * *", "0 0 * * * *", "@hourly", "* * * * * *"},
+            new String[] {
+              "0 */15 * * * *", "0 0 * * * *", "@hourly", "* * * * * *", "* 0-20 * * * *"
+            },
             Stream.concat(Stream.of(off), Stream.of("0 0 */2 * * *", "0 0 8-18 * * *", "@daily"))
                 .toArray(String[]::new)),
         Arguments.of(
@@ -226,7 +231,7 @@ class SecurityScheduleLimitsTest {
       assertStarts(property, expression);
     }
     for (String expression : refused) {
-      assertRefused(property, expression, "at most " + largestGap, "next 7 days");
+      assertRefused(property, expression, "at most " + largestGap, "next 366 days");
       if (expression.strip().length() > 1) {
         assertThatThrownBy(() -> start(production(property, expression)))
             .hasMessageNotContaining(expression);
@@ -256,14 +261,91 @@ class SecurityScheduleLimitsTest {
   }
 
   /**
-   * O que a janela de 7 dias não vê: a expressão que pula os dias 29 a 31 sobe no meio do mês e é
-   * recusada quando a janela alcança o intervalo.
+   * Um mês só, parte do mês, o último dia, o mês sem o dia 29, o ano sem fevereiro e a semana sem
+   * um dia: o intervalo que falta aparece na janela em qualquer dia de subida, inclusive quando a
+   * expressão ainda dispara todo dia.
    */
-  @Test
-  void aGapBeyondTheSevenDayWindowIsNotSeenAtStartup() {
-    assertStarts(VERIFIER, "0 0 3 1-28 * *");
-    clock.set(Instant.parse("2026-12-26T10:00:00Z"));
-    assertRefused(VERIFIER, "0 0 3 1-28 * *");
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "2026-12-13T10:07:03.123456Z",
+        "2027-01-01T00:00:00Z",
+        "2027-01-02T12:00:00Z",
+        "2027-01-10T12:00:00Z",
+        "2027-03-01T12:00:00.500Z",
+        "2028-02-01T12:00:00Z"
+      })
+  void aCronThatSkipsPartOfTheYearIsRefusedOnAnyDay(String now) {
+    clock.set(Instant.parse(now));
+    for (String expression :
+        new String[] {
+          "0 30 3 * 1 *",
+          "0 30 3 1-20 * *",
+          "0 30 3 1-28 * *",
+          "0 30 3 1-28,30,31 * *",
+          "0 30 3 L * *",
+          "0 30 3 * 1,3-12 *",
+          "0 30 3 * * MON-SAT",
+          "0 30 3 29 2 *"
+        }) {
+      assertRefused(VERIFIER, expression, "next 366 days");
+    }
+    for (String expression :
+        new String[] {"0 0 * * 1 *", "0 0 * 1-20 * *", "0 0 * L * *", "* * * * 1 *"}) {
+      assertRefused(REWRITE, expression, "next 366 days");
+    }
+    assertStarts(VERIFIER, "0 30 3 * * *");
+    assertStarts(REWRITE, "0 */15 * * * *");
+  }
+
+  /**
+   * A conferência salta disparos dentro do prazo. O resultado é o mesmo de percorrer um por um,
+   * inclusive nas expressões de vários disparos juntos com um intervalo no limite ou logo acima.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "0 0 * * * *",
+        "0 0,59 * * * *",
+        "0 */7 * * * *",
+        "30 0-20 * * * *",
+        "0 0-5 */2 * * *",
+        "0 0 0-22 * * *",
+        "0 30 3 * * *",
+        "0 0 3,4 * * *",
+        "0 0 0,12 * * *",
+        "0 0 6-18 * * *",
+        "0 0 3 1-30 * *",
+        "0 0 3 * 2-12 *",
+        "0 0 0 * * SUN,TUE,WED,THU,FRI,SAT"
+      })
+  void skippingRunsGivesTheSameAnswerAsVisitingEveryRun(String expression) {
+    assertThat(starts(REWRITE, expression)).isEqualTo(largestGap(expression, Duration.ofHours(1)));
+    assertThat(starts(VERIFIER, expression)).isEqualTo(largestGap(expression, Duration.ofDays(1)));
+  }
+
+  private boolean starts(String property, String expression) {
+    try {
+      start(production(property, expression));
+      return true;
+    } catch (IllegalStateException e) {
+      return false;
+    }
+  }
+
+  /** Percorre todos os disparos de 366 dias e diz se nenhum intervalo passa do teto. */
+  private boolean largestGap(String expression, Duration ceiling) {
+    CronExpression cron = CronExpression.parse(expression);
+    ZonedDateTime last = clock.instant().atZone(ZoneOffset.UTC);
+    ZonedDateTime end = last.plusDays(366);
+    while (last.isBefore(end)) {
+      ZonedDateTime next = cron.next(last);
+      if (next == null || Duration.between(last, next).compareTo(ceiling) > 0) {
+        return false;
+      }
+      last = next;
+    }
+    return true;
   }
 
   // Modo local

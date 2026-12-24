@@ -64,7 +64,9 @@ class KeyMaintenanceSchedulesTest {
     "okei.keystore.rewrite.cron,-",
     "okei.keystore.rewrite.cron,0 0 0 1 * *",
     "okei.keystore.rewrite.cron,0 0 */2 * * *",
+    "okei.keystore.rewrite.cron,0 0 * * 1 *",
     "okei.privacy.destruction-verifier.cron,-",
+    "okei.privacy.destruction-verifier.cron,0 30 3 * 1 *",
     "okei.privacy.destruction-verifier.cron,0 0 0 1 * *"
   })
   void aCronThatStopsTheControlIsRefusedOutsideTheLocalMode(String property, String expression) {

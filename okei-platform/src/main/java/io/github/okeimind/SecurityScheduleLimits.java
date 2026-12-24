@@ -24,14 +24,15 @@ import org.springframework.scheduling.support.CronExpression;
  * milissegundos. Propriedade ausente fica com o padrão do código, que está dentro dos limites;
  * vazia ou ilegível é recusada. Nenhum valor é corrigido.
  *
- * <p>O maior intervalo de um {@code cron} se mede entre os disparos dos próximos {@link
- * #CRON_WINDOW}, em UTC, inclusive até o primeiro disparo depois da janela. A expressão que só abre
- * um intervalo maior depois disso não é vista na subida.
+ * <p>O maior intervalo de um {@code cron} se mede da subida ao primeiro disparo e entre os disparos
+ * dos próximos {@link #CRON_WINDOW}, em UTC, inclusive até o primeiro depois da janela. Dia do mês,
+ * mês e dia da semana são listas independentes, então o que uma expressão pula, inclusive o dia 29
+ * ou fevereiro inteiro, aparece em qualquer janela desse tamanho.
  */
 final class SecurityScheduleLimits {
 
   /** Janela em que os disparos de um {@code cron} são percorridos. */
-  static final Duration CRON_WINDOW = Duration.ofDays(7);
+  static final Duration CRON_WINDOW = Duration.ofDays(366);
 
   /**
    * Limites de uma duração, os dois incluídos. Sem piso, vale qualquer duração positiva até o teto.
@@ -120,16 +121,26 @@ final class SecurityScheduleLimits {
       return false;
     }
     CronExpression expression = CronExpression.parse(value);
+    Duration half = limit.largestGap().dividedBy(2);
     ZonedDateTime last = clock.instant().atZone(ZoneOffset.UTC);
     ZonedDateTime end = last.plus(CRON_WINDOW);
     while (last.isBefore(end)) {
-      ZonedDateTime next = expression.next(last);
-      if (next == null || Duration.between(last, next).compareTo(limit.largestGap()) > 0) {
-        return false;
+      // Um disparo na segunda metade do prazo prova que nenhum intervalo até ele passa do teto,
+      // sem percorrer os do meio: o cron de segundo em segundo tem mais de 31 milhões na janela
+      ZonedDateTime next = expression.next(last.plus(half));
+      if (next == null || beyond(limit, last, next)) {
+        next = expression.next(last);
+        if (next == null || beyond(limit, last, next)) {
+          return false;
+        }
       }
       last = next;
     }
     return true;
+  }
+
+  private static boolean beyond(CronLimit limit, ZonedDateTime from, ZonedDateTime to) {
+    return Duration.between(from, to).compareTo(limit.largestGap()) > 0;
   }
 
   private static String describe(DurationLimit limit) {
