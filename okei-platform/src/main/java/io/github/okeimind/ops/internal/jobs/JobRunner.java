@@ -1,9 +1,12 @@
 package io.github.okeimind.ops.internal.jobs;
 
+import io.github.okeimind.ops.EphemeralValue;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobQueue;
 import io.github.okeimind.ops.PermanentJobFailureException;
+import io.github.okeimind.ops.PhasedJobHandler;
+import io.github.okeimind.ops.TypedJobHandler;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import io.github.okeimind.tenancy.TenantContext;
@@ -12,9 +15,18 @@ import java.time.Duration;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * Laço de execução: reivindica um lote por tipo e roda cada job no {@link TenantContext}, com o
@@ -23,6 +35,11 @@ import org.slf4j.LoggerFactory;
  * failed} quando as tentativas acabam. Um job cujo tenant não fecha não chega ao tratador e segue o
  * mesmo caminho de falha. Com {@link PermanentJobFailureException}, o job vai a {@code failed} na
  * hora, com a classe da causa.
+ *
+ * <p>O tratador {@link PhasedJobHandler} roda em três fases: a transação que prepara, a chamada sem
+ * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
+ * O valor que passa entre as fases fica numa variável local desta classe e é descartado no fim.
+ * Esses jobs são reivindicados um a um, para o lease de cada um contar só o tempo dele.
  */
 public class JobRunner {
 
@@ -32,20 +49,36 @@ public class JobRunner {
 
   private final JobStore store;
   private final TenantContext tenants;
-  private final Map<String, JobHandler> handlers;
+  private final Map<String, TypedJobHandler> handlers;
   private final Clock clock;
   private final Backoff backoff;
   private final int batchSize;
   private final Duration lease;
+  private final LongSupplier nanoTime;
 
   public JobRunner(
       JobStore store,
       TenantContext tenants,
-      Collection<JobHandler> handlers,
+      Collection<? extends TypedJobHandler> handlers,
       Clock clock,
       Backoff backoff,
       int batchSize,
       Duration lease) {
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime);
+  }
+
+  /**
+   * @param nanoTime relógio monotônico, em nanossegundos, que mede quanto do lease já passou
+   */
+  JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      LongSupplier nanoTime) {
     this.store = store;
     this.tenants = tenants;
     this.handlers = byType(handlers);
@@ -53,6 +86,12 @@ public class JobRunner {
     this.backoff = backoff;
     this.batchSize = batchSize;
     this.lease = lease;
+    this.nanoTime = nanoTime;
+    for (TypedJobHandler handler : this.handlers.values()) {
+      if (handler instanceof PhasedJobHandler<?, ?> phased) {
+        requireLeaseLongerThanTheDeadlines(phased, lease);
+      }
+    }
   }
 
   public Set<String> types() {
@@ -70,15 +109,43 @@ public class JobRunner {
 
   /** Busca e executa um lote do tipo. Devolve quantos jobs reivindicou. */
   public int runOnce(String type) {
-    JobHandler handler = handlers.get(type);
+    TypedJobHandler handler = handlers.get(type);
     if (handler == null) {
       throw new IllegalArgumentException("no handler for job type " + type);
     }
-    var claimed = store.claim(type, batchSize, lease);
-    for (ClaimedJob job : claimed) {
-      process(handler, job);
+    return switch (handler) {
+      case JobHandler single -> {
+        var claimed = store.claim(type, batchSize, lease);
+        for (ClaimedJob job : claimed) {
+          process(job, () -> tenants.run(job.scope(), status -> execute(single, job)));
+        }
+        yield claimed.size();
+      }
+      case PhasedJobHandler<?, ?> phased -> runPhasedOneByOne(type, phased);
+    };
+  }
+
+  /**
+   * Reivindica um job por vez, até o tamanho do lote. Com o lote inteiro reivindicado de uma vez, o
+   * lease do último correria durante as chamadas externas dos anteriores.
+   */
+  private int runPhasedOneByOne(String type, PhasedJobHandler<?, ?> handler) {
+    if (TransactionSynchronizationManager.isActualTransactionActive()) {
+      throw new IllegalStateException("three-phase jobs do not run inside an open transaction");
     }
-    return claimed.size();
+    int count = 0;
+    while (count < batchSize) {
+      // Antes da reivindicação: a medida nunca é menor que o tempo já gasto do lease no banco.
+      long claimedAt = nanoTime.getAsLong();
+      var claimed = store.claim(type, 1, lease);
+      if (claimed.isEmpty()) {
+        break;
+      }
+      ClaimedJob job = claimed.getFirst();
+      process(job, () -> runPhases(handler, job, claimedAt));
+      count++;
+    }
+    return count;
   }
 
   /** Repete {@link #runOnce()} enquanto algum tipo devolver o lote cheio. */
@@ -92,31 +159,33 @@ public class JobRunner {
     } while (full);
   }
 
-  private void process(JobHandler handler, ClaimedJob claimed) {
+  private void process(ClaimedJob claimed, Runnable work) {
     try {
-      tenants.run(claimed.scope(), status -> execute(handler, claimed));
+      work.run();
     } catch (LeaseLostException e) {
       LOG.warn("job {} of type {} lost its lease before finishing", claimed.id(), claimed.type());
     } catch (HandlerFailedException e) {
       recordFailure(claimed, e.getCause());
+    } catch (PhaseFailedException e) {
+      if (e.failure instanceof Error error) {
+        LOG.error(
+            "job {} of type {} ended with {} and keeps its lease",
+            claimed.id(),
+            claimed.type(),
+            error.getClass().getName());
+        throw new PhaseError(error);
+      }
+      recordFailure(claimed, e.failure);
     } catch (RuntimeException e) {
       recordFailure(claimed, e);
     }
   }
 
   private void execute(JobHandler handler, ClaimedJob claimed) {
-    StoredJob stored = store.find(claimed.id()).orElseThrow(LeaseLostException::new);
-    if (!"running".equals(stored.status()) || stored.attempts() != claimed.attempt()) {
-      throw new LeaseLostException();
-    }
-    if (claimed.attempt() > stored.maxAttempts()) {
-      // A última tentativa não terminou dentro do lease: o worker morreu ou travou.
-      store.fail(claimed, clock.instant(), LEASE_EXPIRED);
-      LOG.warn("job {} of type {} failed: lease expired", claimed.id(), claimed.type());
+    Job job = start(claimed).orElse(null);
+    if (job == null) {
       return;
     }
-    Job job =
-        new Job(claimed.id(), stored.type(), claimed.tenant(), stored.payload(), claimed.attempt());
     try {
       handler.handle(job);
     } catch (Exception e) {
@@ -124,6 +193,126 @@ public class JobRunner {
     }
     if (!store.complete(claimed, clock.instant())) {
       throw new LeaseLostException();
+    }
+  }
+
+  /** Confere o lease e monta o job. Vazio se as tentativas acabaram e o job foi encerrado. */
+  private Optional<Job> start(ClaimedJob claimed) {
+    StoredJob stored = ownedJob(claimed);
+    if (claimed.attempt() > stored.maxAttempts()) {
+      // A última tentativa não terminou dentro do lease: o worker morreu ou travou.
+      store.fail(claimed, clock.instant(), LEASE_EXPIRED);
+      LOG.warn("job {} of type {} failed: lease expired", claimed.id(), claimed.type());
+      return Optional.empty();
+    }
+    return Optional.of(
+        new Job(
+            claimed.id(), stored.type(), claimed.tenant(), stored.payload(), claimed.attempt()));
+  }
+
+  /** Lê o job e recusa o que já foi reivindicado por outro worker ou já terminou. */
+  private StoredJob ownedJob(ClaimedJob claimed) {
+    StoredJob stored = store.find(claimed.id()).orElseThrow(LeaseLostException::new);
+    if (!"running".equals(stored.status()) || stored.attempts() != claimed.attempt()) {
+      throw new LeaseLostException();
+    }
+    return stored;
+  }
+
+  private <V, R> void runPhases(
+      PhasedJobHandler<V, R> handler, ClaimedJob claimed, long claimedAt) {
+    // Guardado assim que prepare devolve: o descarte vale também quando a primeira fase falha
+    // depois disso, na segunda conferência do lease ou no COMMIT.
+    var held = new AtomicReference<@Nullable EphemeralValue<V>>();
+    try {
+      Job job =
+          tenants
+              .call(
+                  claimed.scope(),
+                  transactionWithin(handler.prepareDeadline()),
+                  status -> prepare(handler, claimed, held))
+              .orElse(null);
+      EphemeralValue<V> value = held.get();
+      if (job == null || value == null) {
+        return;
+      }
+      if (nanoTime.getAsLong() - claimedAt >= lease.toNanos()) {
+        // Outro worker já pode ter o job. A chamada sairia fora da reserva.
+        throw new LeaseLostException();
+      }
+      R result =
+          phase(() -> Objects.requireNonNull(handler.call(job, value), "result of the call"));
+      tenants.run(
+          claimed.scope(),
+          transactionWithin(handler.applyDeadline()),
+          status -> {
+            // Concluir primeiro prende a linha do job e confere o token: sem o lease, o tratador
+            // não chega a gravar. Se ele falhar, a conclusão é desfeita junto.
+            if (!store.complete(claimed, clock.instant())) {
+              throw new LeaseLostException();
+            }
+            phase(() -> {
+              handler.apply(job, value, result);
+              return true;
+            });
+          });
+    } finally {
+      EphemeralValue<V> value = held.get();
+      if (value != null) {
+        value.discard();
+      }
+    }
+  }
+
+  private <V> Optional<Job> prepare(
+      PhasedJobHandler<V, ?> handler,
+      ClaimedJob claimed,
+      AtomicReference<@Nullable EphemeralValue<V>> held) {
+    Optional<Job> started = start(claimed);
+    if (started.isEmpty()) {
+      return started;
+    }
+    held.set(
+        phase(() ->
+            Objects.requireNonNull(handler.prepare(started.get()), "value of the first phase")));
+    // De novo, depois do tratador: se o lease venceu enquanto ele gravava e outro worker pegou o
+    // job, o que esta tentativa gravou não pode ir ao COMMIT por cima da tentativa nova.
+    ownedJob(claimed);
+    return started;
+  }
+
+  private static <T> T phase(Callable<T> work) {
+    try {
+      return work.call();
+    } catch (Throwable e) {
+      throw new PhaseFailedException(e);
+    }
+  }
+
+  private static TransactionDefinition transactionWithin(Duration deadline) {
+    var definition = new DefaultTransactionDefinition();
+    definition.setTimeout(Math.toIntExact(wholeSeconds(deadline).toSeconds()));
+    return definition;
+  }
+
+  /** O prazo da transação é contado em segundos: a fração sobe. */
+  private static Duration wholeSeconds(Duration deadline) {
+    return Duration.ofSeconds(deadline.plusMillis(999).toSeconds());
+  }
+
+  private static void requireLeaseLongerThanTheDeadlines(
+      PhasedJobHandler<?, ?> handler, Duration lease) {
+    Duration prepare = handler.prepareDeadline();
+    Duration call = handler.callDeadline();
+    Duration apply = handler.applyDeadline();
+    if (!prepare.isPositive() || !call.isPositive() || !apply.isPositive()) {
+      throw new IllegalStateException(
+          "the deadlines of job type " + handler.type() + " must be positive");
+    }
+    if (lease.compareTo(wholeSeconds(prepare).plus(call).plus(wholeSeconds(apply))) <= 0) {
+      throw new IllegalStateException(
+          "okei.jobs.lease must be longer than the sum of the deadlines of job type "
+              + handler.type());
     }
   }
 
@@ -167,14 +356,18 @@ public class JobRunner {
     }
   }
 
-  private static Map<String, JobHandler> byType(Collection<JobHandler> handlers) {
-    Map<String, JobHandler> byType = new LinkedHashMap<>();
-    for (JobHandler handler : handlers) {
+  private static Map<String, TypedJobHandler> byType(
+      Collection<? extends TypedJobHandler> handlers) {
+    Map<String, TypedJobHandler> byType = new LinkedHashMap<>();
+    for (TypedJobHandler handler : handlers) {
       String type = handler.type();
       if (type == null || !JobQueue.TYPE_FORMAT.matcher(type).matches()) {
         throw new IllegalStateException("invalid job type in " + handler.getClass().getName());
       }
-      JobHandler previous = byType.putIfAbsent(type, handler);
+      if (handler instanceof JobHandler && handler instanceof PhasedJobHandler) {
+        throw new IllegalStateException("two execution modes for job type " + type);
+      }
+      TypedJobHandler previous = byType.putIfAbsent(type, handler);
       if (previous != null) {
         throw new IllegalStateException("two handlers for job type " + type);
       }
@@ -193,6 +386,32 @@ public class JobRunner {
   static final class HandlerFailedException extends RuntimeException {
     HandlerFailedException(Exception cause) {
       super(cause);
+    }
+  }
+
+  /**
+   * Leva a falha de uma fase para fora da transação. A exceção do tratador fica num campo, e não na
+   * causa: o gerenciador de transação registra a exceção que atravessa a transação quando o
+   * rollback falha, e a mensagem do tratador pode trazer o valor da primeira fase.
+   */
+  static final class PhaseFailedException extends RuntimeException {
+    private final transient Throwable failure;
+
+    PhaseFailedException(Throwable failure) {
+      super("job phase failed", null, false, false);
+      this.failure = failure;
+    }
+  }
+
+  /**
+   * O {@link Error} de uma fase, já fora da transação, sem a mensagem nem a causa: quem o recebe é
+   * o agendador, que registra a exceção inteira. Fica a classe do original e a pilha dele. O job
+   * segue com o lease, como numa queda.
+   */
+  static final class PhaseError extends Error {
+    PhaseError(Error original) {
+      super("job phase ended with " + original.getClass().getName(), null, false, true);
+      setStackTrace(original.getStackTrace());
     }
   }
 }

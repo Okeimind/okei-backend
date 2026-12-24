@@ -1,10 +1,12 @@
 package io.github.okeimind.ops.internal.jobs;
 
-import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobQueue;
+import io.github.okeimind.ops.PhasedJobHandler;
+import io.github.okeimind.ops.TypedJobHandler;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
 import java.time.Clock;
+import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
@@ -14,6 +16,8 @@ import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.Profiles;
 
 /**
  * Liga a fila quando a aplicação tem banco. Sem {@code DataSource}, como nos perfis que ainda não
@@ -21,6 +25,8 @@ import org.springframework.context.annotation.Bean;
  *
  * <p>O {@link Clock} e o {@link UuidV7Generator} vêm do módulo {@code shared}; o {@link
  * TenantContext}, do módulo {@code tenancy}.
+ *
+ * <p>O tratador de três fases só é aceito no perfil {@code worker}.
  *
  * <p>O laço de execução e as tarefas recorrentes ficam em {@link JobsBackgroundAutoConfiguration}.
  */
@@ -32,6 +38,9 @@ import org.springframework.context.annotation.Bean;
 @ConditionalOnSingleCandidate(DataSource.class)
 @EnableConfigurationProperties(JobProperties.class)
 public class JobsAutoConfiguration {
+
+  /** Papéis que chamam serviço externo a partir da fila. Fora deles, o tratador impede a subida. */
+  private static final Profiles THREE_PHASE_ROLES = Profiles.of("worker");
 
   @Bean
   JobStore jobStore(DataSource dataSource) {
@@ -47,9 +56,21 @@ public class JobsAutoConfiguration {
   JobRunner jobRunner(
       JobStore store,
       TenantContext tenants,
-      ObjectProvider<JobHandler> handlers,
+      ObjectProvider<TypedJobHandler> handlers,
       JobProperties properties,
-      Clock clock) {
+      Clock clock,
+      Environment environment) {
+    List<TypedJobHandler> registered = handlers.orderedStream().toList();
+    if (!environment.acceptsProfiles(THREE_PHASE_ROLES)) {
+      for (TypedJobHandler handler : registered) {
+        if (handler instanceof PhasedJobHandler) {
+          throw new IllegalStateException(
+              "three-phase handler of job type "
+                  + handler.type()
+                  + " is allowed only in the worker profile");
+        }
+      }
+    }
     Backoff backoff =
         new Backoff(
             properties.backoffBase(),
@@ -57,12 +78,6 @@ public class JobsAutoConfiguration {
             properties.backoffJitter(),
             () -> ThreadLocalRandom.current().nextDouble());
     return new JobRunner(
-        store,
-        tenants,
-        handlers.orderedStream().toList(),
-        clock,
-        backoff,
-        properties.batchSize(),
-        properties.lease());
+        store, tenants, registered, clock, backoff, properties.batchSize(), properties.lease());
   }
 }

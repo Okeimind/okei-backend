@@ -45,6 +45,7 @@ import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -67,6 +68,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * decide.
  */
 @Testcontainers
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SchemaConstraintsIT {
 
   private static final Logger CARELESS_CALLER =
@@ -286,9 +288,14 @@ class SchemaConstraintsIT {
               + " (signer_id) WHERE ((status = 'active'::text) AND (origin = ANY"
               + " (ARRAY['creation'::text, 'reissue'::text])))");
 
+  /** As migrações sobre as quais os testes rodam; a cadeia de outro administrador troca aqui. */
+  MigratedPostgres migrated(PostgreSQLContainer container) throws SQLException {
+    return MigratedPostgres.migrate(container);
+  }
+
   @BeforeAll
-  static void migrate() throws SQLException {
-    database = MigratedPostgres.migrate(POSTGRES);
+  void migrate() throws SQLException {
+    database = migrated(POSTGRES);
     try (Connection admin = database.admin()) {
       TenantFixtures.createOrganization(admin, ORG_X, "org-x", NOW);
       TenantFixtures.createOrganization(admin, ORG_Y, "org-y", NOW);

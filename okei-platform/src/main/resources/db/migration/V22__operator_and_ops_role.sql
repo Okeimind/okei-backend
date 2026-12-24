@@ -29,63 +29,75 @@
 --
 -- A migração não define senha: quem cria a senha e a injeta é o ambiente, como em V1.
 --
--- O papel roda também com um administrador do banco sem superusuário, que tem CREATEROLE,
--- CREATEDB e BYPASSRLS e pode assumir o app_migrator. Por isso o bloco abaixo: cria o papel se ele
--- não existe (a criação simultânea em outro banco do mesmo cluster chega como unique_violation, e
--- não como duplicate_object); lê o pg_roles e emite ALTER ROLE só com as cláusulas que diferem,
--- então um papel criado por outro administrador com os atributos certos passa sem que quem migra
--- tenha ADMIN sobre ele; confere SUPERUSER e REPLICATION sem alterar, porque só um superusuário
--- os tira: com um dos dois, a migração falha nomeando o papel e o atributo; e confere a filiação.
--- O app_ops não é membro de papel nenhum (lista esperada vazia): um app_ops pré-criado como
--- membro do app_migrator assumiria o dono das tabelas e tiraria a RLS forçada, e a migração falha
--- nomeando o papel e cada papel a mais.
+-- O papel é objeto do cluster, e quem migra pode ser um administrador sem superusuário, com
+-- CREATEROLE. O bloco segue o da V1: cria o papel que falta, recusa o que tem atributo ou filiação
+-- a mais e dá, com aviso, o atributo que falta. Um papel criado por outro administrador com os
+-- atributos certos passa sem que quem migra tenha ADMIN sobre ele. O app_ops não é membro de papel
+-- nenhum: como membro do app_migrator, ele assumiria o dono das tabelas e tiraria a RLS forçada.
 
 DO $$
 DECLARE
+  expected    record;
   actual      record;
-  clauses     text := '';
+  excess      text;
   memberships text;
+  clauses     text;
 BEGIN
-  BEGIN
-    CREATE ROLE app_ops;
-  EXCEPTION WHEN duplicate_object OR unique_violation THEN
-    NULL;
-  END;
-  SELECT rolsuper, rolreplication, rolcanlogin, rolcreatedb, rolcreaterole, rolbypassrls
-    INTO actual
-    FROM pg_catalog.pg_roles
-   WHERE rolname = 'app_ops';
-  IF actual.rolsuper THEN
-    RAISE EXCEPTION 'role app_ops has the SUPERUSER attribute; remove it before this migration';
-  END IF;
-  IF actual.rolreplication THEN
-    RAISE EXCEPTION 'role app_ops has the REPLICATION attribute; remove it before this migration';
-  END IF;
-  SELECT pg_catalog.string_agg(granted.rolname, ', ' ORDER BY granted.rolname)
-    INTO memberships
-    FROM pg_catalog.pg_auth_members m
-    JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid
-    JOIN pg_catalog.pg_roles member ON member.oid = m.member
-   WHERE member.rolname = 'app_ops';
-  IF memberships IS NOT NULL THEN
-    RAISE EXCEPTION 'role app_ops is a member of %; remove the membership before this migration',
-      memberships;
-  END IF;
-  IF NOT actual.rolcanlogin THEN
-    clauses := clauses || ' LOGIN';
-  END IF;
-  IF actual.rolcreatedb THEN
-    clauses := clauses || ' NOCREATEDB';
-  END IF;
-  IF actual.rolcreaterole THEN
-    clauses := clauses || ' NOCREATEROLE';
-  END IF;
-  IF actual.rolbypassrls THEN
-    clauses := clauses || ' NOBYPASSRLS';
-  END IF;
-  IF clauses <> '' THEN
-    EXECUTE 'ALTER ROLE app_ops' || clauses;
-  END IF;
+  FOR expected IN
+    SELECT * FROM (VALUES
+      ('app_ops', true, false, ARRAY[]::text[])
+    ) AS role (name, can_login, bypass_rls, member_of)
+  LOOP
+    BEGIN
+      EXECUTE format('CREATE ROLE %I', expected.name)
+        || CASE WHEN expected.can_login THEN ' LOGIN' ELSE '' END
+        || CASE WHEN expected.bypass_rls THEN ' BYPASSRLS' ELSE '' END;
+    EXCEPTION WHEN duplicate_object OR unique_violation THEN
+      NULL;
+    END;
+    SELECT rolsuper, rolreplication, rolcanlogin, rolcreatedb, rolcreaterole, rolbypassrls
+      INTO actual
+      FROM pg_catalog.pg_roles
+     WHERE rolname = expected.name;
+    SELECT pg_catalog.string_agg(attribute.name, ', ' ORDER BY attribute.name)
+      INTO excess
+      FROM (VALUES
+        ('SUPERUSER', actual.rolsuper),
+        ('REPLICATION', actual.rolreplication),
+        ('BYPASSRLS', actual.rolbypassrls AND NOT expected.bypass_rls),
+        ('CREATEROLE', actual.rolcreaterole),
+        ('CREATEDB', actual.rolcreatedb),
+        ('LOGIN', actual.rolcanlogin AND NOT expected.can_login)
+      ) AS attribute (name, present)
+     WHERE attribute.present;
+    IF excess IS NOT NULL THEN
+      RAISE EXCEPTION 'role % has the % attribute; remove it before this migration',
+        expected.name, excess;
+    END IF;
+    SELECT pg_catalog.string_agg(granted.rolname, ', ' ORDER BY granted.rolname)
+      INTO memberships
+      FROM pg_catalog.pg_auth_members m
+      JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid
+      JOIN pg_catalog.pg_roles member ON member.oid = m.member
+     WHERE member.rolname = expected.name
+       AND granted.rolname <> ALL (expected.member_of);
+    IF memberships IS NOT NULL THEN
+      RAISE EXCEPTION 'role % is a member of %; remove the membership before this migration',
+        expected.name, memberships;
+    END IF;
+    clauses := '';
+    IF expected.can_login AND NOT actual.rolcanlogin THEN
+      RAISE WARNING 'role % lacks the LOGIN attribute; this migration adds it', expected.name;
+      clauses := clauses || ' LOGIN';
+    END IF;
+    IF expected.bypass_rls AND NOT actual.rolbypassrls THEN
+      RAISE WARNING 'role % lacks the BYPASSRLS attribute; this migration adds it', expected.name;
+      clauses := clauses || ' BYPASSRLS';
+    END IF;
+    IF clauses <> '' THEN
+      EXECUTE format('ALTER ROLE %I', expected.name) || clauses;
+    END IF;
+  END LOOP;
 END
 $$;
 

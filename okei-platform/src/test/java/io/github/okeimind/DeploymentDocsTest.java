@@ -1,0 +1,172 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.okeimind.shared.ExpectedRoleMemberships;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Termos-chave da implantação das migrações que precisam continuar no guia dela, no guia do
+ * ambiente local e no README. Confere os termos na seção certa, sem fixar a frase.
+ */
+class DeploymentDocsTest {
+
+  private static final String GUIDE = "docs/dev/implantacao-das-migracoes.md";
+  private static final String RECREATE = "docker compose --env-file .okei-local/ports.env down -v";
+
+  private static String read(String path) throws IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    return Files.readString(
+        module.toAbsolutePath().getParent().resolve(path), StandardCharsets.UTF_8);
+  }
+
+  /** Texto da seção que começa no título {@code heading}, até o próximo do mesmo nível ou acima. */
+  private static String section(String text, String heading) {
+    int start = text.indexOf("\n" + heading + "\n");
+    assertThat(start).as("seção %s", heading).isNotNegative();
+    int level = heading.indexOf(' ');
+    int end = text.length();
+    for (int depth = 1; depth <= level; depth++) {
+      int next = text.indexOf("\n" + "#".repeat(depth) + " ", start + 1);
+      end = next < 0 ? end : Math.min(end, next);
+    }
+    return text.substring(start, end);
+  }
+
+  @Test
+  void guideListsThePreconditionsOfTheMainAdministrator() throws IOException {
+    assertThat(section(read(GUIDE), "## Pré-condições do administrador do banco principal"))
+        .contains("| Dono do banco |", "| `CREATEROLE` |", "| `BYPASSRLS` |")
+        .contains("`SUPERUSER` não é preciso", "Critério de escolha do ambiente de banco");
+  }
+
+  @Test
+  void guideListsThePreconditionsOfTheKeystoreAdministrator() throws IOException {
+    assertThat(section(read(GUIDE), "## Pré-condições do administrador do keystore"))
+        .contains("| Dono do banco do keystore |", "| `CREATEROLE` |")
+        .contains("pg_switch_wal", "pg_ls_waldir", "pg_checkpoint")
+        .contains("WITH GRANT OPTION")
+        .contains("pg_checkpoint TO keystore_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE");
+  }
+
+  @Test
+  void guideSaysWhatTheMigrationsCreateChangeAndOnlyCheck() throws IOException {
+    assertThat(section(read(GUIDE), "## O que as migrações fazem com cada papel"))
+        .contains("`unique_violation`", "`SUPERUSER`", "`REPLICATION`", "`ALTER ROLE`")
+        .contains("role <papel> has the <atributo> attribute", "role <papel> is a member of")
+        .contains("`BYPASSRLS`, `CREATEROLE`, `CREATEDB`, ou `LOGIN`")
+        .contains("role <papel> lacks the <atributo> attribute; this migration adds it")
+        .contains("`ExpectedRoleMemberships`", "A migração não define senha");
+  }
+
+  @Test
+  void guideListsTheMembershipsOfTheAdministrator() throws IOException {
+    String guide = read(GUIDE);
+
+    assertThat(section(guide, "## Filiações do administrador"))
+        .contains(
+            "| `app_migrator` | `SET TRUE, INHERIT TRUE` |",
+            "| `app_bootstrap` | `SET TRUE, INHERIT TRUE` |",
+            "| `app_queue` | `SET TRUE, INHERIT TRUE` |",
+            "| `ks_migrator` | `SET TRUE, INHERIT TRUE` |")
+        .contains("`CREATE` no schema `public`");
+    assertThat(section(guide, "## Papéis criados por outro administrador"))
+        .contains("GRANT app_migrator, app_bootstrap, app_queue TO", "GRANT ks_migrator TO");
+  }
+
+  @Test
+  void guideAsksForCustodyOfTheAdministratorCredential() throws IOException {
+    assertThat(section(read(GUIDE), "### Custódia da credencial do administrador"))
+        .contains("permanentes", "`SECURITY DEFINER`", "`resolve_credential`", "`claim_jobs`")
+        .contains("O controle é a custódia");
+  }
+
+  /** A consulta e os comandos rodam no {@code ManagedAdminMigrationIT}; aqui, a lista de papéis. */
+  @Test
+  void guideListsTheRolesToKeepAfterALeakedCredential() throws IOException {
+    String section = section(read(GUIDE), "### Suspeita de vazamento da credencial");
+    List<String> lists =
+        Pattern.compile("ARRAY\\[([^\\]]*'app_api'[^\\]]*)\\]")
+            .matcher(section)
+            .results()
+            .map(list -> list.group(1))
+            .toList();
+
+    assertThat(lists).as("a consulta e o fim das sessões da aplicação").hasSize(2);
+    assertThat(lists)
+        .allSatisfy(list ->
+            assertThat(Pattern.compile("'(\\w+)'").matcher(list).results().map(r -> r.group(1)))
+                .containsExactlyInAnyOrderElementsOf(ExpectedRoleMemberships.all().keySet()));
+    assertThat(section).contains("não encerra o acesso", "A aplicação cai junto");
+  }
+
+  /** Fora de ordem, o intruso ainda conectado desfaz o passo anterior. */
+  @Test
+  void guideKeepsTheOrderOfTheStepsAfterALeakedCredential() throws IOException {
+    assertThat(section(read(GUIDE), "### Suspeita de vazamento da credencial"))
+        .containsSubsequence(
+            "1. Troque a senha do administrador",
+            "2. Liste os papéis",
+            "3. Desative todos os papéis sem explicação numa transação só",
+            "encerre as sessões de todos eles",
+            "4. Troque a senha de todos os papéis de login da aplicação e, depois, encerre",
+            "5. Em cada banco do cluster, veja o que cada papel estranho possui",
+            "6. Remova o papel",
+            "7. Compare o `pg_dump -s`",
+            "8. Repita a lista");
+  }
+
+  @Test
+  void guideSaysWhatEachFailureMeans() throws IOException {
+    assertThat(section(read(GUIDE), "## Quando a migração falha"))
+        .contains(
+            "does not own database", "role <papel> has the <atributo> attribute", "is a member of")
+        .contains("permission denied to create role", "`CREATEROLE` ou `BYPASSRLS`")
+        .contains("tuple concurrently updated", "migrar um banco por vez")
+        .contains("role ks_maintainer lacks", "pg_monitor", "V9__wal_cycle_grants_check.sql")
+        .contains("a chave destruída fica no `pg_wal` sem prazo em tempo")
+        .contains("não serve para o keystore");
+  }
+
+  @Test
+  void guideSaysThatPublishedMigrationsDoNotChange() throws IOException {
+    String guide = read(GUIDE);
+
+    assertThat(section(guide, "## Migração publicada não muda"))
+        .contains("`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas cinco migrações")
+        .contains("maior que a última publicada", "`outOfOrder`");
+    assertThat(section(guide, "## Regras para migração nova"))
+        .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
+  }
+
+  /** A seção se acha pela mensagem do Flyway e traz os três comandos na ordem. */
+  @Test
+  void localGuideTellsHowToRecreateTheDatabaseAfterTheChecksumMismatch() throws IOException {
+    String guide = read("docs/dev/ambiente-local.md");
+
+    assertThat(section(guide, "### Checksum mismatch: recriar o banco local"))
+        .contains("Migration checksum mismatch for migration version 1")
+        .containsSubsequence(
+            RECREATE,
+            "rm -rf .okei-local/worm",
+            "docker compose --env-file .okei-local/ports.env up -d --wait")
+        .contains("não mudam", "Testcontainers", "só para essas cinco migrações")
+        .contains("`MigrationChecksumTest`");
+    assertThat(guide).contains(GUIDE);
+  }
+
+  @Test
+  void readmeAndTheIsolationGuideCiteTheGuideAndTheRecreation() throws IOException {
+    assertThat(section(read("README.md"), "## Banco de dados"))
+        .contains(GUIDE, "Migration checksum mismatch", RECREATE, ".okei-local/worm")
+        .contains("da V1, da V6 e da V22", "só para essas cinco migrações");
+    assertThat(section(read("docs/dev/tenant-isolation.md"), "## Quem aplica a V1"))
+        .contains(GUIDE, "`CREATEROLE`", "`BYPASSRLS`");
+  }
+}

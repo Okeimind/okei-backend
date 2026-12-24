@@ -87,8 +87,30 @@ Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-cr
 A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
 
 1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V22 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
-2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
+2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, confere os atributos e mantém as senhas. O script do Compose cria os papéis com os atributos certos, então ela não altera nenhum; um atributo a mais num deles faria a migração falhar. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
+
+### Checksum mismatch: recriar o banco local
+
+Os blocos de papel da V1, da V6 e da V22 do banco principal e da V1 e da V3 do keystore foram corrigidos na origem, para a mesma cadeia rodar com um administrador sem superusuário. O checksum das cinco mudou, e o Flyway recusa a migração editada num banco que já a aplicou. A aplicação não sobe, e o log traz:
+
+```
+Migration checksum mismatch for migration version 1
+```
+
+Todo banco local criado antes disso precisa ser recriado. Em cada clone ou worktree que tenha um Compose:
+
+```sh
+docker compose --env-file .okei-local/ports.env down -v
+rm -rf .okei-local/worm
+docker compose --env-file .okei-local/ports.env up -d --wait
+```
+
+A WORM local sai junto porque guarda checkpoints que o banco novo não tem (`docs/dev/anchor.md`). As credenciais de `.okei-local/compose.env` e a chave mestra do KMS local não mudam. Os `*IT` com Testcontainers criam o banco a cada execução e não pedem nada.
+
+A exceção vale só para essas cinco migrações e só para essa correção: depois dela, nenhuma migração publicada muda. O `MigrationChecksumTest` guarda a lista com o SHA-256 de cada migração, e o build recusa a edição de uma publicada. O `flyway repair` não serve aqui: ele aceita o checksum novo e deixa o banco sem as concessões que a correção acrescentou.
+
+As pré-condições de quem migra, no banco principal e no keystore, estão em `docs/dev/implantacao-das-migracoes.md`.
 
 ## Chave mestra do KMS local
 

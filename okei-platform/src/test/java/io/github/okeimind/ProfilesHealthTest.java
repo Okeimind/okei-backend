@@ -11,6 +11,8 @@ import io.github.okeimind.audit.verify.TrailSource;
 import io.github.okeimind.iam.OrganizationCredentials;
 import io.github.okeimind.iam.operator.OperatorIdentity;
 import io.github.okeimind.iam.operator.Operators;
+import io.github.okeimind.ops.PhasedJobHandler;
+import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KeystoreTestSupport;
@@ -439,6 +441,17 @@ class ProfilesHealthTest {
     void wormPortExistsOnlyInTheWorkerOfThisTest() {
       assertThat(context.getBeanNamesForType(WormPort.class))
           .hasSize(profile.equals("worker") ? 1 : 0);
+    }
+
+    /**
+     * O {@code JobRunner}, onde fica o modo de três fases, só existe no worker. A recusa do
+     * tratador de três fases nos outros perfis com banco está no {@code JobPhasesContractTest}.
+     */
+    @Test
+    void jobRunnerExistsOnlyInTheWorker() {
+      assertThat(context.getBeanNamesForType(JobRunner.class))
+          .hasSize(profile.equals("worker") ? 1 : 0);
+      assertThat(context.getBeanNamesForType(PhasedJobHandler.class)).isEmpty();
     }
 
     /**
