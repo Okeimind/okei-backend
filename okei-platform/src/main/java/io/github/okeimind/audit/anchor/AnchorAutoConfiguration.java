@@ -37,6 +37,7 @@ import org.springframework.core.env.Environment;
     afterName = {
       "io.github.okeimind.ops.internal.jobs.JobsBackgroundAutoConfiguration",
       "io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration",
+      "io.github.okeimind.shared.adapters.worm.S3WormAutoConfiguration",
       "io.github.okeimind.shared.adapters.tsa.TsaAutoConfiguration"
     })
 @Profile("worker")

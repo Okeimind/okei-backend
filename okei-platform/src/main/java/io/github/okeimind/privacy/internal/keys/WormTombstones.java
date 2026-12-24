@@ -20,7 +20,7 @@ import java.util.UUID;
 /**
  * Lápides da WORM, em {@code tombstones/{ambiente}/{key_ref}}: o JCS de {@code key_ref}, {@code
  * destroyed_at} (ISO-8601 em UTC, com milissegundos) e {@code reason}, e nada mais. A gravação é só
- * se a chave não existir; a leitura usa a versão mais antiga.
+ * se a chave não existir, conferido antes de gravar; a leitura usa a versão mais antiga.
  */
 public final class WormTombstones {
 
@@ -66,12 +66,18 @@ public final class WormTombstones {
   }
 
   /**
-   * Grava a lápide só se a chave não existir.
+   * Grava a lápide só se a chave não existir. A chave é lida antes: sem escrita condicional no
+   * provedor, uma gravação repetida é recusada só depois de deixar uma segunda versão, que fica até
+   * o fim da retenção. Duas chamadas simultâneas ainda podem gravar as duas nesse modo.
    *
    * @return vazio quando gravou agora; a lápide que já estava, quando a chave existia
    */
   public Optional<Tombstone> putIfAbsent(KeyEnvironment environment, Tombstone tombstone) {
     String key = TombstoneWormKeys.of(environment, tombstone.keyRef());
+    Stored stored = read(key);
+    if (stored.versions() > 0) {
+      return Optional.of(stored.tombstone().orElse(tombstone));
+    }
     try {
       worm.putIfAbsent(key, content(tombstone));
       return Optional.empty();

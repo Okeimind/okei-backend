@@ -31,6 +31,7 @@ import org.springframework.context.annotation.Profile;
     afterName = {
       "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
       "io.github.okeimind.shared.adapters.worm.LocalWormAutoConfiguration",
+      "io.github.okeimind.shared.adapters.worm.S3WormAutoConfiguration",
       "io.github.okeimind.tenancy.internal.TenancyAutoConfiguration"
     })
 @Profile("worker")
