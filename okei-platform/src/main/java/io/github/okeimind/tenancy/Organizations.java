@@ -1,5 +1,6 @@
 package io.github.okeimind.tenancy;
 
+import io.github.okeimind.shared.DisplayNames;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -50,17 +51,18 @@ public interface Organizations {
    */
   void create(UUID id, String name, Instant createdAt);
 
-  /** Estado da organização, se o escopo aberto a enxerga. */
+  /**
+   * Estado da organização, se o escopo aberto a enxerga, com a linha travada até o fim da
+   * transação.
+   */
   Optional<Status> status(UUID id);
 
   /** Muda o estado; devolve quantas linhas mudaram (zero fora do escopo da organização). */
   int changeStatus(UUID id, Status status);
 
-  /** Se o nome é aceito: de 1 a 200 caracteres, sem ser só espaço. */
+  /** Se o nome é aceito: a regra de {@link DisplayNames}. */
   static boolean validName(@Nullable String name) {
-    return name != null
-        && !name.isBlank()
-        && name.codePointCount(0, name.length()) <= MAX_NAME_LENGTH;
+    return DisplayNames.isValid(name);
   }
 
   /** Estado a partir do valor gravado, para a implementação. */

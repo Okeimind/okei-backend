@@ -57,7 +57,15 @@ class OperatorDocsTest {
         .contains("último operador ativo")
         .contains("trava consultiva")
         .contains("pg_try_advisory_xact_lock")
-        .contains("sem gravar nada");
+        .contains("sem gravar nada")
+        .contains("índice único parcial")
+        .contains("`created_by <> id`")
+        .contains("`status_changed_at >= created_at`")
+        .contains("A regra do último operador ativo é da ferramenta, sem gatilho no banco")
+        .contains("consegue inativar todos")
+        .contains("o `--bootstrap` não serve, porque a tabela não está vazia")
+        .contains(
+            "reativar um operador por SQL com a credencial do `app_ops`, ou com o administrador do banco");
   }
 
   @Test
@@ -71,7 +79,10 @@ class OperatorDocsTest {
         .contains("identifica o operador, mas não o autentica")
         .contains("pode se declarar outro operador ativo")
         .contains("custódia da credencial do `app_ops`")
-        .contains("autenticação forte");
+        .contains("autenticação forte")
+        .contains("O que a credencial do `app_ops` permite por SQL direto")
+        .contains("desativar e reativar organização sem evento de trilha")
+        .contains("gravar evento encadeado com qualquer tipo de ator");
   }
 
   @Test
@@ -115,7 +126,11 @@ class OperatorDocsTest {
         .contains("uma vez")
         .contains("Organização:", "Credencial:", "Chave:")
         .contains("SQLSTATE")
-        .contains("Failing row contains");
+        .contains("Failing row contains")
+        .contains("sai com 7")
+        .contains("`erro: output_failed`")
+        .contains("`key_id`")
+        .contains("Se a conexão com o banco cair durante o `COMMIT`");
     assertThat(section(guide, "Cadeia da organização"))
         .contains("scope_type = organization")
         .contains("account_id` nulo")
@@ -126,7 +141,8 @@ class OperatorDocsTest {
         .contains("cada ambiente")
         .contains("mesma transação")
         .contains("switchScope")
-        .contains("SET CONSTRAINTS ALL IMMEDIATE")
+        .contains("SET CONSTRAINTS public.audit_event_head_covers IMMEDIATE")
+        .contains("Outra restrição adiada não é antecipada")
         .contains("403")
         .contains("16 segundos");
     assertThat(section(guide, "Regras de build"))
@@ -138,6 +154,25 @@ class OperatorDocsTest {
     assertThat(section(guide, "Ferramenta interna nova"))
         .contains("OperatorIdentity")
         .contains("on_behalf_of");
+  }
+
+  @Test
+  void organizationRowLockNameRuleAndPasswordOutsideTheShellHistoryAreDescribed() {
+    assertThat(section(guide, "Organização e credencial de organização"))
+        .contains("`FOR UPDATE`")
+        .contains("relê o estado confirmado");
+    assertThat(section(guide, "Comandos"))
+        .contains("nenhum caractere de controle")
+        .contains("espaço de largura zero")
+        .contains("7 quando o comando gravou e a saída padrão falhou");
+    assertThat(section(guide, "Como rodar"))
+        .contains("histórico do shell")
+        .contains("read -rs SPRING_DATASOURCE_PASSWORD")
+        .contains("permissão 600")
+        .doesNotContain("SPRING_DATASOURCE_PASSWORD=<");
+    assertThat(localEnvironment)
+        .contains("Limite do perfil `local`")
+        .contains("inclusive a do `app_ops`");
   }
 
   @Test

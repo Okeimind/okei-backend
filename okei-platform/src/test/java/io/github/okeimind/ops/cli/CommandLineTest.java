@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.ops.cli.CommandLine.Invocation;
 import io.github.okeimind.ops.cli.CommandLine.UsageException;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -90,6 +91,65 @@ class CommandLineTest {
           .hasMessage(messages[i])
           .hasMessageNotContaining(canary);
     }
+  }
+
+  /**
+   * Nome com caractere de controle, de formatação ou invisível é recusado, na organização e no
+   * operador: sequência de terminal, quebra de linha, controle sozinho, espaço de largura zero,
+   * marca de direção, caractere nulo, surrogate solto, separador de linha e nome só de espaços não
+   * separáveis.
+   */
+  @Test
+  void nameWithControlFormatOrOnlyInvisibleCharactersIsRefused() {
+    List<String> names =
+        List.of(
+            "a\u001b[31mvermelho\u001b[0m",
+            "linha\nChave: ak_live_falsa",
+            "\u0001",
+            "\u200b",
+            "\u202eabc",
+            "a\u0000b",
+            "\ud800",
+            "a\u2028b",
+            "\u00a0\u00a0",
+            "tab\tnome");
+    for (String name : names) {
+      assertThatThrownBy(() ->
+              CommandLine.parse(
+                  new String[] {
+                    "create-organization", "--environment", "production", "--name", name
+                  }))
+          .as(escape(name))
+          .hasMessage("invalid_value --name");
+      assertThatThrownBy(() ->
+              CommandLine.parse(new String[] {"register-operator", "--bootstrap", "--name", name}))
+          .as(escape(name))
+          .hasMessage("invalid_value --name");
+    }
+  }
+
+  @Test
+  void nameWithAccentsSpacesAndSymbolsIsAccepted() throws UsageException {
+    for (String name :
+        List.of("Organização São João", "Ana-Maria d'Ávila", "Org & Cia. (filial 2)")) {
+      assertThat(
+              CommandLine.parse(
+                      new String[] {
+                        "create-organization", "--environment", "sandbox", "--name", name
+                      })
+                  .option("name"))
+          .isEqualTo(name);
+    }
+  }
+
+  private static String escape(String value) {
+    StringBuilder text = new StringBuilder();
+    value
+        .codePoints()
+        .forEach(c ->
+            text.append(
+                c < 32 || c > 126 ? String.format("\\u%04x", c) : String.valueOf((char) c)));
+    return text.toString();
   }
 
   @Test

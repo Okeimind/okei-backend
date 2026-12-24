@@ -70,6 +70,15 @@ public final class OpsToolFakes {
     return id;
   }
 
+  /** Roda o comando com as saídas dadas e devolve o código de saída. */
+  public int execute(PrintStream out, PrintStream err, String... args) {
+    try {
+      return commands().execute(CommandLine.parse(args), out, err);
+    } catch (CommandLine.UsageException usage) {
+      throw new AssertionError(usage);
+    }
+  }
+
   /** Roda o comando como a ferramenta, com os argumentos já conferidos. */
   public Output run(String... args) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
@@ -210,7 +219,7 @@ public final class OpsToolFakes {
               + "."
               + Base64.getUrlEncoder().withoutPadding().encodeToString(secret);
       lastKey = key;
-      return new Issued(id, ApiKey.of(key), SCOPES);
+      return new Issued(id, HexFormat.of().formatHex(keyId), ApiKey.of(key), SCOPES);
     }
   }
 

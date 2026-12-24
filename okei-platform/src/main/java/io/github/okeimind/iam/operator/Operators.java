@@ -2,6 +2,7 @@ package io.github.okeimind.iam.operator;
 
 import io.github.okeimind.iam.internal.OperatorRepository;
 import io.github.okeimind.iam.operator.OperatorRegistryException.Reason;
+import io.github.okeimind.shared.DisplayNames;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.Objects;
@@ -42,11 +43,9 @@ public final class Operators {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
-  /** Se o nome de exibição é aceito: de 1 a 200 caracteres, sem ser só espaço. */
+  /** Se o nome de exibição é aceito: a regra de {@link DisplayNames}. */
   public static boolean validName(@Nullable String name) {
-    return name != null
-        && !name.isBlank()
-        && name.codePointCount(0, name.length()) <= MAX_NAME_LENGTH;
+    return DisplayNames.isValid(name);
   }
 
   /**

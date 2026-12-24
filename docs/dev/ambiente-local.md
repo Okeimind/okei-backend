@@ -68,6 +68,8 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 | `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
 
+Limite do perfil `local`: ele importa o `.okei-local/compose.env` inteiro, com a senha de todos os papéis, inclusive a do `app_ops`. Qualquer processo que suba com o perfil `local`, em qualquer papel, lê essas senhas. Fora do modo local, a senha de cada papel vem da implantação, e o perfil `local` não sobe.
+
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
 
 | Arquivo | Variáveis |

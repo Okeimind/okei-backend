@@ -37,16 +37,19 @@ public interface OrganizationCredentials {
   Issued issue(UUID id, UUID organizationId, String environment, Instant createdAt);
 
   /**
-   * Credencial emitida: o id, a chave e os escopos. O {@link #toString()} não mostra a chave.
+   * Credencial emitida: o id, o {@code key_id} público, a chave e os escopos. O {@link #toString()}
+   * não mostra a chave.
    *
    * @param id id da credencial
+   * @param keyId {@code key_id} público da chave, que localiza a credencial e não autentica
    * @param key a chave inteira, para mostrar uma vez
    * @param scopes escopos gravados
    */
-  record Issued(UUID id, ApiKey key, List<String> scopes) {
+  record Issued(UUID id, String keyId, ApiKey key, List<String> scopes) {
 
     public Issued {
       Objects.requireNonNull(id, "id");
+      Objects.requireNonNull(keyId, "keyId");
       Objects.requireNonNull(key, "key");
       scopes = List.copyOf(scopes);
     }

@@ -56,12 +56,11 @@ final class TenantContextOpener {
   }
 
   /**
-   * Roda agora, no contexto aberto, as conferências adiadas que estão pendentes na transação. Uma
-   * conferência adiada que lê tabela de tenant (como a da cabeça da trilha) roda com o contexto que
-   * estiver aberto quando ela dispara; sem isto, depois de uma troca de escopo ela rodaria no
-   * {@code COMMIT} com o escopo errado e não veria a própria linha. Depois do comando, as
-   * constraints adiáveis ficam imediatas até o fim da transação, e quem precisa adiar uma de novo
-   * adia, como a escrita da trilha faz a cada evento.
+   * Roda agora, no contexto aberto, a conferência adiada da cabeça da trilha que está pendente na
+   * transação. Ela lê {@code audit_chain} sob a RLS com o contexto que estiver aberto quando
+   * dispara; sem isto, depois de uma troca de escopo ela rodaria no {@code COMMIT} com o escopo
+   * errado e não veria a própria cabeça. Depois do comando, ela fica imediata até o fim da
+   * transação, e a escrita da trilha a adia de novo a cada evento.
    */
   void runPendingDeferredChecks() {
     if (!TransactionSynchronizationManager.isActualTransactionActive()) {
@@ -77,7 +76,13 @@ final class TenantContextOpener {
     }
   }
 
-  private static final String IMMEDIATE = "SET CONSTRAINTS ALL IMMEDIATE";
+  /**
+   * A única restrição adiada do banco, a conferência da cabeça da trilha. Só ela é antecipada: uma
+   * restrição adiada nova não muda de modo na troca de escopo, e o teste de catálogo com a lista
+   * fixa das restrições adiadas obriga quem a criar a rever a troca.
+   */
+  private static final String IMMEDIATE =
+      "SET CONSTRAINTS public.audit_event_head_covers IMMEDIATE";
 
   /**
    * Conferência adiada recusada na troca de escopo. Leva só o SQLSTATE: a mensagem do PostgreSQL

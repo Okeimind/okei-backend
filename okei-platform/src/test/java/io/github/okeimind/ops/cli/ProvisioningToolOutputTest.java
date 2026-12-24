@@ -5,6 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.iam.operator.OperatorRegistryException;
 import io.github.okeimind.ops.cli.OpsToolFakes.Output;
 import io.github.okeimind.tenancy.TenantContextException;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.PrintStream;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -44,6 +49,48 @@ class ProvisioningToolOutputTest {
     assertThat(lines.get(3)).isEqualTo(OpsCommands.KEY_NOTICE);
     assertThat(run.out().indexOf(tool.lastKey)).isEqualTo(run.out().lastIndexOf(tool.lastKey));
     assertThat(tool.appended).containsExactly("organization.created", "credential.created");
+  }
+
+  /**
+   * Saída padrão que falha depois do {@code COMMIT} (fechada, cano quebrado, disco cheio): a
+   * ferramenta não sai com 0 e diz na saída de erro o que foi gravado, com o {@code key_id} e a
+   * instrução de reemitir, sem a chave.
+   */
+  @Test
+  void brokenStandardOutputDoesNotExitWithZeroAndTellsWhatWasRecorded() {
+    PrintStream broken =
+        new PrintStream(
+            new OutputStream() {
+              @Override
+              public void write(int b) throws IOException {
+                throw new IOException("Broken pipe");
+              }
+            },
+            true,
+            StandardCharsets.UTF_8);
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+    int exit =
+        tool.execute(
+            broken,
+            new PrintStream(err, true, StandardCharsets.UTF_8),
+            "create-organization",
+            "--environment",
+            "production",
+            "--name",
+            "Organização",
+            "--operator",
+            operator.toString());
+
+    String key = String.valueOf(tool.lastKey);
+    List<String> lines = List.of(err.toString(StandardCharsets.UTF_8).split("\n"));
+    assertThat(exit).isEqualTo(ExitCode.OUTPUT_FAILED);
+    assertThat(lines.get(0)).isEqualTo("erro: output_failed");
+    assertThat(lines.get(1)).matches("Organização: [0-9a-f-]{36}");
+    assertThat(lines.get(2)).matches("Credencial: [0-9a-f-]{36}");
+    assertThat(lines.get(3)).isEqualTo("key_id: " + key.substring(8, 40));
+    assertThat(lines.get(4)).isEqualTo(OpsCommands.LOST_KEY_NOTICE);
+    assertThat(err.toString(StandardCharsets.UTF_8)).doesNotContain(key.substring(41));
   }
 
   @Test

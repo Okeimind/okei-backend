@@ -25,5 +25,11 @@ final class ExitCode {
   /** A ferramenta não subiu. */
   static final int STARTUP_FAILED = 6;
 
+  /**
+   * O comando gravou, mas a saída padrão falhou (fechada, cano quebrado, disco cheio). A saída de
+   * erro diz o que foi gravado; a chave de uma credencial nova se perdeu e precisa de reemissão.
+   */
+  static final int OUTPUT_FAILED = 7;
+
   private ExitCode() {}
 }

@@ -63,11 +63,27 @@ final class OpsCommands {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
+  /** Aviso da saída de erro quando a saída padrão falha depois de uma credencial gravada. */
+  static final String LOST_KEY_NOTICE =
+      "A credencial foi gravada, mas a chave não chegou à saída padrão e não pode ser mostrada de"
+          + " novo. Emita outra com issue-organization-credential.";
+
+  /**
+   * Resultado de um comando: as linhas da saída padrão e o que a saída de erro diz se a saída
+   * padrão falhar. As linhas de recuperação nunca trazem a chave.
+   */
+  record Outcome(List<String> lines, List<String> recovery) {
+
+    static Outcome of(List<String> lines) {
+      return new Outcome(lines, lines);
+    }
+  }
+
   /** Executa o comando e devolve o código de saída. */
   int execute(Invocation invocation, PrintStream out, PrintStream err) {
-    List<String> lines;
+    Outcome outcome;
     try {
-      lines =
+      outcome =
           switch (invocation.command()) {
             case CommandLine.REGISTER_OPERATOR -> registerOperator(invocation);
             case CommandLine.DEACTIVATE_OPERATOR -> deactivateOperator(invocation);
@@ -83,31 +99,39 @@ final class OpsCommands {
       return fail(failure, err);
     }
     // A transação já fez COMMIT: só agora a saída é escrita.
-    lines.forEach(out::println);
+    outcome.lines().forEach(out::println);
     out.flush();
+    if (out.checkError()) {
+      // O PrintStream engole a falha de escrita: sem esta conferência, a ferramenta sairia com 0
+      // e a chave de uma credencial já gravada se perderia sem aviso.
+      err.println("erro: output_failed");
+      outcome.recovery().forEach(err::println);
+      err.flush();
+      return ExitCode.OUTPUT_FAILED;
+    }
     return ExitCode.OK;
   }
 
   // Operadores
 
-  private List<String> registerOperator(Invocation invocation) {
+  private Outcome registerOperator(Invocation invocation) {
     String name = invocation.required(NAME);
     UUID id =
         invocation.flag(CommandLine.BOOTSTRAP)
             ? operators.bootstrap(ids.next(), name)
             : operators.register(ids.next(), name, invocation.option(OPERATOR));
-    return List.of("Operador: " + id);
+    return Outcome.of(List.of("Operador: " + id));
   }
 
-  private List<String> deactivateOperator(Invocation invocation) {
+  private Outcome deactivateOperator(Invocation invocation) {
     UUID target = invocation.uuid(TARGET);
     operators.deactivate(target, invocation.option(OPERATOR));
-    return List.of("Operador inativado: " + target);
+    return Outcome.of(List.of("Operador inativado: " + target));
   }
 
   // Organização
 
-  private List<String> createOrganization(Invocation invocation) {
+  private Outcome createOrganization(Invocation invocation) {
     String environment = invocation.required(ENVIRONMENT);
     UUID organization = ids.next();
     UUID credential = ids.next();
@@ -122,14 +146,20 @@ final class OpsCommands {
                     credential,
                     now,
                     invocation.option(OPERATOR)));
-    return List.of(
-        "Organização: " + organization,
-        "Credencial: " + issued.id(),
-        "Chave: " + issued.key().reveal(),
-        KEY_NOTICE);
+    return new Outcome(
+        List.of(
+            "Organização: " + organization,
+            "Credencial: " + issued.id(),
+            "Chave: " + issued.key().reveal(),
+            KEY_NOTICE),
+        List.of(
+            "Organização: " + organization,
+            "Credencial: " + issued.id(),
+            "key_id: " + issued.keyId(),
+            LOST_KEY_NOTICE));
   }
 
-  private List<String> issueCredential(Invocation invocation) {
+  private Outcome issueCredential(Invocation invocation) {
     UUID organization = invocation.uuid(ORGANIZATION);
     UUID credential = ids.next();
     Instant now = clock.instant();
@@ -137,18 +167,21 @@ final class OpsCommands {
         tenants.call(
             TenantScope.org(invocation.required(ENVIRONMENT), organization),
             status -> operations.issue(organization, credential, now, invocation.option(OPERATOR)));
-    return List.of("Credencial: " + issued.id(), "Chave: " + issued.key().reveal(), KEY_NOTICE);
+    return new Outcome(
+        List.of("Credencial: " + issued.id(), "Chave: " + issued.key().reveal(), KEY_NOTICE),
+        List.of("Credencial: " + issued.id(), "key_id: " + issued.keyId(), LOST_KEY_NOTICE));
   }
 
   /** O estado muda no escopo {@code org} de produção; a troca de escopo cobre o sandbox. */
-  private List<String> changeStatus(Invocation invocation, Status from, Status to) {
+  private Outcome changeStatus(Invocation invocation, Status from, Status to) {
     UUID organization = invocation.uuid(ORGANIZATION);
     tenants.run(
         TenantScope.org("production", organization),
         status -> operations.changeStatus(organization, from, to, invocation.option(OPERATOR)));
-    return List.of(
-        (to == Status.DEACTIVATED ? "Organização desativada: " : "Organização reativada: ")
-            + organization);
+    return Outcome.of(
+        List.of(
+            (to == Status.DEACTIVATED ? "Organização desativada: " : "Organização reativada: ")
+                + organization));
   }
 
   // Falhas

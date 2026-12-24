@@ -867,12 +867,13 @@ class TenantContextIT {
   }
 
   /**
-   * Uma conferência adiada que lê a tabela de tenant sob a RLS, como a da cabeça da trilha, roda no
-   * escopo que fez a escrita: a troca de escopo a dispara antes de sair dele. No {@code COMMIT}, o
-   * escopo aberto é outro, e a conferência não veria a linha.
+   * A troca de escopo antecipa só a conferência da cabeça da trilha. Outra restrição adiada (a isca
+   * lê a tabela-isca sob a RLS) não muda de modo: roda no {@code COMMIT}, no escopo aberto naquele
+   * momento, e não vê a linha gravada no outro escopo; o {@code COMMIT} falha e nada fica. Por isso
+   * a lista das restrições adiadas do banco é fixa no {@code RlsCatalogIT}.
    */
   @Test
-  void deferredChecksOfEachScopeRunInThatScopeBeforeTheSwitch() throws SQLException {
+  void otherDeferredChecksAreNotRunEarlyByTheSwitch() throws SQLException {
     try (Connection admin = database.admin();
         Statement statement = admin.createStatement()) {
       statement.execute(
@@ -887,24 +888,36 @@ class TenantContextIT {
       statement.execute("GRANT EXECUTE ON FUNCTION rls_test.bait_row_visible() TO app_api");
     }
     try {
-      single
-          .tenants()
-          .run(
-              TenantScope.org(SANDBOX, ORG_X),
-              status -> {
-                single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "deferred-sandbox");
-                single
-                    .tenants()
-                    .switchScope(
-                        TenantScope.org(PRODUCTION, ORG_X),
-                        () -> {
-                          single.bait().insert(ORG_X, X1, PRODUCTION, "deferred-production");
-                          return null;
-                        });
-              });
+      assertThatThrownBy(() ->
+              single
+                  .tenants()
+                  .run(
+                      TenantScope.org(SANDBOX, ORG_X),
+                      status -> {
+                        single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "deferred-sandbox");
+                        single
+                            .tenants()
+                            .switchScope(
+                                TenantScope.org(PRODUCTION, ORG_X),
+                                () -> {
+                                  single
+                                      .bait()
+                                      .insert(ORG_X, X1, PRODUCTION, "deferred-production");
+                                  return null;
+                                });
+                      }))
+          .satisfies(failure -> {
+            Throwable cause = failure;
+            while (cause.getCause() != null) {
+              cause = cause.getCause();
+            }
+            assertThat(cause).isInstanceOf(SQLException.class);
+            assertThat(((SQLException) cause).getSQLState()).isEqualTo("TB001");
+          });
 
-      assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).contains("deferred-sandbox");
-      assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).contains("deferred-production");
+      assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).doesNotContain("deferred-sandbox");
+      assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X)))
+          .doesNotContain("deferred-production");
     } finally {
       try (Connection admin = database.admin();
           Statement statement = admin.createStatement()) {

@@ -48,6 +48,6 @@ public class JdbcOrganizationCredentials implements OrganizationCredentials, Ten
       statement.setTimestamp(8, Timestamp.from(createdAt));
       return statement;
     });
-    return new Issued(id, generated.key(), SCOPES);
+    return new Issued(id, generated.keyId(), generated.key(), SCOPES);
   }
 }

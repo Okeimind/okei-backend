@@ -19,8 +19,10 @@ public final class OperatorRegistryException extends RuntimeException {
     TARGET_NOT_ACTIVE("target_not_active", "the target operator is not active"),
     /** A inativação deixaria o cadastro sem operador ativo. */
     LAST_ACTIVE_OPERATOR("last_active_operator", "the last active operator stays active"),
-    /** Nome de exibição vazio, em branco ou acima de 200 caracteres. */
-    INVALID_NAME("invalid_name", "the display name must have 1 to 200 characters");
+    /** Nome de exibição fora da regra de {@code DisplayNames}. */
+    INVALID_NAME(
+        "invalid_name",
+        "the display name must have 1 to 200 characters, a visible one and no control character");
 
     private final String code;
     private final String message;

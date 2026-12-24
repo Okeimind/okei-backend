@@ -162,9 +162,19 @@ class OpsProfileIT {
   /** No perfil {@code ops}, o log JSON vai para a saída de erro, a partir de {@code WARN}. */
   @Test
   void opsLogGoesToTheErrorOutputFromWarnUp() {
+    ch.qos.logback.classic.LoggerContext logging =
+        (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+    logging.getStatusManager().clear();
     try (ConfigurableApplicationContext context = OpsTool.start(tool.customization())) {
-      ch.qos.logback.classic.LoggerContext logging =
-          (ch.qos.logback.classic.LoggerContext) org.slf4j.LoggerFactory.getILoggerFactory();
+      // A configuração do perfil não deixa aviso do próprio Logback, que sairia fora do JSON na
+      // saída de erro, como o de um appender declarado e não usado.
+      assertThat(
+              logging.getStatusManager().getCopyOfStatusList().stream()
+                  .filter(status ->
+                      status.getEffectiveLevel() >= ch.qos.logback.core.status.Status.WARN)
+                  .map(ch.qos.logback.core.status.Status::getMessage)
+                  .toList())
+          .isEmpty();
       ch.qos.logback.classic.Logger root = logging.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
       assertThat(root.getLevel()).isEqualTo(ch.qos.logback.classic.Level.WARN);
       List<String> targets = new java.util.ArrayList<>();

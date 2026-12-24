@@ -8,17 +8,23 @@ A tabela `operator` guarda os operadores: id (UUIDv7), nome de exibição, estad
 
 O primeiro operador nasce com `register-operator --bootstrap --name <nome>`, sem `--operator`, e fica com `created_by` nulo. A opção só é aceita com a tabela vazia. Depois que existe qualquer operador, ativo ou inativo, ela é recusada sem gravar nada (`erro: bootstrap_refused`).
 
+O banco garante as regras do cadastro também contra SQL direto: um índice único parcial deixa só um operador sem `created_by`, nenhum operador é criador de si mesmo (`created_by <> id`), e a mudança de estado não fica antes da criação (`status_changed_at >= created_at`).
+
 Os demais nascem com `register-operator --name <nome> --operator <id>`, e `created_by` recebe o id de quem cadastrou. `deactivate-operator --target <id> --operator <id>` inativa um operador e grava `status_changed_at` e `status_changed_by` na mesma transação. A ferramenta recusa inativar o último operador ativo (`erro: last_active_operator`): sem operador ativo nenhum comando roda, e o `--bootstrap` não volta a valer. O M1 não tem comando de reativação de operador.
 
-O cadastro e a inativação tomam uma trava consultiva de transação com chave fixa antes de qualquer leitura. A trava não espera (`pg_try_advisory_xact_lock`, a única variante aceita no código de produção): a execução que não a consegue termina com `erro: registry_busy` e pode ser repetida. Duas execuções simultâneas de `--bootstrap` criam exatamente um operador, e a outra termina com código de saída diferente de zero.
+A regra do último operador ativo é da ferramenta, sem gatilho no banco. Por SQL direto, a credencial do `app_ops` consegue inativar todos. Nesse caso a ferramenta recusa todo comando que exige `--operator`, e o `--bootstrap` não serve, porque a tabela não está vazia. A saída é reativar um operador por SQL com a credencial do `app_ops`, ou com o administrador do banco: `UPDATE public.operator SET status = 'active', status_changed_at = now(), status_changed_by = '<id do operador que reativa>' WHERE id = '<id>'`. Com um operador ativo, a ferramenta volta a funcionar.
+
+O cadastro e a inativação tomam uma trava consultiva de transação com chave fixa antes de qualquer leitura. A trava não espera (`pg_try_advisory_xact_lock`, a única variante aceita no código de produção): a execução que não a consegue termina com `erro: registry_busy` e pode ser repetida. Duas execuções simultâneas de `--bootstrap` criam exatamente um operador, e a outra termina com código de saída diferente de zero; a trava basta para isso mesmo sem o índice, que é a segunda barreira. Os dois últimos operadores ativos que inativam a si mesmos ao mesmo tempo não passam juntos: a segunda inativação termina com `registry_busy`. Qualquer papel com login no banco consegue segurar essa trava e deixar o cadastro ocupado; é só indisponibilidade, e exige a credencial do papel.
 
 ## Identidade exigida
 
-Toda ferramenta interna recebe o operador pelo argumento obrigatório `--operator <id>` e passa pela `OperatorIdentity`, do pacote `iam.operator`. Na transação da ação, ela lê o estado do operador com `FOR SHARE` e só aceita operador `active`; em seguida declara o ator `operator` no contexto de ator da trilha (`ActorContext`) para o trabalho, que some quando o trabalho termina, com sucesso ou com exceção. A execução seguinte da mesma thread começa sem ator. Não há cache: o operador inativado deixa de valer na execução seguinte.
+Toda ferramenta interna recebe o operador pelo argumento obrigatório `--operator <id>` e passa pela `OperatorIdentity`, do pacote `iam.operator`. Na transação da ação, ela lê o estado do operador com `FOR SHARE` e só aceita operador `active`: a inativação desse operador espera a ação em curso terminar; em seguida declara o ator `operator` no contexto de ator da trilha (`ActorContext`) para o trabalho, que some quando o trabalho termina, com sucesso ou com exceção. A execução seguinte da mesma thread começa sem ator. Não há cache: o operador inativado deixa de valer na execução seguinte.
 
 Sem `--operator`, com identificador malformado, de operador inexistente ou de operador inativo, todo comando responde igual (`erro: operator_refused`, código de saída 3) e não grava nada. O identificador malformado é recusado antes de qualquer SQL.
 
 **Limite do M1.** A ferramenta identifica o operador, mas não o autentica. Quem tem a credencial do `app_ops` pode se declarar outro operador ativo, e a trilha grava o identificador declarado. O controle real é a custódia da credencial do `app_ops` e o acesso à máquina em que a ferramenta roda. A autenticação forte do operador fica para depois do M1.
+
+**O que a credencial do `app_ops` permite por SQL direto**, sem a ferramenta, dentro da matriz de grants e da RLS: desativar e reativar organização sem evento de trilha; inativar e reativar operador, inclusive o último ativo; cadastrar operador com `created_by` de outro; ler a trilha de qualquer organização cujo id conheça, abrindo o contexto dela; e gravar evento encadeado com qualquer tipo de ator. O verificador da cadeia recalcula o hash de cada evento (`docs/dev/audit-verify.md`); esta ferramenta não testou o verificador contra um evento gravado assim. Ela não lê o hash das credenciais, não grava credencial de conta nem com expiração, não apaga nem esvazia tabela, não executa função de bootstrap e não tem `BYPASSRLS`. Isso decorre da matriz e cabe no limite acima: quem guarda a credencial do `app_ops` guarda tudo isso.
 
 ## Papel app_ops
 
@@ -32,16 +38,20 @@ A ferramenta é a classe `io.github.okeimind.ops.cli.OpsTool`. Ela sobe só com 
 - Na subida, a ferramenta confere que conecta como `app_ops`. Com `app_api`, `app_worker`, `app_seal` ou `app_validator`, a subida é recusada.
 - Só o perfil `ops` define o usuário `app_ops` (`application-ops.yml`). Os perfis `api`, `worker`, `seal` e `validator` não têm bean da ferramenta nem propriedade com esse usuário; um teste de contexto por perfil confere isso, porque o ArchUnit só vê dependência direta.
 - Os argumentos da linha de comando nunca viram propriedade do Spring. URL e senha do banco vêm do ambiente (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_PASSWORD`), e `okei.environment` é obrigatório, como em toda subida (`OKEI_ENVIRONMENT`). O ambiente da organização (`production` ou `sandbox`) é argumento do comando e não se confunde com ele.
-- No perfil `ops`, o log JSON vai para a saída de erro, a partir de `WARN`.
+- No perfil `ops`, o log JSON vai para a saída de erro, a partir de `WARN`. A configuração do Logback não escreve aviso próprio fora do JSON: cada appender fica no bloco do perfil que o usa.
 
 ## Como rodar
 
 A ferramenta vem no mesmo jar do `okei-platform` e sobe pelo `PropertiesLauncher` do Spring Boot, com a classe da ferramenta em `loader.main`:
 
+A senha do `app_ops` não vai na linha do comando, onde ficaria no histórico do shell. Leia sem eco, ou guarde num arquivo de ambiente que só o dono lê:
+
 ```sh
-OKEI_ENVIRONMENT=production \
-SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/okei \
-SPRING_DATASOURCE_PASSWORD=<senha do app_ops> \
+read -rs SPRING_DATASOURCE_PASSWORD && export SPRING_DATASOURCE_PASSWORD
+# ou: um arquivo ops.env com permissão 600 e as linhas SPRING_DATASOURCE_PASSWORD=..., carregado com
+# set -a && . ./ops.env && set +a
+export OKEI_ENVIRONMENT=production
+export SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/okei
 java -cp okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   -Dloader.main=io.github.okeimind.ops.cli.OpsTool \
   org.springframework.boot.loader.launch.PropertiesLauncher \
@@ -61,13 +71,15 @@ No ambiente local, na raiz do repositório e com o Compose de pé, basta `OKEI_E
 | `deactivate-organization` | `--organization <id> --operator <id>` |
 | `reactivate-organization` | `--organization <id> --operator <id>` |
 
-Comando ou opção desconhecidos, opção repetida, ambiente fora de `production` e `sandbox`, nome vazio, em branco ou acima de 200 caracteres e identificador de alvo malformado são recusados antes de a ferramenta subir, com código de saída 2. A mensagem nomeia a opção, nunca o valor.
+Comando ou opção desconhecidos, opção repetida, ambiente fora de `production` e `sandbox`, nome fora da regra e identificador de alvo malformado são recusados antes de a ferramenta subir, com código de saída 2. A mensagem nomeia a opção, nunca o valor. O nome da organização e o do operador têm de 1 a 200 pontos de código, algum caractere visível e nenhum caractere de controle (inclusive sequência de terminal, tabulação e quebra de linha), de formatação (como o espaço de largura zero e a marca de direção), separador de linha ou de parágrafo, surrogate solto, uso privado ou ponto de código não atribuído.
 
-Códigos de saída: 0 no sucesso; 2 para argumento inválido; 3 para identidade recusada; 4 para recusa pelo estado (organização, operador alvo, primeiro operador, trava ocupada); 5 para falha do banco ou da trilha; 6 quando a ferramenta não sobe; 1 para falha inesperada.
+Códigos de saída: 0 no sucesso; 2 para argumento inválido; 3 para identidade recusada; 4 para recusa pelo estado (organização, operador alvo, primeiro operador, trava ocupada); 5 para falha do banco ou da trilha; 6 quando a ferramenta não sobe; 7 quando o comando gravou e a saída padrão falhou; 1 para falha inesperada.
 
 ## Organização e credencial de organização
 
 `create-organization` gera o id da organização (UUIDv7), abre `open_tenant_context('org', ambiente, id_novo, NULL)` e, numa transação: confere o operador, grava a organização ativa sob a política de `organization` (que a aceita porque `id = app.org_id`), cria as cabeças da cadeia da organização nos dois ambientes, grava `organization.created`, emite a primeira credencial de organização do ambiente pedido e grava `credential.created`. Se qualquer passo falha, nada fica: nem a organização, nem a credencial, nem as cabeças, nem os eventos. Repetir o comando com os mesmos argumentos cria outra organização, porque a organização não tem chave natural; a existente não muda. A organização excedente se desativa com `deactivate-organization`.
+
+A leitura do estado da organização trava a linha (`FOR UPDATE`) até o fim da transação. Duas mudanças de estado da mesma organização ao mesmo tempo não passam as duas: a segunda espera, relê o estado confirmado e é recusada. A emissão de credencial ao lado da desativação também não se cruza: se a emissão começou antes, a credencial entra na trilha antes da desativação; se a desativação começou antes, a emissão espera e é recusada com `organization_not_active`.
 
 `issue-organization-credential` emite mais uma credencial de organização para organização ativa, em qualquer ambiente dela, inclusive naquele em que já existe outra (reemissão depois de perda ou de revogação), e grava `credential.created` na cadeia da organização desse ambiente. Organização inexistente responde `erro: organization_not_found`; desativada, `erro: organization_not_active`; nos dois casos nada é criado.
 
@@ -88,6 +100,8 @@ Aviso: a chave aparece só agora. O banco guarda apenas o hash do segredo, e a c
 
 `issue-organization-credential` imprime as três últimas linhas. A chave, o segredo e o hash não aparecem no log, na trilha, em tabela nem na saída de erro, e o `key_id` só fica em `api_credential`. Uma falha no próprio `COMMIT` não imprime nada.
 
+Se a saída padrão falhar depois do `COMMIT` (fechada, cano quebrado, disco cheio), a ferramenta sai com 7 e escreve na saída de erro `erro: output_failed`, os ids gravados e, para a credencial, o `key_id` com o aviso de que a chave não chegou e é preciso emitir outra com `issue-organization-credential`. A chave nunca vai para a saída de erro. Se a conexão com o banco cair durante o `COMMIT`, a ferramenta não sabe se a gravação aconteceu: confira pelo nome ou pelo `key_id` antes de repetir, porque repetir `create-organization` cria outra organização.
+
 Na falha, a saída de erro traz uma linha com o motivo categorizado e, quando o banco recusou, o SQLSTATE, como `erro: database_failure (SQLSTATE 23514)`. A mensagem do driver nunca sai: a do PostgreSQL traz a linha recusada inteira (`Failing row contains`), com nome e hash.
 
 ## Cadeia da organização
@@ -98,7 +112,7 @@ Os eventos da organização vão para a cadeia `organization` do ambiente (`scop
 
 `deactivate-organization` e `reactivate-organization` mudam `organization.status` com `UPDATE (status)` pelo `app_ops`, no escopo `org` da organização, e gravam um evento na cadeia da organização de cada ambiente, `production` e `sandbox`, na mesma transação do `UPDATE`. Uma falha no segundo evento desfaz o `UPDATE` e o primeiro evento. Desativar organização já desativada responde `erro: organization_not_active`; reativar organização ativa, `erro: organization_not_deactivated`.
 
-A transação única usa a troca de escopo do `TenantContext` (`switchScope`), que só `ops.cli` chama: o comando abre o escopo `org` de produção, troca para o do sandbox e volta, na mesma transação. Antes de deixar cada escopo, as conferências adiadas pendentes rodam nele (`SET CONSTRAINTS ALL IMMEDIATE`). Sem isso, a conferência adiada da trilha, que confirma no `COMMIT` que a cabeça alcançou o evento, rodaria com o escopo aberto no fim e não veria a cabeça do outro ambiente.
+A transação única usa a troca de escopo do `TenantContext` (`switchScope`), que só `ops.cli` chama: o comando abre o escopo `org` de produção, troca para o do sandbox e volta, na mesma transação. Antes de deixar cada escopo, a conferência adiada da cabeça da trilha que está pendente roda nele (`SET CONSTRAINTS public.audit_event_head_covers IMMEDIATE`). Sem isso, ela, que confirma no `COMMIT` que a cabeça alcançou o evento, rodaria com o escopo aberto no fim e não veria a cabeça do outro ambiente. Outra restrição adiada não é antecipada e roda no `COMMIT`, no escopo aberto naquele momento; por isso a lista das restrições adiadas do banco é fixa no `RlsCatalogIT`, e quem cria outra revê a troca. Uma conferência que falha dentro da troca, na ida ou na volta, desfaz a transação inteira: nenhum estado mudado e nenhum evento em nenhum ambiente.
 
 Na API, o efeito vem pela `resolve_credential`, com o cache de 15 segundos: depois de desativar, a credencial da organização e as credenciais das contas dela recebem 403 em até 16 segundos em cada instância da aplicação, e voltam a 200 no mesmo prazo depois de reativar. As organizações irmãs não mudam. Com o contexto de outra organização, o `UPDATE (status)` da organização-alvo não muda nada, e o `app_api` recebe `42501`.
 

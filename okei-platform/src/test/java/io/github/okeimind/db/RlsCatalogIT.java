@@ -1481,6 +1481,68 @@ class RlsCatalogIT {
     }
   }
 
+  // Restrições adiáveis
+
+  /**
+   * Restrições adiáveis do banco, com o modo inicial. Lista fixa no teste: a troca de escopo da
+   * ferramenta antecipa só a conferência da cabeça da trilha, e uma restrição adiada nova rodaria
+   * no {@code COMMIT} com o escopo aberto no fim. Quem cria outra revê a troca e acrescenta a
+   * linha.
+   */
+  private static final List<String> DEFERRABLE_CONSTRAINTS =
+      List.of("public.audit_event.audit_event_head_covers initially deferred");
+
+  static List<String> deferrableConstraints(Connection connection) throws SQLException {
+    return strings(
+        connection,
+        """
+        SELECT n.nspname || '.' || c.relname || '.' || k.conname || ' '
+               || CASE WHEN k.condeferred THEN 'initially deferred' ELSE 'initially immediate' END
+          FROM pg_catalog.pg_constraint k
+          JOIN pg_catalog.pg_class c ON c.oid = k.conrelid
+          JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+         WHERE k.condeferrable
+           AND n.nspname NOT IN ('pg_catalog', 'information_schema')
+         ORDER BY 1
+        """);
+  }
+
+  @Test
+  void deferrableConstraintsAreTheFixedList() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(deferrableConstraints(admin)).containsExactlyElementsOf(DEFERRABLE_CONSTRAINTS);
+    }
+  }
+
+  /** Iscas, numa transação desfeita: chave adiada e gatilho de restrição adiável, novos. */
+  @Test
+  void deferrableConstraintCheckPointsToEachNewOne() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute(
+            "ALTER TABLE public.operator ADD CONSTRAINT bait_deferred_creator"
+                + " FOREIGN KEY (created_by) REFERENCES public.operator (id)"
+                + " DEFERRABLE INITIALLY DEFERRED");
+        statement.execute(
+            "CREATE FUNCTION public.bait_deferred_check() RETURNS trigger LANGUAGE plpgsql"
+                + " AS $$ BEGIN RETURN NULL; END $$");
+        statement.execute(
+            "CREATE CONSTRAINT TRIGGER bait_deferred_trigger AFTER INSERT ON public.organization"
+                + " DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW"
+                + " EXECUTE FUNCTION public.bait_deferred_check()");
+
+        assertThat(deferrableConstraints(admin))
+            .containsExactlyInAnyOrder(
+                "public.audit_event.audit_event_head_covers initially deferred",
+                "public.operator.bait_deferred_creator initially deferred",
+                "public.organization.bait_deferred_trigger initially immediate");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
   // Papéis
 
   @ParameterizedTest
