@@ -66,7 +66,7 @@ Uma conexão começa numa vaga de handshake e só passa para uma vaga de pedido 
 
 As vagas de handshake são 32 no total e no máximo 4 por endereço de origem. Quatro delas ficam reservadas aos blocos de endereço do `seal`, em `okei.signer.seal-networks`. O limite por endereço também vale para o `seal`: uma instância dele faz até 4 handshakes ao mesmo tempo. O endereço decide só a vaga. Quem é atendido continua sendo decidido pelo certificado.
 
-Fora de `local` e `test`, a subida é recusada sem os blocos. Um bloco que cobre tudo (`0.0.0.0/0` ou `::/0`) é recusado sempre.
+Fora de `local` e `test`, a subida é recusada sem os blocos. O tamanho deles tem limite em todo ambiente, para que a reserva não acabe valendo para qualquer origem: cada bloco vai no máximo a `/16` em IPv4 e `/48` em IPv6, e a soma de cada família não passa de quatro blocos desse tamanho. Blocos repetidos ou dentro de outro contam uma vez. Um IPv4 mapeado em IPv6 (`::ffff:10.20.0.0/112`) é lido como o IPv4 (`10.20.0.0/16`).
 
 O teste desse limite mantém por 60 s conexões mudas de 10 endereços, cada um no limite dele, e exige que pelo menos 99% dos pedidos do `seal` sejam atendidos. Os endereços de origem do teste são fictícios.
 

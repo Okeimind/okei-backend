@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.sealing.protocol.SealEnvironment;
+import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.nio.file.Path;
 import java.util.List;
@@ -19,8 +20,14 @@ import org.junit.jupiter.params.provider.ValueSource;
 class SignerHandshakeConfigTest {
 
   private static final String NETWORKS = "okei.signer.seal-networks";
-  private static final String EVERY_ADDRESS =
-      "Refusing to start: " + NETWORKS + " must not have a block with every address";
+  private static final String TOO_LARGE =
+      "Refusing to start: "
+          + NETWORKS
+          + " must not have a block larger than /16 in IPv4 or /48 in IPv6";
+  private static final String TOO_MANY =
+      "Refusing to start: "
+          + NETWORKS
+          + " must add up to at most four /16 in IPv4 and four /48 in IPv6";
   private static final String INVALID =
       "Refusing to start: " + NETWORKS + " must have only IP blocks, as address/prefix";
 
@@ -69,16 +76,67 @@ class SignerHandshakeConfigTest {
 
   @ParameterizedTest
   @ValueSource(
-      strings = {"0.0.0.0/0", "::/0", "10.20.0.0/16,0.0.0.0/0", "10.0.0.1/0", "fd00::/64 ::/0"})
-  void aBlockWithEveryAddressIsRefused(String value) {
+      strings = {
+        "0.0.0.0/0",
+        "::/0",
+        "10.20.0.0/16,0.0.0.0/0",
+        "10.0.0.1/0",
+        "fd00::/64 ::/0",
+        "0.0.0.0/1,128.0.0.0/1",
+        "::/1 8000::/1",
+        "10.20.0.0/15",
+        "fd00::/47",
+        "::ffff:0:0/96",
+        "::ffff:10.20.0.0/111",
+        "::ffff:10.20.0.0/16"
+      })
+  void aBlockLargerThanTheLimitIsRefused(String value) {
     for (String environment : List.of("integration", "staging", "production")) {
       SignerRig rig = rig(environment);
       rig.properties.put(NETWORKS, value);
 
       assertThatThrownBy(rig::open)
           .isInstanceOf(StartupRefusedException.class)
-          .hasMessage(EVERY_ADDRESS);
+          .hasMessage(TOO_LARGE);
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16 10.4.0.0/32",
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/17 10.3.128.0/17 192.0.2.0/24",
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16 ::ffff:10.4.0.0/112",
+        "fd00::/48 fd00:0:1::/48 fd00:0:2::/48 fd00:0:3::/48 fd00:0:4::/128"
+      })
+  void blocksThatAddUpToMoreThanTheLimitAreRefused(String value) {
+    for (String environment : List.of("local", "staging")) {
+      SignerRig rig = rig(environment);
+      rig.properties.put(NETWORKS, value);
+
+      assertThatThrownBy(rig::open)
+          .isInstanceOf(StartupRefusedException.class)
+          .hasMessage(TOO_MANY);
+    }
+  }
+
+  /** O limite exato em cada família; repetidos e sobrepostos contam uma vez. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16"
+            + " fd00::/48 fd00:0:1::/48 fd00:0:2::/48 fd00:0:3::/48",
+        "10.0.0.0/16 10.0.0.0/16 10.0.0.0/16 10.0.0.0/16 10.0.0.0/16",
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16 10.3.7.0/24 10.3.7.9/32",
+        "10.3.7.0/24 10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16",
+        "10.0.0.0/16 10.1.0.0/16 10.2.0.0/16 10.3.0.0/16 ::ffff:10.0.0.0/112 ::ffff:a03:700/120",
+        "fd00::/48 fd00:0:1::/48 fd00:0:2::/48 fd00:0:3::/48 fd00:0:3:1::/64 fd00::/48"
+      })
+  void blocksWithinTheLimitAreAccepted(String value) {
+    SignerRig rig = rig("staging");
+    rig.properties.put(NETWORKS, value);
+
+    assertThatCode(() -> rig.open().close()).doesNotThrowAnyException();
   }
 
   @ParameterizedTest
@@ -88,11 +146,14 @@ class SignerHandshakeConfigTest {
         "10.20.0.0/33",
         "10.20.0.1/16",
         "10.20.0/16",
-        "300.0.0.0/8",
+        "300.0.0.0/16",
+        "167772160/16",
         "fd00::/129",
         "fd00::1/64",
-        "::ffff:10.0.0.0/104",
-        "::ffff:a00:0/104",
+        "::ffff:10.20.0.1/112",
+        "::ffff:a14:0/129",
+        "::ffff:10.20.0.0.0/112",
+        "::ffff:300.0.0.0/112",
         "seal.interno/24",
         "10.20.0.0/16;10.30.0.0/16"
       })
@@ -111,6 +172,10 @@ class SignerHandshakeConfigTest {
     "10.19.255.255, false",
     "192.0.2.127, true",
     "192.0.2.128, false",
+    "198.51.100.7, true",
+    "198.51.101.7, false",
+    "203.0.113.200, true",
+    "203.0.113.10, false",
     "fd00:1::9, true",
     "fd00:2::9, false",
     "::a14:1, false"
@@ -118,10 +183,35 @@ class SignerHandshakeConfigTest {
   void anAddressBelongsToTheBlocksByItsPrefix(String address, boolean inside) {
     SealNetworks networks =
         SealNetworks.from(
-            SignerProperties.of(Map.of(NETWORKS, "10.20.0.0/16, 192.0.2.0/25 fd00:1::/32")),
+            SignerProperties.of(
+                Map.of(
+                    NETWORKS,
+                    "10.20.0.0/16, 192.0.2.0/25 fd00:1::/48"
+                        + " ::ffff:198.51.100.0/120 ::ffff:cb00:7180/121")),
             Deployment.OTHER);
 
     assertThat(networks.contains(InetAddress.ofLiteral(address))).isEqualTo(inside);
+  }
+
+  @Test
+  void anIpv4MappedSourceIsTheIpv4() throws Exception {
+    SealNetworks networks =
+        SealNetworks.from(
+            SignerProperties.of(Map.of(NETWORKS, "10.20.0.0/16 ::/64")), Deployment.OTHER);
+
+    assertThat(networks.contains(mapped("10.20.0.7"))).isTrue();
+    // O bloco IPv6 que tem a faixa dos mapeados não vale para IPv4.
+    assertThat(networks.contains(mapped("192.0.2.7"))).isFalse();
+    assertThat(networks.contains(InetAddress.ofLiteral("192.0.2.7"))).isFalse();
+    assertThat(networks.contains(InetAddress.ofLiteral("::7"))).isTrue();
+  }
+
+  /** O JDK desfaz o mapeamento sozinho; só esta fábrica o mantém. */
+  private static InetAddress mapped(String ipv4) throws Exception {
+    byte[] bytes = new byte[16];
+    bytes[10] = bytes[11] = (byte) 0xff;
+    System.arraycopy(InetAddress.ofLiteral(ipv4).getAddress(), 0, bytes, 12, 4);
+    return Inet6Address.getByAddress(null, bytes, 0);
   }
 
   @ParameterizedTest
