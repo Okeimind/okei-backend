@@ -48,6 +48,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
@@ -257,7 +258,9 @@ class LocalEnvironmentIT {
 
   /**
    * O {@code worker} reivindica, roda e conclui um job enfileirado pelo {@code app_api}, o único
-   * papel que grava na fila, sem nenhuma troca de usuário no teste.
+   * papel que grava na fila, sem nenhuma troca de usuário no teste. O laço da fila roda já na
+   * subida, em outra thread, e pode pegar o job antes do {@code drain} daqui: o teste espera o job
+   * terminar.
    */
   @Test
   void workerProcessesAJobAsItsOwnDatabaseUser() throws Exception {
@@ -274,15 +277,27 @@ class LocalEnvironmentIT {
     try (ConfigurableApplicationContext worker = start("worker", CurrentUserHandler.class)) {
       worker.getBean(JobRunner.class).drain();
 
+      assertThat(finalStatus(job)).isEqualTo("done");
       assertThat(worker.getBean(CurrentUserHandler.class).users).containsEntry(job, "app_worker");
     }
+  }
+
+  /** Estado do job quando ele termina, ou o último lido depois de 30 segundos. */
+  private String finalStatus(UUID job) throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
     try (Connection admin = admin();
         PreparedStatement statement =
             admin.prepareStatement("SELECT status FROM public.job WHERE id = ?")) {
       statement.setObject(1, job);
-      try (ResultSet result = statement.executeQuery()) {
-        assertThat(result.next()).isTrue();
-        assertThat(result.getString(1)).isEqualTo("done");
+      while (true) {
+        try (ResultSet result = statement.executeQuery()) {
+          assertThat(result.next()).isTrue();
+          String status = result.getString(1);
+          if (Set.of("done", "failed").contains(status) || System.nanoTime() > deadline) {
+            return status;
+          }
+        }
+        Thread.sleep(50);
       }
     }
   }
