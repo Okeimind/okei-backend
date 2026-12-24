@@ -19,6 +19,7 @@ import java.util.Map;
 import java.util.TreeSet;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -71,10 +72,12 @@ class CiWorkflowTest {
   void runsOnPushAndPullRequestToMainWithReadOnlyToken(String file) throws IOException {
     Map<Object, Object> workflow = load(file);
 
-    assertThat(map(triggers(workflow).get("push")).get("branches")).isEqualTo(List.of("main"));
-    assertThat(map(triggers(workflow).get("pull_request")).get("branches"))
-        .isEqualTo(List.of("main"));
+    Map<String, Object> onlyMain = Map.of("branches", List.of("main"));
+    assertThat(triggers(workflow)).isEqualTo(Map.of("push", onlyMain, "pull_request", onlyMain));
     assertThat(map(workflow.get("permissions"))).isEqualTo(Map.of("contents", "read"));
+    for (String name : map(workflow.get("jobs")).keySet()) {
+      assertThat(job(workflow, name)).as(name).doesNotContainKeys("permissions", "secrets");
+    }
   }
 
   @ParameterizedTest
@@ -90,6 +93,28 @@ class CiWorkflowTest {
         }
       }
     }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"ci.yml", "forbidden-terms.yml"})
+  void noCheckoutKeepsTheCredential(String file) throws IOException {
+    Map<Object, Object> workflow = load(file);
+
+    for (String name : map(workflow.get("jobs")).keySet()) {
+      assertThat(stepsUsing(workflow, name, "actions/checkout"))
+          .as(name)
+          .allSatisfy(step ->
+              assertThat(step.get("with"))
+                  .asInstanceOf(InstanceOfAssertFactories.MAP)
+                  .containsEntry("persist-credentials", false));
+    }
+  }
+
+  /** O ci.yml roda código de pull request: nenhum segredo nem token passa por ele. */
+  @Test
+  void ciUsesNoSecretNorToken() throws IOException {
+    assertThat(Files.readString(WorkflowFiles.ROOT.resolve(".github/workflows/ci.yml")))
+        .doesNotContain("secrets", "github.token", "GITHUB_TOKEN");
   }
 
   @Test
