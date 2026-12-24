@@ -185,7 +185,7 @@ Conta como sucesso só a reescrita que trocou o arquivo da partição (o `relfil
 
 ### Limites dos agendamentos
 
-Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), inválido, que nunca dispara ou que deixa passar mais que o teto entre dois disparos, medidos em UTC nos 7 dias seguintes à subida:
+Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), inválido, que nunca dispara ou que deixa passar mais que o teto entre dois disparos, medidos em UTC nos 366 dias seguintes à subida:
 
 | Propriedade | Padrão | Maior intervalo entre disparos |
 |---|---|---|
@@ -201,11 +201,13 @@ A nova tentativa e o prazo da trava da reescrita também têm limite, inclusivo:
 
 Acima de 1 h, as novas tentativas de uma partição não cabem no dia; abaixo de 1 min, a reescrita disputa a trava do keystore sem parar. Enquanto a reescrita espera a trava exclusiva, as transações do keystore na mesma partição ficam na fila atrás dela, e por isso o prazo é curto. Ele chega ao servidor em milissegundos inteiros, e zero desliga o prazo: abaixo de 1 ms a espera não teria fim.
 
-A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`.
+A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora e a conta da janela estão em `docs/dev/anchor.md`.
 
 ### Estado da rodada
 
 O estado de cada partição fica na tabela `signer_key_rewrite` do keystore, uma linha por resto: `last_success_at`, `last_attempt_at`, `consecutive_failures` e `last_error_code` (código fixo: `lock_timeout`, `dead_rows_kept`, `secret_statistics`, `not_rewritten` ou `failed`, nunca a mensagem do servidor). Como o `VACUUM FULL` não roda em transação, o estado é gravado numa transação própria logo depois de cada partição. Se o `worker` cai no meio da rodada, a execução seguinte, no mesmo dia, reescreve só as partições que faltam; uma queda entre a reescrita e a gravação faz a partição ser reescrita de novo, o que é inofensivo. Se o servidor derruba a sessão do `VACUUM FULL`, a partição fica intacta (mesmo arquivo e mesmas linhas) e a nova tentativa conclui. Partição que o catálogo lista sem linha na tabela é tratada como nunca reescrita. O `ks_maintainer` lê a tabela e atualiza só as quatro colunas de estado; não insere, não apaga e não muda o resto. O `ks_app` não tem acesso.
+
+Um `last_success_at` ou `last_attempt_at` no futuro, gravado com o relógio adiantado, conta como prazo vencido: a partição é reescrita na rodada seguinte, em vez de esperar a data passar. Se essa reescrita falha, a partição sai na hora como atrasada, porque a data não diz quando foi a última. No ciclo de WAL vale o mesmo para a nova tentativa e para o atraso do `pending_since`. A rodada soma um em `okei.security.control.clock.anomaly` (`docs/dev/anchor.md`).
 
 ### Ciclo de WAL
 

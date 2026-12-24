@@ -57,6 +57,8 @@ class KeystoreDocsTest {
             "| `okei.keystore.rewrite.lock-timeout` | 500 ms | 1 ms | 5 s |",
             "Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`)",
             "No modo local as quatro são livres",
+            "nos 366 dias seguintes à subida",
+            "no futuro, gravado com o relógio adiantado, conta como prazo vencido",
             "A recusa cobre a configuração e não o controle parado por outra causa");
   }
 

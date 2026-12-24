@@ -149,6 +149,7 @@ class AnchorDocsTest {
         .contains("fora do modo local", "sem o valor configurado", "conta em milissegundos")
         .contains("No modo local os valores são livres, e só o `worker` tem essa recusa")
         .contains("Ela cobre a configuração", "O controle parado por outra causa")
+        .contains("366 dias seguintes à subida", "o intervalo da subida ao primeiro disparo")
         .contains("`okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite");
   }
 
@@ -385,7 +386,11 @@ class AnchorDocsTest {
         .contains("1 h 15 min para o checkpoint", "26 h para a conferência e o verificador")
         .contains("24 h para a reescrita e o ciclo de WAL", "mais de 15 min")
         .contains("nunca vale zero", "ainda não está configurado", "o maior valor entre elas")
-        .contains("`anchor_gap`", "`keystore_wal_cycle_overdue`", "continuam como estão");
+        .contains("`anchor_gap`", "`keystore_wal_cycle_overdue`", "continuam como estão")
+        .contains(
+            "`okei.security.control.clock.anomaly`", "Nenhuma dessas séries publica um instante")
+        .contains("`keystore_rewrite`", "`keystore_wal_cycle`", "`destruction_verifier`")
+        .contains("A âncora não grava outro checkpoint até a data", "`lock_until`");
   }
 
   @Test
