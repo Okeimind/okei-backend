@@ -1,0 +1,176 @@
+# Processo seal-signer
+
+O `seal-signer` guarda a chave do certificado de selo e assina digests para o papel `seal`. Ele roda separado do `okei-platform`, um processo por ambiente de tenant (`production` e `sandbox`), porque o `seal` abre PDF de terceiros e não pode ter a chave na memória. O código está em `okei-seal-signer`, e o contrato entre os dois lados, em `okei-signer-protocol`.
+
+Hoje o processo só sobe no modo local. Os adaptadores de KMS e de registro que usam o provedor ainda não existem, e fora do modo local a subida é recusada com o nome da propriedade que falta.
+
+## Pedido e resposta
+
+Cada conexão leva um pedido, sempre de 67 bytes. Os números são big-endian.
+
+| Posição | Bytes | Campo | Valores aceitos |
+|---|---|---|---|
+| 0 | 1 | Versão | `1` |
+| 1 | 1 | Algoritmo | `1`: RSA PKCS#1 v1.5 com SHA-256 |
+| 2 | 1 | Ambiente | `0`: `sandbox`; `1`: `production` |
+| 3 | 16 | `document_id` | UUID |
+| 19 | 16 | `job_id` | UUID |
+| 35 | 32 | Digest | SHA-256 |
+
+O servidor lê no máximo 68 bytes. O último serve só para recusar o pedido maior: depois dos 67, ele espera 50 ms por mais um byte. O que chegar depois disso não é lido.
+
+A resposta começa com um byte de resultado:
+
+| Resultado | Significado | O que vem depois |
+|---|---|---|
+| `1` | Assinado | Tamanho da assinatura em 2 bytes, de 1 a 1024, e a assinatura |
+| `2` | Pedido recusado: tamanho, versão, algoritmo ou ambiente | Nada |
+| `3` | Indisponível: o registro ou a assinatura falhou; o pedido pode ser refeito | Nada |
+
+Conexão recusada no TLS, fora do prazo ou acima do limite de conexões termina sem resposta.
+
+## O que atravessa a fronteira
+
+Passam o pedido e a resposta das tabelas acima, e mais nada.
+
+## O que nunca atravessa
+
+- PDF ou qualquer parte dele. O contrato não tem campo para isso, e o processo não tem parser de PDF no classpath.
+- Nome de documento ou de pessoa e qualquer outro dado pessoal.
+- Identificador de tenant.
+- A chave de selo, o PKCS#12 e a senha dele.
+- Texto livre, mensagem de exceção ou eco do pedido na resposta.
+
+## Autenticação dos dois lados
+
+O canal é TLS 1.2 ou 1.3 com certificado de cliente. Cada ambiente tem a própria AC do canal, que não tem relação com a cadeia do certificado de selo.
+
+| Lado | SAN URI do certificado |
+|---|---|
+| Cliente | `urn:okei:role:seal:{ambiente}` |
+| Servidor | `urn:okei:role:seal-signer:{ambiente}` |
+
+O servidor aceita só o cliente com cadeia válida até a AC do canal do ambiente dele e com esse SAN URI, exato e único. O nome do titular não é lido. São recusados, por exemplo, o `worker`, a `api`, o `validator` e o `seal` do outro ambiente.
+
+O campo de ambiente do pedido é a segunda conferência: um pedido `sandbox` que chega à instância `production` é recusado antes do registro e da assinatura, e o inverso também.
+
+Não há retomada de sessão. O certificado é conferido em toda conexão, na hora do relógio do processo, sem consulta de revogação.
+
+## Onde a chave fica
+
+Em repouso, a chave fica num pacote cifrado. O PKCS#12 e a senha vão juntos, com AES-256-GCM e uma chave de dados nova por pacote, e a chave de dados vai embrulhada pelo KMS:
+
+```
+versão (1) | tamanho da chave embrulhada (2) | chave embrulhada | nonce (12) | cifrado | tag (16)
+```
+
+Os dados adicionais do GCM são o ambiente e o serial do certificado, como `production:0a1b2c`. Eles não estão no pacote: vêm da configuração, então um pacote de outro ambiente ou de outro certificado não abre.
+
+O pacote é aberto uma vez, na subida, por quem tem acesso à chave do KMS que embrulha a chave de dados. Depois da abertura, os arrays com a chave de dados, o PKCS#12 e a senha são zerados e só a chave privada continua na memória. Se o KMS cair depois da subida, as assinaturas continuam; se cair antes, o processo não sobe.
+
+A chave não é gravada em disco nem em log. O `KeyCustodyScanIT` procura a chave, o PKCS#12, a senha e a chave de dados nos arquivos e nas saídas do processo. As cópias que a biblioteca de criptografia do JDK faz por dentro não são zeradas por este código; elas ficam na memória do processo, como a chave privada. Impedir dump de memória e depurador conectado cabe a quem implanta.
+
+## Ordem de cada pedido
+
+1. Conferir o canal, o tamanho e os campos do pedido.
+2. Registrar o pedido.
+3. Assinar e responder.
+
+Se o registro falhar ou passar do prazo, não há assinatura. Se a assinatura falhar depois do registro, o objeto fica. Um registro sem assinatura correspondente é, portanto, possível.
+
+Refazer um pedido é normal, por exemplo quando o `seal` cai antes de guardar a resposta. Cada pedido tem o próprio objeto, e o segundo também é assinado.
+
+## Objeto do registro
+
+A chave do objeto é `signer/{ambiente}/{AAAA-MM-DD}/{id}`, com a data em UTC e um UUIDv7 gerado pelo processo. A gravação só cria: uma chave que já existe é recusada.
+
+O conteúdo é JSON canônico (RFC 8785), só com campos de texto:
+
+| Campo | Conteúdo |
+|---|---|
+| `algorithm` | `RSA_PKCS1_SHA256` |
+| `certificate_serial` | Serial do certificado de selo, em hexadecimal |
+| `certificate_sha256` | SHA-256 do certificado de selo |
+| `digest` | Digest recebido, em hexadecimal |
+| `document_id`, `job_id` | Ids enviados pelo `seal` |
+| `environment` | Ambiente da instância |
+| `received_at` | Hora do pedido em UTC |
+| `request_id` | O mesmo id da chave do objeto |
+| `version` | `1` |
+
+O `document_id` e o `job_id` são gravados como vieram e não decidem nada. Quem controla o `seal` consegue pedir a assinatura de um digest qualquer; o registro existe para que esse uso possa ser encontrado depois.
+
+## Certificado de teste e de produção
+
+A cadeia do certificado de selo precisa chegar a uma âncora da lista do ambiente. Além disso, todo certificado das ACs de teste leva uma extensão não crítica com o OID `2.25.129685407192893312866876761888538411758` e a origem em `UTF8String`. A origem aceita depende do `okei.environment`:
+
+| `okei.environment` | Instância `production` | Instância `sandbox` |
+|---|---|---|
+| `local`, `test` | `okei-devtools` | `okei-devtools` |
+| `integration` | `okei-integration` | `okei-integration` |
+| Outro | Nenhum certificado com a extensão | `okei-sandbox` |
+
+A conferência vale para todos os certificados da cadeia, inclusive a âncora, mesmo que ela esteja na lista. Onde a tabela pede uma origem, certificado sem a extensão, com valor malformado ou com outra origem é recusado.
+
+A subida também é recusada quando a lista do ambiente está vazia ou quando as duas listas têm uma âncora com a mesma chave pública. Fora de `local`, `test` e `integration`, as duas listas são obrigatórias.
+
+Quais âncoras valem em produção é uma decisão externa ao código. O repositório não traz nenhuma, nem certificado ou PKCS#12: os testes geram os deles a cada execução.
+
+A validade do certificado de selo é conferida na subida. Um processo que já está no ar não a confere de novo.
+
+## Configuração
+
+Cada propriedade é lida da propriedade do sistema e, na falta dela, da variável de ambiente em maiúsculas com `_` no lugar de `.` e `-` (`OKEI_SIGNER_PORT`).
+
+| Propriedade | Conteúdo |
+|---|---|
+| `okei.environment` | Onde o processo roda. Obrigatória |
+| `okei.signer.profiles` | Perfis, separados por vírgula ou espaço |
+| `okei.signer.environment` | `production` ou `sandbox` |
+| `okei.signer.bind-address`, `okei.signer.port` | Endereço IP (padrão `127.0.0.1`) e porta |
+| `okei.signer.pfx-package-file`, `okei.signer.certificate-serial` | Pacote do PFX e serial do certificado, em hexadecimal minúsculo |
+| `okei.signer.channel.key-store-file`, `okei.signer.channel.key-store-password-file` | PKCS#12 do servidor no canal e arquivo com a senha dele |
+| `okei.signer.channel.ca-file` | A AC do canal, um certificado em PEM |
+| `okei.signer.anchors.production-file`, `okei.signer.anchors.sandbox-file` | Âncoras aceitas de cada ambiente, em PEM |
+| `okei.signer.kms.adapter`, `okei.signer.log.adapter` | `local`, o único valor que existe |
+| `okei.signer.kms.local.master-key-file` | Chave mestra local de 32 bytes, em `.okei-local/signer-kms/master.key`, só do dono |
+| `okei.signer.log.local.directory` | Diretório do registro local |
+
+O modo local exige as duas coisas juntas: perfil `local` ou `test` e `okei.environment` `local` ou `test`. Uma sem a outra recusa a subida, e os adaptadores locais só funcionam nesse modo. A chave mestra local é separada da do keystore. Ainda não há comando que crie a chave mestra e o pacote de desenvolvimento.
+
+Estes valores têm teto, conferido na subida fora do modo local:
+
+| Propriedade | Padrão | Teto |
+|---|---|---|
+| `okei.signer.read-timeout-ms` | 5000 | 30000 |
+| `okei.signer.log-timeout-ms` | 5000 | 30000 |
+| `okei.signer.max-connections` | 32 | 256 |
+
+O `read-timeout-ms` é um prazo só para o handshake e a leitura do pedido. Mandar um byte de cada vez não o renova.
+
+As mensagens de recusa nomeiam a propriedade e nunca trazem o valor.
+
+## O que a simulação local não prova
+
+- Que só a identidade do `seal-signer` consegue decifrar a chave de dados. No KMS local, quem lê o arquivo da chave mestra decifra.
+- Que só o `seal-signer` escreve no prefixo `signer/`, e que o objeto não pode ser apagado. O adaptador local grava num diretório comum e recusa a segunda escrita na mesma chave, só isso.
+
+As duas dependem das permissões do provedor e precisam de teste próprio lá.
+
+## Testes
+
+```bash
+./mvnw -B -pl okei-signer-protocol,okei-seal-signer -am verify \
+  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT' \
+  -Dfailsafe.failIfNoSpecifiedTests=false
+```
+
+Nenhum deles precisa de Docker. O servidor sobe em loopback, com material gerado na hora.
+
+| Teste | O que confere |
+|---|---|
+| `SealSignerServerIT` | Pedidos fora do contrato, prazo, limite de conexões e thread de plataforma |
+| `SealSignerMtlsIT` | Certificados de cliente aceitos e recusados e versões do TLS |
+| `SignatureLogIT` | Registro antes da assinatura, falha, prazo e repetição |
+| `SealSignerAnchorIT` | Âncoras e a tabela de origem das ACs de teste |
+| `KeyCustodyScanIT` | Varredura de arquivos e saídas do processo |

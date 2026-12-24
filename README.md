@@ -6,9 +6,9 @@ Serviço de assinatura eletrônica do Okeimind, escrito em Java com Spring Boot.
 
 | Módulo | Conteúdo |
 |---|---|
-| `okei-signer-protocol` | Mensagem de tamanho fixo trocada entre o papel `seal` e o `seal-signer`. Sem dependências. |
+| `okei-signer-protocol` | Pedido de tamanho fixo e resposta trocados entre o papel `seal` e o `seal-signer`, e o OID que marca certificado de teste. Sem dependências. |
 | `okei-platform` | Monólito modular. O mesmo binário roda os papéis `api`, `worker`, `seal` e `validator`. |
-| `okei-seal-signer` | Processo `seal-signer`, empacotado como artefato próprio. Depende só do `okei-signer-protocol`. |
+| `okei-seal-signer` | Processo `seal-signer`, que guarda a chave de selo e assina digests. Artefato próprio, depende só do `okei-signer-protocol`. |
 | `okei-devtools` | AC, TSA e LCR de teste para o ambiente local. Não vai para produção. |
 
 Os spikes ficam em `spikes/`, fora do reactor: cada um tem pom próprio, herda o pom pai por `relativePath` e roda com `./mvnw -f spikes/<nome>/pom.xml verify`. O `spikes/s1-pades` prova o pré-selo, o manifesto e o selo PAdES por assinatura externa; o resultado está em `spikes/s1-pades/RESULTADO.md`.
@@ -63,7 +63,7 @@ Duas regras sobre os métodos de controller ficam em testes próprios, com iscas
 | `ValidRequestBodyRuleTest` | Parâmetro `@RequestBody`, `@RequestPart` ou `@ModelAttribute` de método de controller, em qualquer caminho, sem `@Valid` ou `@Validated`, ou com `@Validated` de grupos que deixam o `Default` de fora; corpo lido por `HttpEntity` ou `RequestEntity`. Sem a validação, o Spring lê o corpo e não aplica as restrições do DTO. |
 | `IdempotentPostRuleTest` | Método de controller que aceita `POST` sob `/v1/**`, lido pela anotação mesclada como o Spring o lê (`@PostMapping`, `@PostExchange`, `@RequestMapping` ou `@HttpExchange` com `POST` ou sem método, no método ou na classe, anotação composta em qualquer profundidade e estereótipo de classe com o caminho), sem `@Idempotent`; `@IdempotencyExempt` com motivo em branco, fora da lista fixa do teste ou com motivo diferente do da lista; as duas anotações juntas. O `IdempotentPostRoutesTest` cobra o mesmo das rotas que a aplicação registrou. |
 
-O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
+O `okei-seal-signer` tem um teste que procura classes do PDFBox, do DSS PAdES e do `okei-devtools` no classpath de runtime e falha se encontrar alguma, e outro que fixa a lista de dependências fora do escopo `test`. No `okei-platform` ele entra só em escopo `test`, e as regras do ArchUnit deixam as classes dele de fora.
 
 ### Limitações conhecidas do ArchitectureTest
 
@@ -545,6 +545,10 @@ A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o 
 | `TimestampConfigTest`, `TimestampTransactionGuardTest`, `TimestampSkewMetricTest`, `TimestampSourceRuleTest`, `TimestampLogScanTest` | Configuração e perfis, guarda de transação, métricas, regra do ArchUnit e varredura de log com canário |
 
 Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.test='Timestamp*IT'`; só o `TimestampJobRetryIT` precisa de Docker.
+
+## Processo seal-signer
+
+O `seal-signer` recebe do papel `seal` um pedido de 67 bytes com um digest e devolve a assinatura. Há um processo por ambiente, e cada um aceita só o `seal` do mesmo ambiente, por TLS com certificado de cliente. A chave de selo fica num pacote cifrado, aberto uma vez na subida, e cada pedido é gravado num registro antes de ser assinado. Em produção, certificado de AC de teste é recusado. Por enquanto o processo só sobe no modo local, porque os adaptadores do provedor não existem. O formato das mensagens, a configuração `okei.signer.*` e os testes estão em `docs/dev/seal-signer.md`.
 
 ## Ambiente local
 

@@ -39,6 +39,19 @@ final class SignerRig implements AutoCloseable {
   static final Instant NOW = Instant.parse("2026-12-24T12:00:00Z");
   static final byte[] SOURCE = "dados a selar (teste)".getBytes(StandardCharsets.UTF_8);
 
+  /** Uma AC do canal e um servidor por ambiente em cada JVM de teste: gerar RSA é o caro aqui. */
+  private static final Map<SealEnvironment, TestCa> CHANNEL_CAS =
+      Map.of(
+          SealEnvironment.PRODUCTION, TestCa.root("AC do canal TESTE", TestCa.Marker.NONE),
+          SealEnvironment.SANDBOX, TestCa.root("AC do canal TESTE", TestCa.Marker.NONE));
+
+  private static final Map<SealEnvironment, TestCa.Issued> SERVERS =
+      Map.of(
+          SealEnvironment.PRODUCTION, server(SealEnvironment.PRODUCTION),
+          SealEnvironment.SANDBOX, server(SealEnvironment.SANDBOX));
+
+  private static final TestCa.Issued DEVTOOLS_SEAL = seal(TestCa.Marker.of("okei-devtools"));
+
   final SealEnvironment environment;
   final Path directory;
   final MutableClock clock = new MutableClock(NOW);
@@ -57,11 +70,9 @@ final class SignerRig implements AutoCloseable {
   SignerRig(SealEnvironment environment, Path directory, TestCa.Issued seal) {
     this.environment = environment;
     this.directory = directory;
-    this.channelCa = TestCa.root("AC do canal TESTE", TestCa.Marker.NONE);
+    this.channelCa = CHANNEL_CAS.get(environment);
     this.material = SealMaterial.of(environment, seal);
-    TestCa.Issued server =
-        channelCa.issue(
-            TestCa.Leaf.channel("servidor", "urn:okei:role:seal-signer:" + environment.id()));
+    TestCa.Issued server = SERVERS.get(environment);
     char[] password = TestCa.newPassword();
     properties.putAll(
         Map.of(
@@ -84,7 +95,13 @@ final class SignerRig implements AutoCloseable {
 
   /** Selo emitido por raiz e intermediária marcadas como as do okei-devtools. */
   static TestCa.Issued devtoolsSeal() {
-    return seal(TestCa.Marker.of("okei-devtools"));
+    return DEVTOOLS_SEAL;
+  }
+
+  private static TestCa.Issued server(SealEnvironment environment) {
+    return CHANNEL_CAS
+        .get(environment)
+        .issue(TestCa.Leaf.channel("servidor", "urn:okei:role:seal-signer:" + environment.id()));
   }
 
   static TestCa.Issued seal(TestCa.Marker marker) {
