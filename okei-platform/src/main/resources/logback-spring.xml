@@ -1,20 +1,37 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!--
-  Log de aplicação em JSON, um objeto por linha na saída padrão.
+  Log de aplicação em JSON, um objeto por linha na saída padrão; no perfil ops, na saída de erro.
   O AllowlistJsonFormatter escreve só os campos de okei.logging.allowed-fields
   (sem a propriedade, vale a lista padrão de LogFields) e mascara e-mail e telefone.
+  Cada appender fica no bloco do perfil que o usa: um appender declarado e não usado faz o
+  Logback escrever um aviso fora do JSON.
 -->
 <configuration>
   <include resource="org/springframework/boot/logging/logback/defaults.xml"/>
 
-  <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
-    <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
-      <format>io.github.okeimind.ops.logging.AllowlistJsonFormatter</format>
-      <charset>UTF-8</charset>
-    </encoder>
-  </appender>
+  <!-- Perfil ops: a saída padrão leva só o resultado da ferramenta, e o log vai para a de erro. -->
+  <springProfile name="ops">
+    <appender name="CONSOLE_ERR" class="ch.qos.logback.core.ConsoleAppender">
+      <target>System.err</target>
+      <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+        <format>io.github.okeimind.ops.logging.AllowlistJsonFormatter</format>
+        <charset>UTF-8</charset>
+      </encoder>
+    </appender>
+    <root level="INFO">
+      <appender-ref ref="CONSOLE_ERR"/>
+    </root>
+  </springProfile>
 
-  <root level="INFO">
-    <appender-ref ref="CONSOLE"/>
-  </root>
+  <springProfile name="!ops">
+    <appender name="CONSOLE" class="ch.qos.logback.core.ConsoleAppender">
+      <encoder class="org.springframework.boot.logging.logback.StructuredLogEncoder">
+        <format>io.github.okeimind.ops.logging.AllowlistJsonFormatter</format>
+        <charset>UTF-8</charset>
+      </encoder>
+    </appender>
+    <root level="INFO">
+      <appender-ref ref="CONSOLE"/>
+    </root>
+  </springProfile>
 </configuration>

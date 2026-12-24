@@ -43,9 +43,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Concorrência do outbox pela aplicação real com o papel da API: 32 threads, cada uma com a própria
  * conexão, gravam eventos de webhook e eventos sem a marca em 8 envelopes quentes e em envelopes
  * frios, com um terço das transações desfeitas por exceção, até o volume fixo de transações
- * confirmadas, em três rodadas. As contagens esperadas saem do plano, sorteado antes da corrida, e
- * a conferência entre trilha e outbox roda no fim de cada rodada. Também: a escrita no outbox não
- * segura trava além da transação nem espera outra, e nenhuma trava consultiva fica retida.
+ * confirmadas de {@link OutboxStressVolume}, em três rodadas. As contagens esperadas saem do plano,
+ * sorteado antes da corrida, e a conferência entre trilha e outbox roda no fim de cada rodada.
+ * Também: a escrita no outbox não segura trava além da transação nem espera outra, e nenhuma trava
+ * consultiva fica retida.
  */
 @Testcontainers
 class OutboxConcurrencyIT {
@@ -56,10 +57,6 @@ class OutboxConcurrencyIT {
   private static final int HOT_ENVELOPES = 8;
   private static final int COLD_ENVELOPES = 256;
   private static final int ROUNDS = 3;
-
-  /** Transações confirmadas por rodada; o piso é 200.000. */
-  private static final int COMMITTED_PER_ROUND =
-      Math.max(200_000, Integer.getInteger("okei.outbox.stress.committed", 200_000));
 
   private static final List<String> ELIGIBLE = List.of(ENVELOPE_CREATED, SIGNER_SIGNED);
   private static final List<String> NOT_ELIGIBLE = List.of(ENVELOPE_SENT, SIGNER_REMINDED);
@@ -109,16 +106,19 @@ class OutboxConcurrencyIT {
   @Test
   @Timeout(value = 60, unit = TimeUnit.MINUTES)
   void threeRoundsOfFixedVolumeKeepTrailAndOutboxInStep() throws Exception {
+    int committedPerRound =
+        OutboxStressVolume.committedPerRound(
+            System.getProperty(OutboxStressVolume.PROPERTY), System.getenv());
     List<Round> rounds = new ArrayList<>();
     for (int round = 1; round <= ROUNDS; round++) {
-      rounds.add(round(round));
+      rounds.add(round(round, committedPerRound));
     }
     for (Round round : rounds) {
       System.out.println("outbox stress " + round);
     }
   }
 
-  private static Round round(int round) throws Exception {
+  private static Round round(int round, int committedPerRound) throws Exception {
     List<UUID> envelopes = new ArrayList<>();
     for (int i = 0; i < HOT_ENVELOPES + COLD_ENVELOPES; i++) {
       UUID envelope = OutboxFixtures.envelope(database, tenant);
@@ -131,7 +131,7 @@ class OutboxConcurrencyIT {
     List<Planned> plan = new ArrayList<>();
     Map<Integer, long[]> expected = new HashMap<>();
     int committed = 0;
-    while (committed < COMMITTED_PER_ROUND) {
+    while (committed < committedPerRound) {
       int envelope =
           random.nextBoolean()
               ? random.nextInt(HOT_ENVELOPES)
@@ -207,7 +207,7 @@ class OutboxConcurrencyIT {
 
     assertThat(unexpected.get()).as("falhas fora do plano").isZero();
     assertThat(duplicates.get()).as("chave duplicada vista pela aplicação").isZero();
-    assertThat(confirmed.get()).isEqualTo(COMMITTED_PER_ROUND);
+    assertThat(confirmed.get()).isEqualTo(committedPerRound);
     for (Map.Entry<Integer, long[]> entry : expected.entrySet()) {
       assertThat(seen.get(entry.getKey()))
           .as("cliente " + entry.getKey())
@@ -234,7 +234,7 @@ class OutboxConcurrencyIT {
     }
     long expectedOutbox = expected.values().stream().mapToLong(counts -> counts[1]).sum();
     assertThat(outbox).isEqualTo(expectedOutbox);
-    assertThat(trail).isEqualTo(COMMITTED_PER_ROUND);
+    assertThat(trail).isEqualTo(committedPerRound);
     return new Round(
         round,
         plan.size(),

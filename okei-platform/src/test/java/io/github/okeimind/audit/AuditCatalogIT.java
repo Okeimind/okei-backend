@@ -18,20 +18,15 @@ import io.github.okeimind.privacy.crypto.TrailHmac;
 import io.github.okeimind.shared.MutableClock;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
-import java.net.URLEncoder;
-import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
@@ -166,31 +161,6 @@ class AuditCatalogIT {
     refused++;
   }
 
-  // Formas de cada canário que a varredura procura
-
-  private static Set<String> forms() {
-    Set<String> forms = new LinkedHashSet<>();
-    for (Map.Entry<String, String> canary : CANARIES.text.entrySet()) {
-      String value = canary.getValue();
-      forms.add(value);
-      forms.add(value.toLowerCase());
-      forms.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
-      forms.add(Base64.getEncoder().encodeToString(value.getBytes(StandardCharsets.UTF_8)));
-    }
-    for (PersonalField field : PersonalField.values()) {
-      forms.add(field.normalize(CANARIES.forField(field)));
-    }
-    forms.add(PersonalField.CPF.normalize(CANARIES.text.get("formatted cpf")));
-    forms.add(PersonalField.IP.normalize(CANARIES.text.get("ipv6")));
-    CANARIES.numbers.values().forEach(number -> forms.add(Long.toString(number)));
-    forms.add(CANARIES.text.get("phone").substring(3));
-    return forms;
-  }
-
-  private static List<String> found(String output) {
-    return forms().stream().filter(output::contains).toList();
-  }
-
   private static String tableAsText(String table) throws SQLException {
     StringBuilder text = new StringBuilder();
     try (Connection admin = database.admin();
@@ -237,14 +207,14 @@ class AuditCatalogIT {
 
   @Test
   void trailTablesHaveNoCanaryInAnyForm() throws SQLException {
-    assertThat(found(tableAsText("public.audit_event"))).as("audit_event").isEmpty();
-    assertThat(found(tableAsText("public.audit_chain"))).as("audit_chain").isEmpty();
+    assertThat(CANARIES.foundIn(tableAsText("public.audit_event"))).as("audit_event").isEmpty();
+    assertThat(CANARIES.foundIn(tableAsText("public.audit_chain"))).as("audit_chain").isEmpty();
   }
 
   @Test
   void logHasNoCanaryAndTheRefusalsCarryOnlyTypeReasonAndScope() {
     assertThat(LINES).isNotEmpty();
-    assertThat(found(String.join("\n", LINES))).as("log").isEmpty();
+    assertThat(CANARIES.foundIn(String.join("\n", LINES))).as("log").isEmpty();
     assertThat(String.join("\n", LINES))
         .contains("reason=INVALID_FIELD", "reason=UNKNOWN_FIELD", "reason=INVALID_EVENT");
   }
@@ -259,6 +229,6 @@ class AuditCatalogIT {
         meter.measure().forEach(measurement -> text.append(measurement).append(' '));
       }
     }
-    assertThat(found(text.toString())).as("metrics").isEmpty();
+    assertThat(CANARIES.foundIn(text.toString())).as("metrics").isEmpty();
   }
 }

@@ -262,3 +262,37 @@ Quem chama `audit.append` (e o outbox de webhooks) roda em transação. O métod
 - `AuditPayloadTest` e `AuditCatalogIT`: o catálogo (seção Catálogo de eventos).
 - `KeyDestroyedEventIT` e `DestructionVerifierEventIT`: o evento de destruição de chave e o item 3 do verificador.
 - `EventHashTest`, `AuditApiShapeTest` e `AuditDocsTest`, sem banco.
+
+## Prova de ponta a ponta
+
+A suíte de prova ataca a trilha, a âncora e as chaves juntas, pelos caminhos reais, e cada caso confere o motivo exato da reprovação. O atacante é o administrador do banco: ignora a RLS, desliga os gatilhos e usa a mesma TSA, e não altera nem apaga objeto da WORM. O `ProofCoverageTest` liga cada controle e cada cenário ao teste que o exercita, e reprova se o teste for renomeado, apagado ou desligado.
+
+| Cenário | O que se confere | Onde |
+|---|---|---|
+| Primeiro registro inválido | O verificador aponta o `seq` e o motivo de cada ataque a um evento | `ChainVerifierIT` |
+| Trilha reescrita com carimbo novo | 3 dias e 4 minutos depois, e com o checkpoint do meio refeito: passa no modo só com o banco e reprova contra a WORM | `AuditProofIT` |
+| Últimos checkpoints apagados, ou a cauda ancorada de novo | A verificação completa acusa cada chave sem linha, e o job para | `AuditProofIT`, `AnchorWormRestoreIT` |
+| Segunda versão de uma chave da WORM | Reprova com a linha igual à primeira e com a linha igual à segunda | `WormVerificationIT`, `AuditProofIT` |
+| Checkpoint fora de ordem ou do outro ambiente | Reprova na verificação, e o job recusa o objeto | `WormVerificationIT`, `CheckpointVerifierIT`, `AuditProofIT` |
+| Campo pessoal em claro | Nenhum canário na trilha, nos checkpoints, no carimbo, na WORM, no log e nas métricas | `AuditProofIT`, `AuditCatalogIT` |
+| Força bruta sem a chave | Telefone, e-mail, CPF, nascimento, IPv4 e geolocalização: a busca acha os seis antes da destruição e nenhum depois | `AuditProofIT`, `BruteForceIT` |
+| Restauração depois do expurgo | O runbook `docs/runbooks/restauracao-pos-expurgo.md` executado sobre bancos restaurados com PITR | `RunbookRestoreIT` |
+| Evento de destruição ausente ou forjado | O evento apagado abre uma lacuna de `seq` na cadeia; o forjado passa na cadeia. Nos dois, o item 3 do verificador de destruição reprova | `DestructionVerifierEventIT`, `ChainVerifierIT` |
+| Cruzamento entre contas e ambientes | HMAC, chave embrulhada e escopo de uma conta não servem em outra | `TrailHmacTest`, `CryptoKeystoreIT`, `ChainVerifierIT` |
+
+Os espaços da força bruta são gerados pelo teste e têm o valor verdadeiro dentro. O espaço real de CPF ou de IPv6 é maior, e o tamanho não é a defesa: sem a chave do signatário, o HMAC de um palpite não é computável.
+
+O id da conta e o da organização aparecem na WORM só como o escopo da folha das cadeias `account` e `organization`, em que o escopo é a própria conta ou a própria organização. A folha de envelope não diz de quem o envelope é.
+
+## Limites da prova
+
+A suíte não prova estes casos. Eles passam, ou só o provedor real os prova.
+
+- Evento inventado: o que é gravado depois do último checkpoint é ancorado pelo seguinte como qualquer outro. A âncora prova que a trilha não mudou depois do carimbo, e não que o evento aconteceu (`AuditProofLimitsIT.anInventedEventAfterTheLastCheckpointIsAnchoredByTheNext`).
+- Operador declarado: a ferramenta de operação confere que o operador existe e está ativo, e não o autentica. Quem tem a credencial do `app_ops` pode se declarar outro operador ativo ou gravar, por SQL direto, um evento encadeado com qualquer ator; nenhum teste roda o verificador sobre um evento gravado assim. Na união das lápides, o evento leva o ator que quem a chama declarou no `ActorContext`, sem consultar a tabela `operator`. O controle é a guarda da credencial (`docs/dev/operador.md`).
+- Âncora parada: quem para o `worker` ou troca o artefato dele deixa eventos sem âncora. A volta deixa uma lacuna e o alerta `anchor_gap`, e nada impede a parada (`AuditProofLimitsIT.aStoppedWorkerLeavesAGapAndAnAlertAndIsNotPrevented`).
+- WORM local: é um diretório. A aplicação confere o modo compliance na subida e na leitura, com um duplo (`WormComplianceIT`); que o objeto não se apaga, só o provedor real prova.
+- Provedor da WORM: a detecção depende de o provedor não deixar apagar nem encurtar a retenção, e de a conta continuar existindo. Quem administra a conta ou o provedor fica fora do alcance da verificação, e não há testemunha independente dele. O guia da âncora diz o que isso abre (`docs/dev/anchor.md`, seção "Riscos aceitos").
+- Âncora parada por configuração: fora do modo local, o `worker` não sobe com intervalo, trava ou `cron` dos controles periódicos fora dos limites, e o `cron` é conferido nos 366 dias seguintes à subida (`docs/dev/anchor.md`, seção "Limites dos agendamentos de segurança"; `SecurityScheduleLimitsIT`). Continua sem limite a fila (`okei.jobs.poll-interval` e `okei.jobs.lease`). O controle que deixa de rodar por outro motivo só aparece pela idade da última conclusão (gauges `*.last.success`), e o alerta `security_control_stale` ainda não está configurado no monitoramento.
+- Chave destruída nas cópias de recuperação: ela continua no `pg_wal` até o ciclo de WAL (`KeystoreWalCycleIT.withoutTheCycleARecycledSegmentKeepsTheKeyAndTheCycleRemovesIt`) e no WAL arquivado, nos backups-base e nos snapshots por até 8 dias, de onde uma restauração a traz de volta (`DestructionRestoreIT.combinedRestoreBringsTheKeyBackAndOnlyTheWormTombstoneRemovesItAgain`). A união das lápides não protege de quem lê essas cópias. A janela está em `docs/dev/keystore.md`.
+- Conferência diária: a instância compara só os checkpoints acima da marca dela, que é o último id conferido sem divergência. A linha apagada com a chave ainda na WORM não aparece nela, nem depois de reiniciar o `worker`. A troca de um checkpoint abaixo da marca só aparece na primeira conferência de uma instância nova. A verificação completa pega as duas (a troca, em `AuditProofIT.middleCheckpointReplacedAndTheNextRestampedDifferFromTheWorm`). A marca está em `docs/dev/anchor.md`, seção "Conferência diária".

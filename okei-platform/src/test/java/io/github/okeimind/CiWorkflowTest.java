@@ -25,7 +25,12 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 /** Confere os workflows do GitHub Actions em .github/workflows. */
 class CiWorkflowTest {
 
-  private static final String BUILD_COMMAND = "./mvnw -B -Plicense-check verify";
+  /** O comando local, mais o volume cheio do estresse do outbox só no push da main. */
+  private static final String BUILD_COMMAND =
+      "./mvnw -B -Plicense-check verify"
+          + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
+          + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
+
   private static final String JDK21_COMMAND = "./scripts/check-jdk21-rejected.sh";
   private static final String MAVEN_ARGS = "MAVEN_ARGS";
   private static final List<String> RETRY_PROPERTIES =

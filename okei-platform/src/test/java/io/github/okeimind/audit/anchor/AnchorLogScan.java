@@ -39,13 +39,14 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
  * com o carimbo, o escopo ou a chave trocados por um canário, versão extra, cauda apagada, banco à
  * frente da WORM, checkpoint regravado que não confere e as rodadas paradas seguintes, todas pelo
  * {@link AnchorJob}, que registra a falha da rodada. Também a conferência diária (linha com o
- * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar)
- * e a subida do {@code worker} recusada sem {@code WormPort}, com um bucket fora do modo
- * compliance, sem os beans da âncora e com a WORM do provedor pela metade. E o adaptador do
- * provedor sobre o servidor S3 simulado, com o canário na chave de acesso, no segredo e na chave da
- * WORM: gravação e consultas recusadas, corpo ilegível, conexão derrubada, chave de outro ambiente
- * e marcador de exclusão. O corpo de erro do servidor repete o bucket, a chave e a chave de acesso.
- * Os canários são gerados por código, só com letras.
+ * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar;
+ * e a mesma divergência em duas conferências, com o carimbo e a chave da linha trocados) e a subida
+ * do {@code worker} recusada sem {@code WormPort}, com um bucket fora do modo compliance, sem os
+ * beans da âncora e com a WORM do provedor pela metade. E o adaptador do provedor sobre o servidor
+ * S3 simulado, com o canário na chave de acesso, no segredo e na chave da WORM: gravação e
+ * consultas recusadas, corpo ilegível, conexão derrubada, chave de outro ambiente e marcador de
+ * exclusão. O corpo de erro do servidor repete o bucket, a chave e a chave de acesso. Os canários
+ * são gerados por código, só com letras.
  */
 public final class AnchorLogScan {
 
@@ -226,6 +227,64 @@ public final class AnchorLogScan {
         daily,
         new AnchorConference(
             daily.store, down, compliance, Duration.ofMinutes(75), daily.clock, daily.metrics));
+
+    // Divergência repetida: a linha 2 com o carimbo e a chave trocados por canários, conferida duas
+    // vezes pela mesma instância, com a marca no 1. No log também se procura o prefixo da chave
+    // real, porque a máscara cobre os 20 dígitos do id
+    UnitRig repeated = new UnitRig(start);
+    repeated.store.heads("production", List.of(head));
+    job(repeated, repeated.checkpointer());
+    repeated.clock.advance(Duration.ofHours(1));
+    job(repeated, repeated.checkpointer());
+    repeated
+        .store
+        .checkpoints
+        .get("production")
+        .computeIfPresent(
+            2L,
+            (id, row) ->
+                withToken(row, canaries.get("token").getBytes(StandardCharsets.UTF_8))
+                    .withWorm("checkpoints/production/" + canaries.get("key"), "1"));
+    canaries.put("key prefix", CheckpointWorm.prefix("production"));
+    AnchorConference held =
+        new AnchorConference(
+            repeated.store,
+            repeated.worm,
+            compliance,
+            Duration.ofMinutes(75),
+            repeated.clock,
+            repeated.metrics);
+    for (int day = 0; day < 2; day++) {
+      conference(repeated, held);
+      repeated.clock.advance(Duration.ofDays(1));
+    }
+
+    repeated.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
+
+    // Banco fora do ar na leitura do último checkpoint, na subida
+    javax.sql.DataSource database = org.mockito.Mockito.mock(javax.sql.DataSource.class);
+    try {
+      org.mockito.Mockito.when(database.getConnection())
+          .thenThrow(new java.sql.SQLException("refused for " + canaries.get("secret key")));
+    } catch (java.sql.SQLException e) {
+      throw new IllegalStateException(e);
+    }
+    new Checkpointer(
+            new JdbcAnchorStore(database),
+            repeated.worm,
+            repeated.timestamps,
+            repeated.clock,
+            repeated.metrics,
+            Checkpointer.Hooks.NONE)
+        .publishLastCheckpoints();
+
+    // Relógio adiantado numa gravação e corrigido depois: anomalia de relógio na rodada seguinte
+    UnitRig skewed = new UnitRig(start);
+    skewed.store.heads("production", List.of(UnitRig.head("a", 1)));
+    job(skewed, skewed.checkpointer());
+    skewed.clock.advance(Duration.ofDays(-30));
+    job(skewed, skewed.checkpointer());
+    skewed.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
 
     provider(start);
 

@@ -126,9 +126,18 @@ Depois que a limpeza apagar uma linha despachada há mais de 30 dias, o evento d
 | `OutboxWriteIT` | Cada evento de webhook tem no outbox o mesmo `seq` e o mesmo tipo do evento de trilha da mesma transação, por junção entre `audit_event` e `outbox_event`, com lacunas onde a trilha gravou evento sem a marca; `created_at` e `occurred_at` do mesmo relógio em segundo inteiro, `.500` e microssegundos; o escritor sem transação recusa antes de gravar. |
 | `OutboxEligibilityIT` | O catálogo marca exatamente os oito tipos da lista fixa; cada um gera exatamente uma linha; evento de envelope sem a marca, de conta, de credencial e de organização é recusado antes de gravar; o `app_api` não insere linha sem `envelope_id`. |
 | `OutboxAtomicityIT` | O `ROLLBACK` não deixa nada e o `COMMIT` deixa negócio, trilha e outbox; a recusa do escritor capturada por quem chama desfaz a transação inteira, um caso por motivo de recusa antes do SQL; a conexão encerrada pelo servidor antes da trilha, entre a trilha e o outbox e depois do outbox, e o `COMMIT` que não chega ao servidor, não deixam nada; o `COMMIT` com a confirmação perdida deixa os três. Em nenhum caso há trilha sem outbox nem outbox sem trilha, e o log não traz o payload. |
-| `OutboxConcurrencyIT` | 32 threads em 8 envelopes quentes e 256 frios, com um terço das transações desfeitas, até 200.000 transações confirmadas por rodada, em três rodadas; as contagens esperadas saem do plano sorteado antes da corrida e a conferência acima roda no fim de cada rodada. A escrita em outro envelope não espera, a do mesmo envelope espera só a trava da cabeça da trilha, e nenhuma trava consultiva fica retida. |
+| `OutboxConcurrencyIT` | 32 threads em 8 envelopes quentes e 256 frios, com um terço das transações desfeitas, até o volume fixo de transações confirmadas por rodada, em três rodadas; as contagens esperadas saem do plano sorteado antes da corrida e a conferência acima roda no fim de cada rodada. A escrita em outro envelope não espera, a do mesmo envelope espera só a trava da cabeça da trilha, e nenhuma trava consultiva fica retida. |
 | `OutboxAttackIT` | Matriz de grants fixa; `INSERT` direto de outro tenant, com envelope de outra conta ou do outro ambiente, com `event_id` repetido, com `(envelope_id, sequence)` repetido, com `event_id` fora da versão 7 e sem o evento de trilha (`sequence` que a trilha não tem, tipo diferente do evento do mesmo `seq` e `sequence` à frente da trilha), pelos três papéis de runtime; o escritor com um retorno de `append` que a trilha não tem; `UPDATE`, `DELETE` e `TRUNCATE` recusados; isolamento entre conta irmã, outra organização e o outro ambiente; canários fora do payload e da tabela. |
 | `OutboxPayloadTest` | Lista fixa de campos por tipo, com as referências do integrador; referência igual à passada, com aspas, barra invertida, acento e caractere de 4 bytes, e nula quando não há valor; recusa tipada de tipo, campo e valor fora da lista; canários de dado pessoal em cada campo recusados. |
+| `OutboxStressVolumeTest` | A decisão do volume do estresse: o comum, o da propriedade e a recusa no CI da `main`. |
 | `OutboxDocsTest` | Os termos deste guia, de `docs/dev/tenant-isolation.md` e do README. |
+
+O volume do estresse é de 5.000 transações confirmadas por rodada. A propriedade `okei.outbox.stress.committed` troca esse número, para mais ou para menos. Quem muda o outbox, a trilha ou as travas roda com o volume cheio antes de entregar:
+
+```bash
+./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false -Dit.test=OutboxConcurrencyIT -Dokei.outbox.stress.committed=200000
+```
+
+No CI de um push para a `main`, o teste falha se receber menos de 200.000. Ele reconhece esse caso por `GITHUB_EVENT_NAME` e `GITHUB_REF`, que o GitHub Actions define em todo job. Pull request fica com o volume comum.
 
 As regras do `ArchitectureTest` sobre o outbox estão no README.

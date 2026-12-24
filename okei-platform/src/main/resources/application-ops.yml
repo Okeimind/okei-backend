@@ -1,0 +1,31 @@
+# Perfil ops: a ferramenta de operação em linha de comando (io.github.okeimind.ops.cli.OpsTool).
+# Guia em docs/dev/operador.md.
+#
+# Sem servidor web. Conecta ao banco principal só como app_ops: a URL e a senha vêm do ambiente
+# (spring.datasource.url e spring.datasource.password); no perfil local, do compose.env.
+# Nenhum outro perfil de papel conhece este usuário. As migrações não rodam por aqui.
+spring:
+  main:
+    web-application-type: none
+  # Liga o DataSource, desligado no application.yml.
+  autoconfigure:
+    exclude: []
+  datasource:
+    username: app_ops
+    hikari:
+      maximum-pool-size: 2
+
+okei:
+  role: ops
+  # Usuário e senha do perfil local (application-local.yml), quando ele roda junto: o app_ops, com
+  # a senha do .okei-local/compose.env. Fora do perfil local, ninguém lê estas chaves.
+  local:
+    datasource:
+      username: app_ops
+      password: ${OKEI_DB_OPS_PASSWORD}
+
+# O log JSON vai para a saída de erro neste perfil (logback-spring.xml), e só de WARN para cima: a
+# saída padrão leva só o resultado do comando.
+logging:
+  level:
+    root: WARN

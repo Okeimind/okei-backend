@@ -765,6 +765,197 @@ class TenantContextIT {
     assertThat(labelsIn(TenantScope.account(PRODUCTION, ORG_X, Y1))).isEmpty();
   }
 
+  // Troca de escopo da ferramenta de operação
+
+  @Test
+  void switchToTheOtherEnvironmentOfTheOrganizationReadsItAndComesBack() {
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+    TenantScope sandbox = TenantScope.org(SANDBOX, ORG_X);
+
+    List<String> seen =
+        single
+            .tenants()
+            .call(
+                production,
+                status -> {
+                  List<String> labels = new ArrayList<>(single.bait().labels());
+                  labels.add("|");
+                  labels.addAll(
+                      single
+                          .tenants()
+                          .switchScope(
+                              sandbox,
+                              () -> {
+                                assertThat(single.tenants().currentScope()).isEqualTo(sandbox);
+                                return single.bait().labels();
+                              }));
+                  labels.add("|");
+                  assertThat(single.tenants().currentScope()).isEqualTo(production);
+                  labels.addAll(single.bait().labels());
+                  return labels;
+                });
+
+    assertThat(seen)
+        .containsExactly("x1-a", "x1-b", "x2", "|", "x3-sandbox", "|", "x1-a", "x1-b", "x2");
+  }
+
+  @Test
+  void writesInBothScopesOfTheSwitchBelongToTheSameTransaction() {
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+    TenantScope sandbox = TenantScope.org(SANDBOX, ORG_X);
+
+    single
+        .tenants()
+        .run(
+            production,
+            status -> {
+              single.bait().insert(ORG_X, X1, PRODUCTION, "switch-production");
+              single
+                  .tenants()
+                  .switchScope(
+                      sandbox,
+                      () -> {
+                        single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "switch-sandbox");
+                        return null;
+                      });
+              status.setRollbackOnly();
+            });
+
+    assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).doesNotContain("switch-production");
+    assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).containsExactly("x3-sandbox");
+  }
+
+  @Test
+  void switchAcceptsOnlyAnotherOrgScopeOfTheOpenOrganization() {
+    AtomicBoolean ran = new AtomicBoolean();
+    TenantScope production = TenantScope.org(PRODUCTION, ORG_X);
+
+    for (TenantScope target :
+        List.of(
+            TenantScope.org(SANDBOX, ORG_Y),
+            TenantScope.org(PRODUCTION, ORG_Y),
+            TenantScope.account(SANDBOX, ORG_X, X3_SANDBOX))) {
+      single
+          .tenants()
+          .run(
+              production,
+              status ->
+                  assertRefused(
+                      Reason.SWITCH_REFUSED,
+                      () -> single.tenants().switchScope(target, () -> ran.getAndSet(true))));
+    }
+    single
+        .tenants()
+        .run(
+            SCOPE_X1,
+            status ->
+                assertRefused(
+                    Reason.SWITCH_REFUSED,
+                    () ->
+                        single
+                            .tenants()
+                            .switchScope(
+                                TenantScope.org(PRODUCTION, ORG_X), () -> ran.getAndSet(true))));
+    assertRefused(
+        Reason.NO_SCOPE,
+        () ->
+            single
+                .tenants()
+                .switchScope(TenantScope.org(SANDBOX, ORG_X), () -> ran.getAndSet(true)));
+
+    assertThat(ran).isFalse();
+  }
+
+  /**
+   * A troca de escopo antecipa só a conferência da cabeça da trilha. Outra restrição adiada (a isca
+   * lê a tabela-isca sob a RLS) não muda de modo: roda no {@code COMMIT}, no escopo aberto naquele
+   * momento, e não vê a linha gravada no outro escopo; o {@code COMMIT} falha e nada fica. Por isso
+   * a lista das restrições adiadas do banco é fixa no {@code RlsCatalogIT}.
+   */
+  @Test
+  void otherDeferredChecksAreNotRunEarlyByTheSwitch() throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute(
+          "CREATE FUNCTION rls_test.bait_row_visible() RETURNS trigger LANGUAGE plpgsql"
+              + " SECURITY INVOKER AS $$ BEGIN IF NOT EXISTS (SELECT 1 FROM rls_test.tenant_bait"
+              + " WHERE id = NEW.id) THEN RAISE EXCEPTION USING ERRCODE = 'TB001',"
+              + " MESSAGE = 'row not visible'; END IF; RETURN NULL; END $$");
+      statement.execute(
+          "CREATE CONSTRAINT TRIGGER bait_row_visible AFTER INSERT ON rls_test.tenant_bait"
+              + " DEFERRABLE INITIALLY DEFERRED FOR EACH ROW"
+              + " EXECUTE FUNCTION rls_test.bait_row_visible()");
+      statement.execute("GRANT EXECUTE ON FUNCTION rls_test.bait_row_visible() TO app_api");
+    }
+    try {
+      assertThatThrownBy(() ->
+              single
+                  .tenants()
+                  .run(
+                      TenantScope.org(SANDBOX, ORG_X),
+                      status -> {
+                        single.bait().insert(ORG_X, X3_SANDBOX, SANDBOX, "deferred-sandbox");
+                        single
+                            .tenants()
+                            .switchScope(
+                                TenantScope.org(PRODUCTION, ORG_X),
+                                () -> {
+                                  single
+                                      .bait()
+                                      .insert(ORG_X, X1, PRODUCTION, "deferred-production");
+                                  return null;
+                                });
+                      }))
+          .satisfies(failure -> {
+            Throwable cause = failure;
+            while (cause.getCause() != null) {
+              cause = cause.getCause();
+            }
+            assertThat(cause).isInstanceOf(SQLException.class);
+            assertThat(((SQLException) cause).getSQLState()).isEqualTo("TB001");
+          });
+
+      assertThat(labelsIn(TenantScope.org(SANDBOX, ORG_X))).doesNotContain("deferred-sandbox");
+      assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X)))
+          .doesNotContain("deferred-production");
+    } finally {
+      try (Connection admin = database.admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute("DROP TRIGGER bait_row_visible ON rls_test.tenant_bait");
+        statement.execute("DROP FUNCTION rls_test.bait_row_visible()");
+        statement.execute(
+            "DELETE FROM rls_test.tenant_bait WHERE label IN ('deferred-sandbox',"
+                + " 'deferred-production')");
+      }
+    }
+  }
+
+  @Test
+  void failedWorkInTheSwitchLeavesTheTransactionWithoutTenantContext() {
+    int before = BaitRepository.bodyCalls();
+
+    single
+        .tenants()
+        .run(
+            TenantScope.org(PRODUCTION, ORG_X),
+            status -> {
+              assertThatThrownBy(() ->
+                      single
+                          .tenants()
+                          .switchScope(
+                              TenantScope.org(SANDBOX, ORG_X),
+                              () -> {
+                                throw new IllegalStateException("failure inside the switch");
+                              }))
+                  .hasMessage("failure inside the switch");
+              assertRefused(Reason.NOT_OPENED, () -> single.bait().labels());
+              status.setRollbackOnly();
+            });
+
+    assertThat(BaitRepository.bodyCalls()).isEqualTo(before);
+    assertThat(labelsIn(TenantScope.org(PRODUCTION, ORG_X))).containsExactly("x1-a", "x1-b", "x2");
+  }
+
   // Transação ativa e somente leitura
 
   @ParameterizedTest

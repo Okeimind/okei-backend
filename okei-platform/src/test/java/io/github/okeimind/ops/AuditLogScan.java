@@ -261,6 +261,7 @@ final class AuditLogScan {
             main,
             new LocalWormAdapter(directory.resolve("worm")),
             new SimpleMeterRegistry(),
+            Clock.fixed(Instant.parse("2026-12-12T10:00:00Z"), ZoneOffset.UTC),
             List.of(
                 new DestroyedKeyEventCheck(
                     (after, limit) -> after == null ? events : List.of(), 10)));
@@ -336,6 +337,12 @@ final class AuditLogScan {
     @Override
     public TenantScope currentScope() {
       return scope;
+    }
+
+    @Override
+    public <T extends @Nullable Object> T switchScope(
+        TenantScope scope, java.util.function.Supplier<T> work) {
+      throw new UnsupportedOperationException("the scope switch is only for the ops tool");
     }
   }
 

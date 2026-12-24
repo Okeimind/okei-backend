@@ -433,6 +433,26 @@ class LogPiiScanTest {
    * key_ref}, o nome do gatilho a mais, o corpo da função trocada, o hash dele nem o {@code
    * proconfig}, e a falha do ciclo não traz nome de segmento do {@code pg_wal}.
    */
+  /**
+   * Caminhos de falha da ferramenta de operação (cadastro de operador, identidade recusada,
+   * provisionamento com a linha recusada na mensagem do driver, falha no {@code COMMIT}, falha
+   * inesperada e queda entre os dois eventos de estado): nenhum nome, argumento, linha recusada nem
+   * mensagem de exceção chega ao log nem às saídas, que trazem só o motivo e o SQLSTATE.
+   */
+  @Test
+  void opsToolFailurePathsLeaveNoCanaryInLogsNorInTheToolOutput() {
+    io.github.okeimind.ops.cli.OpsFailureLogScan scan =
+        io.github.okeimind.ops.cli.OpsFailureLogScan.run();
+
+    assertThat(scan.outputs).hasSize(8).allMatch(output -> output.startsWith("erro: "));
+    String output = String.join("", scan.lines) + String.join("", scan.outputs);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("tool values found in logs or outputs").isEmpty();
+    assertThat(output).doesNotContain("Failing row");
+  }
+
   @Test
   void keyDestructionFailurePathsLeaveNoKeyBytesInLogsExceptionsOrMetrics(@TempDir Path directory)
       throws Exception {
@@ -441,7 +461,8 @@ class LogPiiScanTest {
 
     assertThat(scan.lines).isNotEmpty();
     assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
-    assertThat(scan.meterTexts).isNotEmpty();
+    assertThat(String.join("\n", scan.meterTexts))
+        .contains("okei.privacy.destruction.verifier.last.success");
     assertThat(scan.canaries)
         .containsOnlyKeys(
             "master key",
@@ -464,6 +485,7 @@ class LogPiiScanTest {
     assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
+        .contains("keystore last successes not read at startup")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
         .contains("signer_key partition kek fails trigger")
@@ -702,8 +724,9 @@ class LogPiiScanTest {
   /**
    * Caminhos de falha do job da âncora: TSA fora do ar e recusada, WORM fora do ar na leitura e na
    * escrita, queda entre a WORM e o banco, checkpoint regravado da WORM que não confere e as
-   * rodadas paradas seguintes, versão extra, cauda apagada e banco à frente da WORM, com canários
-   * no carimbo, no escopo e na chave da WORM. Nenhuma linha traz um canário, nem codificado.
+   * rodadas paradas seguintes, versão extra, cauda apagada e banco à frente da WORM, e a mesma
+   * divergência em duas conferências diárias, com canários no carimbo, no escopo e na chave da
+   * WORM. Nenhuma linha traz um canário, nem codificado.
    */
   @Test
   void anchorFailurePathsLeaveNoTokenScopeWormKeyOrCredentialInLogs() {
@@ -722,11 +745,14 @@ class LogPiiScanTest {
         .as("controle: o corpo de erro do provedor traz os canários")
         .contains(scan.canaries.get("key"), scan.canaries.get("access key"));
     assertThat(output).doesNotContain("<Error>", "AWSAccessKeyId", "Authorization", "X-Amz-");
-    assertThat(scan.metricTags).isNotEmpty();
+    assertThat(String.join("\n", scan.metricTags))
+        .contains("okei.anchor.checkpoint.last.success", "okei.anchor.conference.last.success");
     assertThat(String.join("", scan.controlLines)).contains(scan.canaries.get("token"));
     assertThat(String.join("", scan.lines))
         .contains("outcome=STAMP_UNAVAILABLE")
         .contains("anchor stamp refused")
+        .contains("anchor last checkpoint not read at startup")
+        .contains("security control clock anomaly: control=checkpoint")
         .contains("outcome=WORM_UNAVAILABLE")
         .contains("anchor round failed")
         .contains("reason=restored_leaf_mismatch")
@@ -741,6 +767,8 @@ class LogPiiScanTest {
                 + " reason=checkpoint_differs")
         .contains("reason=worm_not_compliant")
         .contains("alert=anchor_extra_version")
+        .containsPattern(
+            "(?s)(checkpoint_id=2 reason=checkpoint_differs.*conferred_through=1 alerts=1.*){2}")
         .contains("anchor conference: environment=production outcome=WORM_UNAVAILABLE")
         .contains(
             "worm provider call failed: operation=put environment=production status=403"

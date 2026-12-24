@@ -1,5 +1,6 @@
 package io.github.okeimind.tenancy.internal;
 
+import io.github.okeimind.tenancy.Organizations;
 import io.github.okeimind.tenancy.TenantContext;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.config.BeanDefinition;
@@ -8,6 +9,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnSingleCandi
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Profile;
 import org.springframework.context.annotation.Role;
 import org.springframework.transaction.PlatformTransactionManager;
 
@@ -38,5 +40,13 @@ public class TenancyAutoConfiguration {
   TenantContext tenantContext(
       DataSource dataSource, PlatformTransactionManager transactionManager) {
     return new JdbcTenantContext(dataSource, transactionManager);
+  }
+
+  /** Escrita do estado da organização, só no perfil {@code ops} da ferramenta de operação. */
+  @Bean
+  @Profile("ops")
+  @ConditionalOnSingleCandidate(DataSource.class)
+  Organizations organizations(DataSource dataSource) {
+    return new JdbcOrganizations(dataSource);
   }
 }

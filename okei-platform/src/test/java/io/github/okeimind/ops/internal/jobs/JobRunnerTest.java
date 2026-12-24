@@ -28,6 +28,7 @@ import java.util.Arrays;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.SimpleTransactionStatus;
@@ -188,6 +189,12 @@ class JobRunnerTest {
     @Override
     public TenantScope currentScope() {
       throw new UnsupportedOperationException("not used by the job runner");
+    }
+
+    @Override
+    public <T extends @Nullable Object> T switchScope(
+        TenantScope scope, java.util.function.Supplier<T> work) {
+      throw new UnsupportedOperationException("the scope switch is only for the ops tool");
     }
   }
 

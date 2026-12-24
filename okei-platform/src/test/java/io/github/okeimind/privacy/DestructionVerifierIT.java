@@ -82,6 +82,7 @@ class DestructionVerifierIT {
         new JdbcSignerKeyTombstoneRepository(fixture.worker()),
         worm,
         registry,
+        CLOCK,
         List.of());
   }
 
@@ -426,6 +427,7 @@ class DestructionVerifierIT {
             new JdbcSignerKeyTombstoneRepository(fixture.worker()),
             fixture.worm(),
             registry,
+            CLOCK,
             List.of(main -> Map.of(Alert.KEY_DESTRUCTION_INCOMPLETE, Set.of(flagged))));
 
     DestructionVerifier.Report report = withCheck.verify();

@@ -310,7 +310,7 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 
 | Workflow | O que faz |
 |---|---|
-| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
+| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. No push para a `main`, passa também `-Dokei.outbox.stress.committed=200000`, o volume cheio do estresse do outbox (`docs/dev/outbox.md`). Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
 
 ## Hooks de pre-commit e commit-msg
@@ -373,8 +373,9 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
+| `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Todos os perfis expõem o health em `/actuator/health`.
+Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
@@ -382,7 +383,7 @@ As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration
 
 Na aplicação, o contexto é aberto pelo `TenantContext` do módulo `tenancy`, sempre com escopo `org` ou `account` declarado e dentro de transação. Os repositórios que implementam `TenantScoped` passam por um interceptor que recusa a chamada sem escopo declarado e sem o contexto aberto na transação física corrente, antes de qualquer SQL. O guia descreve as regras de reabertura, de `REQUIRES_NEW` e de threads.
 
-Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e os perfis `api`, `seal` e `validator` sobem sem banco. O `worker` fora do modo local não sobe sem ele, porque a âncora e a destruição de chaves não nasceriam (`docs/dev/anchor.md`). O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
+Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e os perfis `api`, `seal` e `validator` sobem sem banco. O `worker` fora do modo local não sobe sem ele, porque a âncora e a destruição de chaves não nasceriam (`docs/dev/anchor.md`). Fora do modo local ele também recusa um intervalo, uma trava ou um `cron` dos controles periódicos de segurança acima do teto ou abaixo do piso; a tabela está no mesmo guia. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
@@ -400,7 +401,11 @@ A `V15__anchor_checkpoint_job.sql` prepara o job de checkpoint da âncora (`audi
 
 A `V16__list_destroyed_key_events.sql` cria a função de bootstrap `list_destroyed_key_events`, que devolve só `key_ref` e a quantidade de eventos `signer.key_destroyed` de todos os tenants, em ordem de `key_ref`, para o item 3 do verificador de destruição, e o índice parcial que a sustenta; só o `app_worker` a executa. O catálogo de eventos, o evento de destruição de chave e o item 3 estão em `docs/dev/audit.md`.
 
+A suíte de prova da trilha ataca a cadeia, a âncora e as chaves de ponta a ponta: trilha reescrita com carimbo novo, últimos checkpoints apagados, segunda versão na WORM, checkpoint do outro ambiente, dado pessoal em claro em todos os tipos do catálogo, força bruta sobre os HMACs antes e depois da destruição da chave, e restauração dos bancos depois do expurgo. A lista dos cenários e os limites que a suíte não cobre estão em `docs/dev/audit.md`. A restauração segue o runbook `docs/runbooks/restauracao-pos-expurgo.md`, que o `RunbookRestoreIT` executa sobre bancos restaurados para um ponto no tempo.
+
 A `V19__outbox_event.sql` cria a tabela `outbox_event`, de tenant, com RLS forçada, `envelope_id` obrigatório, o trio de tenant preso ao do envelope por chave composta, os ids do `payload` iguais às colunas e um gatilho que recusa a linha sem o evento de trilha do mesmo `seq` e tipo. O `OutboxWriter` do módulo `webhooks` grava nela, na transação do negócio e logo depois da trilha, todo evento de tipo de webhook do catálogo, com o `seq` da trilha como `sequence`, um `event_id` UUIDv7 e o payload só com ids, status, canal, destino mascarado e as referências do integrador do envelope e do signatário. Os papéis de runtime só leem e inserem. O guia é `docs/dev/outbox.md`.
+
+A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da plataforma, sem tenant e sem RLS, com o nome de exibição sem estatística do planejador, e o papel `app_ops` da ferramenta de operação, sem `BYPASSRLS` e com grant por coluna em `organization`, `api_credential`, `operator` e na trilha. Os papéis de runtime leem só `id` e `status` de `operator`. O cadastro, a identidade e a ferramenta estão em `docs/dev/operador.md`; a matriz do `app_ops`, em `docs/dev/tenant-isolation.md`.
 
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 

@@ -61,6 +61,13 @@ class AnchorDocsTest {
     return end < 0 ? document.substring(start) : document.substring(start, end);
   }
 
+  private static String subsection(String document, String heading) {
+    int start = document.indexOf("\n### " + heading + "\n");
+    assertThat(start).as("subsection " + heading).isNotNegative();
+    int end = document.indexOf("\n##", start + 5);
+    return end < 0 ? document.substring(start) : document.substring(start, end);
+  }
+
   @Test
   void jobPerEnvironmentWithTheTwoBootstrapFunctions() {
     assertThat(section(guide, "Job por ambiente"))
@@ -98,6 +105,52 @@ class AnchorDocsTest {
             "`DestructionVerifier`",
             "`KeyMaintenanceSchedules`")
         .contains("parar o `worker` ou trocar o artefato", "lacuna e alerta, sem ser impedido");
+  }
+
+  /** Uma linha por propriedade, com o piso e o teto, e o que a recusa não cobre. */
+  @Test
+  void limitsOfTheSecuritySchedules() {
+    String limits = subsection(guide, "Limites dos agendamentos de segurança");
+    assertThat(limits.lines().filter(line -> line.startsWith("| `okei.")))
+        .satisfiesExactly(
+            line -> assertThat(line).contains("`okei.audit.anchor.interval` | 10 s | 1 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.lock-at-most-for` | acima do prazo da rodada")
+                    .endsWith("| 15 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.conference-interval` | 1 h | 1 dia |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.conference-lock-at-most-for`")
+                    .endsWith("| 2 h |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.verify.gap-limit`")
+                    .endsWith("| 1 h 15 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.verify.max-stamp-delay`")
+                    .endsWith("| 5 min |"),
+            line ->
+                assertThat(line).contains("`okei.keystore.rewrite.retry-interval` | 1 min | 1 h |"),
+            line ->
+                assertThat(line).contains("`okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.keystore.rewrite.cron`")
+                    .endsWith("| 1 h entre dois disparos |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.privacy.destruction-verifier.cron`")
+                    .endsWith("| 1 dia entre dois disparos |"));
+    assertThat(limits)
+        .contains("fora do modo local", "sem o valor configurado", "conta em milissegundos")
+        .contains("No modo local os valores são livres, e só o `worker` tem essa recusa")
+        .contains("Ela cobre a configuração", "O controle parado por outra causa")
+        .contains("366 dias seguintes à subida", "o intervalo da subida ao primeiro disparo")
+        .contains("`okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite");
   }
 
   @Test
@@ -206,6 +259,19 @@ class AnchorDocsTest {
             "desde a conferência anterior", "1 h 15 min", "só no ambiente", "Não chama a TSA");
   }
 
+  /** A regra da marca e o que só a verificação completa ou uma instância nova percebem. */
+  @Test
+  void markOfTheDailyConferenceAndWhatItDoesNotSee() {
+    assertThat(section(guide, "Conferência diária"))
+        .contains("marca", "sem divergência de conteúdo", "reconhecer")
+        .contains(
+            "linha de checkpoint apagada",
+            "chave segue na WORM",
+            "só a verificação completa",
+            "`CHECKPOINT_MISSING_IN_DATABASE`")
+        .contains("abaixo da marca", "instância nova");
+  }
+
   @Test
   void complianceModeAtStartAndOnRead() {
     assertThat(section(guide, "Modo compliance"))
@@ -264,6 +330,7 @@ class AnchorDocsTest {
     assertThat(halt)
         .contains("`audit_anchor_halt`", "`audit_anchor_halt_ack`", "operador", "runbook")
         .contains("outra instância", "reinício", "não para o outro", "parada nova")
+        .contains("duas paradas pendentes", "reconhece todas as paradas pendentes")
         .contains(
             "`checkpoint_differs`",
             "`checkpoints_missing`",
@@ -285,6 +352,45 @@ class AnchorDocsTest {
             "`anchor_extra_version`",
             "`anchor_restored_from_worm`")
         .contains("nunca o objeto, o carimbo, os escopos, a chave da WORM");
+  }
+
+  /** Os cinco controles, os rótulos, o valor depois da subida e a regra do alerta de fora. */
+  @Test
+  void lastSuccessOfEachControlAndTheRuleOfTheAlertEvaluatedOutsideTheJob() {
+    String controls = subsection(guide, "Última execução concluída de cada controle");
+    assertThat(controls.lines().filter(line -> line.contains(".last.success` |")))
+        .satisfiesExactly(
+            line ->
+                assertThat(line)
+                    .contains("`okei.anchor.checkpoint.last.success` | `environment` |")
+                    .contains("batimento", "`created_at` do último checkpoint"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.anchor.conference.last.success` | `environment` |")
+                    .endsWith("Ausente até a primeira conclusão |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.keystore.rewrite.round.last.success` | nenhum |")
+                    .contains("última partição da rodada do dia"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.keystore.wal.cycle.last.success` | nenhum |")
+                    .contains("`succeeded_at`"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.privacy.destruction.verifier.last.success` | nenhum |")
+                    .endsWith("Ausente até a primeira conclusão |"));
+    assertThat(controls)
+        .contains("`security_control_stale`", "`control`", "`environment`", "fora do `worker`")
+        .contains("`process.start.time`", "`worker_restart_loop`", "mais de 3 mudanças")
+        .contains("1 h 15 min para o checkpoint", "26 h para a conferência e o verificador")
+        .contains("24 h para a reescrita e o ciclo de WAL", "mais de 15 min")
+        .contains("nunca vale zero", "ainda não está configurado", "o maior valor entre elas")
+        .contains("`anchor_gap`", "`keystore_wal_cycle_overdue`", "continuam como estão")
+        .contains(
+            "`okei.security.control.clock.anomaly`", "Nenhuma dessas séries publica um instante")
+        .contains("`keystore_rewrite`", "`keystore_wal_cycle`", "`destruction_verifier`")
+        .contains("A âncora não grava outro checkpoint até a data", "`lock_until`");
   }
 
   @Test

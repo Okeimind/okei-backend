@@ -171,6 +171,70 @@ class LocalEnvironmentIT {
     }
   }
 
+  /**
+   * A ferramenta de operação no ambiente local: perfis {@code local} e {@code ops}, a senha do
+   * {@code app_ops} do {@code compose.env}, a conexão como {@code app_ops} e o provisionamento de
+   * uma organização de sandbox, que nasce ativa.
+   */
+  @Test
+  void opsToolConnectsAsTheOpsRoleAndProvisionsInTheComposeDatabase() throws Exception {
+    java.util.function.Consumer<org.springframework.boot.builder.SpringApplicationBuilder> local =
+        builder -> builder.profiles("local").properties(TestEnvironments.LOCAL);
+    try (var context = io.github.okeimind.ops.cli.OpsToolHarness.openWith(local);
+        Connection connection = context.getBean(DataSource.class).getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT current_user")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("app_ops");
+    }
+    String operator;
+    try (Connection connection = dataSource.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT id FROM public.operator WHERE status = 'active' ORDER BY id LIMIT 1")) {
+      operator = result.next() ? result.getString(1) : null;
+    }
+    if (operator == null) {
+      var bootstrap =
+          io.github.okeimind.ops.cli.OpsToolHarness.runWith(
+              local, "register-operator", "--bootstrap", "--name", "Operadora local");
+      assertThat(bootstrap.exit()).as(bootstrap.err()).isZero();
+      operator = bootstrap.value("Operador");
+    }
+
+    var created =
+        io.github.okeimind.ops.cli.OpsToolHarness.runWith(
+            local,
+            "create-organization",
+            "--environment",
+            "sandbox",
+            "--name",
+            "Organização local " + UUID.randomUUID(),
+            "--operator",
+            operator);
+
+    assertThat(created.exit()).as(created.err()).isZero();
+    assertThat(created.value("Chave")).startsWith("ak_test_");
+    UUID organization = created.id("Organização");
+    try (Connection connection = dataSource.getConnection()) {
+      connection.setAutoCommit(false);
+      try (var open =
+          connection.prepareStatement(
+              "SELECT public.open_tenant_context('org', 'sandbox', ?, NULL)")) {
+        open.setObject(1, organization);
+        open.execute();
+      }
+      try (Statement statement = connection.createStatement();
+          ResultSet result = statement.executeQuery("SELECT status FROM public.organization")) {
+        assertThat(result.next()).isTrue();
+        assertThat(result.getString(1)).isEqualTo("active");
+      } finally {
+        connection.rollback();
+      }
+    }
+  }
+
   @Test
   void connectsToTheKeystoreDatabase() throws Exception {
     try (Connection connection =

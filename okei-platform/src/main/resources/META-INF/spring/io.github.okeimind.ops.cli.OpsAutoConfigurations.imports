@@ -1,0 +1,9 @@
+org.springframework.boot.autoconfigure.context.PropertyPlaceholderAutoConfiguration
+org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+org.springframework.boot.jdbc.autoconfigure.DataSourceTransactionManagerAutoConfiguration
+org.springframework.boot.transaction.autoconfigure.TransactionAutoConfiguration
+io.github.okeimind.tenancy.internal.TenancyAutoConfiguration
+io.github.okeimind.audit.internal.AuditAutoConfiguration
+io.github.okeimind.iam.internal.OperatorAutoConfiguration
+io.github.okeimind.ops.cli.OpsProfileAutoConfiguration
+io.github.okeimind.ops.cli.OpsCliAutoConfiguration

@@ -3,6 +3,7 @@ package io.github.okeimind.audit.anchor;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.verify.ScopeSelection;
+import io.github.okeimind.audit.verify.TestStamps;
 import io.github.okeimind.audit.verify.VerificationReport;
 import io.github.okeimind.audit.verify.VerifierOptions;
 import io.github.okeimind.audit.verify.VerifyDatabase;
@@ -12,6 +13,7 @@ import io.github.okeimind.shared.adapters.tsa.StoredTimestampVerifier;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
 import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
+import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -37,23 +39,23 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * okei-devtools} por ambiente no loopback, e a WORM local num diretório temporário novo a cada
  * {@link #reset}. Todos com o mesmo relógio simulado.
  */
-final class AnchorRig implements AutoCloseable {
+public final class AnchorRig implements AutoCloseable {
 
-  static final String PRODUCTION = VerifyDatabase.PRODUCTION;
-  static final String SANDBOX = VerifyDatabase.SANDBOX;
+  public static final String PRODUCTION = VerifyDatabase.PRODUCTION;
+  public static final String SANDBOX = VerifyDatabase.SANDBOX;
 
-  final VerifyDatabase db;
+  public final VerifyDatabase db;
   final AnchorTsa productionTsa;
   final AnchorTsa sandboxTsa;
   final TsaTimestampAdapter timestamps;
 
   /** Métricas da âncora, novas a cada {@link #reset}; as da TSA ficam em outro registro. */
-  SimpleMeterRegistry registry = new SimpleMeterRegistry();
+  public SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
-  AnchorMetrics metrics = new AnchorMetrics(registry);
+  AnchorMetrics metrics;
   private final List<HikariDataSource> pools = new ArrayList<>();
   final HikariDataSource worker;
-  WormPort worm;
+  public WormPort worm;
   Path wormDirectory;
 
   /** Conferência do carimbo guardado com as âncoras de cada ambiente da porta. */
@@ -63,10 +65,11 @@ final class AnchorRig implements AutoCloseable {
    * Regra do modo compliance da verificação completa e da conferência diária: dez anos de prazo, e
    * o modo simulado da WORM local aceito, como no modo local.
    */
-  WormCompliance compliance = new WormCompliance(Duration.ofDays(3650), true);
+  public WormCompliance compliance = new WormCompliance(Duration.ofDays(3650), true);
 
   private AnchorRig(PostgreSQLContainer postgres) throws SQLException {
     db = VerifyDatabase.start(postgres);
+    metrics = new AnchorMetrics(registry, db.clock);
     AnchorTestPki pki = AnchorTestPki.get();
     productionTsa = new AnchorTsa(pki.production, pki.foreign, db.clock);
     sandboxTsa = new AnchorTsa(pki.sandbox, pki.foreign, db.clock);
@@ -88,7 +91,7 @@ final class AnchorRig implements AutoCloseable {
     stamps = StoredTimestampVerifier.of(timestamps);
   }
 
-  static AnchorRig start(PostgreSQLContainer postgres) throws SQLException {
+  public static AnchorRig start(PostgreSQLContainer postgres) throws SQLException {
     return new AnchorRig(postgres);
   }
 
@@ -119,7 +122,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Banco sem trilha, checkpoints e paradas, WORM nova, TSAs normais e relógio no início. */
-  void reset() throws SQLException {
+  public void reset() throws SQLException {
     db.attack(admin -> {
       try (Statement statement = admin.createStatement()) {
         statement.execute("DELETE FROM public.audit_anchor_halt_ack");
@@ -133,7 +136,7 @@ final class AnchorRig implements AutoCloseable {
     });
     db.clock.set(VerifyDatabase.START);
     registry = new SimpleMeterRegistry();
-    metrics = new AnchorMetrics(registry);
+    metrics = new AnchorMetrics(registry, db.clock);
     productionTsa.reset();
     sandboxTsa.reset();
     worm = newLocalWorm();
@@ -141,7 +144,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Verificação completa do ambiente contra a WORM da montagem, pelo administrador. */
-  VerificationReport verifyWithWorm(String environment) throws SQLException {
+  public VerificationReport verifyWithWorm(String environment) throws SQLException {
     return verifyWithWorm(environment, WormVerifier.Controls.ALL);
   }
 
@@ -160,8 +163,18 @@ final class AnchorRig implements AutoCloseable {
             .verify(environment, ScopeSelection.all()));
   }
 
+  /**
+   * Verificação completa com a comparação com a WORM desligada: o que sobra é o modo só com o banco
+   * mais a conferência do carimbo. É o controle negativo dos ataques que só a WORM pega.
+   */
+  public VerificationReport verifyWithoutTheComparison(String environment) throws SQLException {
+    return verifyWithWorm(
+        environment,
+        new WormVerifier.Controls(false, true, true, true, true, true, true, true, true));
+  }
+
   /** Conferência diária sobre a WORM da montagem, com o papel do job. */
-  AnchorConference conference() {
+  public AnchorConference conference() {
     return new AnchorConference(
         new JdbcAnchorStore(worker),
         worm,
@@ -171,7 +184,7 @@ final class AnchorRig implements AutoCloseable {
         metrics);
   }
 
-  Checkpointer checkpointer() {
+  public Checkpointer checkpointer() {
     return checkpointer(Checkpointer.Hooks.NONE);
   }
 
@@ -185,7 +198,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Um envelope com {@code events} eventos no ambiente, pelo {@code append} real. */
-  AuditScope envelopeWithEvents(String environment, int events) throws SQLException {
+  public AuditScope envelopeWithEvents(String environment, int events) throws SQLException {
     VerifyDatabase.Tenant tenant = db.account(db.organization(), environment);
     AuditScope scope = db.envelope(tenant);
     db.appendMany(tenant, scope, events);
@@ -194,19 +207,19 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Mais eventos no escopo criado por {@link #envelopeWithEvents}. */
-  void append(AuditScope scope, int events) {
+  public void append(AuditScope scope, int events) {
     db.appendMany(tenants.get(scope), scope, events);
   }
 
   private final Map<AuditScope, VerifyDatabase.Tenant> tenants = new java.util.HashMap<>();
 
   /** O checkpoint gravado no banco, lido pelo administrador. */
-  Optional<StoredCheckpoint> row(String environment, long id) throws SQLException {
+  public Optional<StoredCheckpoint> row(String environment, long id) throws SQLException {
     return new JdbcAnchorStore(adminDataSource()).checkpoint(environment, id);
   }
 
   /** Ids dos checkpoints do ambiente no banco, em ordem. */
-  List<Long> ids(String environment) throws SQLException {
+  public List<Long> ids(String environment) throws SQLException {
     List<Long> ids = new ArrayList<>();
     try (Connection admin = db.database.admin();
         PreparedStatement statement =
@@ -223,7 +236,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Paradas do ambiente, reconhecidas ou não, em ordem: motivo e id do checkpoint. */
-  List<String> halts(String environment) throws SQLException {
+  public List<String> halts(String environment) throws SQLException {
     List<String> halts = new ArrayList<>();
     try (Connection admin = db.database.admin();
         PreparedStatement statement =
@@ -241,7 +254,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Reconhecimento de todas as paradas do ambiente, pela credencial administrativa. */
-  void acknowledge(String environment) throws SQLException {
+  public void acknowledge(String environment) throws SQLException {
     try (Connection admin = db.database.admin();
         PreparedStatement statement =
             admin.prepareStatement(
@@ -257,7 +270,7 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Apaga o checkpoint e as folhas, como o atacante, com os gatilhos desligados. */
-  void deleteCheckpoint(String environment, long id) throws SQLException {
+  public void deleteCheckpoint(String environment, long id) throws SQLException {
     db.attack(admin -> {
       VerifyDatabase.deleteCheckpoint(admin, environment, id);
       return null;
@@ -265,14 +278,48 @@ final class AnchorRig implements AutoCloseable {
   }
 
   /** Bytes da versão mais antiga da chave do checkpoint. */
-  byte[] wormObject(String environment, long id) {
+  public byte[] wormObject(String environment, long id) {
     String key = CheckpointWorm.key(environment, id);
     return worm.read(key, worm.versions(key).getFirst()).orElseThrow();
   }
 
+  /** Carimbos da mesma TSA de {@code production}, com o relógio que o atacante escolher. */
+  public TestStamps productionStamps() {
+    return TestStamps.of(AnchorTestPki.get().production);
+  }
+
+  /** Chave do checkpoint na WORM. */
+  public static String wormKey(String environment, long id) {
+    return CheckpointWorm.key(environment, id);
+  }
+
+  /**
+   * A linha passa a apontar a chave do id e a versão dada, como o atacante faz. Sem isso, a linha
+   * refeita pelo montador dos testes difere da WORM só pelo identificador da versão.
+   */
+  public void pointRowTo(String environment, long id, String version) throws SQLException {
+    db.attack(admin ->
+        VerifyDatabase.exec(
+            admin,
+            "UPDATE public.audit_checkpoint SET worm_key = ?, worm_version_id = ?"
+                + " WHERE environment = ? AND id = ?",
+            wormKey(environment, id),
+            version,
+            environment,
+            id));
+  }
+
+  /** Grava a linha do banco como segunda versão da chave dela e devolve a versão nova. */
+  public String appendRowAsNewVersion(VersionAppendingWorm versioned, String environment, long id)
+      throws SQLException {
+    return versioned.appendVersion(
+        wormKey(environment, id), CheckpointObject.encode(row(environment, id).orElseThrow()));
+  }
+
   private HikariDataSource adminPool;
 
-  private javax.sql.DataSource adminDataSource() {
+  /** Pool do administrador do banco. */
+  public javax.sql.DataSource adminDataSource() {
     if (adminPool != null) {
       return adminPool;
     }

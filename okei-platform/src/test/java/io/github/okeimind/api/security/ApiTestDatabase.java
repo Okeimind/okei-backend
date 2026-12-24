@@ -86,6 +86,11 @@ final class ApiTestDatabase {
     return fixtures;
   }
 
+  /** O banco, para a ferramenta de operação conectar como {@code app_ops}. */
+  MigratedPostgres database() {
+    return database;
+  }
+
   Connection admin() throws SQLException {
     return database.admin();
   }

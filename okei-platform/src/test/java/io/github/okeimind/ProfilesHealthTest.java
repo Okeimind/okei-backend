@@ -8,6 +8,9 @@ import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.audit.verify.AuditVerifier;
 import io.github.okeimind.audit.verify.ChainVerifier;
 import io.github.okeimind.audit.verify.TrailSource;
+import io.github.okeimind.iam.OrganizationCredentials;
+import io.github.okeimind.iam.operator.OperatorIdentity;
+import io.github.okeimind.iam.operator.Operators;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KeystoreTestSupport;
@@ -19,6 +22,8 @@ import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.tenancy.Organizations;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -31,8 +36,10 @@ import java.security.KeyPairGenerator;
 import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import java.util.Set;
 import javax.sql.DataSource;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -52,7 +59,10 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.env.ConfigurableEnvironment;
+import org.springframework.core.env.EnumerablePropertySource;
 import org.springframework.core.env.Environment;
+import org.springframework.core.env.PropertySource;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -380,6 +390,44 @@ class ProfilesHealthTest {
       }
     }
 
+    /**
+     * A ferramenta de operação não existe nos perfis de papel: nenhum bean de {@code ops.cli}, da
+     * identidade e do cadastro de operadores, da escrita de organização nem da emissão de
+     * credencial de organização, e nenhuma fonte de propriedade com o usuário {@code app_ops} ou
+     * com a senha dele.
+     */
+    @Test
+    void opsToolBeansAndTheOpsDatabaseUserAreAbsent() {
+      for (Class<?> type :
+          List.of(
+              OperatorIdentity.class,
+              Operators.class,
+              Organizations.class,
+              OrganizationCredentials.class)) {
+        assertThat(context.getBeanNamesForType(type)).as(type.getName()).isEmpty();
+      }
+      assertThat(context.getBeanDefinitionNames())
+          .noneMatch(name -> {
+            Class<?> type = context.getType(name);
+            return type != null && type.getName().startsWith("io.github.okeimind.ops.cli.");
+          });
+      assertThat(environment.getProperty("okei.role")).isEqualTo(profile);
+      assertThat(environment.getProperty("OKEI_DB_OPS_PASSWORD")).isNull();
+      assertThat(environment.getProperty("spring.datasource.username")).isNotEqualTo("app_ops");
+      List<String> withTheOpsUser = new ArrayList<>();
+      for (PropertySource<?> source :
+          ((ConfigurableEnvironment) environment).getPropertySources()) {
+        if (source instanceof EnumerablePropertySource<?> names) {
+          for (String name : names.getPropertyNames()) {
+            if ("app_ops".equals(String.valueOf(names.getProperty(name)))) {
+              withTheOpsUser.add(source.getName() + " " + name);
+            }
+          }
+        }
+      }
+      assertThat(withTheOpsUser).isEmpty();
+    }
+
     @Test
     void timestampPortExistsOnlyInWorkerAndSeal() {
       assertThat(context.getBeanNamesForType(TimestampPort.class))
@@ -405,6 +453,31 @@ class ProfilesHealthTest {
       assertThat(context.getBeanNamesForType(TrailSource.class)).isEmpty();
       assertThat(context.getBeanNamesForType(io.github.okeimind.audit.anchor.WormVerifier.class))
           .isEmpty();
+    }
+
+    /**
+     * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     */
+    @Test
+    void securityControlMetersExistOnlyInTheWorker() {
+      List<String> meters =
+          context.getBean(MeterRegistry.class).getMeters().stream()
+              .map(meter -> meter.getId().getName())
+              .toList();
+      List<String> controls =
+          List.of(
+              "okei.anchor.halted",
+              "okei.security.control.clock.anomaly",
+              "okei.keystore.rewrite.overdue.flag",
+              "okei.keystore.wal.cycle.overdue.flag",
+              "okei.privacy.destruction.verifier.findings");
+      if (profile.equals("worker")) {
+        assertThat(meters).containsAll(controls);
+      } else {
+        assertThat(meters).doesNotContainAnyElementsOf(controls);
+      }
+      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
     }
 
     @Test
