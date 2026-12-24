@@ -1,0 +1,86 @@
+package io.github.okeimind.sealing.signer;
+
+import io.github.okeimind.sealing.protocol.SealEnvironment;
+import io.github.okeimind.sealing.protocol.SignRequest;
+import java.util.UUID;
+
+/**
+ * Log do processo. Os métodos só aceitam valores de lista fixa e ids: não há como passar texto
+ * recebido, exceção, caminho ou material de chave.
+ */
+final class SignerEvents {
+
+  /** Motivo de um pedido ou conexão que terminou sem assinatura. */
+  enum Reason {
+    /** Handshake recusado: certificado de cliente, identidade ou versão do TLS. */
+    TLS_REFUSED,
+    /** O prazo do handshake e da leitura acabou. */
+    READ_TIMEOUT,
+    /** A conexão caiu antes do fim. */
+    CONNECTION_FAILED,
+    /** O limite de conexões foi atingido. */
+    CONNECTION_LIMIT,
+    /** Pedido fora do contrato. */
+    MALFORMED_REQUEST,
+    /** Pedido do outro ambiente. */
+    WRONG_ENVIRONMENT,
+    /** O registro não foi gravado. */
+    LOG_WRITE_FAILED,
+    /** O registro foi gravado e a assinatura falhou. */
+    SIGNING_FAILED,
+    /** Erro inesperado. */
+    INTERNAL_ERROR
+  }
+
+  static final String LOGGER_NAME = "io.github.okeimind.sealing.signer";
+
+  private final System.Logger logger = System.getLogger(LOGGER_NAME);
+  private final SealEnvironment environment;
+
+  SignerEvents(SealEnvironment environment) {
+    this.environment = environment;
+  }
+
+  void ready(int port) {
+    logger.log(System.Logger.Level.INFO, line("signer_ready") + " port=" + port);
+  }
+
+  void stopped() {
+    logger.log(System.Logger.Level.INFO, line("signer_stopped"));
+  }
+
+  void signed(UUID requestId, SignRequest request) {
+    logger.log(
+        System.Logger.Level.INFO,
+        line("signature_issued") + " request_id=" + requestId + ids(request));
+  }
+
+  void refused(Reason reason) {
+    logger.log(System.Logger.Level.WARNING, line("connection_refused") + " reason=" + reason);
+  }
+
+  void refused(Reason reason, SignRequest request) {
+    logger.log(
+        System.Logger.Level.WARNING,
+        line("signature_refused") + " reason=" + reason + ids(request));
+  }
+
+  void failedAfterRecord(UUID requestId, SignRequest request) {
+    logger.log(
+        System.Logger.Level.ERROR,
+        line("signature_refused")
+            + " reason="
+            + Reason.SIGNING_FAILED
+            + " request_id="
+            + requestId
+            + ids(request));
+  }
+
+  private String line(String event) {
+    return "event=" + event + " environment=" + environment.id();
+  }
+
+  private static String ids(SignRequest request) {
+    return " document_id=" + request.documentId() + " job_id=" + request.jobId();
+  }
+}
