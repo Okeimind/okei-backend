@@ -472,7 +472,7 @@ O `StorageRoutingIT` sobe o SeaweedFS 4.57 e confere que objetos de produção e
 
 ## AC, TSA e LCR de teste
 
-O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.
+O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. Todo certificado leva uma extensão não crítica com o OID reservado do projeto para AC de teste e o valor `okei-devtools` (`TestCertificateMarker`, no `okei-signer-protocol`), pela qual o `seal-signer` recusa o certificado de teste em produção. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.
 
 Para gerar o material:
 
@@ -493,7 +493,7 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 
 Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, de `OKEI_PORT_CRL` do ambiente ou do `.okei-local/ports.env` (gerado por `scripts/dev-ports.sh`); sem nenhuma, 18319. Trocar o host ou a porta exige gerar o material de novo com `--force`.
 
-O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools -am package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
 
 Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 

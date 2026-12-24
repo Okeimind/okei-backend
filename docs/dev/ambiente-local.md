@@ -186,7 +186,7 @@ Esse material só resolve dentro da rede do Compose: ferramentas no host deixam 
 O Compose e o `dev-pki.sh` usam o jar que estiver em `okei-devtools/target/`. O `dev-pki.sh` recusa o jar mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo; o Compose não confere a data. Depois de mudar o módulo, empacote antes de gerar o material e de subir o Compose:
 
 ```sh
-./mvnw -pl okei-devtools package
+./mvnw -pl okei-devtools -am package
 scripts/dev-pki.sh --force
 docker compose --env-file .okei-local/ports.env up -d --wait --force-recreate okei-devtools
 ```

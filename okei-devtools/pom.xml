@@ -15,6 +15,11 @@
   <description>AC, TSA e LCR de teste para o ambiente local. Nunca vai para produção.</description>
 
   <dependencies>
+    <!-- OID e origem da extensão que marca os certificados das AC de teste -->
+    <dependency>
+      <groupId>io.github.okeimind</groupId>
+      <artifactId>okei-signer-protocol</artifactId>
+    </dependency>
     <dependency>
       <groupId>org.bouncycastle</groupId>
       <artifactId>bcprov-jdk18on</artifactId>
