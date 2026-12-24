@@ -186,6 +186,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
 | `LimiterDataSourceTest` | O pool do limitador parado abre só o mínimo dele. |
+| `RateLimitPoolConfigTest` | O pool do limitador que a aplicação monta segue o tamanho e o mínimo das propriedades. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
 | `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
 | `BucketCeilingTest` | Teto de baldes de `key_id` na tabela, com contagem uma vez por segundo e saída das linhas vencidas. |
