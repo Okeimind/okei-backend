@@ -27,6 +27,8 @@ import io.github.okeimind.api.ratelimit.RateLimitPolicy;
 import io.github.okeimind.api.ratelimit.RateLimitResponses;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.List;
+import java.util.Set;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -131,14 +133,66 @@ class OpenApiConformanceTest {
             "400 `bad_request`",
             "`" + Paging.OUT_OF_RANGE + "`",
             "`" + Paging.INVALID_FORMAT + "`");
-    assertThat(
-            contract
-                .root()
-                .at("/components/responses/ValidationFailed/description")
-                .asString()
-                .replaceAll("\\s+", " "))
+    assertThat(validationFailedText())
         .contains(
             "`" + Paging.OUT_OF_RANGE + "` para `limit`", "`" + Paging.TOO_LONG + "` para filtro");
+  }
+
+  /** Motivos das regras de campo, na ordem do contrato. */
+  private static final List<String> FIELD_REASONS =
+      List.of("required", "too_short", "too_long", "out_of_range", "invalid_format");
+
+  /** Os outros motivos do 422: os da leitura do corpo, do {@code account_id} e das listagens. */
+  private static final Set<String> OTHER_REASONS =
+      Set.of("unknown_field", "duplicate_field", "duplicate_parameter");
+
+  /** Nomes em snake_case do texto que não são motivo: propriedades, parâmetros e códigos. */
+  private static final Set<String> OTHER_NAMES =
+      Set.of(
+          "validation_failed",
+          "fields_truncated",
+          "account_id",
+          "idempotency_key_reused",
+          "fields",
+          "field",
+          "limit",
+          "true");
+
+  @Test
+  void validationFailedDescribesTheReasonsOfTheFieldRules() {
+    String text = validationFailedText();
+
+    for (String reason : FIELD_REASONS) {
+      assertThat(text).as(reason).contains("`" + reason + "`");
+    }
+    assertThat(text)
+        .contains(
+            "nesta ordem: `required`, `too_short`, `too_long`, `out_of_range`, `invalid_format`.")
+        .contains("na ordem dos campos no esquema da operação");
+    assertThat(unknownReasons(text)).isEmpty();
+    assertThat(unknownReasons(text + " O motivo `not_blank` ou `size`."))
+        .containsExactly("not_blank", "size");
+  }
+
+  /** Nomes entre crases que não são motivo conhecido nem outro nome do contrato. */
+  private static List<String> unknownReasons(String text) {
+    return Pattern.compile("`([a-z]+(?:_[a-z]+)*)`")
+        .matcher(text)
+        .results()
+        .map(match -> match.group(1))
+        .filter(name ->
+            !FIELD_REASONS.contains(name)
+                && !OTHER_REASONS.contains(name)
+                && !OTHER_NAMES.contains(name))
+        .toList();
+  }
+
+  private String validationFailedText() {
+    return contract
+        .root()
+        .at("/components/responses/ValidationFailed/description")
+        .asString()
+        .replaceAll("\\s+", " ");
   }
 
   /**
