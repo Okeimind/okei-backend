@@ -133,6 +133,8 @@ VALUES ('production', '<id da parada>', '<id do operador>', now());
 
 Nenhum papel de runtime tem `INSERT` nessa tabela; o `app_worker` só a lê. Depois do reconhecimento, a rodada seguinte relê a WORM e o banco; se a divergência continuar, grava uma parada nova na mesma rodada. A parada de um ambiente não para o outro.
 
+Podem existir duas paradas pendentes da mesma divergência, com o mesmo motivo e o mesmo id, quando o job e a conferência diária a encontram ao mesmo tempo. O operador reconhece todas as paradas pendentes do ambiente: enquanto restar uma, o job não grava.
+
 ## Tabelas e papéis
 
 | Tabela | `app_worker` | Outros papéis de runtime |
@@ -191,7 +193,9 @@ A conferência diária (`AnchorConference`, agendada pelo `AnchorConferenceJob`)
 - Compara com a versão mais antiga da chave cada checkpoint gravado no banco desde a conferência anterior. Linha diferente do objeto gera `anchor_divergence` e grava a parada `checkpoint_differs`; linha sem chave, a parada `database_ahead`. A parada vale só no ambiente em que ocorreu, e o job para de gravar nele até o reconhecimento. A retenção de cada versão desses checkpoints precisa ir até o `created_at` mais o prazo; em modo compliance ela não encurta, e a data conferida uma vez continua valendo.
 - Intervalo acima de `okei.audit.verify.gap-limit` (1 h 15 min) entre os `genTime` de checkpoints consecutivos gera `anchor_gap`, sem parada.
 
-"Desde a conferência anterior" é o último id conferido pela instância, guardado em memória por ambiente. A primeira conferência depois da subida compara todos os checkpoints do ambiente; com mais de uma instância, cada uma compara a partir da própria marca. Com a WORM fora do ar, a conferência não confere nada e a marca fica.
+"Desde a conferência anterior" sai da marca, guardada em memória por ambiente: o último id conferido sem divergência de conteúdo. A marca não passa de um id com divergência, mesmo com ids íntegros depois dele. Fica onde está enquanto a divergência existir, e a conferência repete o alerta a cada rodada até o operador corrigir a linha e reconhecer a parada. A parada pendente não é gravada de novo; reconhecida sem a linha corrigida, a conferência seguinte grava outra. O `anchor_extra_version` e o `worm_not_compliant` não seguram a marca. A primeira conferência depois da subida compara todos os checkpoints do ambiente; com mais de uma instância, cada uma tem a própria marca. Com a WORM fora do ar, a conferência não confere nada e a marca fica.
+
+A conferência diária não percebe linha de checkpoint apagada do banco quando a chave segue na WORM, nem depois de reiniciar o `worker`; só a verificação completa a vê, com `CHECKPOINT_MISSING_IN_DATABASE`. A conferência de uma instância só compara os checkpoints gravados depois da marca: a troca de um checkpoint que ela já conferiu, abaixo da marca, só aparece na primeira conferência de uma instância nova, depois de reiniciar o `worker`, ou na verificação completa. O job da âncora só percebe a falta ou a troca no fim da sequência (seção "O anterior vem da WORM").
 
 ## Modo compliance
 
@@ -339,7 +343,7 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `AnchorProfilesTest` | Beans só no `worker`; só a `CheckpointWorm` fala com a `WormPort`, só com chaves de `checkpoints/{ambiente}/`; nenhum adaptador no pacote |
 | `BootstrapCatalogIT`, `RlsCatalogIT` | As duas funções de bootstrap com o ataque ao `search_path`, o teto e a separação de ambientes; a matriz de grants das quatro tabelas |
 | `WormVerificationIT` | Verificação completa: intacta nos dois modos, último e penúltimo apagados, linha sem a WORM, chave fora de sequência, segunda versão, cadeia refeita como segundas versões, os dois limites da conferência depois de regravar, carimbo de `sandbox` em `production`, carimbo de outra chave (isca, ataque com a WORM igual e caso negativo), relatórios fixados por literal e um controle negativo por conferência |
-| `AnchorDailyConferenceIT` | Conferência diária: intacta, divergência desde a anterior com parada só no ambiente, primeira conferência comparando tudo, linha sem chave, segunda versão, lacuna nos limites (segundo inteiro, `.500` e microssegundos) e WORM fora do ar |
+| `AnchorDailyConferenceIT` | Conferência diária: intacta, divergência desde a anterior com parada só no ambiente, primeira conferência comparando tudo, linha sem chave, segunda versão, lacuna nos limites (segundo inteiro, `.500` e microssegundos) e WORM fora do ar; a marca antes do primeiro id com divergência de conteúdo, com linha falsa de id alto e com ids íntegros depois, e uma parada só enquanto não reconhecida |
 | `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; cada classe de configuração automática da WORM, da TSA, da âncora, das lápides, das tarefas e do banco excluída pela linha de comando, com o nome do que falta; os mesmos estados com o adaptador do provedor, sobre o servidor simulado e sobre o SeaweedFS; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
 | `WormPortContractTest` | O contrato da porta no adaptador local, no duplo com versões e no adaptador do provedor; a assinatura pública da porta e dos adaptadores, sem método de apagar, de mudar retenção nem de configurar; o modo simulado do adaptador local |
 | `S3WormAdapterTest` | O adaptador do provedor sobre o servidor simulado: modos de escrita, versões, paginação, marcador, bucket por ambiente, consultas, prazos, tentativas e a lista fixa de operações |

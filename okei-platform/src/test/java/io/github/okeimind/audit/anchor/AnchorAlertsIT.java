@@ -226,6 +226,74 @@ class AnchorAlertsIT {
         .isEqualTo(1);
   }
 
+  /**
+   * Divergência não corrigida em duas conferências, num dia e no seguinte: o contador sobe nas
+   * duas, o gauge fica em 1 só no ambiente dela, e o {@code conferred_through} do log é o id da
+   * marca, nunca o da linha falsa adiante. Nenhuma linha traz valor sensível.
+   */
+  @Test
+  void unresolvedDivergenceIsCountedAgainAndTheLogShowsTheMark() throws SQLException {
+    rig.worm = new VersionAppendingWorm();
+    rig.compliance = new io.github.okeimind.shared.WormCompliance(Duration.ofDays(3650), false);
+    twoCheckpoints();
+    StoredCheckpoint second = rig.row(PRODUCTION, 2).orElseThrow();
+    byte[] other =
+        io.github.okeimind.audit.verify.TestStamps.of(AnchorTestPki.get().production)
+            .stamp(second.checkpointHash(), second.tsaGenTime());
+    AnchorConference conference = rig.conference();
+    assertThat(conference.run(SANDBOX).alerts()).isEmpty();
+    rig.db.attack(admin -> {
+      io.github.okeimind.audit.verify.VerifyDatabase.exec(
+          admin,
+          "INSERT INTO public.audit_checkpoint (environment, id, created_at, leaf_count,"
+              + " merkle_root, prev_checkpoint_hash, checkpoint_hash, tsa_token, tsa_gen_time,"
+              + " worm_key, worm_version_id) SELECT environment, 1000, created_at, leaf_count,"
+              + " merkle_root, prev_checkpoint_hash, checkpoint_hash, tsa_token, tsa_gen_time,"
+              + " worm_key, worm_version_id FROM public.audit_checkpoint"
+              + " WHERE environment = ? AND id = 2",
+          PRODUCTION);
+      return io.github.okeimind.audit.verify.VerifyDatabase.exec(
+          admin,
+          "UPDATE public.audit_checkpoint SET tsa_token = ? WHERE environment = ? AND id = 2",
+          other,
+          PRODUCTION);
+    });
+
+    for (int day = 1; day <= 2; day++) {
+      List<String> lines;
+      try (CapturedLogs captured = CapturedLogs.start()) {
+        conference.run(PRODUCTION);
+        conference.run(SANDBOX);
+        lines = captured.lines();
+      }
+
+      assertThat(count("anchor_divergence", PRODUCTION)).isEqualTo(2 * day);
+      assertThat(count("anchor_divergence", SANDBOX)).isZero();
+      assertThat(halted(PRODUCTION)).isEqualTo(1);
+      assertThat(halted(SANDBOX)).isZero();
+      assertThat(alertLines(lines))
+          .containsExactlyInAnyOrder(
+              alertLine(
+                  lines,
+                  "alert=anchor_divergence environment=production checkpoint_id=2"
+                      + " reason=checkpoint_differs"),
+              alertLine(
+                  lines,
+                  "alert=anchor_divergence environment=production checkpoint_id=1000"
+                      + " reason=database_ahead"));
+      assertThat(lines)
+          .filteredOn(line ->
+              line.contains("anchor conference:") && line.contains("environment=production"))
+          .singleElement()
+          .satisfies(line -> assertThat(line).contains("conferred_through=1 alerts=2"));
+      assertNoSensitiveValue(lines, second);
+      assertNoSensitiveValue(lines, rig.row(PRODUCTION, 2).orElseThrow());
+      rig.db.clock.advance(Duration.ofDays(1));
+    }
+    assertThat(rig.halts(PRODUCTION))
+        .containsExactlyInAnyOrder("checkpoint_differs 2", "database_ahead 1000");
+  }
+
   private static String alertLine(List<String> lines, String fragment) {
     return lines.stream()
         .filter(line -> line.contains("anchor alert:") && line.contains(fragment))
@@ -264,6 +332,8 @@ class AnchorAlertsIT {
     String token = Base64.getEncoder().encodeToString(checkpoint.tsaToken());
     forbidden.add(token.substring(0, 40));
     forbidden.add(checkpoint.wormKey());
+    // A máscara do log cobre os 20 dígitos do id: o prefixo denuncia a chave
+    forbidden.add(CheckpointWorm.prefix(checkpoint.header().environment()));
     forbidden.add(checkpoint.checkpointHash());
     for (StoredCheckpoint.StoredLeaf leaf : checkpoint.leaves()) {
       forbidden.add(leaf.leaf().scope().id().toString());

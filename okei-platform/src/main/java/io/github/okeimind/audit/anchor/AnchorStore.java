@@ -58,4 +58,11 @@ interface AnchorStore {
 
   /** Grava a parada. */
   void halt(String environment, HaltReason reason, long checkpointId, Instant haltedAt);
+
+  /**
+   * Grava a parada se o ambiente não tiver outra sem reconhecimento com o mesmo motivo e o mesmo id
+   * de checkpoint.
+   */
+  void haltUnlessPending(
+      String environment, HaltReason reason, long checkpointId, Instant haltedAt);
 }
