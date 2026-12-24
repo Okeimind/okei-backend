@@ -163,6 +163,19 @@ class SignerHandshakeConfigTest {
         .hasMessage(INVALID);
   }
 
+  /** Como sobra de {@code ${A},${B}} com variáveis vazias: não conta como lista sem blocos. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {",", ",,", " , ", "10.20.0.0/16,", ",10.20.0.0/16", "10.20.0.0/16,,fd00::/64"})
+  void anEmptyItemIsRefused(String value) {
+    for (String environment : List.of("local", "staging", "production")) {
+      SignerRig rig = rig(environment);
+      rig.properties.put(NETWORKS, value);
+
+      assertThatThrownBy(rig::open).isInstanceOf(StartupRefusedException.class).hasMessage(INVALID);
+    }
+  }
+
   @ParameterizedTest
   @CsvSource({
     "10.20.0.0, true",

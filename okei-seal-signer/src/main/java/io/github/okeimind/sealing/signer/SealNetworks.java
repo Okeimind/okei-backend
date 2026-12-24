@@ -50,7 +50,8 @@ final class SealNetworks {
       return new SealNetworks(List.of());
     }
     List<Block> blocks = new ArrayList<>();
-    for (String text : value.get().strip().split("\\s*,\\s*|\\s+")) {
+    // Com -1, o split mantém os itens vazios, que caem como bloco malformado.
+    for (String text : value.get().strip().split("\\s*,\\s*|\\s+", -1)) {
       blocks.add(Block.parse(text));
     }
     requireLimitedSum(blocks, Inet4Address.class, MIN_IPV4_PREFIX);
