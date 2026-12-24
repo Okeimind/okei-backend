@@ -62,6 +62,9 @@ class SealSignerLogScanTest {
       SignRequest failed = rig.request();
       SignerRig.exchange(rig.port(), seal, SignRequestCodec.encode(failed));
 
+      // O servidor derruba a conexão antes de escrever a linha.
+      capture.await("reason=TLS_REFUSED");
+      capture.await("reason=SIGNING_FAILED");
       List<String> texts = new ArrayList<>(capture.lines);
       assertThat(texts)
           .anySatisfy(line -> assertThat(line).contains("event=signer_ready"))
@@ -82,7 +85,8 @@ class SealSignerLogScanTest {
       texts.addAll(startupRefusals());
       List<String> forbidden = new ArrayList<>(Canary.textForms(rig.material));
       forbidden.addAll(
-          List.of("%PDF", "conteudo-do-pedido", "em-claro", temp.toString(), "seal.pkg"));
+          List.of(
+              "%PDF", "conteudo-do-pedido", "em-claro", temp.toString(), "127.0.0.1", "seal.pkg"));
       for (String text : texts) {
         assertThat(text).doesNotContainIgnoringCase(forbidden.toArray(String[]::new));
       }

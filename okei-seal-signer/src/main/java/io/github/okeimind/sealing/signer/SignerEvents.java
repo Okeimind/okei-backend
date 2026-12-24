@@ -2,7 +2,9 @@ package io.github.okeimind.sealing.signer;
 
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import io.github.okeimind.sealing.protocol.SignRequest;
+import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.LongAdder;
 
 /**
  * Log do processo. Os métodos só aceitam valores de lista fixa e ids: não há como passar texto
@@ -34,9 +36,12 @@ final class SignerEvents {
 
   private final System.Logger logger = System.getLogger(LOGGER_NAME);
   private final SealEnvironment environment;
+  private final Map<HandshakeRefusal, LongAdder> refusedHandshakes;
 
   SignerEvents(SealEnvironment environment) {
     this.environment = environment;
+    // Já na subida: carregar o JMX demora, e a primeira recusa não pode esperar por isso.
+    this.refusedHandshakes = HandshakeMetrics.counters(environment);
   }
 
   void ready(int port) {
@@ -58,7 +63,7 @@ final class SignerEvents {
   }
 
   void countRefused(HandshakeRefusal reason) {
-    HandshakeMetrics.counter(environment, reason).increment();
+    refusedHandshakes.get(reason).increment();
   }
 
   void handshakesRefused(HandshakeRefusal reason, long count) {

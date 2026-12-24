@@ -75,7 +75,8 @@ class SealSignerMtlsIT {
 
   private static void assertRefused(SignerRig rig, SSLContext client, String... protocols)
       throws Exception {
-    LongAdder refused = HandshakeMetrics.counter(rig.environment, HandshakeRefusal.TLS_REFUSED);
+    LongAdder refused =
+        HandshakeMetrics.counters(rig.environment).get(HandshakeRefusal.TLS_REFUSED);
     long before = refused.sum();
     assertThat(send(rig, client, protocols)).isEmpty();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);

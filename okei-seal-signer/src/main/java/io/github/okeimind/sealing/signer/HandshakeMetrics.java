@@ -18,8 +18,8 @@ final class HandshakeMetrics {
 
   private HandshakeMetrics() {}
 
-  static LongAdder counter(SealEnvironment environment, HandshakeRefusal reason) {
-    return COUNTERS.get(environment).get(reason);
+  static Map<HandshakeRefusal, LongAdder> counters(SealEnvironment environment) {
+    return COUNTERS.get(environment);
   }
 
   private static Map<SealEnvironment, Map<HandshakeRefusal, LongAdder>> register() {
