@@ -39,8 +39,18 @@ record AddressRateLimitProperties(
    * @param perMinute requisições por minuto de um endereço, e o tamanho do balde; nulo usa o padrão
    *     da classe
    * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
+   * @param maxNewBucketsPerMinute linhas novas da classe que a instância cria por minuto; acima
+   *     disso, o endereço novo não cria linha
    */
-  record RouteLimit(@Nullable Long perMinute, @DefaultValue("100000") int localMaxKeys) {}
+  record RouteLimit(
+      @Nullable Long perMinute,
+      @DefaultValue("100000") int localMaxKeys,
+      @DefaultValue("1000") int maxNewBucketsPerMinute) {
+
+    RouteLimit {
+      atLeastOneNewBucket(maxNewBucketsPerMinute, "public-routes.<class>");
+    }
+  }
 
   /**
    * Limites das falhas de autenticação.
@@ -55,8 +65,18 @@ record AddressRateLimitProperties(
    *
    * @param perMinute falhas por minuto antes do 429, e o tamanho do balde
    * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
+   * @param maxNewBucketsPerMinute linhas novas da classe que a instância cria por minuto; acima
+   *     disso, o endereço novo gasta do balde de transbordo
    */
-  record IpFailures(@DefaultValue("30") long perMinute, @DefaultValue("100000") int localMaxKeys) {}
+  record IpFailures(
+      @DefaultValue("30") long perMinute,
+      @DefaultValue("100000") int localMaxKeys,
+      @DefaultValue("1000") int maxNewBucketsPerMinute) {
+
+    IpFailures {
+      atLeastOneNewBucket(maxNewBucketsPerMinute, "auth-failures.per-ip");
+    }
+  }
 
   /**
    * Falhas de um {@code key_id} apresentado.
@@ -74,6 +94,9 @@ record AddressRateLimitProperties(
   /** Teto padrão do mapa de baldes locais de uma classe, o mesmo do {@link RouteLimit}. */
   static final int DEFAULT_LOCAL_MAX_KEYS = 100_000;
 
+  /** Teto padrão de linhas novas por minuto de uma classe, o mesmo do {@link RouteLimit}. */
+  static final int DEFAULT_MAX_NEW_BUCKETS_PER_MINUTE = 1_000;
+
   ClientIpResolver clientIpResolver() {
     return new ClientIpResolver(trustedProxies.stream().map(IpRange::parse).toList(), ipv6Prefix);
   }
@@ -87,6 +110,20 @@ record AddressRateLimitProperties(
   int localMaxKeysOf(PublicRouteClass routeClass) {
     RouteLimit declared = publicRoutes.get(routeClass);
     return declared == null ? DEFAULT_LOCAL_MAX_KEYS : declared.localMaxKeys();
+  }
+
+  int maxNewBucketsPerMinuteOf(PublicRouteClass routeClass) {
+    RouteLimit declared = publicRoutes.get(routeClass);
+    return declared == null
+        ? DEFAULT_MAX_NEW_BUCKETS_PER_MINUTE
+        : declared.maxNewBucketsPerMinute();
+  }
+
+  private static void atLeastOneNewBucket(int value, String group) {
+    if (value < 1) {
+      throw new IllegalArgumentException(
+          "okei.ratelimit." + group + ".max-new-buckets-per-minute must be at least 1");
+    }
   }
 
   @Override

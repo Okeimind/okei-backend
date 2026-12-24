@@ -7,6 +7,7 @@ import io.github.okeimind.api.internal.ratelimit.StoreResult;
 import io.github.okeimind.api.ratelimit.BucketClass.WhenFull;
 import java.time.Duration;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * O caminho comum dos baldes de uma classe. O balde global fica no banco e é consultado pelo {@link
@@ -18,8 +19,9 @@ import java.util.Objects;
  * classe, conforme {@link BucketClass#whenFull()}. Nos dois casos a métrica conta {@code
  * local_full}.
  *
- * <p>A classe pode ter também um teto de linhas na tabela ({@link BucketAdmission}): a chave nova
- * que não cabe gasta de um balde de transbordo na própria tabela, dividido por todas as instâncias.
+ * <p>A classe pode ter também um teto na tabela ({@link BucketAdmission}). A chave nova que não
+ * cabe não cria linha: com {@code overflowKey}, gasta de um balde de transbordo na própria tabela,
+ * dividido por todas as instâncias; sem ele, tem o mesmo destino do mapa local no teto.
  */
 final class ClassLimiter {
 
@@ -30,7 +32,7 @@ final class ClassLimiter {
   private final LocalBuckets local;
   private final RateLimitSignals signals;
   private final BucketAdmission admission;
-  private final byte[] overflowKey;
+  private final byte @Nullable [] overflowKey;
 
   ClassLimiter(
       BucketClass bucketClass,
@@ -38,13 +40,13 @@ final class ClassLimiter {
       LocalBuckets local,
       RateLimitSignals signals,
       BucketAdmission admission,
-      byte[] overflowKey) {
+      byte @Nullable [] overflowKey) {
     this.bucketClass = Objects.requireNonNull(bucketClass, "bucketClass");
     this.store = Objects.requireNonNull(store, "store");
     this.local = Objects.requireNonNull(local, "local");
     this.signals = Objects.requireNonNull(signals, "signals");
     this.admission = Objects.requireNonNull(admission, "admission");
-    this.overflowKey = overflowKey.clone();
+    this.overflowKey = overflowKey == null ? null : overflowKey.clone();
   }
 
   /** O prazo da requisição que chega agora. */
@@ -81,8 +83,12 @@ final class ClassLimiter {
         yield queueFull(policy);
       }
       case StoreResult.NoRoom noRoom -> {
+        byte[] shared = overflowKey;
+        if (shared == null) {
+          yield fromLocal(policy, withoutRoom(policy));
+        }
         signals.tableFull(bucketClass);
-        yield consume(overflowKey, policy, deadlineNanos, BucketAdmission.ANY);
+        yield consume(shared, policy, deadlineNanos, BucketAdmission.ANY);
       }
       case StoreResult.Failed failed -> {
         signals.storeFailure(bucketClass, failed.failure());
@@ -93,13 +99,15 @@ final class ClassLimiter {
 
   private LocalBuckets.Decision decideLocally(byte[] key, BucketPolicy policy) {
     LocalBuckets.Decision decision = local.decide(key, policy.burst(), policy.perMinute());
-    if (!(decision instanceof LocalBuckets.Decision.Full)) {
-      return decision;
-    }
+    return decision instanceof LocalBuckets.Decision.Full ? withoutRoom(policy) : decision;
+  }
+
+  /** O destino da chave nova sem lugar, no mapa local ou na tabela. */
+  private LocalBuckets.Decision withoutRoom(BucketPolicy policy) {
     signals.localFull(bucketClass);
     return bucketClass.whenFull() == WhenFull.OVERFLOW
         ? local.decideOverflow(policy.burst(), policy.perMinute())
-        : decision;
+        : new LocalBuckets.Decision.Full();
   }
 
   /**

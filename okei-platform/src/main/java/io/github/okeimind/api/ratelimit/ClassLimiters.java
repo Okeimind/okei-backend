@@ -4,6 +4,7 @@ import io.github.bucket4j.TimeMeter;
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Monta o limitador de cada classe sobre o armazenamento comum. Cada chamada cria um mapa de baldes
@@ -27,12 +28,28 @@ final class ClassLimiters {
    */
   ClassLimiter of(
       BucketClass bucketClass, int localMaxKeys, BucketAdmission admission, byte[] overflowKey) {
-    return new ClassLimiter(
-        bucketClass, store, new LocalBuckets(localMaxKeys, clock), signals, admission, overflowKey);
+    return create(bucketClass, localMaxKeys, admission, overflowKey);
+  }
+
+  /**
+   * O limitador de uma classe em que a chave recusada por {@code admission} tem o destino do mapa
+   * local no teto: sem limite ou balde de transbordo da instância, conforme a classe.
+   */
+  ClassLimiter of(BucketClass bucketClass, int localMaxKeys, BucketAdmission admission) {
+    return create(bucketClass, localMaxKeys, admission, null);
   }
 
   /** O limitador da classe, com no máximo {@code localMaxKeys} chaves no mapa local dela. */
   ClassLimiter of(BucketClass bucketClass, int localMaxKeys) {
-    return of(bucketClass, localMaxKeys, BucketAdmission.ANY, new byte[0]);
+    return of(bucketClass, localMaxKeys, BucketAdmission.ANY);
+  }
+
+  private ClassLimiter create(
+      BucketClass bucketClass,
+      int localMaxKeys,
+      BucketAdmission admission,
+      byte @Nullable [] overflowKey) {
+    return new ClassLimiter(
+        bucketClass, store, new LocalBuckets(localMaxKeys, clock), signals, admission, overflowKey);
   }
 }

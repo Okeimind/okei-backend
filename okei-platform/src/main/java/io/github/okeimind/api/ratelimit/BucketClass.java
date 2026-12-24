@@ -23,7 +23,10 @@ enum BucketClass {
   /** Falha de autenticação, por {@code key_id} apresentado. */
   AUTH_FAILURE_KEY_ID("auth_failure_key_id", WhenFull.OVERFLOW);
 
-  /** O que acontece com a chave nova quando o mapa local da classe está no teto. */
+  /**
+   * O que acontece com a chave nova quando o mapa local da classe está no teto, e com a chave de
+   * endereço acima do teto de linhas novas por minuto.
+   */
   enum WhenFull {
     /** A requisição segue sem limite: recusar tiraria a API ou a assinatura de quem é legítimo. */
     UNLIMITED,

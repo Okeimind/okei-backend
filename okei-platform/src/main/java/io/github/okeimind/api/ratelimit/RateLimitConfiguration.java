@@ -113,14 +113,19 @@ public class RateLimitConfiguration {
   PublicRouteRateLimiter publicRouteRateLimiter(
       BucketKeys keys,
       ClientIpResolver addresses,
+      LimiterStore store,
       ClassLimiters limiters,
-      AddressRateLimitProperties properties) {
+      AddressRateLimitProperties properties,
+      Clock clock) {
     return new PublicRouteRateLimiter(
         keys,
         addresses,
         properties::policyOf,
         routeClass ->
-            limiters.of(BucketClass.of(routeClass), properties.localMaxKeysOf(routeClass)));
+            limiters.of(
+                BucketClass.of(routeClass),
+                properties.localMaxKeysOf(routeClass),
+                store.creationRate(properties.maxNewBucketsPerMinuteOf(routeClass), clock)));
   }
 
   @Bean
@@ -137,7 +142,10 @@ public class RateLimitConfiguration {
     return new AuthFailureLimiter(
         keys,
         addresses,
-        limiters.of(BucketClass.AUTH_FAILURE_IP, perIp.localMaxKeys()),
+        limiters.of(
+            BucketClass.AUTH_FAILURE_IP,
+            perIp.localMaxKeys(),
+            store.creationRate(perIp.maxNewBucketsPerMinute(), clock)),
         new PerMinutePolicy(perIp.perMinute()),
         limiters.of(
             BucketClass.AUTH_FAILURE_KEY_ID,

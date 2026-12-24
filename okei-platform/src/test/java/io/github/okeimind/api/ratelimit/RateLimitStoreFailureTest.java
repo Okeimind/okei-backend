@@ -249,6 +249,38 @@ class RateLimitStoreFailureTest {
     assertThat(localFull(bucketClass)).isEqualTo(20);
   }
 
+  /** Acima do teto de linhas novas, o endereço divide o balde de transbordo da classe. */
+  @ParameterizedTest
+  @EnumSource(names = {"PUBLIC_VALIDATOR_CODE", "PUBLIC_VALIDATOR_FILE", "AUTH_FAILURE_IP"})
+  void newAddressesWithoutARowShareTheOverflowBucket(BucketClass bucketClass) {
+    PerMinutePolicy policy = new PerMinutePolicy(5);
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 1_000, key -> false);
+
+    for (int i = 0; i < 5; i++) {
+      assertThat(consume(limiter, newKey(), policy)).isInstanceOf(RateLimitDecision.Allowed.class);
+    }
+    RateLimitDecision refused = consume(limiter, newKey(), policy);
+
+    assertThat(refused).isInstanceOf(RateLimitDecision.Limited.class);
+    assertThat(((RateLimitDecision.Limited) refused).retryAfter())
+        .isEqualTo(Duration.ofSeconds(12));
+    assertThat(localFull(bucketClass)).isEqualTo(6);
+  }
+
+  /** Na página de assinatura, o endereço sem linha segue sem limite. */
+  @ParameterizedTest
+  @EnumSource(names = {"PUBLIC_TOKEN_OTP", "PUBLIC_SIGN"})
+  void newAddressesWithoutARowFollowWithoutLimitOnTheSigningPage(BucketClass bucketClass) {
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 1_000, key -> false);
+
+    byte[] address = newKey();
+    for (int i = 0; i < 20; i++) {
+      assertThat(consume(limiter, address, new PerMinutePolicy(5)))
+          .isEqualTo(new RateLimitDecision.Unlimited());
+    }
+    assertThat(localFull(bucketClass)).isEqualTo(20);
+  }
+
   /** Encher uma classe até o teto não tira lugar das outras: a credencial tem o seu balde. */
   @Test
   void fillingAnotherClassDoesNotChangeTheDecisionOfTheCredential() {

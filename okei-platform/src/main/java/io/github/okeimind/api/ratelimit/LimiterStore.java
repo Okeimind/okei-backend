@@ -2,6 +2,7 @@ package io.github.okeimind.api.ratelimit;
 
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.BucketCeiling;
+import io.github.okeimind.api.internal.ratelimit.BucketCreationRate;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.PostgresBucketTable;
 import java.time.Clock;
@@ -24,7 +25,7 @@ final class LimiterStore implements AutoCloseable {
 
   /**
    * @param coalescer o coalescedor por chave; nulo sem banco
-   * @param rows o pool do limitador, para contar as linhas de uma classe com teto; nulo sem banco
+   * @param rows o pool do limitador, para olhar as linhas de uma classe com teto; nulo sem banco
    * @param timeout prazo de cada requisição, contado da chegada
    * @param resources o que fechar com o limitador
    */
@@ -48,6 +49,13 @@ final class LimiterStore implements AutoCloseable {
     return rows == null
         ? BucketAdmission.ANY
         : new BucketCeiling(new PostgresBucketTable(rows, prefix), maxBuckets, clock);
+  }
+
+  /** Teto de {@code maxPerMinute} linhas novas por minuto, criadas por esta instância. */
+  BucketAdmission creationRate(int maxPerMinute, Clock clock) {
+    return rows == null
+        ? BucketAdmission.ANY
+        : new BucketCreationRate(PostgresBucketTable.lookup(rows), maxPerMinute, clock);
   }
 
   /** O prazo da requisição que chega agora, pelo {@link System#nanoTime}. */

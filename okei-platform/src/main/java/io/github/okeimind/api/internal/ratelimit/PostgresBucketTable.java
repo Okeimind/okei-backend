@@ -9,6 +9,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Objects;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 
 /**
@@ -30,6 +31,11 @@ public final class PostgresBucketTable implements BucketTable {
     this.first = Arrays.copyOf(prefix, KEY_BYTES);
     this.last = Arrays.copyOf(prefix, KEY_BYTES);
     Arrays.fill(last, prefix.length, KEY_BYTES, (byte) 0xFF);
+  }
+
+  /** Só a consulta de uma chave de qualquer classe, sem contar nem apagar linhas. */
+  public static Predicate<byte[]> lookup(DataSource dataSource) {
+    return new PostgresBucketTable(dataSource, new byte[0])::contains;
   }
 
   @Override

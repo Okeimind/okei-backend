@@ -11,6 +11,7 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 
@@ -24,6 +25,7 @@ class AddressRateLimitPropertiesTest {
 
     assertThat(defaults.policyOf(routeClass)).isEqualTo(new PerMinutePolicy(perMinute));
     assertThat(defaults.localMaxKeysOf(routeClass)).isEqualTo(100_000);
+    assertThat(defaults.maxNewBucketsPerMinuteOf(routeClass)).isEqualTo(1_000);
   }
 
   @Test
@@ -33,10 +35,13 @@ class AddressRateLimitPropertiesTest {
             Map.of(
                 "okei.ratelimit.public-routes.validate-by-file.per-minute", "7",
                 "okei.ratelimit.public-routes.validate-by-file.local-max-keys", "50",
+                "okei.ratelimit.public-routes.validate-by-file.max-new-buckets-per-minute", "3",
                 "okei.ratelimit.public-routes.sign.local-max-keys", "9"));
 
     assertThat(bound.policyOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(new PerMinutePolicy(7));
     assertThat(bound.localMaxKeysOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(50);
+    assertThat(bound.maxNewBucketsPerMinuteOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(3);
+    assertThat(bound.maxNewBucketsPerMinuteOf(PublicRouteClass.SIGN)).isEqualTo(1_000);
     // Declarar só o teto não muda o valor por minuto da classe.
     assertThat(bound.policyOf(PublicRouteClass.SIGN)).isEqualTo(new PerMinutePolicy(30));
     assertThat(bound.localMaxKeysOf(PublicRouteClass.SIGN)).isEqualTo(9);
@@ -53,11 +58,23 @@ class AddressRateLimitPropertiesTest {
         .hasMessage("rate limit per minute must be at least 1");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"public-routes.sign", "auth-failures.per-ip"})
+  void classWithoutRoomForANewBucketIsRefused(String group) {
+    String property = "okei.ratelimit." + group + ".max-new-buckets-per-minute";
+
+    assertThatThrownBy(() -> bound(Map.of(property, "0")))
+        .rootCause()
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasMessageContaining(".max-new-buckets-per-minute must be at least 1");
+    assertThat(bound(Map.of(property, "1"))).isNotNull();
+  }
+
   @Test
   void authenticationFailuresHaveTheirDefaults() {
     AddressRateLimitProperties.AuthFailures failures = bound(Map.of()).authFailures();
 
-    assertThat(failures.perIp()).isEqualTo(new IpFailures(30, 100_000));
+    assertThat(failures.perIp()).isEqualTo(new IpFailures(30, 100_000, 1_000));
     assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(30, 100_000, 100_000));
   }
 
@@ -68,12 +85,13 @@ class AddressRateLimitPropertiesTest {
                 Map.of(
                     "okei.ratelimit.auth-failures.per-ip.per-minute", "11",
                     "okei.ratelimit.auth-failures.per-ip.local-max-keys", "12",
+                    "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute", "16",
                     "okei.ratelimit.auth-failures.per-key-id.per-minute", "13",
                     "okei.ratelimit.auth-failures.per-key-id.local-max-keys", "14",
                     "okei.ratelimit.auth-failures.per-key-id.max-buckets", "15"))
             .authFailures();
 
-    assertThat(failures.perIp()).isEqualTo(new IpFailures(11, 12));
+    assertThat(failures.perIp()).isEqualTo(new IpFailures(11, 12, 16));
     assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(13, 14, 15));
   }
 
