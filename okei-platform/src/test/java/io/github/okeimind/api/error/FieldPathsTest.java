@@ -31,7 +31,7 @@ import org.springframework.web.context.request.ServletWebRequest;
 
 /**
  * Nome do campo das recusas da Bean Validation, pelo {@link KeylessFieldValidator} e pelo {@link
- * FieldPaths}: a chave de mapa, que vem do cliente, nunca entra no nome; os nomes do DTO e os
+ * ViolationPaths}: a chave de mapa, que vem do cliente, nunca entra no nome; os nomes do DTO e os
  * índices de lista ficam. Inclui o erro de um {@code Validator} do Spring, sem violação por trás, e
  * o nome acima do teto do {@link FieldNames}.
  */
@@ -98,13 +98,13 @@ class FieldPathsTest {
   @Test
   void fieldErrorWithoutAViolationDropsBracketedKeys() {
     String secret = HexFormat.of().formatHex(bytes(12));
-    assertThat(FieldPaths.of(plain("attrs[" + secret + "]"))).isEqualTo("attrs[]");
-    assertThat(FieldPaths.of(plain("attrs[" + secret + "].name"))).isEqualTo("attrs[].name");
-    assertThat(FieldPaths.of(plain("items[3].name"))).isEqualTo("items[3].name");
-    assertThat(FieldPaths.of(plain("items[3][4]"))).isEqualTo("items[3][4]");
-    assertThat(FieldPaths.of(plain("signers"))).isEqualTo("signers");
-    assertThat(FieldPaths.of(plain("attrs[" + secret))).isEqualTo("attrs[]");
-    assertThat(FieldPaths.of(plain("a[" + secret + "].b[" + secret + "]")))
+    assertThat(ViolationPaths.of(plain("attrs[" + secret + "]"))).isEqualTo("attrs[]");
+    assertThat(ViolationPaths.of(plain("attrs[" + secret + "].name"))).isEqualTo("attrs[].name");
+    assertThat(ViolationPaths.of(plain("items[3].name"))).isEqualTo("items[3].name");
+    assertThat(ViolationPaths.of(plain("items[3][4]"))).isEqualTo("items[3][4]");
+    assertThat(ViolationPaths.of(plain("signers"))).isEqualTo("signers");
+    assertThat(ViolationPaths.of(plain("attrs[" + secret))).isEqualTo("attrs[]");
+    assertThat(ViolationPaths.of(plain("a[" + secret + "].b[" + secret + "]")))
         .isEqualTo("a[]")
         .doesNotContain(secret);
   }
@@ -141,8 +141,8 @@ class FieldPathsTest {
 
   @Test
   void nameAboveTheCeilingIsReplaced() {
-    assertThat(FieldPaths.of(plain("n".repeat(65)))).isEqualTo(FieldNames.INVALID);
-    assertThat(FieldPaths.of(plain("n".repeat(64)))).isEqualTo("n".repeat(64));
+    assertThat(ViolationPaths.of(plain("n".repeat(65)))).isEqualTo(FieldNames.INVALID);
+    assertThat(ViolationPaths.of(plain("n".repeat(64)))).isEqualTo("n".repeat(64));
   }
 
   private static List<String> fields(Body body) {
@@ -152,7 +152,7 @@ class FieldPathsTest {
         .allSatisfy(error -> assertThat(error.getField()).doesNotContainPattern("\\[[^0-9\\]]"));
     Set<ConstraintViolation<Body>> violations = validator.validate(body);
     assertThat(errors.getFieldErrorCount()).isEqualTo(violations.size()).isPositive();
-    return errors.getFieldErrors().stream().map(FieldPaths::of).toList();
+    return errors.getFieldErrors().stream().map(ViolationPaths::of).toList();
   }
 
   private static FieldError plain(String field) {

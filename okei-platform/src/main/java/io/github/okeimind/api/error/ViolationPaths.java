@@ -12,9 +12,9 @@ import org.springframework.validation.FieldError;
  * mapa vira {@code []} ({@code attrs[]}, {@code items[2].name}). O resultado passa pelo {@link
  * FieldNames}, com o teto de 64 caracteres e o alfabeto dele.
  */
-final class FieldPaths {
+final class ViolationPaths {
 
-  private FieldPaths() {}
+  private ViolationPaths() {}
 
   static String of(FieldError error) {
     if (error.contains(ConstraintViolation.class)) {

@@ -50,7 +50,7 @@ import tools.jackson.databind.exc.MismatchedInputException;
  *
  * <ul>
  *   <li>Corpo ou parâmetro inválido: 422 com {@code validation_failed} e os campos em {@code
- *       fields}. O nome do campo da Bean Validation sai pelo {@link FieldPaths}, sem a chave de
+ *       fields}. O nome do campo da Bean Validation sai pelo {@link ViolationPaths}, sem a chave de
  *       mapa, que vem do cliente.
  *   <li>Corpo com campo desconhecido, nome repetido ou valor de tipo errado (inclusive número com
  *       fração em campo inteiro e número fora da faixa do tipo): 422 com {@code validation_failed},
@@ -290,7 +290,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
   private static List<FieldViolation> fieldsOf(Errors errors) {
     List<FieldViolation> fields = new ArrayList<>();
     for (FieldError error : errors.getFieldErrors()) {
-      fields.add(new FieldViolation(FieldPaths.of(error), reasonOf(error.getCodes())));
+      fields.add(new FieldViolation(ViolationPaths.of(error), reasonOf(error.getCodes())));
     }
     errors
         .getGlobalErrors()
