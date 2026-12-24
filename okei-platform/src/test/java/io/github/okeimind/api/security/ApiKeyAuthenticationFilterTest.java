@@ -116,10 +116,43 @@ class ApiKeyAuthenticationFilterTest {
   /** Com os baldes das falhas esgotados, a credencial correta segue sem consultá-los. */
   @Test
   void correctCredentialNeverMeetsTheFailureBuckets() throws Exception {
+    authenticationSucceeds();
+    when(failures.failed(any(), any())).thenReturn(Optional.of(Duration.ofSeconds(2)));
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(chain.getRequest()).isSameAs(request);
+    assertThat(response.getStatus()).isEqualTo(200);
+    verifyNoInteractions(failures);
+  }
+
+  /** Repetido, o {@code account_id} é 400; vazio ou malformado, 422. Os dois, depois da chave. */
+  @Test
+  void repeatedAccountIdIsABadRequestAndAMalformedOneIsAValidationFailure() throws Exception {
+    authenticationSucceeds();
+    request.setQueryString("account_id=a&account_id=a");
+    request.addParameter("account_id", "a", "a");
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(400);
+    assertThat(response.getContentAsString()).contains("bad_request", "duplicate_parameter");
+
+    MockHttpServletRequest malformed = new MockHttpServletRequest("GET", "/v1/things");
+    malformed.setQueryString("account_id=a");
+    malformed.addParameter("account_id", "a");
+    MockHttpServletResponse refused = new MockHttpServletResponse();
+    filter.doFilter(malformed, refused, chain);
+
+    assertThat(refused.getStatus()).isEqualTo(422);
+    assertThat(refused.getContentAsString()).contains("validation_failed", "invalid_format");
+    assertThat(chain.getRequest()).isNull();
+  }
+
+  private void authenticationSucceeds() {
     UUID organization = UUID.randomUUID();
     CredentialIdentity identity =
         new CredentialIdentity(UUID.randomUUID(), "production", organization, null);
-    when(failures.failed(any(), any())).thenReturn(Optional.of(Duration.ofSeconds(2)));
     when(limiter.consume(identity)).thenReturn(new RateLimitDecision.Unlimited());
     when(authenticator.authenticate(any(), any(), any()))
         .thenAnswer(call -> {
@@ -131,12 +164,6 @@ class ApiKeyAuthenticationFilterTest {
                   null,
                   Set.of()));
         });
-
-    filter.doFilter(request, response, chain);
-
-    assertThat(chain.getRequest()).isSameAs(request);
-    assertThat(response.getStatus()).isEqualTo(200);
-    verifyNoInteractions(failures);
   }
 
   private void authenticationFails(@Nullable String keyId) {

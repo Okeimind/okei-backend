@@ -3,8 +3,11 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
+import java.net.InetAddress;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.Arrays;
+import java.util.HexFormat;
 import java.util.Map;
 import java.util.Optional;
 import org.jspecify.annotations.Nullable;
@@ -119,6 +122,29 @@ class AuthFailureLimiterTest {
     byte[] overflow = limiters.keys.overflow(BucketClass.AUTH_FAILURE_KEY_ID, policy);
     assertThat(overflow).hasSize(32);
     assertThat(Arrays.copyOf(overflow, prefix.length)).isNotEqualTo(prefix);
+  }
+
+  /** Nem o endereço nem o {@code key_id} aparecem na chave que vai para a tabela. */
+  @Test
+  void bucketKeysAreDigestsWithoutTheAddressOrTheKeyId() {
+    PerMinutePolicy policy = new PerMinutePolicy(30);
+    InetAddress ip = InetAddress.ofLiteral("203.0.113.7");
+    byte[] address =
+        limiters.keys.address(BucketClass.AUTH_FAILURE_IP, ClientAddress.of(ip, 64), policy);
+
+    assertThat(address)
+        .hasSize(32)
+        .isNotEqualTo(
+            limiters.keys.address(BucketClass.PUBLIC_SIGN, ClientAddress.of(ip, 64), policy));
+    assertThat(HexFormat.of().formatHex(address)).doesNotContain("cb007107");
+    assertThat(new String(address, StandardCharsets.ISO_8859_1)).doesNotContain("203.0", "cb00");
+    assertThat(new String(limiters.keys.keyId("abcdef", policy), StandardCharsets.ISO_8859_1))
+        .doesNotContain("abc");
+    // Sem a chave do HMAC, o resumo não se refaz.
+    assertThat(
+            new BucketKeys(TestLimiters.randomBytes())
+                .address(BucketClass.AUTH_FAILURE_IP, ClientAddress.of(ip, 64), policy))
+        .isNotEqualTo(address);
   }
 
   @Test
