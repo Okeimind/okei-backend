@@ -153,7 +153,7 @@ Uma instância do papel `api` abre até 18 conexões, somando os três pools:
 | Limitador (`okei.api.rate-limit.pool-size`) | Principal, `app_api` | 4 | 1 |
 | Keystore (`okei.keystore.datasource.maximum-pool-size`) | Keystore, `ks_app` | 4 | 4 |
 
-No banco principal são até 14 por instância, e 11 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 500, e o limitador passa a decidir pelo balde local.
+Cada pool só abre conexão na primeira consulta. "Parado" é o que ele mantém depois disso, passados 10 minutos sem uso. No banco principal são até 14 por instância, e 11 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 500, e o limitador passa a decidir pelo balde local.
 
 ## Disputa, indisponibilidade e balde local
 
