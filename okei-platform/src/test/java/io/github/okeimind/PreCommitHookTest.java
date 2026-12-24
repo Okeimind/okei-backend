@@ -1,7 +1,6 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.okeimind.HookTestRepository.Result;
 import java.nio.file.Files;
@@ -16,7 +15,7 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * Exercita scripts/pre-commit.sh, instalado por scripts/install-hooks.sh, num repositório git
  * temporário com uma lista temporária de um termo gerado no teste. Precisa de git, bash e gitleaks
- * no PATH; sem o gitleaks o teste é pulado (o CI instala o gitleaks antes do build).
+ * no PATH; sem o gitleaks o teste é pulado, e com CI=true ele reprova.
  */
 class PreCommitHookTest {
 
@@ -28,8 +27,8 @@ class PreCommitHookTest {
 
   @BeforeEach
   void createRepositoryWithHook() throws Exception {
-    assumeTrue(HookTestRepository.onPath("git"), "git não está no PATH");
-    assumeTrue(HookTestRepository.onPath("gitleaks"), "gitleaks não está no PATH");
+    HookTestRepository.requireOnPath("git");
+    HookTestRepository.requireOnPath("gitleaks");
     git = HookTestRepository.create(repo, outside);
     term = git.term();
   }
