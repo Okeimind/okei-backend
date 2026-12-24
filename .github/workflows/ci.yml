@@ -65,8 +65,13 @@ jobs:
       - name: Gitleaks no histórico
         run: gitleaks git --redact --no-banner --verbose .
 
+      # O push na main roda o estresse do outbox com o volume cheio, e o teste recusa menos que
+      # isso. O pull request fica com o volume comum do teste.
       - name: Build com checagem de licença
-        run: ./mvnw -B -Plicense-check verify
+        run: >-
+          ./mvnw -B -Plicense-check verify
+          ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'
+          && '-Dokei.outbox.stress.committed=200000' || '' }}
 
       # O invoker não mostra no job o log dos projetos-isca, só o caminho do build.log.
       - name: Publicar o log dos projetos-isca quando falhar

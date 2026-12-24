@@ -114,6 +114,17 @@ final class InMemoryAnchorStore implements AnchorStore {
         .add(new Halt(UUID.randomUUID(), reason, checkpointId, haltedAt));
   }
 
+  @Override
+  public synchronized void haltUnlessPending(
+      String environment, HaltReason reason, long checkpointId, Instant haltedAt) {
+    boolean pending =
+        halts.getOrDefault(environment, List.of()).stream()
+            .anyMatch(halt -> halt.reason() == reason && halt.checkpointId() == checkpointId);
+    if (!pending) {
+      halt(environment, reason, checkpointId, haltedAt);
+    }
+  }
+
   /** Reconhecimento de todas as paradas do ambiente. */
   synchronized void acknowledge(String environment) {
     halts.remove(environment);
