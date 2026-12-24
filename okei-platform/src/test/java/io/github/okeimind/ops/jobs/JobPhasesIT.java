@@ -20,6 +20,10 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -248,6 +252,66 @@ class JobPhasesIT {
     assertThat(challenge.hmac()).as("gravação da tentativa atrasada").isNull();
     assertThat(challenge.recordedBy()).isEqualTo(2);
     assertThat(jobs.job(enqueued.job()).status()).isEqualTo("done");
+  }
+
+  /**
+   * A tentativa 2 está na chamada, com o HMAC dela confirmado, quando a primeira fase atrasada da 1
+   * termina. O job continua {@code running}: só o número da tentativa separa as duas.
+   */
+  @Test
+  void lateFirstPhaseDoesNotReplaceTheRecordOfTheAttemptThatIsCalling() throws Exception {
+    String type = "test.late-prepare-running";
+    Enqueued enqueued = jobs.enqueue(type);
+    CountDownLatch secondIsCalling = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Map<Integer, String> delivered = new ConcurrentHashMap<>();
+    JobRunner second =
+        runnerOn(
+            otherPool,
+            type,
+            (job, value) -> {
+              delivered.put(job.attempt(), value);
+              secondIsCalling.countDown();
+              assertThat(release.await(60, TimeUnit.SECONDS)).isTrue();
+              return Outcome.ACCEPTED;
+            });
+    ExecutorService other = Executors.newSingleThreadExecutor();
+    try {
+      List<Future<Integer>> secondRun = new CopyOnWriteArrayList<>();
+      JobRunner first =
+          PhasedJobs.runner(
+              pool,
+              new ChallengeHandler(
+                  type,
+                  pool,
+                  HMAC_KEY,
+                  5,
+                  (job, value) -> {
+                    delivered.put(job.attempt(), value);
+                    return Outcome.REFUSED;
+                  }) {
+                @Override
+                public EphemeralValue<String> prepare(Job job) throws Exception {
+                  jobs.rewind(job.id(), PhasedJobs.LEASE);
+                  secondRun.add(other.submit(() -> second.runOnce(type)));
+                  assertThat(secondIsCalling.await(30, TimeUnit.SECONDS)).isTrue();
+                  return super.prepare(job);
+                }
+              });
+
+      assertThat(first.runOnce(type)).isEqualTo(1);
+      release.countDown();
+      assertThat(secondRun.getFirst().get(30, TimeUnit.SECONDS)).isEqualTo(1);
+    } finally {
+      release.countDown();
+      other.shutdownNow();
+    }
+
+    assertThat(delivered).containsOnlyKeys(2);
+    Challenge challenge = jobs.challenge(enqueued.challenge());
+    assertThat(challenge.hmac()).isEqualTo(ChallengeHandler.hmac(HMAC_KEY, delivered.get(2)));
+    assertThat(challenge.status()).isEqualTo("accepted");
+    assertThat(challenge.recordedBy()).isEqualTo(2);
   }
 
   /** O prazo da chamada e o da última fase do tratador de teste cabem no lease dos testes. */

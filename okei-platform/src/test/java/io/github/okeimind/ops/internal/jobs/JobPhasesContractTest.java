@@ -147,6 +147,25 @@ class JobPhasesContractTest {
     verify(store).reschedule(any(), any(), eq(NullPointerException.class.getName()));
   }
 
+  /** Sem o valor, a primeira fase é desfeita: nada vai ao COMMIT e a chamada não acontece. */
+  @Test
+  void firstPhaseThatReturnsNullIsATechnicalFailureAndNeverReachesTheCall() {
+    claimOnce(1);
+    StepHandler handler =
+        new StepHandler() {
+          @Override
+          public EphemeralValue<String> prepare(Job job) {
+            steps.add("prepare");
+            return null;
+          }
+        };
+
+    runner(handler).runOnce(TYPE);
+
+    assertThat(steps).startsWith("begin", "prepare", "rollback").doesNotContain("call", "apply");
+    verify(store).reschedule(any(), any(), eq(NullPointerException.class.getName()));
+  }
+
   @Test
   void lostLeaseInTheLastPhaseNeverReachesTheHandlerAndIsNotAFailure() {
     claimOnce(1);
@@ -275,6 +294,16 @@ class JobPhasesContractTest {
         .containsExactly("claim 1", "call", "claim 1", "call", "claim 1");
   }
 
+  /** O lease pedido ao banco é o mesmo que a subida comparou com os prazos. */
+  @Test
+  void jobIsClaimedWithTheWholeLeaseComparedWithTheDeadlines() {
+    claimOnce(1);
+
+    runner(new StepHandler()).runOnce(TYPE);
+
+    verify(store, times(2)).claim(TYPE, 1, LEASE);
+  }
+
   @Test
   void runOnceStopsAtTheBatchSize() {
     when(store.claim(eq(TYPE), anyInt(), any())).thenReturn(List.of(claimed(1)));
@@ -389,7 +418,7 @@ class JobPhasesContractTest {
         lease);
   }
 
-  private final class StepHandler implements PhasedJobHandler<String, String> {
+  private class StepHandler implements PhasedJobHandler<String, String> {
 
     private final List<Integer> attempts = new ArrayList<>();
     private final List<EphemeralValue<String>> seen = new ArrayList<>();
