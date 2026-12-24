@@ -115,6 +115,15 @@ O `ArchitectureTest` recusa a chamada a `registerSynchronization`, a classe que 
 
 A lista fixa do teste tem uma exceção, o `TenantContext`: ele marca a transação com o escopo aberto, e a sincronização dele só solta e devolve essa marca, sem dado do tratador. Entrada nova na lista leva o motivo, que diz por que o callback não lança exceção com dado do tratador, e passa por revisão. A entrada que deixou de registrar é recusada.
 
+Um `afterCommit` que venha a ser necessário passa pelo `JobRunner`, que registra só a classe da exceção: a mensagem e as causas não vão para o log, para o `last_error` nem para a exceção que chega ao agendador.
+
+| Onde o `afterCommit` lança | O que acontece com o job |
+|---|---|
+| Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada. O que `prepare` gravou fica |
+| Fase 3 | O job já terminou em `done` no mesmo `COMMIT` e continua assim |
+
+O `Error` sai do laço só com a classe e a pilha, como o de uma fase. Na fase 1, o job fica com o lease.
+
 Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
 
 - o registro por reflexão ou dentro de uma biblioteca;
@@ -159,6 +168,7 @@ class CodeDeliveryHandler implements PhasedJobHandler<String, Delivery> {
 | `JobPhasesContractTest` | A ordem das fases, o que cada falha interrompe, o descarte do valor, a conta do lease na subida, a reivindicação de um job por vez e a recusa fora do perfil `worker` |
 | `JobPhasesIT` | Com o PostgreSQL do Testcontainers e um pool de uma conexão: outra thread usa a conexão durante a chamada, `pg_stat_activity` não mostra transação do worker, a tentativa atrasada não grava em nenhuma das duas transações, o resultado, as falhas e o prazo da fase 3 |
 | `JobPhasesLeaseClockTest` e `JobPhasesDefaultsTest` | O tempo da reivindicação conta no lease, e o prazo padrão de `prepareDeadline()` é o deste guia |
+| `JobPhasesSynchronizationIT` | A exceção de um `afterCommit`, na fase 1 e na 3, fora do banco e do log em `TRACE`, com causas e com `Error` |
 | `JobPhasesMemoryValueIT` | O valor fora de todas as linhas do banco e do log em `DEBUG`, as quedas antes e depois da entrega (thread e processo mortos), o limite de tentativas e oito execuções ao mesmo tempo sem trocar valor |
 
 Todo tratador novo de três fases tem, para o tipo dele, o teste do pool e o do lease contra as propriedades do cliente.

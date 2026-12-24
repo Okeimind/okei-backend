@@ -154,6 +154,15 @@ class JobPhasesDocsTest {
         .contains("uma exceção, o `TenantContext`", "só solta e devolve essa marca");
   }
 
+  @Test
+  void failureAfterTheCommitGoesThroughTheRunnerAndLeavesOnlyItsClass() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("passa pelo `JobRunner`, que registra só a classe da exceção")
+        .contains("a mensagem e as causas não vão para o log, para o `last_error`")
+        .contains("| Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada")
+        .contains("continua assim", "O `Error` sai do laço só com a classe e a pilha");
+  }
+
   /** O que a regra da sincronização não vê fica escrito, forma por forma. */
   @Test
   void guideListsTheRegistrationsTheBuildRuleDoesNotSee() {

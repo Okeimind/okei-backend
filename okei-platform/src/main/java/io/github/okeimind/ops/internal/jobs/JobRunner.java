@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
@@ -226,11 +227,7 @@ public class JobRunner {
     var held = new AtomicReference<@Nullable EphemeralValue<V>>();
     try {
       Job job =
-          tenants
-              .call(
-                  claimed.scope(),
-                  transactionWithin(handler.prepareDeadline()),
-                  status -> prepare(handler, claimed, held))
+          transaction(claimed, handler.prepareDeadline(), status -> prepare(handler, claimed, held))
               .orElse(null);
       EphemeralValue<V> value = held.get();
       if (job == null || value == null) {
@@ -242,16 +239,16 @@ public class JobRunner {
       }
       R result =
           phase(() -> Objects.requireNonNull(handler.call(job, value), "result of the call"));
-      tenants.run(
-          claimed.scope(),
-          transactionWithin(handler.applyDeadline()),
+      transaction(
+          claimed,
+          handler.applyDeadline(),
           status -> {
             // Concluir primeiro prende a linha do job e confere o token: sem o lease, o tratador
             // não chega a gravar. Se ele falhar, a conclusão é desfeita junto.
             if (!store.complete(claimed, clock.instant())) {
               throw new LeaseLostException();
             }
-            phase(() -> {
+            return phase(() -> {
               handler.apply(job, value, result);
               return true;
             });
@@ -279,6 +276,21 @@ public class JobRunner {
     // job, o que esta tentativa gravou não pode ir ao COMMIT por cima da tentativa nova.
     ownedJob(claimed);
     return started;
+  }
+
+  /**
+   * Roda a transação de uma fase. O que sobe do {@code COMMIT}, como a exceção de um {@code
+   * afterCommit}, passa fora de {@link #phase} e sai daqui com o mesmo embrulho: só a classe chega
+   * ao log, à fila e ao agendador.
+   */
+  private <T> T transaction(ClaimedJob claimed, Duration deadline, TransactionCallback<T> work) {
+    try {
+      return tenants.call(claimed.scope(), transactionWithin(deadline), work);
+    } catch (LeaseLostException | PhaseFailedException e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new PhaseFailedException(e);
+    }
   }
 
   private static <T> T phase(Callable<T> work) {
