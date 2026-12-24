@@ -153,7 +153,9 @@ class CiWorkflowTest {
             assertThat(map(step.get("with")))
                 .containsEntry("distribution", "temurin")
                 .containsEntry("java-version", "25"));
-    assertThat(runs(ci, "outbox-stress")).containsExactly(STRESS_COMMAND);
+    assertThat(runs(ci, "outbox-stress"))
+        .containsExactly(
+            STRESS_COMMAND, "./scripts/check-it-reports.sh --only OutboxConcurrencyIT");
   }
 
   @Test

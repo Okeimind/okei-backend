@@ -139,6 +139,9 @@ jobs:
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'
           && '-Dokei.outbox.stress.committed=200000' || '' }}
 
+      - name: Conferir que o estresse rodou
+        run: ./scripts/check-it-reports.sh --only OutboxConcurrencyIT
+
   jdk21-rejected:
     name: Build recusa o JDK 21
     # Depois do build, para achar no cache o que o build baixou. Este job só restaura o cache e
