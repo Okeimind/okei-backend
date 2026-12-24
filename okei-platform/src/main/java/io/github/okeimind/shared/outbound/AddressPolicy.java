@@ -5,15 +5,15 @@ import java.util.List;
 import java.util.function.Predicate;
 
 /**
- * Política única dos endereços para os quais a plataforma abre conexão. Aprovado é o endereço que
- * não está em nenhuma faixa recusada; a lista é fixa e parte do registro de endereços de uso
- * especial, com os endereços de metadados e de serviço da nuvem.
+ * Política única dos endereços para os quais a plataforma abre conexão. As listas são fixas, a
+ * partir do registro de endereços de uso especial.
  *
- * <p>IPv6 que embute um IPv4 (mapeado, IPv4-compatível, SIIT e NAT64 bem conhecido) segue a regra
- * do IPv4 embutido. O {@code ::} e o {@code ::1} caem no IPv4-compatível, com {@code 0.0.0.0} e
- * {@code 0.0.0.1}. O NAT64 de uso local ({@code 64:ff9b:1::/48}) é sempre recusado, porque o
- * tamanho do prefixo é escolha da rede e a tradução é para a rede local; Teredo e 6to4 também.
- * NAT64 com prefixo próprio da rede não se reconhece pelo endereço e fica com a política de egress.
+ * <p>Em IPv4, é aprovado o que não está em nenhuma faixa recusada. Em IPv6 vale o contrário: só é
+ * aprovado o unicast global ({@code 2000::/3}), menos as exceções de dentro dele. O loopback, os
+ * endereços locais, o multicast e os que embutem um IPv4 (mapeado, compatível, SIIT e NAT64) ficam
+ * de fora sem precisar de lista, com qualquer IPv4 dentro, assim como as faixas que ainda vierem a
+ * ser reservadas. NAT64 com prefixo próprio da rede não se reconhece pelo endereço e fica com a
+ * política de egress.
  */
 public final class AddressPolicy implements Predicate<InetAddress> {
 
@@ -37,6 +37,8 @@ public final class AddressPolicy implements Predicate<InetAddress> {
           ipv4(24, 192, 0, 2, 0),
           ipv4(24, 198, 51, 100, 0),
           ipv4(24, 203, 0, 113, 0),
+          // relé 6to4 obsoleto
+          ipv4(24, 192, 88, 99, 0),
           // testes de desempenho de rede
           ipv4(15, 198, 18, 0, 0),
           // multicast
@@ -46,36 +48,19 @@ public final class AddressPolicy implements Predicate<InetAddress> {
           // serviço da plataforma de nuvem numa faixa pública
           ipv4(32, 168, 63, 129, 16));
 
-  private static final List<Range> REFUSED_IPV6 =
+  /** Unicast global, o único espaço de IPv6 em que há destino público. */
+  private static final Range GLOBAL_IPV6 = ipv6(3, 0x2000);
+
+  /** Exceções de dentro do unicast global. */
+  private static final List<Range> REFUSED_GLOBAL_IPV6 =
       List.of(
-          // endereços locais únicos, com o serviço de metadados em fd00:ec2::254
-          ipv6(7, 0xfc00),
-          // link local
-          ipv6(10, 0xfe80),
-          // site local antigo
-          ipv6(10, 0xfec0),
-          // multicast
-          ipv6(8, 0xff00),
+          // atribuições de protocolo, com o Teredo em 2001::/32
+          ipv6(23, 0x2001, 0x0000),
           // documentação
           ipv6(32, 0x2001, 0x0db8),
-          // Teredo
-          ipv6(32, 0x2001, 0x0000),
-          // 6to4
-          ipv6(16, 0x2002),
-          // NAT64 de uso local
-          ipv6(48, 0x0064, 0xff9b, 0x0001));
-
-  /** Prefixos de 96 bits seguidos de um IPv4. */
-  private static final List<Range> EMBEDDED_IPV4 =
-      List.of(
-          // IPv4-compatível, com o :: e o ::1
-          ipv6(96),
-          // mapeado
-          ipv6(96, 0, 0, 0, 0, 0, 0xffff),
-          // SIIT
-          ipv6(96, 0, 0, 0, 0, 0xffff, 0),
-          // NAT64 bem conhecido
-          ipv6(96, 0x0064, 0xff9b));
+          ipv6(20, 0x3fff, 0x0000),
+          // 6to4, com qualquer IPv4 embutido
+          ipv6(16, 0x2002));
 
   private static final AddressPolicy PUBLIC = new AddressPolicy(false);
   private static final AddressPolicy PUBLIC_OR_LOOPBACK = new AddressPolicy(true);
@@ -114,10 +99,8 @@ public final class AddressPolicy implements Predicate<InetAddress> {
     if (address.length == 4) {
       return REFUSED_IPV4.stream().anyMatch(range -> range.contains(address));
     }
-    if (EMBEDDED_IPV4.stream().anyMatch(range -> range.contains(address))) {
-      return isRefused(new byte[] {address[12], address[13], address[14], address[15]});
-    }
-    return REFUSED_IPV6.stream().anyMatch(range -> range.contains(address));
+    return !GLOBAL_IPV6.contains(address)
+        || REFUSED_GLOBAL_IPV6.stream().anyMatch(range -> range.contains(address));
   }
 
   private static Range ipv4(int bits, int a, int b, int c, int d) {

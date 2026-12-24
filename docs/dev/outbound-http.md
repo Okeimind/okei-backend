@@ -21,13 +21,25 @@ int status = http.send(new OutboundPost(url, "application/json", headers, body))
 
 ## Política de endereços
 
-A política é uma lista fixa no código, igual para webhooks e TSA. São recusados:
+A política é fixa no código, igual para webhooks e TSA.
 
-- IPv4: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4` e `168.63.129.16`, que é um serviço de plataforma de nuvem numa faixa pública;
-- IPv6: `::`, `::1`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, `2001:db8::/32`, `2001::/32` (Teredo), `2002::/16` (6to4) e `64:ff9b:1::/48` (NAT64 de uso local);
-- IPv6 que embute um IPv4 recusado: `::/96` (compatível), `::ffff:0:0/96` (mapeado), `::ffff:0:0:0/96` (SIIT) e `64:ff9b::/96` (NAT64). Com um IPv4 público embutido, o endereço é aceito.
+Em IPv4 há uma lista de recusa: `0.0.0.0/8`, `10.0.0.0/8`, `100.64.0.0/10`, `127.0.0.0/8`, `169.254.0.0/16`, `172.16.0.0/12`, `192.0.0.0/24`, `192.0.2.0/24`, `192.88.99.0/24`, `192.168.0.0/16`, `198.18.0.0/15`, `198.51.100.0/24`, `203.0.113.0/24`, `224.0.0.0/4`, `240.0.0.0/4` e `168.63.129.16`, que é um serviço de plataforma de nuvem numa faixa pública. O resto é aceito.
 
-Os endereços de metadados `169.254.169.254`, `100.100.100.200`, `192.0.0.192` e `fd00:ec2::254` caem nessas faixas, e o `AddressPolicyTest` confere cada um pelo valor.
+Em IPv6 é aceito só o unicast global, `2000::/3`, menos estas faixas de dentro dele:
+
+- `2001::/23`, atribuições de protocolo, com o Teredo (`2001::/32`);
+- `2001:db8::/32` e `3fff::/20`, documentação;
+- `2002::/16`, 6to4, com qualquer IPv4 embutido.
+
+Tudo fora de `2000::/3` é recusado, sem precisar de lista. Ficam de fora:
+
+- `::`, `::1`, `fc00::/7`, `fe80::/10`, `fec0::/10`, `ff00::/8`, `100::/64` e `5f00::/16`;
+- as formas que embutem um IPv4, também quando ele é público: `::/96` (compatível), `::ffff:0:0/96` (mapeado), `::ffff:0:0:0/96` (SIIT), `64:ff9b::/96` (NAT64) e `64:ff9b:1::/48` (NAT64 de uso local);
+- as faixas que ainda vierem a ser reservadas.
+
+O Java converte o literal mapeado em IPv4, e nesse caso vale a lista de IPv4. Se um bloco global for alocado fora de `2000::/3`, é preciso mudar a lista no código. Numa rede só com IPv6 que dependa de NAT64, o destino que só tem IPv4 é recusado.
+
+Os endereços de metadados `169.254.169.254`, `100.100.100.200`, `192.0.0.192` e `fd00:ec2::254` são recusados por essas regras, e o `AddressPolicyTest` confere cada um pelo valor.
 
 Um NAT64 com prefixo próprio da rede não se reconhece pelo endereço. A barreira para ele é a política de egress da rede.
 

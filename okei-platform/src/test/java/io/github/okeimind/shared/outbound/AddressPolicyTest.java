@@ -12,7 +12,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Política única de endereços. As faixas ficam fixas aqui, por literal, com o primeiro e o último
- * endereço de cada uma e os vizinhos de fora; nada é lido da política.
+ * endereço de cada uma e os vizinhos de fora; nada é lido da política. Em IPv6 só passa o unicast
+ * global, e as faixas de fora dele têm caso próprio mesmo sem estar na lista do código.
  */
 class AddressPolicyTest {
 
@@ -44,6 +45,7 @@ class AddressPolicyTest {
     "172.16.0.0/12, 172.16.0.0, 172.31.255.255",
     "192.0.0.0/24, 192.0.0.0, 192.0.0.255",
     "192.0.2.0/24, 192.0.2.0, 192.0.2.255",
+    "192.88.99.0/24, 192.88.99.0, 192.88.99.255",
     "192.168.0.0/16, 192.168.0.0, 192.168.255.255",
     "198.18.0.0/15, 198.18.0.0, 198.19.255.255",
     "198.51.100.0/24, 198.51.100.0, 198.51.100.255",
@@ -58,9 +60,18 @@ class AddressPolicyTest {
     "fec0::/10, fec0::, feff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     "ff00::/8, ff00::, ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
     "2001:db8::/32, 2001:db8::, 2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",
+    "2001::/23, 2001::, 2001:1ff:ffff:ffff:ffff:ffff:ffff:ffff",
     "2001::/32, 2001::, 2001:0:ffff:ffff:ffff:ffff:ffff:ffff",
+    "3fff::/20, 3fff::, 3fff:fff:ffff:ffff:ffff:ffff:ffff:ffff",
     "2002::/16, 2002::, 2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
-    "64:ff9b:1::/48, 64:ff9b:1::, 64:ff9b:1:ffff:ffff:ffff:ffff:ffff"
+    "::/96, ::, ::ffff:ffff",
+    "::ffff:0:0:0/96, ::ffff:0:0:0, ::ffff:0:ffff:ffff",
+    "64:ff9b::/96, 64:ff9b::, 64:ff9b::ffff:ffff",
+    "64:ff9b:1::/48, 64:ff9b:1::, 64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+    "100::/64, 100::, 100::ffff:ffff:ffff:ffff",
+    "5f00::/16, 5f00::, 5f00:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    "antes de 2000::/3, ::, 1fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    "depois de 2000::/3, 4000::, ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"
   })
   void refusedRange(String range, String first, String last) {
     assertThat(PUBLIC.test(ip(first))).as("%s, %s", range, first).isFalse();
@@ -84,7 +95,10 @@ class AddressPolicyTest {
         "172.32.0.0",
         "191.255.255.255",
         "192.0.1.0",
+        "192.0.1.255",
         "192.0.3.0",
+        "192.88.98.255",
+        "192.88.100.0",
         "192.167.255.255",
         "192.169.0.0",
         "198.17.255.255",
@@ -96,10 +110,16 @@ class AddressPolicyTest {
         "223.255.255.255",
         "168.63.129.15",
         "168.63.129.17",
-        "2001:1::",
-        "2001:db7:ffff::",
+        "2000::",
+        "2000:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "2001:200::",
+        "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff",
         "2001:db9::",
+        "2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         "2003::",
+        "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+        "3fff:1000::",
+        "3fff:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
         "93.184.216.34",
         "2606:2800:220:1:248:1893:25c8:1946"
       })
@@ -140,18 +160,24 @@ class AddressPolicyTest {
   }
 
   @ParameterizedTest(name = "{0}: {1}")
-  @CsvSource({"compatível, ::5db8:d822", "SIIT, ::ffff:0:5db8:d822", "NAT64, 64:ff9b::5db8:d822"})
-  void ipv6ThatEmbedsAPublicIpv4FollowsTheIpv4(String form, String literal) {
-    assertThat(PUBLIC.test(ip(literal))).as(form).isTrue();
+  @CsvSource({
+    "compatível, ::5db8:d822",
+    "SIIT, ::ffff:0:5db8:d822",
+    "NAT64, 64:ff9b::5db8:d822",
+    "6to4, 2002:5db8:d822::",
+    "Teredo, 2001:0:5db8:d822::34ff:8ef8"
+  })
+  void ipv6ThatEmbedsAPublicIpv4IsRefusedToo(String form, String literal) {
+    assertThat(PUBLIC.test(ip(literal))).as(form).isFalse();
   }
 
   @Test
-  void mappedIpv4KeptAsIpv6FollowsTheIpv4() throws UnknownHostException {
+  void mappedIpv4KeptAsIpv6IsRefusedWithAnyIpv4() throws UnknownHostException {
     assertThat(mapped(127, 0, 0, 1)).isInstanceOf(Inet6Address.class);
     assertThat(PUBLIC.test(mapped(127, 0, 0, 1))).isFalse();
     assertThat(PUBLIC.test(mapped(169, 254, 169, 254))).isFalse();
     assertThat(PUBLIC.test(mapped(10, 0, 0, 1))).isFalse();
-    assertThat(PUBLIC.test(mapped(93, 184, 216, 34))).isTrue();
+    assertThat(PUBLIC.test(mapped(93, 184, 216, 34))).isFalse();
   }
 
   // Loopback liberado

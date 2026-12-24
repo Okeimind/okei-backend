@@ -419,7 +419,10 @@ class TimestampConfigTest {
     "240.0.0.0/4, 240.0.0.1",
     "broadcast, 255.255.255.255",
     "6to4 com IPv4 público, 2002:5db8:d822::",
-    "Teredo com IPv4 público, 2001:0:5db8:d822::34ff:8ef8"
+    "Teredo com IPv4 público, 2001:0:5db8:d822::34ff:8ef8",
+    "NAT64 com IPv4 público, 64:ff9b::5db8:d822",
+    "IPv4-compatível com IPv4 público, ::5db8:d822",
+    "relé 6to4, 192.88.99.1"
   })
   void embeddedInternalIpv4IsRefusedAtStartupAndOnEachConnection(String form, String literal)
       throws Exception {
@@ -435,14 +438,9 @@ class TimestampConfigTest {
     assertThat(check(address)).as(form).hasValue(OutboundException.Reason.BLOCKED_ADDRESS);
   }
 
-  /** O IPv6 que embute um IPv4 público, nos prefixos de tradução, continua aceito. */
   @ParameterizedTest(name = "{0}: {1}")
-  @CsvSource({
-    "NAT64, 64:ff9b::5db8:d822",
-    "IPv4-compatível, ::5db8:d822",
-    "IPv6 global, 2606:4700::1111"
-  })
-  void embeddedPublicIpv4IsAccepted(String form, String literal) throws Exception {
+  @CsvSource({"IPv4 público, 93.184.216.34", "IPv6 global, 2606:4700::1111"})
+  void publicAddressOfEachFamilyIsAccepted(String form, String literal) throws Exception {
     InetAddress address = InetAddress.getByName(literal);
     assertThat(AddressPolicy.publicOnly().test(address)).as(form).isTrue();
     assertThat(check(address)).as(form).isEmpty();
