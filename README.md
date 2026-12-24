@@ -348,7 +348,7 @@ export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
 scripts/install-hooks.sh
 ```
 
-O gitleaks usado é o 8.30.1, o mesmo do CI.
+O gitleaks usado é o 8.30.1, o mesmo do CI. Sem ele, os testes dos hooks que fazem commit são pulados; com `CI=true`, reprovam.
 
 ## Perfis
 

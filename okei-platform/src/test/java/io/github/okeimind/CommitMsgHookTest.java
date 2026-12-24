@@ -1,7 +1,6 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.okeimind.HookTestRepository.Result;
 import java.nio.charset.StandardCharsets;
@@ -24,9 +23,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Exercita scripts/commit-msg.sh, instalado por scripts/install-hooks.sh junto com o pre-commit,
- * num repositório git temporário. Os casos de commit passam pelo pre-commit antes, então o teste
- * precisa de git, bash e gitleaks no PATH; sem o gitleaks ele é pulado, como o {@link
- * PreCommitHookTest}.
+ * num repositório git temporário. Precisa de git e bash no PATH. Os casos de commit passam pelo
+ * pre-commit antes e precisam também do gitleaks: sem ele são pulados, e com CI=true reprovam, como
+ * o {@link PreCommitHookTest}. Os que chamam só o hook ou o script de regras rodam sem ele.
  *
  * <p>Os casos de atribuição a IA usam commits-isca: cada um tenta gravar uma linha que uma regra de
  * scripts/check-ai-attribution.sh precisa recusar, e os controles positivos trazem mensagens
@@ -42,8 +41,7 @@ class CommitMsgHookTest {
 
   @BeforeEach
   void createRepositoryWithHooks() throws Exception {
-    assumeTrue(HookTestRepository.onPath("git"), "git não está no PATH");
-    assumeTrue(HookTestRepository.onPath("gitleaks"), "gitleaks não está no PATH");
+    HookTestRepository.requireOnPath("git");
     git = HookTestRepository.create(repo, outside);
     term = git.term();
     Files.writeString(repo.resolve("nota.txt"), "conteúdo neutro\n");
@@ -680,8 +678,8 @@ class CommitMsgHookTest {
       assertLinear("pontos e hífens", growth(HookTestRepository.scripts(), MESSAGE, small, large));
     }
 
-    Result commit = git.run(List.of("git", "commit", "-F", large.toString()));
-    assertThat(commit.exitCode()).as(commit.output()).isZero();
+    Result hook = runHook(large, Map.of());
+    assertThat(hook.exitCode()).as(hook.output()).isZero();
   }
 
   private static String dotsAndHyphens(int each) {

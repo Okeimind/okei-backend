@@ -1,6 +1,8 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.abort;
 
 import java.io.File;
 import java.io.IOException;
@@ -22,10 +24,13 @@ final class HookTestRepository {
 
   record Result(int exitCode, String output) {}
 
+  private static final List<String> GIT_COMMIT = List.of("git", "commit");
+
   private final Path repo;
   private final Path outside;
   private final String term;
   private final Path termsFile;
+  private boolean hooksInstalled;
 
   private HookTestRepository(Path repo, Path outside) throws IOException {
     this.repo = repo;
@@ -46,12 +51,32 @@ final class HookTestRepository {
     Result install =
         repository.run(List.of("bash", scripts().resolve("install-hooks.sh").toString()));
     assertThat(install.exitCode()).as(install.output()).isZero();
+    repository.hooksInstalled = true;
     return repository;
   }
 
   static Path scripts() {
     Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
     return module.toAbsolutePath().getParent().resolve("scripts");
+  }
+
+  /**
+   * Pula o teste sem o executável no PATH. No CI, que instala todos antes do build, a falta dele
+   * reprova: uma classe inteira pulada terminaria verde.
+   */
+  static void requireOnPath(String executable) {
+    requireOnPath(executable, Boolean.parseBoolean(System.getenv("CI")));
+  }
+
+  static void requireOnPath(String executable, boolean ci) {
+    if (onPath(executable)) {
+      return;
+    }
+    String reason = executable + " não está no PATH";
+    if (ci) {
+      fail(reason + ", e no CI o teste não pode ser pulado");
+    }
+    abort(reason);
   }
 
   static boolean onPath(String executable) {
@@ -100,9 +125,15 @@ final class HookTestRepository {
     return run(command, extraEnv, Set.of());
   }
 
-  /** Como {@link #run(List, Map)}, sem as variáveis de {@code removedEnv}, como o autor. */
+  /**
+   * Como {@link #run(List, Map)}, sem as variáveis de {@code removedEnv}, como o autor. Com os
+   * hooks instalados, todo git commit passa pelo pre-commit, que precisa do gitleaks.
+   */
   Result run(List<String> command, Map<String, String> extraEnv, Set<String> removedEnv)
       throws Exception {
+    if (hooksInstalled && command.size() > 1 && command.subList(0, 2).equals(GIT_COMMIT)) {
+      requireOnPath("gitleaks");
+    }
     ProcessBuilder builder = new ProcessBuilder(new ArrayList<>(command));
     builder.directory(repo.toFile());
     builder.redirectErrorStream(true);
