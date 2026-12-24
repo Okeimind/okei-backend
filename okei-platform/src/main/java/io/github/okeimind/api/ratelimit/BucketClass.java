@@ -1,5 +1,7 @@
 package io.github.okeimind.api.ratelimit;
 
+import io.github.okeimind.shared.PublicRouteClass;
+
 /**
  * Classes de balde. Cada uma tem o seu mapa de baldes locais, com o seu teto de chaves, e o seu
  * rótulo nas métricas e no sinal de log. O mapa separado impede que a chave escolhida por quem
@@ -35,6 +37,16 @@ enum BucketClass {
   BucketClass(String label, WhenFull whenFull) {
     this.label = label;
     this.whenFull = whenFull;
+  }
+
+  /** A classe de balde de uma classe de rota pública. */
+  static BucketClass of(PublicRouteClass routeClass) {
+    return switch (routeClass) {
+      case TOKEN_AND_OTP -> PUBLIC_TOKEN_OTP;
+      case SIGN -> PUBLIC_SIGN;
+      case VALIDATE_BY_CODE -> PUBLIC_VALIDATOR_CODE;
+      case VALIDATE_BY_FILE -> PUBLIC_VALIDATOR_FILE;
+    };
   }
 
   /** Rótulo da métrica e do sinal. */

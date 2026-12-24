@@ -8,15 +8,21 @@ import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LimiterDataSource;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceProperties;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Monta os limitadores, só no perfil {@code api}, o único que registra a {@code /v1}. Todas as
@@ -32,6 +38,9 @@ import org.springframework.core.env.Environment;
 @Profile("api")
 @EnableConfigurationProperties({RateLimitProperties.class, AddressRateLimitProperties.class})
 public class RateLimitConfiguration {
+
+  /** Ordem do filtro das rotas públicas: antes da cadeia do Spring Security. */
+  static final int PUBLIC_ROUTES_ORDER = SecurityFilterProperties.DEFAULT_FILTER_ORDER - 10;
 
   @Bean
   BucketKeys bucketKeys(Environment environment) {
@@ -95,5 +104,37 @@ public class RateLimitConfiguration {
         new RateLimitPolicyResolver(
             RateLimitPolicySource.DEFAULT, registry.getIfAvailable(SimpleMeterRegistry::new)),
         limiters.of(BucketClass.CREDENTIAL, properties.localMaxKeys()));
+  }
+
+  @Bean
+  PublicRouteRateLimiter publicRouteRateLimiter(
+      BucketKeys keys,
+      ClientIpResolver addresses,
+      ClassLimiters limiters,
+      AddressRateLimitProperties properties) {
+    return new PublicRouteRateLimiter(
+        keys,
+        addresses,
+        properties::policyOf,
+        routeClass ->
+            limiters.of(BucketClass.of(routeClass), properties.localMaxKeysOf(routeClass)));
+  }
+
+  /**
+   * O filtro das rotas públicas, logo antes da cadeia do Spring Security e depois do teto de corpo
+   * da {@code /v1}: o corpo e o formulário com arquivo só são lidos no despacho, depois do limite.
+   */
+  @Bean
+  FilterRegistrationBean<PublicRouteLimitFilter> publicRouteLimitFilter(
+      @Qualifier("requestMappingHandlerMapping")
+          ObjectProvider<RequestMappingHandlerMapping> mapping,
+      PublicRouteRateLimiter limiter,
+      JsonMapper json) {
+    FilterRegistrationBean<PublicRouteLimitFilter> registration =
+        new FilterRegistrationBean<>(
+            new PublicRouteLimitFilter(new PublicRoutes(mapping::getObject), limiter, json));
+    registration.setOrder(PUBLIC_ROUTES_ORDER);
+    registration.setDispatcherTypes(DispatcherType.REQUEST);
+    return registration;
   }
 }

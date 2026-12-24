@@ -1,34 +1,72 @@
 package io.github.okeimind.api.ratelimit;
 
+import io.github.okeimind.shared.PublicRouteClass;
 import java.util.List;
+import java.util.Map;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.DefaultValue;
 
 /**
- * Configuração do endereço do cliente, em {@code okei.ratelimit}. O {@link #toString()} não mostra
- * as faixas.
+ * Configuração do endereço do cliente e dos limites por endereço das rotas públicas, em {@code
+ * okei.ratelimit}. O {@link #toString()} não mostra as faixas.
  *
  * @param trustedProxies faixas, em CIDR, dos proxies cujo {@code X-Forwarded-For} vale; vazia, vale
  *     sempre o endereço da conexão
  * @param ipv6Prefix bits do IPv6 que identificam o balde, de 1 a 128
+ * @param publicRoutes limite de cada classe de rota pública; a classe sem valor usa o padrão dela
  */
 @ConfigurationProperties("okei.ratelimit")
 record AddressRateLimitProperties(
-    @DefaultValue List<String> trustedProxies, @DefaultValue("64") int ipv6Prefix) {
+    @DefaultValue List<String> trustedProxies,
+    @DefaultValue("64") int ipv6Prefix,
+    @DefaultValue Map<PublicRouteClass, RouteLimit> publicRoutes) {
 
   AddressRateLimitProperties {
     trustedProxies = List.copyOf(trustedProxies);
+    publicRoutes = Map.copyOf(publicRoutes);
     if (ipv6Prefix < 1 || ipv6Prefix > 128) {
       throw new IllegalArgumentException("okei.ratelimit.ipv6-prefix must be from 1 to 128");
     }
   }
 
+  /**
+   * Limite de uma classe de rota pública.
+   *
+   * @param perMinute requisições por minuto de um endereço, e o tamanho do balde; nulo usa o padrão
+   *     da classe
+   * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
+   */
+  record RouteLimit(@Nullable Long perMinute, @DefaultValue("100000") int localMaxKeys) {}
+
+  /** Teto padrão do mapa de baldes locais de uma classe, o mesmo do {@link RouteLimit}. */
+  static final int DEFAULT_LOCAL_MAX_KEYS = 100_000;
+
   ClientIpResolver clientIpResolver() {
     return new ClientIpResolver(trustedProxies.stream().map(IpRange::parse).toList(), ipv6Prefix);
+  }
+
+  PerMinutePolicy policyOf(PublicRouteClass routeClass) {
+    RouteLimit declared = publicRoutes.get(routeClass);
+    Long perMinute = declared == null ? null : declared.perMinute();
+    return new PerMinutePolicy(perMinute == null ? defaultPerMinute(routeClass) : perMinute);
+  }
+
+  int localMaxKeysOf(PublicRouteClass routeClass) {
+    RouteLimit declared = publicRoutes.get(routeClass);
+    return declared == null ? DEFAULT_LOCAL_MAX_KEYS : declared.localMaxKeys();
   }
 
   @Override
   public String toString() {
     return "AddressRateLimitProperties[redacted]";
+  }
+
+  private static long defaultPerMinute(PublicRouteClass routeClass) {
+    return switch (routeClass) {
+      case TOKEN_AND_OTP, SIGN -> 30;
+      case VALIDATE_BY_CODE -> 20;
+      case VALIDATE_BY_FILE -> 5;
+    };
   }
 }

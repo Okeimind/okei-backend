@@ -1,6 +1,6 @@
 # Limite de requisições
 
-O pacote `api.ratelimit` limita as requisições da `/v1` por credencial, com um balde de fichas do Bucket4j (8.23.0, `bucket4j_jdk17-postgresql`, Apache-2.0) e o estado na tabela `rate_limit_bucket` do PostgreSQL, compartilhada por todas as instâncias do papel `api`.
+O pacote `api.ratelimit` limita as requisições da `/v1` por credencial e as das rotas públicas por endereço do cliente, com um balde de fichas do Bucket4j (8.23.0, `bucket4j_jdk17-postgresql`, Apache-2.0) e o estado na tabela `rate_limit_bucket` do PostgreSQL, compartilhada por todas as instâncias do papel `api`.
 
 ## Balde por credencial
 
@@ -11,7 +11,7 @@ Cada credencial tem um balde de 100 fichas, que se reabastece aos poucos a 600 p
 - A requisição recusada com 429 não consome outra ficha.
 - O 401 (credencial que não autentica) não consome ficha da credencial.
 - O balde é da credencial, separado por ambiente: outra credencial da mesma conta, da mesma organização ou de outra organização, e a chave `ak_test_` ao lado da `ak_live_`, têm cada uma o seu.
-- Nenhum balde é por IP. Trocar o endereço de origem ou o `X-Forwarded-For` não muda o balde da credencial.
+- O balde da credencial não depende do endereço. Trocar o endereço de origem ou o `X-Forwarded-For` não o muda.
 - A credencial de organização tem um balde só, qualquer que seja a conta-alvo.
 
 O limitador é consultado dentro da autenticação, pelo `CredentialCheckpoint` do `iam`: o filtro de chave da cadeia da `/v1/**` passa ao `ApiKeyAuthenticator` um ponto de controle que o autenticador chama logo depois de o segredo conferir e antes das checagens de organização, de conta e de conta-alvo. Os três cabeçalhos de limite restante entram na resposta assim que o limitador decide, antes de qualquer outra resposta da requisição. A ordem na requisição é `RequestIdValve`, `RequestIdFilter`, teto de corpo, cadeia de segurança (resolução da credencial e, logo depois, o limite), checagens de estado e de conta-alvo, e controller. A requisição limitada não chega ao controller, não abre transação de negócio e não grava registro de idempotência.
@@ -32,6 +32,40 @@ Vindo de um proxy confiável, vale a entrada mais à direita de `X-Forwarded-For
 `server.forward-headers-strategy` é `none`: em algumas plataformas o Spring Boot ligaria a válvula do Tomcat, que confia em toda rede privada e trocaria o endereço da conexão antes de a aplicação vê-lo. A lista de proxies tem de trazer só os proxies da infraestrutura. Com uma faixa larga demais, um cliente dentro dela escolhe o próprio endereço. Com um proxy de fora da lista, todos os clientes atrás dele dividem o mesmo balde.
 
 Uma faixa malformada recusa a subida do papel `api`, sem mostrar o valor.
+
+## Rotas públicas
+
+As rotas públicas dinâmicas (a página de assinatura e o validador) não têm credencial de API e são limitadas por endereço. Cada uma pertence a uma classe (`shared.PublicRouteClass`), e cada classe tem um balde por endereço:
+
+| Classe | Rotas | Por minuto | Propriedade |
+|---|---|---|---|
+| `TOKEN_AND_OTP` | Troca do token do link e conferência do código de uso único | 30 | `token-and-otp` |
+| `SIGN` | Assinar | 30 | `sign` |
+| `VALIDATE_BY_CODE` | Validador, consulta por código | 20 | `validate-by-code` |
+| `VALIDATE_BY_FILE` | Validador, envio de arquivo | 5 | `validate-by-file` |
+
+O balde tem o tamanho do valor por minuto e se reabastece aos poucos: na classe de 30 por minuto, uma ficha a cada 2 s. Sem ficha, a resposta é 429 `rate_limited` com `Retry-After` e sem os cabeçalhos `X-RateLimit-*`, que são da credencial.
+
+Para ligar uma rota a uma classe, anote o método do controller:
+
+```java
+@PublicRouteLimit(PublicRouteClass.VALIDATE_BY_CODE)
+@GetMapping("/validate/{code}")
+```
+
+A rota que não precisa do limite declara `@PublicRouteLimitExempt(reason = "...")`. Todo método de rota dos controllers de `signing.web` e de `validator.web` tem uma das duas anotações; sem ela, a `PublicRouteRateLimitRuleTest` recusa o build.
+
+O `PublicRouteLimitFilter` procura a rota na tabela do Spring MVC antes do despacho e só consulta um balde quando ela tem classe. O recurso estático, servido pelo handler de recursos, a rota isenta e o caminho sem rota não consomem ficha. Ele é um filtro, e não um interceptor, porque o Spring MVC lê o formulário com arquivo antes de chamar os interceptores: a requisição recusada não chega a ter o corpo lido.
+
+## Ordem dos filtros
+
+| Ordem | Etapa | Rotas |
+|---|---|---|
+| 1 | `RequestIdValve` e `RequestIdFilter`: request id | Todas |
+| 2 | `RequestBodyLimitFilter`: teto do corpo | `/v1/**` |
+| 3 | `PublicRouteLimitFilter`: limite por endereço | Públicas com classe |
+| 4 | Cadeia do Spring Security: na `/v1/**`, a chave de API, o limite por credencial e as checagens de estado e de conta-alvo | Todas |
+| 5 | Despacho do Spring MVC, com os interceptores e o controller | Todas |
 
 ## Política
 
@@ -116,7 +150,7 @@ A `V21__rate_limit_bucket.sql` cria `public.rate_limit_bucket`:
 
 A tabela não tem tenant nem RLS, e só o `app_api` tem `SELECT`, `INSERT`, `UPDATE` e `DELETE` nela; `app_worker`, `app_seal` e `app_validator` não têm acesso. A limpeza em lote das linhas vencidas fica para um job do worker. O repositório (`api.internal.ratelimit.BucketStateRepository`) está na lista de exceções da regra de repositórios sem tenant do `ArchitectureTest`.
 
-A chave do balde é o HMAC-SHA256, com a chave de `okei.api.rate-limit.bucket-key`, da classe do balde, do ambiente, do identificador da credencial e da política. O identificador da credencial e o IP nunca vão em claro para a tabela: o espaço de IPv4 é pequeno, e um SHA-256 sem chave se inverte por varredura.
+A chave do balde é o HMAC-SHA256, com a chave de `okei.api.rate-limit.bucket-key`, da classe do balde, de quem é limitado (o ambiente e o identificador da credencial, ou o endereço) e da política. O identificador da credencial e o IP nunca vão em claro para a tabela: o espaço de IPv4 é pequeno, e um SHA-256 sem chave se inverte por varredura.
 
 A propriedade segue as regras do `HmacKeys`, as mesmas da chave do cursor (`docs/dev/paginacao.md`):
 
@@ -148,6 +182,8 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
 | `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale |
 | `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde, de 1 a 128 |
+| `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço na classe, e tamanho do balde |
+| `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 ## Testes
@@ -156,6 +192,10 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 |---|---|
 | `RateLimitPolicyTest` | Padrão de 600 por minuto e rajada de 100; recusa abaixo de 60, rajada menor que 1 e maior que o limite; a fonte-isca que devolve 10 vira o padrão e conta, sem rótulo. |
 | `ClientIpResolverTest` | O endereço da conexão com qualquer cabeçalho; de um proxy confiável, a entrada mais à direita fora da lista; cabeçalho repetido, malformado e com mais de 10 entradas; IPv4 mapeado, IPv4 inteiro, prefixo de IPv6 padrão e configurado; faixa malformada recusada sem o valor. |
+| `AddressRateLimitPropertiesTest` | Valores padrão de cada classe de rota pública e as propriedades que os mudam. |
+| `PublicRouteLimitFilterTest` | Sobre as rotas do Spring MVC: o valor por minuto e o `Retry-After` de cada classe, um balde por classe e por endereço, o envio de arquivo; recurso estático, rota isenta, sem declaração, inexistente e com método errado não consomem. |
+| `PublicRouteRateLimitRuleTest` | Rota pública sem a classe, isenta sem motivo ou com as duas anotações recusa o build. |
+| `RateLimitForwardedForIT` | Pelo servidor real: 1.000 requisições com `X-Forwarded-For` forjado ficam num balde só; o do proxy confiável escolhe a entrada mais à direita; 200 endereços da mesma rede de 64 bits dividem o balde; o recurso estático não consome; a chave gravada não traz o endereço. |
 | `RemoteAddressConfigTest` | Nenhuma válvula nem filtro de cabeçalho de proxy no servidor, também na plataforma em que o Spring Boot os ligaria. |
 | `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, e a chave do balde separada por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |

@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.assertj.AssertableApplicationContext;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Chave do HMAC do balde na subida do papel {@code api}, junto da paginação. Fora do modo local:
@@ -30,6 +31,7 @@ class RateLimitKeyConfigTest {
   private final ApplicationContextRunner runner =
       new ApplicationContextRunner()
           .withUserConfiguration(PagingConfiguration.class, RateLimitConfiguration.class)
+          .withBean(JsonMapper.class, () -> JsonMapper.builder().build())
           .withBean(
               Clock.class,
               () -> new MutableClock(Instant.parse("2026-12-01T10:00:00Z"), ZoneOffset.UTC));
