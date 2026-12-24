@@ -362,7 +362,7 @@ class KeystoreRewriteIT {
     CompletableFuture<SignerSubkeys> waitingRead;
     try (Connection gate = partitions.closeGate()) {
       running = CompletableFuture.supplyAsync(() -> rewrite(new SimpleMeterRegistry()).run());
-      partitions.awaitExclusiveLock(locked);
+      partitions.awaitExclusiveLockWithIndexesAndToast(locked);
 
       List<String> exclusive = partitions.exclusiveLocksOfTheMaintainer();
       assertThat(exclusive).contains(locked).containsAll(partitions.indexesAndToastOf(locked));
