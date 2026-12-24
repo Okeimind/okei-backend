@@ -16,6 +16,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.web.servlet.ServletRegistrationBean;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.Ordered;
 import org.springframework.web.context.WebApplicationContext;
 
 /**
@@ -45,6 +46,7 @@ class ApiServletMappingStartupTest {
     "/v1, true",
     "/v1/files/*, true",
     "/*, true",
+    "/, true",
     "*.json, true",
     "/pages/*, false",
     "/v10/*, false"
@@ -66,6 +68,8 @@ class ApiServletMappingStartupTest {
     ServletRegistrationBean<HttpServlet> probe =
         new ServletRegistrationBean<>(new HttpServlet() {}, mapping);
     probe.setName("probeServlet");
+    // Antes do DispatcherServlet: no mesmo caminho, o Tomcat fica com o primeiro registro.
+    probe.setOrder(Ordered.HIGHEST_PRECEDENCE);
     context.getBeanFactory().registerSingleton("probe", probe);
   }
 
