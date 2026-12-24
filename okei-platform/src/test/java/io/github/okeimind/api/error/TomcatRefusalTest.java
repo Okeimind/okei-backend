@@ -2,6 +2,7 @@ package io.github.okeimind.api.error;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.ServletException;
@@ -47,6 +48,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @Import(TomcatRefusalTest.ThrowingValveOnTheEngine.class)
+@ApiRole
 class TomcatRefusalTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();

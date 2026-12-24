@@ -214,6 +214,12 @@ final class IdempotencyTestDatabase {
     update("DELETE FROM public.idempotency_record");
     update("DELETE FROM idem_test.commit_bomb");
     update("DELETE FROM idem_test.widget");
+    clearRateLimitBuckets();
+  }
+
+  /** Apaga o estado de todos os baldes do limite: os baldes voltam cheios. */
+  void clearRateLimitBuckets() {
+    update("DELETE FROM public.rate_limit_bucket");
   }
 
   private static String resource(String path) throws IOException {

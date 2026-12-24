@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
@@ -75,6 +76,7 @@ import tools.jackson.databind.json.JsonMapper;
   PagingTestConfiguration.class
 })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@ApiRole
 class LogPiiScanTest {
 
   @DynamicPropertySource
@@ -704,15 +706,23 @@ class LogPiiScanTest {
    * no carimbo, no escopo e na chave da WORM. Nenhuma linha traz um canário, nem codificado.
    */
   @Test
-  void anchorFailurePathsLeaveNoTokenScopeOrWormKeyInLogs() {
+  void anchorFailurePathsLeaveNoTokenScopeWormKeyOrCredentialInLogs() {
     io.github.okeimind.audit.anchor.AnchorLogScan scan =
         io.github.okeimind.audit.anchor.AnchorLogScan.run();
 
-    String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.exceptionTexts)
+            + String.join("", scan.metricTags);
     List<String> found = new ArrayList<>();
     scan.canaries.forEach((name, value) ->
         formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
-    assertThat(found).as("token, scope or WORM key found in logs").isEmpty();
+    assertThat(found).as("token, scope, WORM key or credential found").isEmpty();
+    assertThat(String.join("", scan.providerErrorBodies))
+        .as("controle: o corpo de erro do provedor traz os canários")
+        .contains(scan.canaries.get("key"), scan.canaries.get("access key"));
+    assertThat(output).doesNotContain("<Error>", "AWSAccessKeyId", "Authorization", "X-Amz-");
+    assertThat(scan.metricTags).isNotEmpty();
     assertThat(String.join("", scan.controlLines)).contains(scan.canaries.get("token"));
     assertThat(String.join("", scan.lines))
         .contains("outcome=STAMP_UNAVAILABLE")
@@ -732,9 +742,19 @@ class LogPiiScanTest {
         .contains("reason=worm_not_compliant")
         .contains("alert=anchor_extra_version")
         .contains("anchor conference: environment=production outcome=WORM_UNAVAILABLE")
+        .contains(
+            "worm provider call failed: operation=put environment=production status=403"
+                + " code=AccessDenied")
+        .contains("operation=read environment=production status=503 code=SlowDown")
+        .contains("operation=retention environment=production status=500 code=other")
+        .contains("operation=bucket_lock environment=production")
+        .contains("worm bucket holds keys of another environment: environment=production count=1")
+        .contains("worm bucket holds delete markers: environment=production count=1")
         .contains("worker refused");
     assertThat(String.join("", scan.exceptionTexts))
         .contains("okei.worm.provider.sandbox.bucket")
+        .contains("the worker profile needs TimestampPort")
+        .contains("configuration is incomplete; configure okei.worm.provider.write-mode")
         .contains("the WORM bucket of the sandbox environment");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());

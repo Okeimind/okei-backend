@@ -88,7 +88,7 @@ Os adaptadores locais deste guia (KMS e WORM) só existem no modo local: perfil 
 
 ## WORM
 
-A `WormPort` fica na raiz de `shared` e o adaptador local em `shared.adapters.worm`. A porta tem:
+A `WormPort` fica na raiz de `shared`, e os adaptadores, em `shared.adapters.worm`: o local, descrito abaixo, e o do provedor, descrito em `docs/dev/anchor.md`. A porta tem:
 
 | Operação | O que faz |
 |---|---|
@@ -100,7 +100,7 @@ A `WormPort` fica na raiz de `shared` e o adaptador local em `shared.adapters.wo
 | `bucketLock(ambiente)` | Só leitura: modo e retenção padrão do bloqueio de objeto do bucket do ambiente (`WormEnvironment`, `production` ou `sandbox`). |
 | `requireValidKey(chave)` | Recusa a chave fora da regra com `InvalidWormKeyException`. |
 
-A chave tem segmentos separados por `/`, cada um com letras minúsculas, dígitos, `.`, `_` e `-`, começando por letra ou dígito, até 512 caracteres. Barra no início ou no fim, segmento vazio, `..` e maiúsculas são recusados. A porta não tem método de apagar, de mudar retenção nem de configurar o bucket; as duas consultas só leem. O `WormPortContractTest` confere a assinatura pública da interface e do adaptador local contra uma lista fixa. O adaptador local reporta o modo simulado (`SIMULATED`), sem data, nas duas consultas; ele só vale no modo local. O uso das consultas na subida do `worker` e na verificação completa está em `docs/dev/anchor.md`.
+A chave tem segmentos separados por `/`, cada um com letras minúsculas, dígitos, `.`, `_` e `-`, começando por letra ou dígito, até 512 caracteres. Barra no início ou no fim, segmento vazio, `..` e maiúsculas são recusados. A porta não tem método de apagar, de mudar retenção nem de configurar o bucket; as duas consultas só leem. O `WormPortContractTest` confere a assinatura pública da interface e dos dois adaptadores contra uma lista fixa. O adaptador local reporta o modo simulado (`SIMULATED`), sem data, nas duas consultas; ele só vale no modo local. O uso das consultas na subida do `worker` e na verificação completa está em `docs/dev/anchor.md`.
 
 Quem lê a WORM para provar algo usa a versão mais antiga de cada chave e trata mais de uma versão como adulteração. Cada módulo monta só as chaves do próprio prefixo: `tombstones/{ambiente}/{key_ref}` na `privacy` e `checkpoints/` na `audit`.
 
@@ -108,7 +108,7 @@ Quem lê a WORM para provar algo usa a versão mais antiga de cada chave e trata
 
 O `LocalWormAdapter` grava num diretório: escreve um arquivo temporário em `.incoming` e cria a chave com um link físico, que falha se a chave existe. Uma queda no meio não deixa objeto parcial na chave, outra instância sobre o mesmo diretório vê os objetos e também recusa a sobrescrita, e o arquivo gravado fica só para leitura. Cada chave tem uma versão, `1`. O bean existe só no modo local e só nos perfis `api`, `worker` e `seal`; no `validator` não há bean da WORM. O diretório vem de `okei.worm.local.directory`: `.okei-local/worm` da raiz do repositório no perfil `local` (a propriedade lista a raiz e o diretório do módulo, e vale o `.okei-local` que tem o `ports.env`), resolvido como caminho absoluto e criado na primeira gravação; nos testes, um diretório temporário.
 
-O mesmo teste de contrato roda contra o adaptador local e contra um duplo de teste, só em `src/test`, que acrescenta versões a uma chave como uma gravação sem condição num bucket versionado.
+O mesmo teste de contrato roda contra o adaptador local, contra o do provedor (sobre um servidor S3 simulado e sobre o SeaweedFS do Compose) e contra um duplo de teste, só em `src/test`, que acrescenta versões a uma chave como uma gravação sem condição num bucket versionado.
 
 O adaptador local não prova:
 
@@ -123,7 +123,7 @@ Esses pontos são conferidos no provedor real.
 
 A `KeyDestruction` (`privacy`, só no perfil `worker`, com o banco principal, o keystore e uma `WormPort`) destrói a chave do signatário em quatro passos, nesta ordem, cada um idempotente:
 
-1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir;
+1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir: a destruição lista as versões antes de gravar, e com uma já lá não grava nada (o que sobra no provedor sem escrita condicional está em `docs/dev/anchor.md`);
 2. no banco principal, numa transação própria, a linha de `signer_key_tombstone` com `ON CONFLICT (key_ref) DO NOTHING` e a chamada do `KeyDestructionHook`, com `COMMIT` antes do passo 3;
 3. no keystore, numa transação, a função `destroy_signer_key`, que grava a lápide no `tombstone_log` e apaga a linha de `signer_key` juntas;
 4. depois do `COMMIT` do keystore, a chave sai do cache da instância.

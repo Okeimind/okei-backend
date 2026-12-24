@@ -175,6 +175,9 @@ class ArchitectureTest {
           "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant",
           "io.github.okeimind.files.internal.StorageLocationRepository",
           "tabela sem tenant: rotas de storage em storage_location",
+          "io.github.okeimind.api.internal.ratelimit.BucketStateRepository",
+          "tabela sem tenant: estado dos baldes do limite em rate_limit_bucket, só o resumo HMAC,"
+              + " o estado serializado e o vencimento",
           "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository",
           "keystore separado, sem RLS: kek e signer_key guardam só o key_ref opaco e a conta",
           "io.github.okeimind.privacy.internal.keys.SignerKeyRepository",
@@ -1819,6 +1822,7 @@ class ArchitectureTest {
             base + "StoredDocumentsValidator",
             base + "RemoteDocumentsValidator",
             base + "StampedDocumentsValidator",
+            base + "ArchivedDocumentsValidator",
             base + "KeyHoldingValidator",
             base + "FieldReadingValidator"));
   }
@@ -1854,6 +1858,10 @@ class ArchitectureTest {
                 + "KeyHoldingValidator> via <"
                 + FIXTURES
                 + ".validatordeps.shared.SignerKeyLookup",
+            base
+                + "ArchivedDocumentsValidator> via <"
+                + FIXTURES
+                + ".validatordeps.shared.ArchivedDocuments",
             base
                 + "StampedDocumentsValidator> via <"
                 + FIXTURES

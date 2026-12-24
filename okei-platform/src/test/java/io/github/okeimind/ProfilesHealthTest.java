@@ -18,6 +18,7 @@ import io.github.okeimind.privacy.internal.keys.KeystoreDatabase;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
+import io.github.okeimind.shared.WormPort;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -42,6 +43,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -79,12 +81,15 @@ class ProfilesHealthTest {
     static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
+      registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
   }
 
   /**
    * Fora do modo local, o worker só sobe com uma {@code WormPort} cujos buckets estão em modo
-   * compliance; aqui, o duplo que reporta compliance.
+   * compliance e com os beans da âncora e das lápides, que precisam do banco principal. Aqui, a
+   * porta é o duplo que reporta compliance, e o pool do banco aponta para um endereço que nunca é
+   * aberto.
    */
   @Nested
   @ActiveProfiles("worker")
@@ -102,6 +107,7 @@ class ProfilesHealthTest {
       registerTsa(registry);
       registerKeystore(registry);
       registry.add("okei.worm.minimum-retention", () -> "P3650D");
+      registerUnusedDatabase(registry);
     }
   }
 
@@ -137,6 +143,19 @@ class ProfilesHealthTest {
     }
   }
 
+  /** Banco principal preguiçoso, sem Flyway e fora do health; nenhuma tarefa roda no teste. */
+  static void registerUnusedDatabase(DynamicPropertyRegistry registry) {
+    registry.add("spring.autoconfigure.exclude", () -> "");
+    registry.add("spring.datasource.url", () -> "jdbc:postgresql://127.0.0.1:9/unused");
+    registry.add("spring.datasource.username", () -> "unused");
+    registry.add("spring.datasource.password", () -> "unused");
+    registry.add("spring.flyway.enabled", () -> "false");
+    registry.add("okei.jobs.poll-interval", () -> "1h");
+    registry.add("okei.keystore.maintenance.username", () -> "unused");
+    registry.add("okei.keystore.maintenance.password", () -> "unused");
+    registry.add("management.health.db.enabled", () -> "false");
+  }
+
   // Falha fechada fora do modo local
 
   private static SpringApplicationBuilder roleApplication(String profile) {
@@ -145,6 +164,7 @@ class ProfilesHealthTest {
         .profiles(profile)
         .web(WebApplicationType.NONE)
         .properties(TestCursorKeys.property())
+        .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
         .properties(
             "okei.tsa.production.url=https://203.0.113.10/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());
@@ -282,6 +302,18 @@ class ProfilesHealthTest {
     Validator() {
       super("validator");
     }
+
+    /** Com a WORM do provedor configurada, o validator continua sem a porta e com o health UP. */
+    @DynamicPropertySource
+    static void wormProvider(DynamicPropertyRegistry registry) {
+      registry.add("okei.worm.provider.endpoint", () -> "https://203.0.113.10");
+      registry.add("okei.worm.provider.region", () -> "us-east-1");
+      registry.add("okei.worm.provider.access-key", () -> "unused");
+      registry.add("okei.worm.provider.secret-key", () -> "unused");
+      registry.add("okei.worm.provider.production.bucket", () -> "unused-production");
+      registry.add("okei.worm.provider.sandbox.bucket", () -> "unused-sandbox");
+      registry.add("okei.worm.provider.write-mode", () -> "conditional");
+    }
   }
 
   @SpringBootTest(
@@ -312,6 +344,13 @@ class ProfilesHealthTest {
     @Test
     void springSecurityLoggersStayAtInfoOrAbove() {
       SecurityLoggerLevels.assertInfoOrAbove(profile);
+    }
+
+    /** Abaixo de WARN, o cliente S3 grava o bucket, a chave e a assinatura das requisições. */
+    @Test
+    void awsSdkLoggersStayAtWarnOrAbove() {
+      assertThat(LoggerFactory.getLogger("software.amazon.awssdk.request").isInfoEnabled())
+          .isFalse();
     }
 
     @Test
@@ -345,6 +384,13 @@ class ProfilesHealthTest {
     void timestampPortExistsOnlyInWorkerAndSeal() {
       assertThat(context.getBeanNamesForType(TimestampPort.class))
           .hasSize(WITH_TIMESTAMP_PORT.contains(profile) ? 1 : 0);
+    }
+
+    /** Só o worker deste teste tem a porta da WORM; o validator a recusa mesmo configurada. */
+    @Test
+    void wormPortExistsOnlyInTheWorkerOfThisTest() {
+      assertThat(context.getBeanNamesForType(WormPort.class))
+          .hasSize(profile.equals("worker") ? 1 : 0);
     }
 
     /**
