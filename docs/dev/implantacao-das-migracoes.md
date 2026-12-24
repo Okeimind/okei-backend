@@ -71,9 +71,9 @@ O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catá
 
 ### Suspeita de vazamento da credencial
 
-Trocar a senha do administrador, ou desativá-lo com `NOLOGIN`, não encerra o acesso. Um papel criado com a credencial continua conectando, com os atributos e a filiação que recebeu, e uma sessão aberta continua aberta. Um papel desses, com `BYPASSRLS` e membro do `app_migrator`, lê a `api_credential` inteira. Faça os passos abaixo em cada cluster, o do banco principal e o do keystore, como superusuário.
+Trocar a senha do administrador, ou desativá-lo com `NOLOGIN`, não encerra o acesso. Um papel criado com a credencial continua conectando, com os atributos e a filiação que recebeu, e uma sessão aberta continua aberta. Um papel desses, com `BYPASSRLS` e membro do `app_migrator`, lê a `api_credential` inteira. A credencial também troca a senha dos papéis da aplicação, então o intruso pode estar conectado como um deles. Faça os passos abaixo, nesta ordem, em cada cluster, o do banco principal e o do keystore, como superusuário.
 
-1. Troque a senha do administrador e encerre as sessões dele com `pg_terminate_backend`.
+1. Troque a senha do administrador e, depois, encerre as sessões dele com `pg_terminate_backend`.
 2. Liste os papéis do cluster:
 
    ```sql
@@ -102,14 +102,33 @@ Trocar a senha do administrador, ou desativá-lo com `NOLOGIN`, não encerra o a
    ```
 
    Todo papel com `esperado` falso precisa de explicação, e só o administrador tem uma pronta. Decida por essa coluna: `criado_por` ajuda, mas fica vazia quando quem criou era superusuário ou já foi apagado. Nos papéis esperados, `app_bootstrap` e `app_queue` não conectam, só o `app_bootstrap` tem atributo (`BYPASSRLS`), e só o `ks_maintainer` é membro de outro papel (`pg_checkpoint`).
-3. Desative todos os papéis sem explicação antes de remover o primeiro, porque um pode reativar o outro:
+3. Desative todos os papéis sem explicação numa transação só. Um a um, o que ainda está conectado religa o `LOGIN` do que já foi desativado; o `NOCREATEROLE` tira dele esse poder. Se a lista mostrar que o `app_bootstrap` ou o `app_queue` conecta, ponha `NOLOGIN` nele aqui também:
 
    ```sql
-   ALTER ROLE papel_estranho NOLOGIN;
-   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'papel_estranho';
+   BEGIN;
+   ALTER ROLE papel_estranho NOLOGIN NOCREATEROLE;
+   ALTER ROLE outro_papel_estranho NOLOGIN NOCREATEROLE;
+   COMMIT;
    ```
 
-4. Em cada banco do cluster, veja o que cada um possui:
+   Só então encerre as sessões de todos eles:
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = ANY (ARRAY['papel_estranho', 'outro_papel_estranho']);
+   ```
+
+4. Troque a senha de todos os papéis de login da aplicação e, depois, encerre as sessões deles. A senha nova sozinha não derruba quem já conectou com a antiga. A aplicação cai junto neste passo e reconecta quando os processos sobem com a senha nova:
+
+   ```sql
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+    WHERE usename = ANY (ARRAY[
+      'app_migrator', 'app_api', 'app_worker', 'app_seal', 'app_validator',
+      'app_bootstrap', 'app_queue', 'app_ops', 'ks_migrator', 'ks_app', 'ks_maintainer'
+    ]);
+   ```
+
+5. Em cada banco do cluster, veja o que cada papel estranho possui:
 
    ```sql
    SELECT pg_describe_object(classid, objid, objsubid) AS objeto
@@ -121,19 +140,36 @@ Trocar a senha do administrador, ou desativá-lo com `NOLOGIN`, não encerra o a
    ```
 
    Devolva o objeto da aplicação ao dono dele com `ALTER ... OWNER TO`. O `DROP OWNED` do passo seguinte apaga tudo o que ainda for do papel, com os dados.
-5. Remova o papel. O `DROP OWNED` roda em cada banco do cluster, e o `DROP ROLE`, uma vez, no fim. Um papel criado por outro papel estranho sai antes de quem o criou:
+6. Remova o papel. O `DROP OWNED` roda em cada banco do cluster, e o `DROP ROLE`, uma vez, no fim. Um papel criado por outro papel estranho sai antes de quem o criou:
 
    ```sql
    DROP OWNED BY papel_estranho;
    DROP ROLE papel_estranho;
    ```
 
-6. Repita a lista até só restarem os papéis esperados e os explicados.
-7. Troque a senha de todos os papéis de login da aplicação: a credencial do administrador também as muda.
+7. Compare o `pg_dump -s` de cada banco com o de um banco novo com as mesmas migrações. A lista só mostra papéis; função com o corpo trocado ou a mais, gatilho e concessão direta aparecem aqui. A comparação vem depois dos passos 3 e 4 porque, antes deles, o intruso ainda muda o esquema.
+8. Repita a lista do passo 2. Se aparecer um papel sem explicação, volte ao passo 3.
 
-Sem superusuário no ambiente, o administrador com a senha já trocada faz o mesmo, depois de `GRANT papel_estranho TO CURRENT_USER WITH INHERIT TRUE`. Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administra o cluster.
+Sem superusuário no ambiente, o administrador com a senha já trocada faz o mesmo. Antes do passo 3, ele herda cada papel estranho, um por vez, primeiro quem criou os outros:
 
-A lista só mostra papéis. Função com o corpo trocado, gatilho e concessão direta a mais aparecem na comparação do `pg_dump -s` com o de um banco novo com as mesmas migrações.
+```sql
+GRANT papel_estranho TO CURRENT_USER WITH INHERIT TRUE;
+```
+
+E, para encerrar as sessões do passo 4, os papéis da aplicação que ele não herda (no keystore, `ks_app` e `ks_maintainer`):
+
+```sql
+GRANT app_api, app_worker, app_seal, app_validator, app_ops
+  TO CURRENT_USER WITH INHERIT TRUE, SET FALSE;
+```
+
+Logo depois do passo 4, ele devolve essa filiação:
+
+```sql
+REVOKE app_api, app_worker, app_seal, app_validator, app_ops FROM CURRENT_USER;
+```
+
+Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administra o cluster.
 
 ## Papéis criados por outro administrador
 
