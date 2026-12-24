@@ -33,7 +33,7 @@ public final class TestTls {
 
   public static final String PINNED_HOST = "tsa-pinned.test";
 
-  /** Receptor de webhook de teste. */
+  /** Receptor de webhook de teste; o certificado cobre também os subdomínios dele. */
   public static final String HOOKS_HOST = "hooks.example.com";
 
   private static volatile TestTls instance;
@@ -66,6 +66,7 @@ public final class TestTls {
                 new GeneralName(GeneralName.dNSName, REBINDING_HOST),
                 new GeneralName(GeneralName.dNSName, PINNED_HOST),
                 new GeneralName(GeneralName.dNSName, HOOKS_HOST),
+                new GeneralName(GeneralName.dNSName, "*." + HOOKS_HOST),
                 new GeneralName(GeneralName.iPAddress, "127.0.0.1")
               }));
       X509Certificate certificate =
