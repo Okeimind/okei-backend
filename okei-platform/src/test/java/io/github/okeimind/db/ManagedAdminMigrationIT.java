@@ -3,7 +3,11 @@ package io.github.okeimind.db;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -12,6 +16,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -25,7 +30,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * A cadeia inteira de {@code db/migration} aplicada por um administrador sem superusuário, dono do
- * banco, com {@code CREATEROLE}, {@code CREATEDB} e {@code BYPASSRLS}, como num PostgreSQL
+ * banco, com {@code CREATEROLE} e {@code BYPASSRLS} e sem {@code CREATEDB}, como num PostgreSQL
  * gerenciado. As classes aninhadas rodam os testes de catálogo dos papéis, das funções, da RLS e do
  * esquema sobre um banco migrado assim, sem repetir asserção.
  *
@@ -56,7 +61,7 @@ class ManagedAdminMigrationIT {
   @BeforeEach
   void freshDatabasesWithoutRoles() throws SQLException {
     administrator.cleanUp(List.of(ONE, TWO), "app_");
-    administrator.superuser("postgres", "DROP ROLE IF EXISTS bait_group");
+    administrator.cleanUp(List.of(), "bait_");
     administrator.createDatabase(ONE);
     administrator.createDatabase(TWO);
   }
@@ -65,6 +70,12 @@ class ManagedAdminMigrationIT {
 
   @Test
   void theWholeChainFinishesInTwoDatabasesOfTheSameCluster() throws SQLException {
+    assertThat(administrator.attributes(administrator.name()))
+        .as("o guia pede só CREATEROLE e BYPASSRLS")
+        .isEqualTo(
+            "login=true super=false createdb=false createrole=true replication=false"
+                + " bypassrls=true");
+
     migrate(ONE);
     migrate(TWO);
 
@@ -322,18 +333,20 @@ class ManagedAdminMigrationIT {
 
   // Pré-condições do administrador
 
-  /** O administrador sem {@code BYPASSRLS} não o dá ao app_bootstrap, e nada fica no banco. */
-  @Test
-  void administratorWithoutBypassRlsFailsAndLeavesNothingBehind() throws SQLException {
-    administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " NOBYPASSRLS");
+  /** A recusa do PostgreSQL é a mesma para os dois; o detalhe diz o atributo que falta. */
+  @ParameterizedTest
+  @ValueSource(strings = {"CREATEROLE", "BYPASSRLS"})
+  void administratorWithoutOneOfItsAttributesFailsAndLeavesNothingBehind(String attribute)
+      throws SQLException {
+    administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " NO" + attribute);
     try {
       assertThatThrownBy(() -> migrate(ONE))
           .satisfies(failure ->
               assertThat(ManagedAdministrator.messages(failure))
                   .contains("permission denied to create role")
-                  .contains("BYPASSRLS"));
+                  .contains("Only roles with the " + attribute + " attribute may create roles"));
     } finally {
-      administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " BYPASSRLS");
+      administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " " + attribute);
     }
 
     assertThat(functionExists(ONE, "open_tenant_context")).isFalse();
@@ -372,6 +385,112 @@ class ManagedAdminMigrationIT {
             administrator.query(
                 "postgres", "SELECT rolname FROM pg_roles WHERE starts_with(rolname, 'app_')"))
         .isEmpty();
+  }
+
+  // Credencial do administrador vazada
+
+  /**
+   * O papel criado com a credencial continua lendo a credencial das organizações depois que o
+   * administrador é desativado. A consulta do guia aponta o papel e o que ele criou, e os comandos
+   * do guia tiram os dois sem apagar a tabela que o intruso tomou. Quem limpa é um superusuário ou
+   * o próprio administrador, reativado.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theGuideFindsAndRemovesTheRolesCreatedWithALeakedCredential(boolean bySuperuser)
+      throws Exception {
+    migrate(ONE);
+    String password = MigratedPostgres.generatedPassword();
+    administrator.run(
+        ONE,
+        "CREATE ROLE bait_intruder LOGIN CREATEROLE BYPASSRLS PASSWORD '" + password + "'",
+        "GRANT app_migrator TO bait_intruder");
+    List<String> guide = leakedCredentialCommands();
+    administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " NOLOGIN");
+    try (Connection intruder = connect("bait_intruder", password);
+        Statement statement = intruder.createStatement()) {
+      assertThatThrownBy(() -> administrator.connect(ONE)).hasMessageContaining("not permitted");
+      statement.execute("SELECT count(*) FROM public.api_credential");
+      statement.execute("CREATE ROLE bait_second LOGIN");
+      statement.execute("ALTER TABLE public.operator OWNER TO bait_intruder");
+      statement.execute("CREATE TABLE public.bait_table (id integer)");
+
+      assertThat(unexpectedRoles(guide.get(0)))
+          .filteredOn(role -> role.startsWith("bait_"))
+          .containsExactlyInAnyOrder(
+              "bait_intruder | t | BYPASSRLS, CREATEROLE | {app_migrator,bait_second} | {"
+                  + administrator.name()
+                  + "}",
+              "bait_second | t |  | {} | {bait_intruder}");
+
+      if (!bySuperuser) {
+        administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " LOGIN");
+      }
+      try (Connection cleaner =
+              bySuperuser
+                  ? connect(POSTGRES.getUsername(), POSTGRES.getPassword())
+                  : administrator.connect(ONE);
+          Statement cleaning = cleaner.createStatement()) {
+        List<String> roles = List.of("bait_intruder", "bait_second");
+        for (String role : roles) {
+          if (!bySuperuser) {
+            cleaning.execute("GRANT " + role + " TO CURRENT_USER WITH INHERIT TRUE");
+          }
+          cleaning.execute(guide.get(1).replace("papel_estranho", role));
+        }
+        assertThatThrownBy(() -> statement.execute("SELECT 1")).isInstanceOf(SQLException.class);
+        assertThatThrownBy(() -> connect("bait_intruder", password))
+            .hasMessageContaining("not permitted");
+        assertThat(administrator.query(ONE, guide.get(2).replace("papel_estranho", roles.get(0))))
+            .containsExactlyInAnyOrder("table operator", "table bait_table");
+
+        cleaning.execute("ALTER TABLE public.operator OWNER TO app_migrator");
+        for (String role : roles.reversed()) {
+          cleaning.execute(guide.get(3).replace("papel_estranho", role));
+        }
+      }
+    } finally {
+      administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " LOGIN");
+    }
+
+    assertThat(unexpectedRoles(guide.get(0)))
+        .singleElement()
+        .asString()
+        .startsWith(administrator.name() + " | ");
+    assertThat(tableExists(ONE, "public.operator")).isTrue();
+    assertThat(tableExists(ONE, "public.bait_table")).isFalse();
+  }
+
+  /** Os blocos SQL da seção do guia: listar, desativar, ver o que o papel possui e remover. */
+  private static List<String> leakedCredentialCommands() throws IOException {
+    String guide =
+        Files.readString(
+            Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
+                .toAbsolutePath()
+                .getParent()
+                .resolve("docs/dev/implantacao-das-migracoes.md"));
+    String section = guide.substring(guide.indexOf("\n### Suspeita de vazamento da credencial\n"));
+    List<String> blocks =
+        Pattern.compile("(?s)```sql\n(.*?)```")
+            .matcher(section.substring(0, section.indexOf("\n## ")))
+            .results()
+            .map(block -> block.group(1))
+            .toList();
+    assertThat(blocks).hasSize(4);
+    return blocks;
+  }
+
+  private static List<String> unexpectedRoles(String query) throws SQLException {
+    return administrator.query(
+        "postgres",
+        "SELECT concat_ws(' | ', papel, conecta, atributos, membro_de::text, criado_por::text)"
+            + " FROM ("
+            + query.strip().replace(";", "")
+            + ") AS papeis WHERE NOT esperado");
+  }
+
+  private static Connection connect(String user, String password) throws SQLException {
+    return DriverManager.getConnection(MigratedPostgres.jdbcUrlOf(POSTGRES, ONE), user, password);
   }
 
   // Catálogo, sobre um banco migrado pelo mesmo tipo de administrador

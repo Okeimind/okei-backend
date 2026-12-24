@@ -28,8 +28,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * A migração do papel da ferramenta com um administrador do banco sem superusuário, como num
- * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE}, {@code CREATEDB}
- * e {@code BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
+ * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE} e {@code
+ * BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
  * superusuário do contêiner. Os casos: o papel não existe; já existe, criado por outro, com os
  * atributos certos; tem um atributo ou uma filiação a mais; está sem o {@code LOGIN}; e é criado ao
  * mesmo tempo por outra sessão, o que chega como {@code unique_violation}.
@@ -55,7 +55,7 @@ class OpsRoleMigrationIT {
         "postgres",
         "CREATE ROLE "
             + ADMIN
-            + " LOGIN NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS PASSWORD '"
+            + " LOGIN NOSUPERUSER CREATEROLE BYPASSRLS PASSWORD '"
             + adminPassword
             + "'");
   }
@@ -118,8 +118,8 @@ class OpsRoleMigrationIT {
 
   /**
    * O atributo a mais faz a migração falhar nomeando o papel e o atributo, sem tirá-lo, tenha o
-   * administrador {@code ADMIN} sobre o papel ou não. Com {@code ADMIN}, ele poderia tirar os três
-   * últimos.
+   * administrador {@code ADMIN} sobre o papel ou não. Com {@code ADMIN}, ele poderia tirar o {@code
+   * BYPASSRLS} e o {@code CREATEROLE}.
    */
   @ParameterizedTest
   @ValueSource(strings = {"SUPERUSER", "REPLICATION", "BYPASSRLS", "CREATEROLE", "CREATEDB"})

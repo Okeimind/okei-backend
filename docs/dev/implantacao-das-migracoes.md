@@ -63,11 +63,77 @@ O `app_bootstrap` e o `app_queue` têm também `CREATE` no schema `public`, porq
 
 ### Custódia da credencial do administrador
 
-Essas filiações são permanentes. Nenhuma migração as revoga no fim, porque a seguinte precisa delas, e o administrador também administra todo papel que criou. Na prática, a credencial dele equivale à posse de todas as tabelas e funções da aplicação, enquanto existir. Quem a tem pode reescrever o corpo das funções `SECURITY DEFINER`, como a `resolve_credential` e a `claim_jobs`, que os papéis de runtime executam. No keystore vale o mesmo com o `ks_migrator` e a `destroy_signer_key`.
+Essas filiações são permanentes. Nenhuma migração as revoga no fim, porque a seguinte precisa delas, e o administrador também administra todo papel que criou. Na prática, a credencial dele equivale à posse de todas as tabelas e funções da aplicação. Quem a tem pode reescrever o corpo das funções `SECURITY DEFINER`, como a `resolve_credential` e a `claim_jobs`, que os papéis de runtime executam. No keystore vale o mesmo com o `ks_migrator` e a `destroy_signer_key`.
 
 O banco não limita esse uso. O controle é a custódia: a credencial do administrador só entra no passo que aplica as migrações, com acesso restrito a quem o roda. Fora do ambiente local, nenhum processo da aplicação precisa dela.
 
-O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catálogo e recusam um membro a mais.
+O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catálogo e recusam um membro a mais em qualquer papel da aplicação.
+
+### Suspeita de vazamento da credencial
+
+Trocar a senha do administrador, ou desativá-lo com `NOLOGIN`, não encerra o acesso. Um papel criado com a credencial continua conectando, com os atributos e a filiação que recebeu, e uma sessão aberta continua aberta. Um papel desses, com `BYPASSRLS` e membro do `app_migrator`, lê a `api_credential` inteira. Faça os passos abaixo em cada cluster, o do banco principal e o do keystore, como superusuário.
+
+1. Troque a senha do administrador e encerre as sessões dele com `pg_terminate_backend`.
+2. Liste os papéis do cluster:
+
+   ```sql
+   SELECT r.rolname AS papel,
+          r.rolname = ANY (ARRAY[
+            'app_migrator', 'app_api', 'app_worker', 'app_seal', 'app_validator',
+            'app_bootstrap', 'app_queue', 'app_ops', 'ks_migrator', 'ks_app', 'ks_maintainer'
+          ]) AS esperado,
+          r.rolcanlogin AS conecta,
+          concat_ws(', ',
+            CASE WHEN r.rolbypassrls THEN 'BYPASSRLS' END,
+            CASE WHEN r.rolcreatedb THEN 'CREATEDB' END,
+            CASE WHEN r.rolcreaterole THEN 'CREATEROLE' END,
+            CASE WHEN r.rolreplication THEN 'REPLICATION' END,
+            CASE WHEN r.rolsuper THEN 'SUPERUSER' END) AS atributos,
+          ARRAY(SELECT g.rolname
+                  FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+                 WHERE m.member = r.oid ORDER BY 1) AS membro_de,
+          ARRAY(SELECT c.rolname
+                  FROM pg_auth_members m JOIN pg_roles c ON c.oid = m.member
+                 WHERE m.roleid = r.oid AND m.grantor = 10 AND m.admin_option
+                 ORDER BY 1) AS criado_por
+     FROM pg_roles r
+    WHERE r.oid >= 16384 -- fora os papéis do próprio PostgreSQL
+    ORDER BY esperado, papel;
+   ```
+
+   Todo papel com `esperado` falso precisa de explicação, e só o administrador tem uma pronta. Decida por essa coluna: `criado_por` ajuda, mas fica vazia quando quem criou era superusuário ou já foi apagado. Nos papéis esperados, `app_bootstrap` e `app_queue` não conectam, só o `app_bootstrap` tem atributo (`BYPASSRLS`), e só o `ks_maintainer` é membro de outro papel (`pg_checkpoint`).
+3. Desative todos os papéis sem explicação antes de remover o primeiro, porque um pode reativar o outro:
+
+   ```sql
+   ALTER ROLE papel_estranho NOLOGIN;
+   SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename = 'papel_estranho';
+   ```
+
+4. Em cada banco do cluster, veja o que cada um possui:
+
+   ```sql
+   SELECT pg_describe_object(classid, objid, objsubid) AS objeto
+     FROM pg_shdepend
+    WHERE refclassid = 'pg_authid'::regclass
+      AND refobjid = 'papel_estranho'::regrole
+      AND deptype = 'o'
+      AND dbid IN (0, (SELECT oid FROM pg_database WHERE datname = current_database()));
+   ```
+
+   Devolva o objeto da aplicação ao dono dele com `ALTER ... OWNER TO`. O `DROP OWNED` do passo seguinte apaga tudo o que ainda for do papel, com os dados.
+5. Remova o papel. O `DROP OWNED` roda em cada banco do cluster, e o `DROP ROLE`, uma vez, no fim. Um papel criado por outro papel estranho sai antes de quem o criou:
+
+   ```sql
+   DROP OWNED BY papel_estranho;
+   DROP ROLE papel_estranho;
+   ```
+
+6. Repita a lista até só restarem os papéis esperados e os explicados.
+7. Troque a senha de todos os papéis de login da aplicação: a credencial do administrador também as muda.
+
+Sem superusuário no ambiente, o administrador com a senha já trocada faz o mesmo, depois de `GRANT papel_estranho TO CURRENT_USER WITH INHERIT TRUE`. Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administra o cluster.
+
+A lista só mostra papéis. Função com o corpo trocado, gatilho e concessão direta a mais aparecem na comparação do `pg_dump -s` com o de um banco novo com as mesmas migrações.
 
 ## Papéis criados por outro administrador
 
@@ -88,7 +154,8 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 | Mensagem | O que fazer |
 |---|---|
 | `role <administrador> does not own database <banco>; migrations must be applied by the database owner` | Passar a posse do banco a quem migra, com `ALTER DATABASE <banco> OWNER TO <administrador>`. Sem o `CREATE` no schema `public`, a recusa vem antes, na criação do histórico do Flyway (`permission denied for schema public`), pela mesma causa. |
-| `permission denied to create role`, com `BYPASSRLS` no detalhe | O administrador não tem `BYPASSRLS`. |
+| `permission denied to create role` | Falta um atributo ao administrador, e o detalhe da mensagem diz qual: `CREATEROLE` ou `BYPASSRLS`. |
+| `tuple concurrently updated` | Bancos do mesmo cluster migraram ao mesmo tempo e alteraram o mesmo papel. A migração volta inteira: aplicar de novo, ou migrar um banco por vez. |
 | `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
 | `permission denied to alter role` | Falta um atributo num papel que outro administrador criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como quem criou o papel. |
 | `role <papel> is a member of <outro>` | Descobrir quem deu a filiação e por quê, e tirá-la com `REVOKE`. |

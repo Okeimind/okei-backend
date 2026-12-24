@@ -24,8 +24,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  */
 final class ManagedAdministrator {
 
-  /** Atributos do administrador do banco principal. */
-  static final String MAIN_ATTRIBUTES = "NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS";
+  /** Atributos do administrador do banco principal, só os que o guia pede. */
+  static final String MAIN_ATTRIBUTES = "NOSUPERUSER CREATEROLE BYPASSRLS";
 
   /** Atributos do administrador do keystore. */
   static final String KEYSTORE_ATTRIBUTES = "NOSUPERUSER CREATEROLE";

@@ -2,10 +2,12 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.shared.ExpectedRoleMemberships;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -84,11 +86,26 @@ class DeploymentDocsTest {
         .contains("O controle é a custódia");
   }
 
+  /** A consulta e os comandos rodam no {@code ManagedAdminMigrationIT}; aqui, a lista de papéis. */
+  @Test
+  void guideListsTheRolesToKeepAfterALeakedCredential() throws IOException {
+    String section = section(read(GUIDE), "### Suspeita de vazamento da credencial");
+    String expected = section.substring(section.indexOf("ARRAY["), section.indexOf("AS esperado"));
+
+    assertThat(Pattern.compile("'(\\w+)'").matcher(expected).results().map(role -> role.group(1)))
+        .containsExactlyInAnyOrderElementsOf(ExpectedRoleMemberships.all().keySet());
+    assertThat(section)
+        .contains("não encerra o acesso", "`pg_terminate_backend`", "antes de remover o primeiro")
+        .contains("Troque a senha de todos os papéis de login da aplicação");
+  }
+
   @Test
   void guideSaysWhatEachFailureMeans() throws IOException {
     assertThat(section(read(GUIDE), "## Quando a migração falha"))
         .contains(
             "does not own database", "role <papel> has the <atributo> attribute", "is a member of")
+        .contains("permission denied to create role", "`CREATEROLE` ou `BYPASSRLS`")
+        .contains("tuple concurrently updated", "migrar um banco por vez")
         .contains("role ks_maintainer lacks", "pg_monitor", "V9__wal_cycle_grants_check.sql")
         .contains("a chave destruída fica no `pg_wal` sem prazo em tempo")
         .contains("não serve para o keystore");
