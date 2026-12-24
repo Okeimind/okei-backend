@@ -7,6 +7,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 
@@ -90,13 +91,35 @@ class DeploymentDocsTest {
   @Test
   void guideListsTheRolesToKeepAfterALeakedCredential() throws IOException {
     String section = section(read(GUIDE), "### Suspeita de vazamento da credencial");
-    String expected = section.substring(section.indexOf("ARRAY["), section.indexOf("AS esperado"));
+    List<String> lists =
+        Pattern.compile("ARRAY\\[([^\\]]*'app_api'[^\\]]*)\\]")
+            .matcher(section)
+            .results()
+            .map(list -> list.group(1))
+            .toList();
 
-    assertThat(Pattern.compile("'(\\w+)'").matcher(expected).results().map(role -> role.group(1)))
-        .containsExactlyInAnyOrderElementsOf(ExpectedRoleMemberships.all().keySet());
-    assertThat(section)
-        .contains("não encerra o acesso", "`pg_terminate_backend`", "antes de remover o primeiro")
-        .contains("Troque a senha de todos os papéis de login da aplicação");
+    assertThat(lists).as("a consulta e o fim das sessões da aplicação").hasSize(2);
+    assertThat(lists)
+        .allSatisfy(list ->
+            assertThat(Pattern.compile("'(\\w+)'").matcher(list).results().map(r -> r.group(1)))
+                .containsExactlyInAnyOrderElementsOf(ExpectedRoleMemberships.all().keySet()));
+    assertThat(section).contains("não encerra o acesso", "A aplicação cai junto");
+  }
+
+  /** Fora de ordem, o intruso ainda conectado desfaz o passo anterior. */
+  @Test
+  void guideKeepsTheOrderOfTheStepsAfterALeakedCredential() throws IOException {
+    assertThat(section(read(GUIDE), "### Suspeita de vazamento da credencial"))
+        .containsSubsequence(
+            "1. Troque a senha do administrador",
+            "2. Liste os papéis",
+            "3. Desative todos os papéis sem explicação numa transação só",
+            "encerre as sessões de todos eles",
+            "4. Troque a senha de todos os papéis de login da aplicação e, depois, encerre",
+            "5. Em cada banco do cluster, veja o que cada papel estranho possui",
+            "6. Remova o papel",
+            "7. Compare o `pg_dump -s`",
+            "8. Repita a lista");
   }
 
   @Test

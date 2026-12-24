@@ -11,6 +11,7 @@ import java.sql.DriverManager;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Iterator;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -390,32 +391,41 @@ class ManagedAdminMigrationIT {
   // Credencial do administrador vazada
 
   /**
-   * O papel criado com a credencial continua lendo a credencial das organizações depois que o
-   * administrador é desativado. A consulta do guia aponta o papel e o que ele criou, e os comandos
-   * do guia tiram os dois sem apagar a tabela que o intruso tomou. Quem limpa é um superusuário ou
-   * o próprio administrador, reativado.
+   * Com o administrador desativado, o intruso segue conectado por um papel que criou e como {@code
+   * app_migrator}, cuja senha ele trocou. O teste roda os comandos do guia na ordem do guia, e o
+   * intruso tenta religar o outro papel depois de cada um. No fim ele não tem sessão nem senha, os
+   * papéis dele saíram, a tabela que ele tomou ficou, e a aplicação reconecta com a senha nova.
+   * Quem limpa é um superusuário ou o próprio administrador, reativado.
    */
   @ParameterizedTest
   @ValueSource(booleans = {true, false})
-  void theGuideFindsAndRemovesTheRolesCreatedWithALeakedCredential(boolean bySuperuser)
-      throws Exception {
+  void theGuideRemovesTheIntruderOfALeakedCredential(boolean bySuperuser) throws Exception {
     migrate(ONE);
-    String password = MigratedPostgres.generatedPassword();
+    String leaked = MigratedPostgres.generatedPassword();
+    String renewed = MigratedPostgres.generatedPassword();
     administrator.run(
         ONE,
-        "CREATE ROLE bait_intruder LOGIN CREATEROLE BYPASSRLS PASSWORD '" + password + "'",
-        "GRANT app_migrator TO bait_intruder");
-    List<String> guide = leakedCredentialCommands();
+        "CREATE ROLE bait_intruder LOGIN CREATEROLE BYPASSRLS PASSWORD '" + leaked + "'",
+        "GRANT app_migrator TO bait_intruder",
+        "ALTER ROLE app_migrator PASSWORD '" + leaked + "'",
+        "ALTER ROLE app_api PASSWORD '" + leaked + "'");
+    Iterator<String> guide = leakedCredentialCommands().iterator();
+    String list = guide.next();
     administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " NOLOGIN");
-    try (Connection intruder = connect("bait_intruder", password);
-        Statement statement = intruder.createStatement()) {
+    try (Connection intruder = connect("bait_intruder", leaked);
+        Connection owner = connect("app_migrator", leaked);
+        Connection application = connect("app_api", leaked);
+        Statement byIntruder = intruder.createStatement();
+        Statement byOwner = owner.createStatement();
+        Statement byApplication = application.createStatement()) {
       assertThatThrownBy(() -> administrator.connect(ONE)).hasMessageContaining("not permitted");
-      statement.execute("SELECT count(*) FROM public.api_credential");
-      statement.execute("CREATE ROLE bait_second LOGIN");
-      statement.execute("ALTER TABLE public.operator OWNER TO bait_intruder");
-      statement.execute("CREATE TABLE public.bait_table (id integer)");
+      byIntruder.execute("SELECT count(*) FROM public.api_credential");
+      byIntruder.execute("CREATE ROLE bait_second LOGIN PASSWORD '" + leaked + "'");
+      byIntruder.execute("ALTER TABLE public.operator OWNER TO bait_intruder");
+      byIntruder.execute("CREATE TABLE public.bait_table (id integer)");
+      byIntruder.execute("SET lock_timeout = '300ms'");
 
-      assertThat(unexpectedRoles(guide.get(0)))
+      assertThat(unexpectedRoles(list))
           .filteredOn(role -> role.startsWith("bait_"))
           .containsExactlyInAnyOrder(
               "bait_intruder | t | BYPASSRLS, CREATEROLE | {app_migrator,bait_second} | {"
@@ -431,37 +441,97 @@ class ManagedAdminMigrationIT {
                   ? connect(POSTGRES.getUsername(), POSTGRES.getPassword())
                   : administrator.connect(ONE);
           Statement cleaning = cleaner.createStatement()) {
-        List<String> roles = List.of("bait_intruder", "bait_second");
-        for (String role : roles) {
-          if (!bySuperuser) {
-            cleaning.execute("GRANT " + role + " TO CURRENT_USER WITH INHERIT TRUE");
-          }
-          cleaning.execute(guide.get(1).replace("papel_estranho", role));
+        String disable = strangers(guide.next());
+        String endStrangers = strangers(guide.next());
+        String endApplication = guide.next();
+        String owned = guide.next();
+        String remove = guide.next();
+        String inheritStranger = guide.next();
+        String inheritApplication = guide.next();
+        String giveBack = guide.next();
+        if (!bySuperuser) {
+          cleaning.execute(inheritStranger.replace("papel_estranho", "bait_intruder"));
+          cleaning.execute(inheritStranger.replace("papel_estranho", "bait_second"));
+          cleaning.execute(inheritApplication);
         }
-        assertThatThrownBy(() -> statement.execute("SELECT 1")).isInstanceOf(SQLException.class);
-        assertThatThrownBy(() -> connect("bait_intruder", password))
-            .hasMessageContaining("not permitted");
-        assertThat(administrator.query(ONE, guide.get(2).replace("papel_estranho", roles.get(0))))
-            .containsExactlyInAnyOrder("table operator", "table bait_table");
 
+        for (String command : (disable + endStrangers).split(";")) {
+          if (!command.isBlank()) {
+            cleaning.execute(command);
+            tryToEnableAgain(byIntruder, "bait_second");
+          }
+        }
+        assertThatThrownBy(() -> byIntruder.execute("SELECT 1")).isInstanceOf(SQLException.class);
+        for (String role : List.of("bait_intruder", "bait_second")) {
+          assertThat(administrator.attributes(role)).as(role).startsWith("login=false");
+          assertThatThrownBy(() -> connect(role, leaked)).hasMessageContaining("not permitted");
+        }
+
+        for (String role : List.of("app_migrator", "app_api")) {
+          cleaning.execute("ALTER ROLE " + role + " PASSWORD '" + renewed + "'");
+        }
+        // Senha nova, sessão velha: o intruso ainda age como dono das tabelas.
+        byOwner.execute("SELECT count(*) FROM public.api_credential");
+        byOwner.execute(
+            "CREATE FUNCTION public.bait_function() RETURNS integer"
+                + " LANGUAGE sql SECURITY DEFINER AS 'SELECT 1'");
+        cleaning.execute(endApplication);
+        for (Statement session : List.of(byOwner, byApplication)) {
+          assertThatThrownBy(() -> session.execute("SELECT count(*) FROM public.organization"))
+              .isInstanceOf(SQLException.class);
+        }
+        assertThatThrownBy(() -> connect("app_migrator", leaked))
+            .hasMessageContaining("password authentication failed");
+        connect("app_api", renewed).close();
+        if (!bySuperuser) {
+          cleaning.execute(giveBack);
+        }
+
+        assertThat(administrator.query(ONE, owned.replace("papel_estranho", "bait_intruder")))
+            .containsExactlyInAnyOrder("table operator", "table bait_table");
         cleaning.execute("ALTER TABLE public.operator OWNER TO app_migrator");
-        for (String role : roles.reversed()) {
-          cleaning.execute(guide.get(3).replace("papel_estranho", role));
+        for (String role : List.of("bait_second", "bait_intruder")) {
+          cleaning.execute(remove.replace("papel_estranho", role));
         }
       }
     } finally {
       administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " LOGIN");
     }
 
-    assertThat(unexpectedRoles(guide.get(0)))
+    assertThat(unexpectedRoles(list))
         .singleElement()
         .asString()
         .startsWith(administrator.name() + " | ");
     assertThat(tableExists(ONE, "public.operator")).isTrue();
     assertThat(tableExists(ONE, "public.bait_table")).isFalse();
+    try (Connection admin = connect(POSTGRES.getUsername(), POSTGRES.getPassword())) {
+      assertThat(RoleCatalog.membersOf(admin, administrator.name(), "app_"))
+          .extracting(member -> member.substring(0, member.indexOf(' ')))
+          .containsExactly("app_bootstrap", "app_migrator", "app_queue");
+    }
   }
 
-  /** Os blocos SQL da seção do guia: listar, desativar, ver o que o papel possui e remover. */
+  /** O criador fica por último, que é a ordem que mais o favorece. */
+  private static String strangers(String commands) {
+    return commands
+        .replace("outro_papel_estranho", "bait_intruder")
+        .replace("papel_estranho", "bait_second");
+  }
+
+  /** Recusada, parada na trava ou com a sessão já encerrada, a tentativa não muda nada. */
+  private static void tryToEnableAgain(Statement intruder, String role) {
+    try {
+      intruder.execute("ALTER ROLE " + role + " LOGIN");
+    } catch (SQLException refused) {
+      assertThat(refused.getSQLState()).isIn("42501", "55P03", "57P01", "08006", "08003");
+    }
+  }
+
+  /**
+   * Os blocos SQL da seção do guia, em ordem: listar, desativar os estranhos, encerrar as sessões
+   * deles, encerrar as da aplicação, ver o que o papel possui e remover. Os três últimos são do
+   * administrador sem superusuário: herdar o estranho, herdar os da aplicação e devolver.
+   */
   private static List<String> leakedCredentialCommands() throws IOException {
     String guide =
         Files.readString(
@@ -476,7 +546,7 @@ class ManagedAdminMigrationIT {
             .results()
             .map(block -> block.group(1))
             .toList();
-    assertThat(blocks).hasSize(4);
+    assertThat(blocks).hasSize(9);
     return blocks;
   }
 

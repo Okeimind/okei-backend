@@ -3,6 +3,9 @@ package io.github.okeimind.api.security;
 import static io.github.okeimind.api.security.ApiFixtures.bearer;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.ratelimit.PublicRouteTestController;
+import io.github.okeimind.api.security.RateLimitIT.RemoteAddressFromTheTest;
 import io.github.okeimind.db.CredentialFixtures.Credential;
 import io.github.okeimind.ops.CapturedLogs;
 import io.micrometer.core.instrument.Meter;
@@ -10,8 +13,8 @@ import io.micrometer.core.instrument.MeterRegistry;
 import java.net.http.HttpResponse;
 import java.security.SecureRandom;
 import java.sql.Connection;
-import java.sql.ResultSet;
 import java.sql.Statement;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HexFormat;
@@ -24,6 +27,8 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.TestPropertySource;
 
 /**
  * Varredura do log JSON com o limite ligado: a chave da credencial vai no {@code Authorization} de
@@ -32,9 +37,20 @@ import org.springframework.beans.factory.annotation.Autowired;
  * linha traz o identificador da credencial, o {@code key_id}, o segredo, o canário nem a chave do
  * balde gravada na tabela; nenhuma resposta de erro traz esses valores; as métricas do limitador só
  * têm os rótulos da classe do balde e do resultado.
+ *
+ * <p>As requisições chegam por um proxy confiável, com o endereço do cliente no {@code
+ * X-Forwarded-For}, e há também falhas de autenticação até o 429 e uma rota pública até o 429, com
+ * endereço IPv4 e IPv6. Os endereços e o {@code key_id} que nunca existiu seguem a mesma regra.
  */
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
+@Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
+@TestPropertySource(properties = "okei.ratelimit.trusted-proxies=192.0.2.128/25")
 class RateLimitLogScanIT extends ApiTestBase {
+
+  private static final String PROXY = "192.0.2.200";
+  private static final String CLIENT = "203.0.113.77";
+  private static final String CLIENT_V6 = "2001:db8:77:1::5";
+  private static final int FAILURES_PER_MINUTE = 30;
 
   @Autowired MeterRegistry meters;
 
@@ -43,6 +59,7 @@ class RateLimitLogScanIT extends ApiTestBase {
   private List<String> lines = List.of();
   private final List<byte[]> bucketKeys = new ArrayList<>();
   private Credential credential;
+  private final String inventedKeyId = HexFormat.of().formatHex(random(16));
 
   @BeforeAll
   void sendRequestsCarryingTheCredential() throws Exception {
@@ -50,25 +67,46 @@ class RateLimitLogScanIT extends ApiTestBase {
     credential = f.x1Key;
     String key = bearer(credential);
     String canaryKey = "Bearer ak_live_" + credential.keyId() + "." + canary;
+    String invented = AuthFailureThrottleIT.wrongSecret(inventedKeyId);
     try (CapturedLogs captured = CapturedLogs.start()) {
-      responses.put("200", http.get("/v1/test/baits", key));
-      responses.put("401", http.get("/v1/test/baits", canaryKey));
-      responses.put("404", http.get("/v1/test/missing", key));
-      responses.put("422", http.get("/v1/test/number?value=x", key));
-      responses.put("500", http.get("/v1/test/boom", key));
-      for (int i = responses.size() - 1; i < 100; i++) {
-        http.get("/v1/test/baits", key);
+      responses.put("200", get("/v1/test/baits", key));
+      responses.put("401", get("/v1/test/baits", canaryKey));
+      responses.put("401 invented", get("/v1/test/baits", invented));
+      responses.put("404", get("/v1/test/missing", key));
+      responses.put("422", get("/v1/test/number?value=x", key));
+      responses.put("500", get("/v1/test/boom", key));
+      for (int i = 4; i < 100; i++) {
+        get("/v1/test/baits", key);
       }
-      responses.put("429", http.get("/v1/test/baits", key));
-      readBucketKeys();
-      // O balde local nasce do último saldo visto (zero); 10 s depois, ele está cheio.
-      clock.advance(java.time.Duration.ofSeconds(10));
+      responses.put("429", get("/v1/test/baits", key));
+      for (int i = 2; i < FAILURES_PER_MINUTE; i++) {
+        get("/v1/test/baits", invented);
+      }
+      responses.put("429 failure", get("/v1/test/baits", invented));
+      responses.put("429 failure with the canary", get("/v1/test/baits", canaryKey));
+      for (String client : List.of(CLIENT, CLIENT_V6)) {
+        responses.put("200 public " + client, sign(client));
+        for (int i = 1; i < 30; i++) {
+          sign(client);
+        }
+        responses.put("429 public " + client, sign(client));
+      }
+      bucketKeys.addAll(db.rateLimitBucketKeys());
+      // O balde local nasce do último saldo visto (zero); 10 s depois, o da credencial está cheio e
+      // os de 30 por minuto têm 5 fichas.
+      clock.advance(Duration.ofSeconds(10));
       try (Connection admin = db.admin();
           Statement statement = admin.createStatement()) {
         statement.execute("REVOKE ALL ON public.rate_limit_bucket FROM app_api");
         try {
-          responses.put("200 store down", http.get("/v1/test/baits", key));
-          responses.put("500 store down", http.get("/v1/test/boom", key));
+          responses.put("200 store down", get("/v1/test/baits", key));
+          responses.put("500 store down", get("/v1/test/boom", key));
+          responses.put("401 store down", get("/v1/test/baits", invented));
+          for (int i = 1; i < 5; i++) {
+            get("/v1/test/baits", invented);
+          }
+          responses.put("429 store down", get("/v1/test/baits", invented));
+          responses.put("200 public store down", sign(CLIENT_V6));
         } finally {
           statement.execute(
               "GRANT SELECT, INSERT, UPDATE, DELETE ON public.rate_limit_bucket TO app_api");
@@ -76,6 +114,24 @@ class RateLimitLogScanIT extends ApiTestBase {
       }
       lines = captured.lines();
     }
+  }
+
+  private HttpResponse<String> get(String path, String authorization) {
+    Map<String, String> headers = through(CLIENT);
+    headers.put("Authorization", authorization);
+    return http.send("GET", path, headers, null);
+  }
+
+  private HttpResponse<String> sign(String client) {
+    return http.send("POST", PublicRouteTestController.SIGN, through(client), null);
+  }
+
+  /** Cabeçalhos da requisição que chega pelo proxy confiável. */
+  private static Map<String, String> through(String client) {
+    Map<String, String> headers = new LinkedHashMap<>();
+    headers.put(RemoteAddressFromTheTest.HEADER, PROXY);
+    headers.put("X-Forwarded-For", client);
+    return headers;
   }
 
   @Test
@@ -104,6 +160,7 @@ class RateLimitLogScanIT extends ApiTestBase {
 
   @Test
   void noErrorResponseCarriesThem() {
+    assertThat(bucketKeys).isNotEmpty();
     responses.forEach((name, response) -> {
       if (response.statusCode() >= 400) {
         for (String sensitive : sensitiveValues()) {
@@ -125,19 +182,10 @@ class RateLimitLogScanIT extends ApiTestBase {
     for (Meter meter : limiter) {
       assertThat(meter.getId().getTags())
           .allSatisfy(tag -> assertThat(tag.getKey()).isIn("bucket", "result"));
-      assertThat(meter.getId().toString()).doesNotContain(credential.id().toString());
-    }
-  }
-
-  private void readBucketKeys() throws Exception {
-    try (Connection admin = db.admin();
-        Statement statement = admin.createStatement();
-        ResultSet rows = statement.executeQuery("SELECT key_hmac FROM public.rate_limit_bucket")) {
-      while (rows.next()) {
-        bucketKeys.add(rows.getBytes(1));
+      for (String sensitive : sensitiveValues()) {
+        assertThat(meter.getId().toString()).doesNotContain(sensitive);
       }
     }
-    assertThat(bucketKeys).isNotEmpty();
   }
 
   /** Identificador, {@code key_id}, segredo, canário e chave do balde, em texto e codificados. */
@@ -150,6 +198,10 @@ class RateLimitLogScanIT extends ApiTestBase {
     values.add(credential.secret());
     values.add(credential.secret().substring(0, 16));
     values.add(canary);
+    values.add(inventedKeyId);
+    values.addAll(List.of(PROXY, CLIENT, CLIENT_V6, "2001:db8:77:1:0:0:0:5", "2001:db8:77:1:"));
+    // Os bits que entram no resumo do balde, em hexadecimal.
+    values.addAll(List.of("cb00714d", "c00002c8", "20010db800770001"));
     for (byte[] key : bucketKeys) {
       values.add(HexFormat.of().formatHex(key).substring(0, 16));
       values.add(HexFormat.of().withUpperCase().formatHex(key).substring(0, 16));

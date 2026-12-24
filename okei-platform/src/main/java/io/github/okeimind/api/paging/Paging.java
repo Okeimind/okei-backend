@@ -182,18 +182,30 @@ public final class Paging {
     if (cursor != null && cursor.size() > 1) {
       throw new InvalidCursorException();
     }
-    List<FieldViolation> repeated = new ArrayList<>();
+    List<String> repeated = new ArrayList<>();
     values.forEach((name, received) -> {
       boolean repeatable =
           listing.filter(name).map(ListingDeclaration.FilterDeclaration::repeatable).orElse(false);
       if (received.size() > 1 && !repeatable) {
-        repeated.add(new FieldViolation(name, DUPLICATE_PARAMETER));
+        repeated.add(name);
       }
     });
     if (!repeated.isEmpty()) {
-      throw new DomainException(
-          ErrorStatus.BAD_REQUEST, "bad_request", DUPLICATE_MESSAGE, repeated, null);
+      throw repeatedParameters(repeated);
     }
+  }
+
+  /**
+   * O 400 {@code bad_request} de parâmetro de consulta de valor único repetido, com um item por
+   * nome. É o mesmo para os parâmetros da listagem e para o {@code account_id}.
+   */
+  public static DomainException repeatedParameters(List<String> names) {
+    return new DomainException(
+        ErrorStatus.BAD_REQUEST,
+        "bad_request",
+        DUPLICATE_MESSAGE,
+        names.stream().map(name -> new FieldViolation(name, DUPLICATE_PARAMETER)).toList(),
+        null);
   }
 
   /**

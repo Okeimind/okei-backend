@@ -30,6 +30,9 @@ public sealed interface StoreResult {
   /** O grupo de espera da chave já tem a capacidade do balde: 429 sem SQL. */
   record QueueFull() implements StoreResult {}
 
+  /** A tabela não tem lugar para um balde novo da classe; a chave não consumiu nem criou linha. */
+  record NoRoom() implements StoreResult {}
+
   /**
    * Um comando do banco para um grupo da mesma chave.
    *

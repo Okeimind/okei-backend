@@ -1,0 +1,158 @@
+package io.github.okeimind.api.ratelimit;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.zaxxer.hikari.HikariConfig;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
+
+/**
+ * O que o guia docs/dev/rate-limit.md precisa declarar sobre os tetos da tabela e a métrica.
+ * Confere termos-chave na seção certa, sem fixar a frase.
+ */
+class RateLimitDocsTest {
+
+  private static String guide;
+
+  @BeforeAll
+  static void readGuide() throws IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    guide =
+        Files.readString(
+            module.toAbsolutePath().getParent().resolve("docs/dev/rate-limit.md"),
+            StandardCharsets.UTF_8);
+  }
+
+  @Test
+  void newKeyCeilingIsDeclaredPerMinuteAndPerInstance() {
+    assertThat(section("## Teto de linhas novas por endereço"))
+        .contains("`max-new-buckets-per-minute.ipv4` (1.000)")
+        .contains("`max-new-buckets-per-minute.ipv6` (1.000)")
+        .contains("contas separadas")
+        .contains("cada instância")
+        .contains("por classe")
+        .contains("`result=local_full`")
+        .contains("K vezes o teto");
+  }
+
+  /** O que o teto do IPv6 não resolve fica escrito, até haver o balde do bloco maior. */
+  @Test
+  void whatRemainsOfAnIpv6AttackIsDeclared() {
+    assertThat(section("## Teto de linhas novas por endereço"))
+        .contains("cerca de 1.000 requisições por minuto")
+        .contains("`/48`")
+        .contains("ainda não existe")
+        .contains("a proteção é a de borda");
+  }
+
+  @Test
+  void expiredRowsAreDeletedByAnotherJob() {
+    assertThat(section("## Teto de linhas novas por endereço"))
+        .contains("linhas vencidas são apagadas por outro job");
+  }
+
+  @Test
+  void keyIdLimitIsDeclaredApproximateInTheDegradedMode() {
+    assertThat(section("## Falhas de autenticação"))
+        .contains("O limite do `key_id` é aproximado no modo degradado")
+        .contains("(K + 1) × 30");
+  }
+
+  /** O limite com o banco lento, para mais e para menos. */
+  @Test
+  void degradedModeDeclaresItsLimitAndTheExtraRefusal() {
+    assertThat(section("### Limite do modo degradado"))
+        .contains("(K + 1) × capacidade")
+        .contains("200 aprovações com uma instância e 300 com duas")
+        .contains("recusa a mais é aceita")
+        .contains("`Retry-After`");
+    assertThat(guide).doesNotContain("a capacidade vezes o número de instâncias");
+  }
+
+  @Test
+  void keyIdCeilingIsDeclaredApproximateAcrossInstances() {
+    assertThat(section("### Teto de baldes por `key_id`"))
+        .contains("(100.000)")
+        .contains("Com várias instâncias, o teto é aproximado")
+        .contains("`okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute` (1.000)")
+        .contains("até 1.000 linhas por instância além da que conta")
+        .contains("`okei.api.rate-limit.pool-size` menos 1");
+  }
+
+  /** A soma dos pools de uma instância é a dos tamanhos que a aplicação usa. */
+  @Test
+  void connectionsOfAnInstanceAreTheSumOfItsPools() throws IOException {
+    PropertySource<?> api = resource("application-api.yml");
+    PropertySource<?> common = resource("application.yml");
+    for (PropertySource<?> source : List.of(api, common)) {
+      assertThat(source.getProperty("spring.datasource.hikari.maximum-pool-size")).isNull();
+      assertThat(source.getProperty("okei.api.rate-limit.pool-size")).isNull();
+      assertThat(source.getProperty("okei.api.rate-limit.pool-minimum-idle")).isNull();
+    }
+    HikariConfig defaults = new HikariConfig();
+    defaults.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/none");
+    defaults.validate();
+    int business = defaults.getMaximumPoolSize();
+    assertThat(defaults.getMinimumIdle()).isEqualTo(business);
+    RateLimitProperties limits =
+        new Binder(new MapConfigurationPropertySource(Map.of()))
+            .bindOrCreate("okei.api.rate-limit", RateLimitProperties.class);
+    int limiter = limits.poolSize();
+    int limiterIdle = limits.poolMinimumIdle();
+    int keystore =
+        (int)
+            Objects.requireNonNull(
+                resource("application-keystore.yml")
+                    .getProperty("okei.keystore.datasource.maximum-pool-size"));
+
+    assertThat(section("### Conexões por instância"))
+        .contains("abre até " + (business + limiter + keystore) + " conexões")
+        .contains("No banco principal são até " + (business + limiter) + " por instância")
+        .contains("e " + (business + limiterIdle) + " com ela parada")
+        .contains("`app_api` | " + business + ", o padrão do HikariCP | " + business + " |")
+        .contains("`app_api` | " + limiter + " | " + limiterIdle + " |")
+        .contains("`ks_app` | " + keystore + " | " + keystore + " |")
+        .contains("`max_connections = 100`");
+    assertThat(section("## Pool e executor próprios"))
+        .contains("`okei.api.rate-limit.pool-minimum-idle` (padrão " + limiterIdle + ")");
+    assertThat(section("## Propriedades"))
+        .contains("| `okei.api.rate-limit.pool-minimum-idle` | `" + limiterIdle + "` |");
+  }
+
+  private static PropertySource<?> resource(String name) throws IOException {
+    return new YamlPropertySourceLoader().load(name, new ClassPathResource(name)).getFirst();
+  }
+
+  @Test
+  void everyDecisionResultIsInTheClosedListOfTheGuide() {
+    String list =
+        guide
+            .lines()
+            .filter(line -> line.contains("`okei.ratelimit.decision`"))
+            .filter(line -> line.contains("lista fechada"))
+            .findFirst()
+            .orElseThrow();
+
+    assertThat(list).contains("`queue_full`", "`table_full`", "`local_full`");
+  }
+
+  /** O texto entre o título {@code heading} e o próximo título, de qualquer nível. */
+  private static String section(String heading) {
+    int start = guide.indexOf("\n" + heading + "\n");
+    assertThat(start).as("section %s", heading).isNotNegative();
+    int end = guide.indexOf("\n#", start + heading.length() + 1);
+    return end < 0 ? guide.substring(start) : guide.substring(start, end);
+  }
+}
