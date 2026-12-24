@@ -689,20 +689,31 @@ class SecurityControlGaugesIT {
     }
   }
 
+  /** O keystore fora do ar na subida não a impede: as séries dele ficam ausentes. */
+  @Test
+  void anUnreachableKeystoreAtStartupLeavesItsSeriesAbsent() throws SQLException {
+    try (ConfigurableApplicationContext context = worker(DEAD)) {
+      assertThat(series(context.getBean(MeterRegistry.class))).isEmpty();
+    }
+  }
+
   /**
-   * O keystore fora do ar na subida não a impede, e um {@code created_at} no futuro, que só um
-   * banco adulterado tem, não vira um checkpoint sempre recente.
+   * O último checkpoint tem data de amanhã: até lá nenhum outro é devido, e a âncora fica parada.
+   * Nem a rodada nem a subida publicam esse instante, que pareceria recente.
    */
   @Test
-  void anUnreachableKeystoreOrAFutureCheckpointLeavesTheSeriesAbsent() throws SQLException {
+  void aCheckpointDatedInTheFutureIsNeverPublished() throws SQLException {
     rig.envelopeWithEvents(PRODUCTION, 1);
-    clock.advance(Duration.ofDays(3650));
-    rig.checkpointer().run(PRODUCTION);
-    clock.advance(Duration.ofDays(-3650));
+    clock.advance(Duration.ofDays(1));
+    assertThat(otherInstance().run(PRODUCTION).outcome()).isEqualTo(Checkpointer.Outcome.WRITTEN);
+    clock.advance(Duration.ofDays(-1));
 
-    try (ConfigurableApplicationContext context =
-        worker("jdbc:postgresql://127.0.0.1:9/okei_keystore")) {
-      assertThat(series(context.getBean(MeterRegistry.class))).isEmpty();
+    assertThat(rig.checkpointer().run(PRODUCTION).outcome()).isEqualTo(Checkpointer.Outcome.IDLE);
+    assertThat(checkpoint(rig.registry, PRODUCTION)).as("rodada").isNull();
+    try (ConfigurableApplicationContext context = worker(keystore.jdbcUrl())) {
+      assertThat(checkpoint(context.getBean(MeterRegistry.class), PRODUCTION))
+          .as("subida")
+          .isNull();
     }
   }
 
