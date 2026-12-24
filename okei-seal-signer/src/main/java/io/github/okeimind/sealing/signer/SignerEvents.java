@@ -10,15 +10,13 @@ import java.util.UUID;
  */
 final class SignerEvents {
 
-  /** Motivo de um pedido ou conexão que terminou sem assinatura. */
+  /** Motivo de um pedido, ou de uma conexão já autenticada, que terminou sem assinatura. */
   enum Reason {
-    /** Handshake recusado: certificado de cliente, identidade ou versão do TLS. */
-    TLS_REFUSED,
-    /** O prazo do handshake e da leitura acabou. */
+    /** O prazo da leitura do pedido acabou. */
     READ_TIMEOUT,
     /** A conexão caiu antes do fim. */
     CONNECTION_FAILED,
-    /** O limite de conexões foi atingido. */
+    /** O limite de conexões autenticadas foi atingido. */
     CONNECTION_LIMIT,
     /** Pedido fora do contrato. */
     MALFORMED_REQUEST,
@@ -57,6 +55,16 @@ final class SignerEvents {
     logger.log(
         System.Logger.Level.INFO,
         line("signature_issued") + " request_id=" + requestId + ids(request));
+  }
+
+  void countRefused(HandshakeRefusal reason) {
+    HandshakeMetrics.counter(environment, reason).increment();
+  }
+
+  void handshakesRefused(HandshakeRefusal reason, long count) {
+    logger.log(
+        System.Logger.Level.WARNING,
+        line("handshakes_refused") + " reason=" + reason + " count=" + count);
   }
 
   void refused(Reason reason) {

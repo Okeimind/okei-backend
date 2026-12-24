@@ -56,6 +56,29 @@ O campo de ambiente do pedido é a segunda conferência: um pedido `sandbox` que
 
 Não há retomada de sessão. O certificado é conferido em toda conexão, na hora do relógio do processo, sem consulta de revogação.
 
+## Quem pode ocupar o processo
+
+A rede só abre a porta do `seal-signer` para o `seal`. Essa regra é a primeira barreira e fica fora deste código. As que seguem valem para quando ela falhar.
+
+Uma conexão começa numa vaga de handshake e só passa para uma vaga de pedido depois que o certificado do cliente é aceito. Conexões mudas ou recusadas nunca tomam as vagas de pedido.
+
+As vagas de handshake são 32 no total e no máximo 4 por endereço de origem. Quatro delas ficam reservadas aos blocos de endereço do `seal`, em `okei.signer.seal-networks`. O limite por endereço também vale para o `seal`: uma instância dele faz até 4 handshakes ao mesmo tempo. O endereço decide só a vaga. Quem é atendido continua sendo decidido pelo certificado.
+
+Fora de `local` e `test`, a subida é recusada sem os blocos. Um bloco que cobre tudo (`0.0.0.0/0` ou `::/0`) é recusado sempre.
+
+O teste desse limite mantém por 60 s conexões mudas de 10 endereços, cada um no limite dele, e exige que pelo menos 99% dos pedidos do `seal` sejam atendidos. Os endereços de origem do teste são fictícios.
+
+As conexões recusadas antes da autenticação saem no log agregadas, só com a contagem e sem o endereço: no máximo uma linha por motivo a cada 60 s, e na parada o que faltava contar. Os mesmos motivos têm um contador no JMX, em `io.github.okeimind.sealing.signer:type=RefusedHandshakes`. Nada ainda leva esses contadores para fora do processo.
+
+| Motivo | O que aconteceu |
+|---|---|
+| `TLS_REFUSED` | Certificado, identidade ou versão do TLS |
+| `HANDSHAKE_TIMEOUT` | Prazo do handshake esgotado |
+| `HANDSHAKE_LIMIT` | Sem vaga de handshake para a origem |
+| `ADDRESS_LIMIT` | O endereço já estava no limite dele |
+| `CONNECTION_LOST` | A conexão caiu durante o handshake |
+| `NOT_ATTENDED` | O processo não conseguiu atender, por exemplo por falta de threads |
+
 ## Onde a chave fica
 
 Em repouso, a chave fica num pacote cifrado. O PKCS#12 e a senha vão juntos, com AES-256-GCM e uma chave de dados nova por pacote, e a chave de dados vai embrulhada pelo KMS:
@@ -130,6 +153,7 @@ Cada propriedade é lida da propriedade do sistema e, na falta dela, da variáve
 | `okei.signer.profiles` | Perfis, separados por vírgula ou espaço |
 | `okei.signer.environment` | `production` ou `sandbox` |
 | `okei.signer.bind-address`, `okei.signer.port` | Endereço IP (padrão `127.0.0.1`) e porta |
+| `okei.signer.seal-networks` | Blocos de endereço do `seal`, como `10.20.0.0/24`, separados por vírgula ou espaço |
 | `okei.signer.pfx-package-file`, `okei.signer.certificate-serial` | Pacote do PFX e serial do certificado, em hexadecimal minúsculo |
 | `okei.signer.channel.key-store-file`, `okei.signer.channel.key-store-password-file` | PKCS#12 do servidor no canal e arquivo com a senha dele |
 | `okei.signer.channel.ca-file` | A AC do canal, um certificado em PEM |
@@ -144,13 +168,17 @@ Estes valores têm teto, conferido na subida fora do modo local:
 
 | Propriedade | Padrão | Teto |
 |---|---|---|
+| `okei.signer.handshake-timeout-ms` | 2000 | 5000 |
+| `okei.signer.max-handshakes` | 32 | 256 |
+| `okei.signer.max-handshakes-per-address` | 4 | 32 |
+| `okei.signer.reserved-handshakes` | 4 | 64 |
 | `okei.signer.read-timeout-ms` | 5000 | 30000 |
 | `okei.signer.log-timeout-ms` | 5000 | 30000 |
-| `okei.signer.max-connections` | 32 | 256 |
+| `okei.signer.max-connections` | 16 | 256 |
 
-O `read-timeout-ms` é um prazo só para o handshake e a leitura do pedido. Mandar um byte de cada vez não o renova.
+O handshake e a leitura do pedido têm prazos separados. Mandar um byte de cada vez não renova nenhum dos dois.
 
-O limite de conexões decide quantas threads o processo pede ao sistema. Com `max-connections` em 32, são até 64 além das que ele já usa parado: 32 das conexões e 32 da gravação do registro. O limite de threads ou de processos de onde ele roda precisa cobrir a soma.
+Esses limites decidem quantas threads o processo pede ao sistema. Com os padrões, são até 64 além das que ele já usa parado: 32 dos handshakes, 16 das conexões autenticadas e 16 da gravação do registro. Num contêiner Linux com a JRE 25, ele usava 15 threads parado. O limite de threads ou de processos de onde ele roda precisa cobrir a soma.
 
 Quando o sistema nega uma thread, a conexão é fechada sem resposta e o processo segue atendendo. Se ele deixar de aceitar conexões sem ter sido parado, sai com código 1, para que a política de reinício o suba de novo.
 
@@ -167,7 +195,7 @@ As duas dependem das permissões do provedor e precisam de teste próprio lá.
 
 ```bash
 ./mvnw -B -pl okei-signer-protocol,okei-seal-signer -am verify \
-  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT,SignerStopLogIT,SignerAcceptLoopIT' \
+  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT,SignerStopLogIT,SignerAcceptLoopIT,SignerHandshakeBudgetIT' \
   -Dfailsafe.failIfNoSpecifiedTests=false
 ```
 
@@ -175,10 +203,11 @@ Nenhum deles precisa de Docker. O servidor sobe em loopback, com material gerado
 
 | Teste | O que confere |
 |---|---|
-| `SealSignerServerIT` | Pedidos fora do contrato, prazo, limite de conexões e thread de plataforma |
+| `SealSignerServerIT` | Pedidos fora do contrato, prazo, limite de conexões autenticadas e thread de plataforma |
 | `SealSignerMtlsIT` | Certificados de cliente aceitos e recusados e versões do TLS |
 | `SignatureLogIT` | Registro antes da assinatura, falha, prazo e repetição |
 | `SealSignerAnchorIT` | Âncoras e a tabela de origem das ACs de teste |
 | `KeyCustodyScanIT` | Varredura de arquivos e saídas do processo |
 | `SignerStopLogIT` | Parada do processo real: código de saída e o que fica no log |
 | `SignerAcceptLoopIT` | Falhas de atendimento que não param o processo, e a saída quando ele para de aceitar |
+| `SignerHandshakeBudgetIT` | Vagas e prazo do handshake, e o `seal` atendido durante um ataque de 60 s |

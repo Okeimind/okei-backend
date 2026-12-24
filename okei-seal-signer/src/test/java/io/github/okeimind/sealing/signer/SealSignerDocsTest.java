@@ -103,19 +103,36 @@ class SealSignerDocsTest {
 
   @Test
   void operationalValuesAndTheLocalModeOnly() {
-    assertThat(section(guide, "Configuração"))
-        .contains("| `okei.signer.read-timeout-ms` | 5000 | 30000 |")
-        .contains("| `okei.signer.log-timeout-ms` | 5000 | 30000 |")
-        .contains("| `okei.signer.max-connections` | 32 | 256 |");
+    String configuration = section(guide, "Configuração");
+    for (OperationalLimits.Setting setting : OperationalLimits.Setting.values()) {
+      assertThat(configuration)
+          .contains(
+              "| `%s` | %d | %d |"
+                  .formatted(setting.property, setting.defaultValue, setting.ceiling));
+    }
     assertThat(guide.substring(0, guide.indexOf("\n## "))).contains("só sobe no modo local");
   }
 
   @Test
-  void threadsThatTheConnectionLimitAsksFor() {
-    int connections = OperationalLimits.DEFAULT_CONNECTIONS;
+  void threadsThatTheConnectionLimitsAskFor() {
+    int handshakes = OperationalLimits.Setting.MAX_HANDSHAKES.defaultValue;
+    int connections = OperationalLimits.Setting.MAX_CONNECTIONS.defaultValue;
     assertThat(section(guide, "Configuração"))
-        .contains("`max-connections` em " + connections, "até " + 2 * connections + " além")
+        .contains("até " + (handshakes + 2 * connections) + " além")
+        .contains(handshakes + " dos handshakes", connections + " das conexões autenticadas")
         .contains("sai com código 1");
+  }
+
+  @Test
+  void whoCanHoldTheProcess() {
+    String section = section(guide, "Quem pode ocupar o processo");
+    assertThat(section)
+        .contains("A rede só abre a porta do `seal-signer` para o `seal`")
+        .contains("`okei.signer.seal-networks`", "`0.0.0.0/0` ou `::/0`")
+        .contains("32 no total", "no máximo 4 por endereço", "a cada 60 s");
+    for (HandshakeRefusal reason : HandshakeRefusal.values()) {
+      assertThat(section).contains("| `" + reason + "` |");
+    }
   }
 
   @Test

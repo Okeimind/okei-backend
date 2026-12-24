@@ -166,7 +166,7 @@ class SealSignerServerIT {
     }
   }
 
-  /** Um byte por vez não renova o prazo: ele é um só, contado da conexão. */
+  /** Um byte por vez não renova o prazo da leitura. */
   @Test
   void slowRequestDoesNotOutliveTheDeadline() {
     SignerRig rig = rigs.get(SealEnvironment.PRODUCTION);
@@ -235,27 +235,28 @@ class SealSignerServerIT {
     }
   }
 
+  /** Aqui quem ocupa as vagas é o próprio {@code seal}, já autenticado e parado. */
   @Test
   void connectionsAboveTheLimitAreClosedAndTheLimitComesBack(@TempDir Path other) throws Exception {
     try (LogCapture capture = new LogCapture();
         SignerRig rig = new SignerRig(SealEnvironment.SANDBOX, other)) {
       rig.properties.put("okei.signer.max-connections", "2");
-      rig.properties.put("okei.signer.read-timeout-ms", "4000");
+      rig.properties.put("okei.signer.read-timeout-ms", "9000");
       rig.start();
       SSLContext seal = SignerRig.clientContext(rig.sealClient());
-      List<Socket> idle = new ArrayList<>();
+      List<SSLSocket> idle = new ArrayList<>();
       for (int i = 0; i < 2; i++) {
-        idle.add(new Socket("127.0.0.1", rig.port()));
+        SSLSocket socket = SignerRig.connect(rig.port(), seal);
+        socket.startHandshake();
+        idle.add(socket);
       }
-      // Com as duas vagas tomadas, dezenas de conexões são fechadas sem resposta.
-      for (int i = 0; i < 40; i++) {
-        try (Socket extra = new Socket("127.0.0.1", rig.port())) {
-          extra.setSoTimeout(3_000);
-          assertThat(SignerRig.drain(extra)).isEmpty();
-        }
+      // O servidor toma a vaga logo depois do handshake, e o cliente pode chegar antes disso.
+      for (int i = 0; i < 50 && !refusedByTheLimit(capture); i++) {
+        tryExchange(rig, seal);
       }
-      capture.await("reason=CONNECTION_LIMIT");
-      for (Socket socket : idle) {
+      assertThat(refusedByTheLimit(capture)).isTrue();
+      assertThat(tryExchange(rig, seal)).isEmpty();
+      for (SSLSocket socket : idle) {
         socket.close();
       }
 
@@ -272,6 +273,10 @@ class SealSignerServerIT {
 
       assertThat(SignResponseCodec.decode(response).result()).isEqualTo(SignResult.SIGNED);
     }
+  }
+
+  private static boolean refusedByTheLimit(LogCapture capture) {
+    return capture.lines.stream().anyMatch(line -> line.contains("reason=CONNECTION_LIMIT"));
   }
 
   private static byte[] tryExchange(SignerRig rig, SSLContext seal) throws InterruptedException {

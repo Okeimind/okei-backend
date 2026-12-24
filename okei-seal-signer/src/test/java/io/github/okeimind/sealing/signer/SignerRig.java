@@ -20,7 +20,6 @@ import java.time.Instant;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 import java.util.function.UnaryOperator;
@@ -64,8 +63,8 @@ final class SignerRig implements AutoCloseable {
   final AtomicInteger signings = new AtomicInteger();
   volatile Consumer<Thread> onSign = thread -> {};
 
-  /** Troca as threads das conexões. */
-  UnaryOperator<ExecutorService> connections = UnaryOperator.identity();
+  /** Troca as threads das conexões e o endereço de origem delas. */
+  UnaryOperator<SealSignerServer.Connector> connector = UnaryOperator.identity();
 
   private SealSigner signer;
 
@@ -88,7 +87,8 @@ final class SignerRig implements AutoCloseable {
             "okei.signer.port", "0",
             "okei.signer.certificate-serial", seal.serial(),
             "okei.signer.read-timeout-ms", "3000",
-            "okei.signer.log-timeout-ms", "3000"));
+            "okei.signer.log-timeout-ms", "3000",
+            "okei.signer.seal-networks", "127.0.0.1/32"));
     file("okei.signer.pfx-package-file", "seal.pkg", material.content());
     file("okei.signer.channel.key-store-file", "channel", server.pkcs12(password));
     file(
@@ -159,7 +159,7 @@ final class SignerRig implements AutoCloseable {
                   onSign.accept(Thread.currentThread());
                   return real.sign(algorithm, digest);
                 },
-            connections.apply(SealSignerServer.platformThreads())));
+            connector.apply(SealSignerServer.Connector.standard())));
   }
 
   int port() {

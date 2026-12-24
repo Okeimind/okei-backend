@@ -183,7 +183,10 @@ class SealSignerStartupTest {
   @CsvSource({
     "okei.signer.read-timeout-ms, 30001, 30000",
     "okei.signer.log-timeout-ms, 30001, 30000",
-    "okei.signer.max-connections, 257, 256"
+    "okei.signer.max-connections, 257, 256",
+    "okei.signer.handshake-timeout-ms, 5001, 5000",
+    "okei.signer.max-handshakes, 257, 256",
+    "okei.signer.max-handshakes-per-address, 33, 32"
   })
   void eachOperationalValueHasACeilingOutsideTheLocalMode(
       String property, String above, String ceiling) {
@@ -214,7 +217,7 @@ class SealSignerStartupTest {
     OperationalLimits limits =
         OperationalLimits.from(SignerProperties.of(java.util.Map.of()), Deployment.OTHER);
 
-    assertThat(limits).isEqualTo(new OperationalLimits(5_000, 5_000, 32));
+    assertThat(limits).isEqualTo(new OperationalLimits(2_000, 5_000, 5_000, 32, 4, 4, 16));
   }
 
   // Configuração da instância

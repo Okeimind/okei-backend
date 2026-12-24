@@ -1,0 +1,218 @@
+package io.github.okeimind.sealing.signer;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.okeimind.sealing.protocol.SealEnvironment;
+import io.github.okeimind.sealing.protocol.SignResponseCodec;
+import io.github.okeimind.sealing.protocol.SignResult;
+import java.io.IOException;
+import java.net.Socket;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import javax.net.ssl.SSLContext;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+/**
+ * Conexões mudas de endereços que não são do {@code seal} não o deixam sem atendimento. O endereço
+ * de origem é o que o teste atribui a cada conexão ({@link SourceAddresses}).
+ */
+class SignerHandshakeBudgetIT {
+
+  private static final String SEAL = "10.20.0.7";
+  private static final Duration ATTACK = Duration.ofSeconds(60);
+  private static final int ATTACKERS = 10;
+
+  /** O padrão por endereço, por literal. */
+  private static final int PER_ADDRESS = 4;
+
+  /** Prazo de um pedido do {@code seal}, do connect à resposta. */
+  private static final Duration DEADLINE = Duration.ofSeconds(5);
+
+  @TempDir Path temp;
+  private final SourceAddresses sources = new SourceAddresses();
+  private final List<Socket> opened = new ArrayList<>();
+  private SignerRig rig;
+  private SSLContext seal;
+
+  @BeforeEach
+  void prepare() {
+    rig = new SignerRig(SealEnvironment.PRODUCTION, temp);
+    rig.properties.put("okei.signer.seal-networks", "10.20.0.0/24");
+    rig.connector = real -> new SealSignerServer.Connector(real.threads(), sources);
+    seal = SignerRig.clientContext(rig.sealClient());
+  }
+
+  @AfterEach
+  void stop() throws IOException {
+    for (Socket socket : opened) {
+      socket.close();
+    }
+    rig.close();
+  }
+
+  private static String attacker(int index) {
+    return "192.0.2." + (index + 1);
+  }
+
+  private Socket mute(String source) throws IOException {
+    Socket socket = sources.connect(source, rig.port());
+    opened.add(socket);
+    return socket;
+  }
+
+  private boolean signed(String source) throws IOException {
+    byte[] response = sources.exchange(source, rig.port(), seal, rig.message());
+    return response.length > 0 && SignResponseCodec.decode(response).result() == SignResult.SIGNED;
+  }
+
+  @Test
+  void theSealIsServedDuringAContinuousAttackFromTenAddresses() throws Exception {
+    AtomicInteger attempts = new AtomicInteger();
+    int served = 0;
+    int total = 0;
+    try (LogCapture capture = new LogCapture()) {
+      rig.start();
+      long end = System.nanoTime() + ATTACK.toNanos();
+      ExecutorService attack = Executors.newFixedThreadPool(ATTACKERS * PER_ADDRESS);
+      try {
+        for (int i = 0; i < ATTACKERS * PER_ADDRESS; i++) {
+          String source = attacker(i % ATTACKERS);
+          attack.execute(() -> hold(source, end, attempts));
+        }
+        Thread.sleep(500);
+        while (System.nanoTime() < end) {
+          total++;
+          long start = System.nanoTime();
+          try {
+            if (signed(SEAL) && System.nanoTime() - start < DEADLINE.toNanos()) {
+              served++;
+            }
+          } catch (IOException e) {
+            // Conta como pedido não atendido.
+          }
+        }
+      } finally {
+        attack.shutdown();
+        assertThat(attack.awaitTermination(30, TimeUnit.SECONDS)).isTrue();
+      }
+      System.out.printf(
+          "ATAQUE: %d de %d pedidos do seal atendidos; %d conexões mudas%n",
+          served, total, attempts.get());
+
+      assertThat(total).isGreaterThan(100);
+      assertThat(served / (double) total).as(served + " of " + total).isGreaterThanOrEqualTo(0.99);
+      // O ataque encheu as vagas de fora da reserva o tempo todo.
+      assertThat(attempts.get()).isGreaterThan(ATTACKERS * PER_ADDRESS * 10);
+      for (HandshakeRefusal reason : HandshakeRefusal.values()) {
+        assertThat(capture.lines.stream().filter(line -> line.contains("reason=" + reason)))
+            .as("lines with " + reason)
+            .hasSizeLessThanOrEqualTo(2);
+      }
+      assertThat(capture.lines)
+          .anyMatch(line -> line.contains("reason=HANDSHAKE_LIMIT"))
+          .noneMatch(line ->
+              line.contains("192.0.2") || line.contains("10.20.0") || line.contains("127.0.0"));
+    }
+  }
+
+  /** Abre conexões mudas em sequência: cada uma dura até o servidor derrubá-la. */
+  private void hold(String source, long end, AtomicInteger attempts) {
+    while (System.nanoTime() < end) {
+      try (Socket socket = sources.connect(source, rig.port())) {
+        attempts.incrementAndGet();
+        SignerRig.drain(socket);
+        Thread.sleep(5);
+      } catch (IOException e) {
+        // Recusada: tenta de novo.
+      } catch (InterruptedException e) {
+        return;
+      }
+    }
+  }
+
+  /** Vagas comuns cheias: outra origem fica de fora, e o {@code seal} entra pela reserva. */
+  @Test
+  void theReservedHandshakesAreOnlyForTheSeal() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    try (LogCapture capture = new LogCapture()) {
+      // Tantas quantas as vagas no total, das quais 4 são reservadas.
+      for (int i = 0; i < 32; i++) {
+        mute(attacker(i % 8));
+      }
+      capture.await("reason=HANDSHAKE_LIMIT");
+    }
+
+    for (int i = 0; i < 10; i++) {
+      assertThat(signed(SEAL)).isTrue();
+    }
+  }
+
+  @Test
+  void oneAddressHoldsAtMostFourHandshakes() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    for (int i = 0; i < PER_ADDRESS; i++) {
+      mute(attacker(0));
+    }
+
+    try (LogCapture capture = new LogCapture()) {
+      assertThat(SignerRig.drain(mute(attacker(0)))).isEmpty();
+      capture.await("reason=ADDRESS_LIMIT");
+    }
+    // O limite é de cada endereço, e o SAN continua sendo o que decide quem é atendido.
+    assertThat(signed(attacker(1))).isTrue();
+  }
+
+  /** Sem endereço fictício: conta o que o sistema informa. */
+  @Test
+  void theLimitUsesTheAddressOfTheConnection() throws Exception {
+    rig.connector = real -> real;
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    for (int i = 0; i < PER_ADDRESS; i++) {
+      opened.add(new Socket("127.0.0.1", rig.port()));
+    }
+
+    try (LogCapture capture = new LogCapture();
+        Socket refused = new Socket("127.0.0.1", rig.port())) {
+      refused.setSoTimeout(10_000);
+      assertThat(SignerRig.drain(refused)).isEmpty();
+      capture.await("reason=ADDRESS_LIMIT");
+    }
+  }
+
+  /** A única vaga de pedido continua livre com handshakes abertos. */
+  @Test
+  void aConnectionTakesARequestSlotOnlyAfterTheCertificateIsAccepted() throws Exception {
+    rig.properties.put("okei.signer.max-connections", "1");
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    for (int i = 0; i < 3; i++) {
+      mute(attacker(i));
+    }
+
+    assertThat(signed(SEAL)).isTrue();
+  }
+
+  @Test
+  void theHandshakeHasItsOwnDeadline() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "500");
+    rig.properties.put("okei.signer.read-timeout-ms", "60000");
+    rig.start();
+
+    try (LogCapture capture = new LogCapture()) {
+      assertThat(SignerRig.drain(mute(attacker(0)))).hasSizeLessThan(64);
+      capture.await("reason=HANDSHAKE_TIMEOUT");
+    }
+  }
+}

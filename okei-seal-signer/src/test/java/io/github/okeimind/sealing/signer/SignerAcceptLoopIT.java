@@ -26,6 +26,8 @@ class SignerAcceptLoopIT {
   private SignerRig rig() {
     SignerRig rig = new SignerRig(SealEnvironment.SANDBOX, temp);
     rig.properties.put("okei.signer.max-connections", String.valueOf(LIMIT));
+    rig.properties.put("okei.signer.max-handshakes", String.valueOf(LIMIT));
+    rig.properties.put("okei.signer.reserved-handshakes", "1");
     return rig;
   }
 
@@ -34,22 +36,29 @@ class SignerAcceptLoopIT {
     assertThat(SignResponseCodec.decode(response).result()).isEqualTo(SignResult.SIGNED);
   }
 
-  /** Mais falhas do que vagas: se uma só não voltasse, o pedido seguinte seria recusado. */
+  /**
+   * Mais falhas do que vagas de handshake: se uma só não voltasse, o pedido seguinte seria
+   * recusado.
+   */
   @Test
   void anErrorCreatingTheThreadCostsOneConnection() throws Exception {
     AtomicInteger failures = new AtomicInteger(LIMIT + 3);
     try (SignerRig rig = rig()) {
-      rig.connections = real -> new Failing(real, failures);
+      rig.connector =
+          real ->
+              new SealSignerServer.Connector(new Failing(real.threads(), failures), real.source());
       rig.start();
       SSLContext seal = SignerRig.clientContext(rig.sealClient());
 
-      while (failures.get() > 0) {
+      int connections = failures.get();
+      for (int i = 0; i < connections; i++) {
         try (Socket refused = new Socket("127.0.0.1", rig.port())) {
           refused.setSoTimeout(10_000);
           assertThat(SignerRig.drain(refused)).isEmpty();
         }
       }
 
+      assertThat(failures).hasValue(0);
       assertSigned(rig, seal);
     }
   }

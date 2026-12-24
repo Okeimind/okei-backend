@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.stream.Stream;
 import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
@@ -72,10 +73,14 @@ class SealSignerMtlsIT {
 
   private static void assertRefused(SignerRig rig, SSLContext client, String... protocols)
       throws Exception {
-    try (LogCapture capture = new LogCapture()) {
-      assertThat(send(rig, client, protocols)).isEmpty();
-      capture.await("reason=TLS_REFUSED");
+    LongAdder refused = HandshakeMetrics.counter(rig.environment, HandshakeRefusal.TLS_REFUSED);
+    long before = refused.sum();
+    assertThat(send(rig, client, protocols)).isEmpty();
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (refused.sum() == before && System.nanoTime() < end) {
+      Thread.sleep(10);
     }
+    assertThat(refused.sum()).isEqualTo(before + 1);
     assertThat(rig.signings).hasValue(0);
     assertThat(rig.log.objects).isEmpty();
   }

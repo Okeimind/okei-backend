@@ -9,14 +9,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Clock;
 import java.util.Arrays;
-import java.util.concurrent.ExecutorService;
 import java.util.function.UnaryOperator;
 
 /**
  * Uma instância do assinante, de um ambiente só. A subida confere tudo antes de abrir a porta, na
- * ordem: modo local, limites, adaptadores, âncoras, material do canal, pacote do PFX e cadeia do
- * certificado de selo. Qualquer recusa sai como {@link StartupRefusedException} e nada fica
- * escutando.
+ * ordem: modo local, limites, blocos do {@code seal}, adaptadores, âncoras, material do canal,
+ * pacote do PFX e cadeia do certificado de selo. Qualquer recusa sai como {@link
+ * StartupRefusedException} e nada fica escutando.
  *
  * <p>O KMS é chamado uma vez, na abertura do pacote. Depois dela, uma falha do KMS não afeta as
  * assinaturas.
@@ -59,11 +58,11 @@ public final class SealSigner implements AutoCloseable {
   record Parts(
       PfxPackage.Pkcs12Opener opener,
       UnaryOperator<DigestSigning> signing,
-      ExecutorService connections) {
+      SealSignerServer.Connector connector) {
 
     static Parts standard() {
       return new Parts(
-          SealKey::fromPkcs12, UnaryOperator.identity(), SealSignerServer.platformThreads());
+          SealKey::fromPkcs12, UnaryOperator.identity(), SealSignerServer.Connector.standard());
     }
   }
 
@@ -76,6 +75,7 @@ public final class SealSigner implements AutoCloseable {
     Deployment deployment = Deployment.from(properties);
     SealEnvironment environment = environment(properties);
     OperationalLimits limits = OperationalLimits.from(properties, deployment);
+    SealNetworks seal = SealNetworks.from(properties, deployment);
     SignerAdapters.requireAllowed(deployment, keys, log);
     AnchorPolicy anchors = AnchorPolicy.from(properties, deployment, environment);
     ChannelTls tls = ChannelTls.from(properties, environment, clock);
@@ -91,7 +91,7 @@ public final class SealSigner implements AutoCloseable {
             environment, recorder, parts.signing().apply(new DigestSigner(key)), events);
     try {
       SealSignerServer server =
-          SealSignerServer.start(address, tls, handler, events, limits, parts.connections());
+          SealSignerServer.start(address, tls, handler, events, limits, seal, parts.connector());
       events.ready(server.port());
       return new SealSigner(server, recorder, events);
     } catch (IOException e) {
