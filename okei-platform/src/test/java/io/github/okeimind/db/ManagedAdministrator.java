@@ -92,12 +92,17 @@ final class ManagedAdministrator {
 
   /** Aplica a cadeia e devolve os avisos que o Flyway escreveu no log. */
   List<String> migrationWarnings(String database, String location) {
+    return warningsOf(() -> flyway(database, location).load().migrate());
+  }
+
+  /** Os avisos que o Flyway escreve no log enquanto a migração roda. */
+  static List<String> warningsOf(Runnable migration) {
     Logger logger = (Logger) LoggerFactory.getLogger("org.flywaydb");
     ListAppender<ILoggingEvent> log = new ListAppender<>();
     log.start();
     logger.addAppender(log);
     try {
-      flyway(database, location).load().migrate();
+      migration.run();
     } finally {
       logger.detachAppender(log);
     }

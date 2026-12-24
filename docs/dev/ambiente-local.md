@@ -92,7 +92,7 @@ A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente loc
 
 ### Checksum mismatch: recriar o banco local
 
-Os blocos de papel da V1 e da V6 do banco principal e da V1 e da V3 do keystore foram corrigidos na origem, para a mesma cadeia rodar com um administrador sem superusuário. O checksum das quatro mudou, e o Flyway recusa a migração editada num banco que já a aplicou. A aplicação não sobe, e o log traz:
+Os blocos de papel da V1, da V6 e da V22 do banco principal e da V1 e da V3 do keystore foram corrigidos na origem, para a mesma cadeia rodar com um administrador sem superusuário. O checksum das cinco mudou, e o Flyway recusa a migração editada num banco que já a aplicou. A aplicação não sobe, e o log traz:
 
 ```
 Migration checksum mismatch for migration version 1
@@ -108,7 +108,7 @@ docker compose --env-file .okei-local/ports.env up -d --wait
 
 A WORM local sai junto porque guarda checkpoints que o banco novo não tem (`docs/dev/anchor.md`). As credenciais de `.okei-local/compose.env` e a chave mestra do KMS local não mudam. Os `*IT` com Testcontainers criam o banco a cada execução e não pedem nada.
 
-A exceção vale só para essas quatro migrações e só para essa correção: depois dela, nenhuma migração publicada muda. O `MigrationChecksumTest` guarda a lista com o SHA-256 de cada migração, e o build recusa a edição de uma publicada. O `flyway repair` não serve aqui: ele aceita o checksum novo e deixa o banco sem as concessões que a correção acrescentou.
+A exceção vale só para essas cinco migrações e só para essa correção: depois dela, nenhuma migração publicada muda. O `MigrationChecksumTest` guarda a lista com o SHA-256 de cada migração, e o build recusa a edição de uma publicada. O `flyway repair` não serve aqui: ele aceita o checksum novo e deixa o banco sem as concessões que a correção acrescentou.
 
 As pré-condições de quem migra, no banco principal e no keystore, estão em `docs/dev/implantacao-das-migracoes.md`.
 

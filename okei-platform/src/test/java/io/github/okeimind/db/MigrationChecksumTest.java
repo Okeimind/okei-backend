@@ -48,7 +48,7 @@ class MigrationChecksumTest {
       127a706369517393ff7aa4a2199f4ad4f2042295dbd46ee70e467a22d28c1194  migration/V16__list_destroyed_key_events.sql
       6d0fb91c7ad8604b5ea9df029e3d13af4f3183470205f975efbe17e9c6d196dc  migration/V19__outbox_event.sql
       45ec374649d961c7927afa416f9c38ad0f1f1364f1e670b7e869ddea5a669044  migration/V21__rate_limit_bucket.sql
-      2e0d0f1fe6a8e2ce1275b86a6a4f1b885a268cacb001fbebc26d9a941e368af4  migration/V22__operator_and_ops_role.sql
+      a25949d3e2f9ec380d1adbc30590dccd1695b3d300eff0e6c6596b88fb1fd985  migration/V22__operator_and_ops_role.sql
       259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
       56f6efcf13624ce53871dac6c843cf71a2a2c7428e988b77ad3d4ca1d2d45ffb  keystore/V3__rewrite_role.sql

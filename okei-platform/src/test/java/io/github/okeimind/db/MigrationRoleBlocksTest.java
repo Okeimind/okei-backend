@@ -60,9 +60,6 @@ class MigrationRoleBlocksTest {
   private static final Pattern SILENT_REMOVAL =
       Pattern.compile("(?i)\\b(NOBYPASSRLS|NOCREATEROLE|NOCREATEDB|NOLOGIN)\\b");
 
-  /** Publicada antes da regra; tira os três atributos do {@code app_ops} sem recusar. */
-  private static final String REMOVES_ATTRIBUTES = "migration/V22__operator_and_ops_role.sql";
-
   /** Linha da tabela de papéis de um bloco: nome, login, BYPASSRLS e filiações esperadas. */
   private static final Pattern ROLE_ROW =
       Pattern.compile(
@@ -122,20 +119,13 @@ class MigrationRoleBlocksTest {
         .toList();
   }
 
-  /**
-   * Papéis que o arquivo cria, com a filiação que o bloco aceita de cada um. O bloco de um papel só
-   * que recusa qualquer filiação, sem tabela, tem a lista vazia.
-   */
+  /** Papéis que o arquivo cria, com a filiação que o bloco aceita de cada um. */
   private static Map<String, Set<String>> membershipsAcceptedBy(String sql) {
     Map<String, Set<String>> accepted = new TreeMap<>();
     for (String block : blocksThatCreateRoles(sql)) {
       Matcher create = CREATE_ROLE.matcher(block);
       while (create.find()) {
-        if (!create.group(1).equals("%I")) {
-          assertThat(block).as(create.group(1)).doesNotContain("<> ALL");
-          accepted.put(create.group(1), Set.of());
-          continue;
-        }
+        assertThat(create.group(1)).as("papel criado fora da tabela do bloco").isEqualTo("%I");
         assertThat(block).contains("granted.rolname <> ALL (expected.member_of)");
         Matcher row = ROLE_ROW.matcher(block);
         while (row.find()) {
@@ -177,14 +167,13 @@ class MigrationRoleBlocksTest {
         .containsExactly("existing role without the check of pg_auth_members");
   }
 
-  /** O bloco é o mesmo nas quatro migrações; só a tabela de papéis muda. */
+  /** O bloco é o mesmo nas cinco migrações; só a tabela de papéis muda. */
   @Test
-  void blocksWithARoleTableDifferOnlyInTheTable() throws IOException {
+  void roleBlocksDifferOnlyInTheTable() throws IOException {
     Map<String, String> blocks = new TreeMap<>();
     MigrationFiles.statements()
         .forEach((file, sql) ->
             blocksThatCreateRoles(sql).stream()
-                .filter(block -> block.contains("'CREATE ROLE %I'"))
                 .forEach(block ->
                     blocks.put(file, block.replaceFirst("(?s)\\(VALUES.*?\\) AS role \\(", ""))));
 
@@ -192,6 +181,7 @@ class MigrationRoleBlocksTest {
         .containsOnlyKeys(
             "migration/V1__baseline_roles.sql",
             "migration/V6__bootstrap_and_queue_functions.sql",
+            "migration/V22__operator_and_ops_role.sql",
             "keystore/V1__keystore.sql",
             "keystore/V3__rewrite_role.sql");
     assertThat(Set.copyOf(blocks.values())).hasSize(1);
@@ -207,9 +197,7 @@ class MigrationRoleBlocksTest {
           }
         });
 
-    assertThat(removals)
-        .isEqualTo(
-            Map.of(REMOVES_ATTRIBUTES, List.of("NOCREATEDB", "NOCREATEROLE", "NOBYPASSRLS")));
+    assertThat(removals).isEmpty();
     assertThat(silentRemovals(MigrationFiles.bait("roleblocks/extra_attribute_removed.sql")))
         .containsExactly("NOBYPASSRLS");
   }

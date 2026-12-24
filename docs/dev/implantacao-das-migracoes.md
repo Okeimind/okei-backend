@@ -12,8 +12,6 @@ O banco principal e o keystore têm cada um a sua cadeia de migrações do Flywa
 
 `SUPERUSER` não é preciso. O administrador do Compose local e o dos contêineres de teste são superusuários, e a mesma cadeia passa com eles.
 
-`CREATEDB` só é preciso se o `app_ops` já existir com `CREATEDB` a mais: a V22 tira o atributo, e o PostgreSQL só deixa mudá-lo quem o tem.
-
 Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco. Se um ambiente não os der, ele não serve sem uma revisão da arquitetura.
 
 ## Pré-condições do administrador do keystore
@@ -45,8 +43,6 @@ Papéis são objetos do cluster, e a mesma cadeia roda em mais de um banco dele.
 2. recusa o papel que já existe com um atributo a mais que amplia poder: `SUPERUSER`, `REPLICATION`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, ou `LOGIN` no `app_bootstrap` e no `app_queue`, que não conectam. A migração falha com `role <papel> has the <atributo> attribute; remove it before this migration` e não tira o atributo, mesmo que quem migra possa tirá-lo: alguém o deu, e quem opera o banco precisa saber por quê;
 3. confere a filiação, sem alterar. Nenhum papel da aplicação é membro de outro papel, e a única exceção é o `ks_maintainer`, membro do `pg_checkpoint`. Uma filiação a mais falha com `role <papel> is a member of <outro>; remove the membership before this migration`. Um `app_api` membro do `app_migrator`, por exemplo, assumiria o dono das tabelas e tiraria a RLS forçada;
 4. dá o atributo que só falta: `LOGIN` num papel que conecta, ou `BYPASSRLS` no `app_bootstrap`. Antes do `ALTER ROLE`, o log do Flyway traz o aviso `role <papel> lacks the <atributo> attribute; this migration adds it`. Um papel desligado de propósito com `NOLOGIN` volta a conectar quando as migrações rodam num banco novo do cluster. Se nada falta, não há aviso nem `ALTER ROLE`.
-
-A V22, que cria o `app_ops`, foi publicada antes da regra dos itens 2 e 4. Ela recusa `SUPERUSER`, `REPLICATION` e filiação a mais, mas tira `BYPASSRLS`, `CREATEROLE` e `CREATEDB` e dá o `LOGIN` sem aviso. Quem cria o `app_ops` antes confere os atributos dele.
 
 As mensagens nomeiam o papel e o atributo, sem senha. A lista das filiações esperadas fica em `ExpectedRoleMemberships`, no módulo `shared`; o build recusa uma migração com lista diferente.
 
@@ -108,7 +104,7 @@ Sem os três direitos, o ciclo de WAL do keystore não roda, e a chave destruíd
 
 ## Migração publicada não muda
 
-O Flyway guarda o checksum de cada migração aplicada e recusa a que mudou. Os blocos de papel da V1 e da V6 do banco principal e da V1 e da V3 do keystore foram corrigidos uma vez, quando só existiam bancos locais e de teste, que se recriam. A exceção vale só para essas quatro migrações e só para essa correção. Nenhuma migração publicada muda depois dela.
+O Flyway guarda o checksum de cada migração aplicada e recusa a que mudou. Os blocos de papel da V1, da V6 e da V22 do banco principal e da V1 e da V3 do keystore foram corrigidos uma vez, quando só existiam bancos locais e de teste, que se recriam. A exceção vale só para essas cinco migrações e só para essa correção. Nenhuma migração publicada muda depois dela.
 
 O `MigrationChecksumTest` fixa o SHA-256 de cada arquivo das duas cadeias, e o build recusa a edição de uma migração publicada. Quem cria uma migração acrescenta a linha dela à lista no mesmo commit.
 

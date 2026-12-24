@@ -99,7 +99,7 @@ class DeploymentDocsTest {
     String guide = read(GUIDE);
 
     assertThat(section(guide, "## Migração publicada não muda"))
-        .contains("`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas quatro migrações")
+        .contains("`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas cinco migrações")
         .contains("maior que a última publicada", "`outOfOrder`");
     assertThat(section(guide, "## Regras para migração nova"))
         .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
@@ -116,7 +116,7 @@ class DeploymentDocsTest {
             RECREATE,
             "rm -rf .okei-local/worm",
             "docker compose --env-file .okei-local/ports.env up -d --wait")
-        .contains("não mudam", "Testcontainers", "só para essas quatro migrações")
+        .contains("não mudam", "Testcontainers", "só para essas cinco migrações")
         .contains("`MigrationChecksumTest`");
     assertThat(guide).contains(GUIDE);
   }
@@ -124,7 +124,8 @@ class DeploymentDocsTest {
   @Test
   void readmeAndTheIsolationGuideCiteTheGuideAndTheRecreation() throws IOException {
     assertThat(section(read("README.md"), "## Banco de dados"))
-        .contains(GUIDE, "Migration checksum mismatch", RECREATE, ".okei-local/worm");
+        .contains(GUIDE, "Migration checksum mismatch", RECREATE, ".okei-local/worm")
+        .contains("da V1, da V6 e da V22", "só para essas cinco migrações");
     assertThat(section(read("docs/dev/tenant-isolation.md"), "## Quem aplica a V1"))
         .contains(GUIDE, "`CREATEROLE`", "`BYPASSRLS`");
   }
