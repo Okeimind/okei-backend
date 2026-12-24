@@ -1,18 +1,17 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.okeimind.HookTestRepository.Result;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -24,6 +23,14 @@ import org.junit.jupiter.api.io.TempDir;
  * que chegasse de fora. Precisa de git e bash no PATH.
  */
 class AiAttributionHistoryTest {
+
+  private static final List<String> SCAN = List.of("bash", script().toString(), "--history");
+
+  private static final String NEUTRAL = "feat: nota\n\nCorpo neutro.\n";
+
+  private static final int AUTHOR_WORDS = 250_000;
+  private static final int MESSAGE_WORDS = 320_000;
+  private static final int SPACES = 1_000_000;
 
   @TempDir Path repo;
   @TempDir Path outside;
@@ -122,17 +129,27 @@ class AiAttributionHistoryTest {
   }
 
   /**
-   * Um autor de 500 KB e uma mensagem acima de 64 KiB entram só sem hook, mas o --history precisa
-   * acusar os dois pelo tamanho, sem analisar o conteúdo, e terminar em menos de 2 s. O autor vai
-   * por arquivo, com git hash-object: o Linux limita cada variável de ambiente a 128 KiB.
+   * Um autor de 500 KB e uma mensagem de 640 KB entram só sem hook, e o --history precisa acusar os
+   * dois pelo tamanho, sem analisar o conteúdo. A CPU não pode crescer além do linear em relação a
+   * um autor e uma mensagem oito vezes menores, também acima do limite.
    */
   @Test
   void reportsOversizedAuthorAndMessageWithoutAnalyzingThem() throws Exception {
-    String byAuthor =
-        hashCommit("autor-grande", "a ".repeat(250_000).strip(), "feat: nota\n\nCorpo neutro.\n");
-    String byMessage = commitTree("mensagem-grande", "feat: nota\n\n" + "o ".repeat(40_000) + "\n");
+    assertThat(MESSAGE_WORDS / CpuGrowth.SCALE * 2).isGreaterThan(64 * 1024);
+    String smallAuthor =
+        hashCommit("autor-grande", "a ".repeat(AUTHOR_WORDS / CpuGrowth.SCALE) + "a", NEUTRAL);
+    String smallMessage =
+        commitTree(
+            "mensagem-grande",
+            "feat: nota\n\n" + "o ".repeat(MESSAGE_WORDS / CpuGrowth.SCALE) + "\n");
+    String byAuthor = hashCommit("autor-grande", "a ".repeat(AUTHOR_WORDS) + "a", NEUTRAL);
+    String byMessage =
+        commitTree("mensagem-grande", "feat: nota\n\n" + "o ".repeat(MESSAGE_WORDS) + "\n");
 
-    Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
+    Result scan =
+        scanGrowsLinearlyUnderLoad(
+            Map.of("autor-grande", smallAuthor, "mensagem-grande", smallMessage),
+            Map.of("autor-grande", byAuthor, "mensagem-grande", byMessage));
 
     assertThat(scan.exitCode()).isEqualTo(1);
     assertThat(scan.output())
@@ -142,18 +159,52 @@ class AiAttributionHistoryTest {
 
   /**
    * Um autor com 1 milhão de espaços no meio, montado com git hash-object como faria quem pula os
-   * hooks. O --history precisa acusá-lo pelo tamanho em menos de 2 s.
+   * hooks. O --history precisa acusá-lo pelo tamanho antes de aparar o nome, o que com alternância
+   * teria custo quadrático nos espaços.
    */
   @Test
-  void reportsAnAuthorOfOneMegabyteOfSpacesInLessThanTwoSeconds() throws Exception {
-    String sha =
-        hashCommit("espacos", "x" + " ".repeat(1_000_000) + "x", "feat: nota\n\nCorpo neutro.\n");
+  void reportsAnAuthorOfOneMegabyteOfSpacesInLinearCpu() throws Exception {
+    String small = hashCommit("espacos", "x" + " ".repeat(SPACES / CpuGrowth.SCALE) + "x", NEUTRAL);
+    String large = hashCommit("espacos", "x" + " ".repeat(SPACES) + "x", NEUTRAL);
 
-    Result scan = assertTimeoutPreemptively(Duration.ofSeconds(2), this::scan);
+    Result scan = scanGrowsLinearlyUnderLoad(Map.of("espacos", small), Map.of("espacos", large));
 
     assertThat(scan.exitCode()).isEqualTo(1);
     assertThat(scan.output())
-        .contains("commit " + sha + ": autor, nome ou e-mail com mais de 256 caracteres");
+        .contains("commit " + large + ": autor, nome ou e-mail com mais de 256 caracteres");
+  }
+
+  /**
+   * Mede a CPU do --history com os branches nos commits pequenos e nos grandes, com todos os
+   * processadores ocupados, confere que ela não cresce além do linear e devolve a última varredura
+   * dos grandes.
+   */
+  private Result scanGrowsLinearlyUnderLoad(Map<String, String> small, Map<String, String> large)
+      throws Exception {
+    AtomicReference<Result> last = new AtomicReference<>();
+    CpuGrowth growth;
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      growth =
+          CpuGrowth.measure(
+              outside.resolve("cpu.txt"),
+              wrapper -> {
+                Result scan = scanOf(small, wrapper);
+                assertThat(scan.exitCode()).as(scan.output()).isEqualTo(1);
+              },
+              wrapper -> last.set(scanOf(large, wrapper)));
+    }
+    assertThat(growth.linear())
+        .as("a CPU cresceu mais de %d vezes: %s", CpuGrowth.LIMIT, growth)
+        .isTrue();
+    return last.get();
+  }
+
+  private Result scanOf(Map<String, String> branches, List<String> wrapper) throws Exception {
+    for (Map.Entry<String, String> branch : branches.entrySet()) {
+      assertThat(git("update-ref", "refs/heads/" + branch.getKey(), branch.getValue()).exitCode())
+          .isZero();
+    }
+    return run(CpuGrowth.join(wrapper, SCAN));
   }
 
   @Test
@@ -209,7 +260,7 @@ class AiAttributionHistoryTest {
   }
 
   private Result scan() throws Exception {
-    return run(List.of("bash", script().toString(), "--history"));
+    return run(SCAN);
   }
 
   private static Path script() {

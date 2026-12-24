@@ -63,7 +63,7 @@
 # arquivo, usado pelo hook, o limite vale para o texto antes da linha de corte
 # do git commit -v (sai com 3 acima dele), e depois dela só os primeiros 64 KiB
 # são lidos. Nenhuma expressão tem quantificador aninhado, e as posições são
-# contadas em texto ASCII; no limite, a checagem leva menos de 2 s.
+# contadas em texto ASCII: a CPU gasta cresce em linha com o tamanho.
 #
 # A saída mostra só o nome da regra e o número de linhas, nunca a linha
 # encontrada. Sai com 1 quando alguma regra pega e com 2 em erro de uso. É uma
