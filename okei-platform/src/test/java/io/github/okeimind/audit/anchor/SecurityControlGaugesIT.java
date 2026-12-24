@@ -893,6 +893,86 @@ class SecurityControlGaugesIT {
     assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
   }
 
+  // Diferença de relógio entre instâncias, dentro e além da tolerância de um minuto
+
+  /** O estado das 16 partições e do ciclo de WAL, gravado por outra instância. */
+  private static void keystoreRoundAt(Instant at) throws SQLException {
+    keystore.executeAsAdmin(
+        "UPDATE public.signer_key_rewrite SET last_success_at = timestamptz '"
+            + at
+            + "', last_attempt_at = timestamptz '"
+            + at
+            + "'");
+    keystore.executeAsAdmin(
+        "UPDATE public.maintenance_run SET succeeded_at = timestamptz '"
+            + at
+            + "' WHERE task = 'wal_cycle'");
+  }
+
+  /** Meio segundo, ou um minuto exato, à frente: a rodada não refaz nada e nada é anomalia. */
+  @ParameterizedTest
+  @ValueSource(longs = {500, 60_000})
+  void aSmallSkewBetweenInstancesDoesNotRepeatTheRewrite(long millis) throws SQLException {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry(SimpleConfig.DEFAULT, new MockClock());
+    KeystoreRewrite rewrite = rewrite(registry, maintainer);
+    keystoreRoundAt(clock.instant().plusMillis(millis));
+
+    KeystoreRewrite.Round round = rewrite.run();
+
+    assertThat(round.rewritten()).isEmpty();
+    assertThat(round.overdue()).isEmpty();
+    assertThat(anomalies(registry, "keystore_rewrite")).isZero();
+    assertThat(anomalies(registry, "keystore_wal_cycle")).isZero();
+    assertThat(value(registry, REWRITE)).isEqualTo(seconds(clock.instant()));
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
+  }
+
+  @Test
+  void twoMinutesAheadIsAnAnomalyAndTheRewriteRuns() throws SQLException {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystoreRewrite rewrite = rewrite(registry, maintainer);
+    keystoreRoundAt(clock.instant().plusSeconds(120));
+
+    KeystoreRewrite.Round round = rewrite.run();
+
+    assertThat(round.allRewritten()).isTrue();
+    assertThat(round.rewritten()).hasSize(16);
+    assertThat(anomalies(registry, "keystore_rewrite")).isEqualTo(1);
+    assertThat(anomalies(registry, "keystore_wal_cycle")).isEqualTo(1);
+  }
+
+  /** Checkpoint e conferência gravados com o relógio 200 ms e 100 ms à frente. */
+  @Test
+  void aSmallSkewIsNotAnAnomalyOfTheCheckpointNorOfTheConference() throws SQLException {
+    rig.envelopeWithEvents(PRODUCTION, 1);
+    clock.advance(Duration.ofMillis(200));
+    assertThat(otherInstance().run(PRODUCTION).outcome()).isEqualTo(Checkpointer.Outcome.WRITTEN);
+    clock.advance(Duration.ofMillis(-200));
+    assertThat(rig.checkpointer().run(PRODUCTION).outcome()).isEqualTo(Checkpointer.Outcome.IDLE);
+    assertThat(anomalies(rig.registry, "checkpoint")).isZero();
+    assertThat(checkpoint(rig.registry, PRODUCTION)).isEqualTo(seconds(clock.instant()));
+
+    AnchorConference conference = rig.conference();
+    conference.run(PRODUCTION);
+    clock.advance(Duration.ofMillis(-100));
+    conference.run(PRODUCTION);
+    assertThat(anomalies(rig.registry, "conference")).isZero();
+  }
+
+  /** Dois minutos à frente, o checkpoint não é publicado e conta como anomalia. */
+  @Test
+  void aCheckpointTwoMinutesAheadIsAnAnomaly() throws SQLException {
+    rig.envelopeWithEvents(PRODUCTION, 1);
+    clock.advance(Duration.ofMinutes(2));
+    assertThat(otherInstance().run(PRODUCTION).outcome()).isEqualTo(Checkpointer.Outcome.WRITTEN);
+    clock.advance(Duration.ofMinutes(-2));
+
+    rig.checkpointer().run(PRODUCTION);
+
+    assertThat(anomalies(rig.registry, "checkpoint")).isEqualTo(1);
+    assertThat(checkpoint(rig.registry, PRODUCTION)).isNull();
+  }
+
   /** Worker com o relógio do teste, sem laço de tarefas: cada controle é chamado pelo bean. */
   @EnableAutoConfiguration
   static class WorkerApplication {

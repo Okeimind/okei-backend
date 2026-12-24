@@ -140,21 +140,22 @@ public final class KeystoreWalCycle {
     publish(state());
   }
 
-  /** Publica o último ciclo concluído. Um instante do estado no futuro conta como anomalia. */
+  /** Publica o último ciclo concluído. Um instante no futuro além da tolerância é anomalia. */
   private void publish(State state) {
     Instant now = clock.instant();
     Instant failure = lastFailure;
-    if (state.succeededAt().filter(at -> at.isAfter(now)).isPresent()
-        || (state.pendingSince() != null && state.pendingSince().toInstant().isAfter(now))
-        || (failure != null && failure.isAfter(now))) {
+    if (state.succeededAt().filter(at -> ClockAnomaly.ahead(at, now)).isPresent()
+        || (state.pendingSince() != null
+            && ClockAnomaly.ahead(state.pendingSince().toInstant(), now))
+        || (failure != null && ClockAnomaly.ahead(failure, now))) {
       clockAnomaly.record();
     }
     state.succeededAt().ifPresent(lastSuccessGauge::restored);
   }
 
   /**
-   * Faz o ciclo se há pedido pendente e confere o atraso. Um instante no futuro conta como prazo
-   * vencido, na espera da nova tentativa e no atraso.
+   * Faz o ciclo se há pedido pendente e confere o atraso. Um instante no futuro além da tolerância
+   * conta como prazo vencido, na espera da nova tentativa e no atraso.
    */
   public Result run() {
     State state;

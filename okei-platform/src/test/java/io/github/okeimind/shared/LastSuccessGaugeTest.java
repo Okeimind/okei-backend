@@ -70,13 +70,26 @@ class LastSuccessGaugeTest {
 
   @Test
   void aRecordedInstantInTheFutureIsIgnored() {
-    gauge.restored(AT.plusNanos(1_000));
+    gauge.restored(AT.plusSeconds(60).plusNanos(1_000));
     gauge.restoredIfUnknown(AT.plus(JUMP));
     assertThat(registry.getMeters()).isEmpty();
 
     gauge.restored(AT);
     gauge.restored(AT.plus(JUMP));
     assertThat(value()).isEqualTo(seconds(AT));
+  }
+
+  /** Até um minuto à frente, o instante gravado por outra instância vale agora, nunca o futuro. */
+  @Test
+  void aRecordedInstantWithinTheToleranceCountsAsNow() {
+    gauge.restored(AT.plusSeconds(60));
+    assertThat(gauge.ahead()).isFalse();
+    assertThat(value()).isEqualTo(seconds(AT));
+
+    pass(Duration.ofSeconds(30));
+    assertThat(value()).isEqualTo(seconds(AT.plusSeconds(30)));
+    pass(Duration.ofHours(1));
+    assertThat(value()).as("a idade cresce").isEqualTo(seconds(AT.plusSeconds(60)));
   }
 
   /**

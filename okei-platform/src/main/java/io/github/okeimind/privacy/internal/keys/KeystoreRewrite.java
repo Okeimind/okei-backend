@@ -351,19 +351,19 @@ public final class KeystoreRewrite {
     }
   }
 
-  /** Um instante gravado no futuro soma uma anomalia por leitura do estado. */
+  /** Um instante gravado no futuro, além da tolerância, soma uma anomalia por leitura do estado. */
   private void checkClock(Map<Integer, State> known) {
     Instant now = clock.instant();
     if (known.values().stream()
         .flatMap(state -> Stream.concat(state.lastSuccess().stream(), state.lastAttempt().stream()))
-        .anyMatch(at -> at.isAfter(now))) {
+        .anyMatch(at -> ClockAnomaly.ahead(at, now))) {
       clockAnomaly.record();
     }
   }
 
   /**
-   * A partição é devida. Um instante no futuro conta como vencido: a data dele não diz quando foi a
-   * última reescrita, e esperar por ela pararia o controle.
+   * A partição é devida. Um instante no futuro além da tolerância conta como vencido: a data dele
+   * não diz quando foi a última reescrita, e esperar por ela pararia o controle.
    */
   private boolean due(@Nullable State state, Instant now) {
     if (state == null) {
@@ -475,8 +475,8 @@ public final class KeystoreRewrite {
    * restos reescritos em menos de 23 h, a rodada terminou no instante do último. Fora disso ela
    * está em curso ou tem partição atrasada, e o valor não muda; se o processo ainda não conhece
    * nenhum, porque acabou de subir, publica o instante da partição mais antiga, que não esconde a
-   * idade de nenhuma. Se algum resto nunca teve reescrita bem-sucedida, ou tem uma datada do
-   * futuro, não publica nada.
+   * idade de nenhuma. Se algum resto nunca teve reescrita bem-sucedida, ou tem uma datada do futuro
+   * além da tolerância, não publica nada.
    */
   private void publish(Map<Integer, State> known) {
     known.forEach((remainder, state) ->
@@ -489,7 +489,7 @@ public final class KeystoreRewrite {
             .mapToObj(known::get)
             .filter(Objects::nonNull)
             .flatMap(state -> state.lastSuccess().stream())
-            .filter(at -> !at.isAfter(now))
+            .filter(at -> !ClockAnomaly.ahead(at, now))
             .sorted()
             .toList();
     if (successes.size() < SignerKeyPartition.MODULUS) {

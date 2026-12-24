@@ -127,11 +127,11 @@ public final class AnchorMetrics {
 
   /**
    * O último checkpoint do ambiente, achado no banco, conta com o {@code created_at} dele. No
-   * futuro, não é publicado e conta como anomalia de relógio: até ele passar nenhum outro
-   * checkpoint é devido, e a âncora parada pareceria recente.
+   * futuro além da tolerância, não é publicado e conta como anomalia de relógio: até ele passar
+   * nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
    */
   void checkpointFound(String environment, Instant createdAt) {
-    if (createdAt.isAfter(clock.instant())) {
+    if (ClockAnomaly.ahead(createdAt, clock.instant())) {
       checkpointClock.record();
     } else {
       checkpoints.get(environment).restored(createdAt);

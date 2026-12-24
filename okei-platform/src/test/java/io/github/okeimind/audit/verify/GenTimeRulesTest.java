@@ -44,6 +44,20 @@ class GenTimeRulesTest {
     assertThat(rules.withinWindow(CREATED, Instant.parse(genTime))).isEqualTo(inside);
   }
 
+  /**
+   * O minuto de tolerância dos controles periódicos não vale aqui. Um carimbo 30 s à frente segue o
+   * {@code max-stamp-delay}, para os dois lados: com 20 s de limite ele fica fora, e com o padrão
+   * um de 2 min fica dentro.
+   */
+  @Test
+  void aStampAheadFollowsTheVerifierLimitAndNotTheToleranceOfTheControls() {
+    GenTimeRules strict =
+        new GenTimeRules(VerifierOptions.defaults().withMaxStampDelay(Duration.ofSeconds(20)));
+    assertThat(strict.withinWindow(CREATED, CREATED.plusSeconds(30))).isFalse();
+    assertThat(strict.withinWindow(CREATED, CREATED.plusSeconds(20))).isTrue();
+    assertThat(rules.withinWindow(CREATED, CREATED.plusSeconds(120))).isTrue();
+  }
+
   @Test
   void genTimeGoingBackIsOutOfOrderAndEqualIsNot() {
     Instant first = Instant.parse("2026-12-19T10:00:00Z");
