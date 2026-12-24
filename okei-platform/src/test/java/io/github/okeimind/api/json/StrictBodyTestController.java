@@ -1,6 +1,7 @@
 package io.github.okeimind.api.json;
 
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.test.context.TestComponent;
@@ -39,6 +40,28 @@ class StrictBodyTestController {
       @Nullable Amount nested) {}
 
   record Amount(@Nullable Integer amount) {}
+
+  /** Mapas e valor sem tipo, com chaves que o cliente escolhe. */
+  record Keyed(
+      @Nullable Map<String, Color> colors,
+      @Nullable Map<String, Integer> amounts,
+      @Nullable Map<String, Item> byKey,
+      @Nullable Map<String, List<Integer>> lists,
+      @Nullable Map<String, Map<String, Integer>> grid,
+      @Nullable List<Map<String, Integer>> rows,
+      @Nullable Map<Integer, String> byNumber,
+      @Nullable Object free,
+      @Nullable String name) {}
+
+  enum Color {
+    RED,
+    BLUE
+  }
+
+  @PostMapping("/test/strict-body/keyed")
+  Keyed keyed(@RequestBody Keyed keyed) {
+    return keyed;
+  }
 
   static final AtomicReference<@Nullable Numbers> NUMBERS = new AtomicReference<>();
 
