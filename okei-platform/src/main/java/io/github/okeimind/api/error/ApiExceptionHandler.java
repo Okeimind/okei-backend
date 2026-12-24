@@ -32,6 +32,7 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.context.request.NativeWebRequest;
 import org.springframework.web.context.request.WebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
+import org.springframework.web.servlet.HandlerMapping;
 import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExceptionHandler;
 import tools.jackson.core.JacksonException;
 import tools.jackson.core.exc.InputCoercionException;
@@ -163,7 +164,27 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpHeaders headers,
       HttpStatusCode status,
       WebRequest request) {
+    if (exception.isForReturnValue()) {
+      return invalidReturnValue(exception, headers, request);
+    }
     return validationFailed(fields.of(exception), headers, request);
+  }
+
+  /**
+   * O valor que o controller devolveu não cumpre a regra dele: a falha é do servidor, e a resposta
+   * é o 500 comum. O log leva só a operação e o tipo da falha, porque a exceção traz o nome do
+   * método e a mensagem da restrição.
+   */
+  private ResponseEntity<Object> invalidReturnValue(
+      HandlerMethodValidationException exception, HttpHeaders headers, WebRequest request) {
+    HttpServletRequest servlet = servletRequest(request);
+    LOG.error(
+        "Invalid return value in {} {}: {}",
+        servlet.getMethod(),
+        servlet.getAttribute(HandlerMapping.BEST_MATCHING_PATTERN_ATTRIBUTE),
+        exception.getClass().getSimpleName());
+    return respond(
+        ErrorResponses.forStatus(servlet, 500), headers, HttpStatus.INTERNAL_SERVER_ERROR);
   }
 
   @Override

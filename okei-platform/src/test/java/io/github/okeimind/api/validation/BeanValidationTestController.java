@@ -6,6 +6,7 @@ import io.github.okeimind.idempotency.Idempotent;
 import io.github.okeimind.idempotency.IdempotentResource;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
@@ -20,6 +21,8 @@ import org.springframework.boot.test.context.TestComponent;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -37,6 +40,9 @@ import org.springframework.web.bind.annotation.RestController;
 class BeanValidationTestController {
 
   static final AtomicInteger CALLS = new AtomicInteger();
+
+  /** Trecho do valor que o {@link #brokenReturn} devolve, gerado a cada execução. */
+  static final String RETURNED = "r" + UUID.randomUUID().toString().substring(0, 7);
 
   /**
    * Pedido com um campo obrigatório, uma nota curta opcional, atributos com chave escolhida pelo
@@ -151,6 +157,15 @@ class BeanValidationTestController {
     CALLS.incrementAndGet();
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(new NoteCreated(UUID.randomUUID(), body.toString()));
+  }
+
+  /** O valor devolvido não cumpre a restrição do próprio método: o erro é do servidor. */
+  @GetMapping("/broken-returns/{size}")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:read')")
+  @Size(max = 8)
+  String brokenReturn(@PathVariable("size") @Max(99) int size) {
+    CALLS.incrementAndGet();
+    return RETURNED.repeat(size);
   }
 
   /** Dois parâmetros com restrição, declarados fora da ordem alfabética. */

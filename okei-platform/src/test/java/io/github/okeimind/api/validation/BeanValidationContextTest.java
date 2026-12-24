@@ -326,6 +326,42 @@ class BeanValidationContextTest {
     }
   }
 
+  // Restrição no valor de retorno
+
+  /**
+   * O valor devolvido fora da regra é falha do servidor: 500 sem campo e sem nome interno, e uma
+   * linha no log com a operação e o tipo da falha. O parâmetro do mesmo método continua 422.
+   */
+  @Test
+  void returnValueOutsideItsOwnRuleIsAServerError() throws Exception {
+    String path = "/v1/test/validation/broken-returns/";
+    assertThat(get(path + 1).statusCode()).isEqualTo(200);
+
+    try (CapturedLogs logs = CapturedLogs.start()) {
+      HttpResponse<String> response = get(path + 2);
+
+      assertThat(response.statusCode()).as(response.body()).isEqualTo(500);
+      JsonNode error = JSON.readTree(response.body()).get("error");
+      assertThat(error.get("code").asString()).isEqualTo("internal_error");
+      assertThat(error.get("fields")).isEmpty();
+      assertThat(response.body())
+          .doesNotContainIgnoringCase("size", "return", "string", "validat", "body")
+          .doesNotContain(BeanValidationTestController.RETURNED);
+
+      List<String> errors =
+          logs.lines().stream().filter(line -> line.contains("\"ERROR\"")).toList();
+      assertThat(errors).hasSize(1);
+      assertThat(errors.getFirst())
+          .contains("GET /v1/test/validation/broken-returns/{size}")
+          .contains("HandlerMethodValidationException")
+          .doesNotContain(
+              BeanValidationTestController.RETURNED, "brokenReturn", "BeanValidationTest", "Size");
+    }
+
+    BeanValidationTestController.CALLS.set(0);
+    assertThat(fields(refused(get(path + 100)))).containsExactly("size:out_of_range");
+  }
+
   /** Itens de {@code count} campos a partir do {@code w<first>}, na ordem da declaração. */
   private static List<String> wide(int first, int count) {
     return IntStream.range(0, count)
@@ -378,6 +414,14 @@ class BeanValidationContextTest {
             .POST(HttpRequest.BodyPublishers.ofString(json));
     headers.forEach(request::header);
     return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
+  private HttpResponse<String> get(String path) throws Exception {
+    return client.send(
+        HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+            .header("Authorization", ApiProbe.VALID)
+            .build(),
+        HttpResponse.BodyHandlers.ofString());
   }
 
   private static byte[] bytes(int length) {
