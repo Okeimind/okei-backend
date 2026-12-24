@@ -260,7 +260,7 @@ O pom pai liga o `skipITs` do Failsafe ao `skipTests` (`<skipITs>${skipTests}</s
 ./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false -Dit.test=LocalEnvironmentIT   # só os *IT pedidos
 ```
 
-O `-DskipITs=false` passa à frente do valor derivado e roda só os `*IT`, sem os `*Test`. O CI roda `./mvnw -B -Plicense-check verify`, sem `-DskipTests`, e continua rodando os `*IT` de Testcontainers. O `SkipTestsBuildTest` confere a ligação no pom pai e que nenhum módulo fixa outro valor.
+O `-DskipITs=false` passa à frente do valor derivado e roda só os `*IT`, sem os `*Test`. No CI, o job `build` roda `./mvnw -B -Plicense-check verify`, sem `-DskipTests` e com os `*IT` de Testcontainers, menos o `OutboxConcurrencyIT`, que tem um job próprio. O `SkipTestsBuildTest` confere a ligação no pom pai e que nenhum módulo fixa outro valor.
 
 ## Docker disputado
 

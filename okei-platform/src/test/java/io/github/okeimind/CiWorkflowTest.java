@@ -1,33 +1,40 @@
 package io.github.okeimind;
 
+import static io.github.okeimind.WorkflowFiles.job;
+import static io.github.okeimind.WorkflowFiles.load;
+import static io.github.okeimind.WorkflowFiles.map;
+import static io.github.okeimind.WorkflowFiles.runs;
+import static io.github.okeimind.WorkflowFiles.steps;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
-import java.io.Reader;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
+import java.util.TreeSet;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
-import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.yaml.snakeyaml.LoaderOptions;
-import org.yaml.snakeyaml.Yaml;
-import org.yaml.snakeyaml.constructor.SafeConstructor;
 
 /** Confere os workflows do GitHub Actions em .github/workflows. */
 class CiWorkflowTest {
 
-  /** O comando local, mais o volume cheio do estresse do outbox só no push da main. */
+  /** O comando que a máquina local e o README usam, com todas as classes. */
+  static final String LOCAL_COMMAND = "./mvnw -B -Plicense-check verify";
+
   private static final String BUILD_COMMAND =
-      "./mvnw -B -Plicense-check verify"
+      LOCAL_COMMAND + " '-Dfailsafe.excludes=**/OutboxConcurrencyIT.java'";
+
+  /** A classe do estresse, com o volume cheio só no push da main. */
+  private static final String STRESS_COMMAND =
+      "./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false"
+          + " -Dit.test=OutboxConcurrencyIT"
           + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
           + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
 
@@ -38,43 +45,10 @@ class CiWorkflowTest {
           "-Daether.connector.http.retryHandler.count",
           "-Daether.connector.http.retryHandler.interval");
 
-  private static Path workflows;
-
-  @BeforeAll
-  static void locateWorkflows() {
-    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
-    workflows = module.toAbsolutePath().getParent().resolve(".github/workflows");
-  }
-
-  @SuppressWarnings("unchecked")
-  private static Map<Object, Object> load(String file) throws IOException {
-    try (Reader reader = Files.newBufferedReader(workflows.resolve(file), StandardCharsets.UTF_8)) {
-      return (Map<Object, Object>) new Yaml(new SafeConstructor(new LoaderOptions())).load(reader);
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  private static Map<String, Object> map(Object value) {
-    return (Map<String, Object>) value;
-  }
-
-  @SuppressWarnings("unchecked")
-  private static List<Map<String, Object>> steps(Map<Object, Object> workflow, String job) {
-    return (List<Map<String, Object>>) map(map(workflow.get("jobs")).get(job)).get("steps");
-  }
-
   private static Stream<Map<String, Object>> stepsUsing(
       Map<Object, Object> workflow, String job, String action) {
     return steps(workflow, job).stream()
         .filter(step -> String.valueOf(step.get("uses")).startsWith(action + "@"));
-  }
-
-  private static List<String> runs(Map<Object, Object> workflow, String job) {
-    return steps(workflow, job).stream()
-        .map(step -> step.get("run"))
-        .filter(Objects::nonNull)
-        .map(run -> run.toString().strip())
-        .toList();
   }
 
   /** Em YAML 1.1 a chave "on" vira o booleano true. */
@@ -110,7 +84,7 @@ class CiWorkflowTest {
   }
 
   @Test
-  void buildUsesTemurin25AndTheLocalCommand() throws IOException {
+  void buildUsesTemurin25AndTheLocalCommandWithoutTheStressClass() throws IOException {
     Map<Object, Object> ci = load("ci.yml");
 
     assertThat(stepsUsing(ci, "build", "actions/setup-java"))
@@ -119,7 +93,108 @@ class CiWorkflowTest {
             assertThat(map(step.get("with")))
                 .containsEntry("distribution", "temurin")
                 .containsEntry("java-version", "25"));
-    assertThat(runs(ci, "build")).contains(BUILD_COMMAND);
+    assertThat(runs(ci, "build"))
+        .filteredOn(run -> run.contains("mvnw"))
+        .containsExactly(BUILD_COMMAND);
+  }
+
+  @Test
+  void outboxStressRunsOnlyItsClassInParallelWithTheFullVolumeOnPushToMain() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    assertThat(job(ci, "outbox-stress")).doesNotContainKeys("needs", "if");
+    assertThat(((Number) job(ci, "outbox-stress").get("timeout-minutes")).intValue())
+        .isBetween(15, 60);
+    assertThat(stepsUsing(ci, "outbox-stress", "actions/checkout")).hasSize(1);
+    assertThat(stepsUsing(ci, "outbox-stress", "actions/setup-java"))
+        .singleElement()
+        .satisfies(step ->
+            assertThat(map(step.get("with")))
+                .containsEntry("distribution", "temurin")
+                .containsEntry("java-version", "25"));
+    assertThat(runs(ci, "outbox-stress")).containsExactly(STRESS_COMMAND);
+  }
+
+  @Test
+  void resultJobNeedsEveryOtherJobAndAlwaysRuns() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+    TreeSet<String> others = new TreeSet<>(map(ci.get("jobs")).keySet());
+    others.remove("result");
+
+    assertThat(others).contains("build", "outbox-stress", "jdk21-rejected");
+    assertThat((List<?>) job(ci, "result").get("needs"))
+        .map(String::valueOf)
+        .hasSameElementsAs(others);
+    assertThat(job(ci, "result")).containsEntry("if", "always()");
+    assertThat(steps(ci, "result")).hasSize(1);
+    List<String> expected =
+        others.stream().map(name -> name + " ${{ needs." + name + ".result }}").toList();
+    assertThat(results(ci).lines()).containsExactlyInAnyOrderElementsOf(expected);
+  }
+
+  @Test
+  void noJobCanBeSkippedByAConditionOrHaveItsFailureIgnored() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    for (String name : map(ci.get("jobs")).keySet()) {
+      assertThat(job(ci, name)).as(name).doesNotContainKeys("continue-on-error", "strategy");
+      if (!name.equals("result")) {
+        assertThat(job(ci, name)).as(name).doesNotContainKey("if");
+      }
+      for (Map<String, Object> step : steps(ci, name)) {
+        assertThat(step).as(name).doesNotContainKey("continue-on-error");
+        assertThat(step.getOrDefault("if", "failure()")).as(name).isEqualTo("failure()");
+        if (step.containsKey("run")) {
+          assertThat(step).as(name + ": " + step.get("name")).doesNotContainKey("if");
+        }
+      }
+    }
+  }
+
+  /** Roda o passo de verdade, com as conclusões no lugar das expressões do GitHub. */
+  @ParameterizedTest
+  @CsvSource(
+      value = {
+        "success, success, success, 0",
+        "failure, success, success, 1",
+        "success, failure, success, 1",
+        "success, cancelled, success, 1",
+        "success, skipped, success, 1",
+        "success, success, skipped, 1",
+        "success, '', success, 1",
+        "success, success, '', 1",
+        "success, neutral, success, 1"
+      })
+  void resultStepAcceptsOnlySuccess(String build, String stress, String jdk21, int exitCode)
+      throws Exception {
+    Map<Object, Object> ci = load("ci.yml");
+    String results =
+        results(ci)
+            .replace("${{ needs.build.result }}", build)
+            .replace("${{ needs.outbox-stress.result }}", stress)
+            .replace("${{ needs.jdk21-rejected.result }}", jdk21);
+    assertThat(results).doesNotContain("${{");
+    ProcessBuilder builder = new ProcessBuilder("bash", "-e", "-c", runs(ci, "result").getFirst());
+    builder.environment().put("RESULTS", results);
+    builder.redirectErrorStream(true);
+
+    Process process = builder.start();
+    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
+
+    assertThat(process.exitValue()).as(output).isEqualTo(exitCode);
+  }
+
+  private static String results(Map<Object, Object> ci) {
+    return map(steps(ci, "result").getFirst().get("env")).get("RESULTS").toString();
+  }
+
+  @Test
+  void aPushKeepsItsOwnRunAndOnlyPullRequestsCancelTheOlderOne() throws IOException {
+    assertThat(map(load("ci.yml").get("concurrency")))
+        .containsEntry(
+            "group", "ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}")
+        .containsEntry("cancel-in-progress", "${{ github.event_name == 'pull_request' }}");
   }
 
   @Test
@@ -169,7 +244,7 @@ class CiWorkflowTest {
   }
 
   @Test
-  void bothJobsRetryTheMavenRepositoryWithTheSameSettings() throws IOException {
+  void everyMavenJobRetriesTheRepositoryWithTheSameSettings() throws IOException {
     assertSameRetrySettings(load("ci.yml"));
   }
 
@@ -206,7 +281,7 @@ class CiWorkflowTest {
 
   @Test
   void mavenCacheFallsBackToTheLatestEntryAndOnlyTheBuildSavesIt() throws IOException {
-    assertCacheFallsBackAndJdk21OnlyRestores(load("ci.yml"));
+    assertCacheFallsBackAndOnlyTheBuildSavesIt(load("ci.yml"));
   }
 
   @Test
@@ -215,7 +290,7 @@ class CiWorkflowTest {
     Map<String, Object> with = cacheWith(ci, "build", "actions/cache");
     with.remove("restore-keys");
 
-    assertThatThrownBy(() -> assertCacheFallsBackAndJdk21OnlyRestores(ci))
+    assertThatThrownBy(() -> assertCacheFallsBackAndOnlyTheBuildSavesIt(ci))
         .isInstanceOf(AssertionError.class);
   }
 
@@ -225,7 +300,7 @@ class CiWorkflowTest {
     Map<String, Object> with = cacheWith(ci, "jdk21-rejected", "actions/cache/restore");
     with.put("key", with.get("key") + "-jdk21");
 
-    assertThatThrownBy(() -> assertCacheFallsBackAndJdk21OnlyRestores(ci))
+    assertThatThrownBy(() -> assertCacheFallsBackAndOnlyTheBuildSavesIt(ci))
         .isInstanceOf(AssertionError.class);
   }
 
@@ -235,18 +310,21 @@ class CiWorkflowTest {
     stepsUsing(ci, "jdk21-rejected", "actions/cache/restore")
         .forEach(step -> step.put("uses", step.get("uses").toString().replace("/restore@", "@")));
 
-    assertThatThrownBy(() -> assertCacheFallsBackAndJdk21OnlyRestores(ci))
+    assertThatThrownBy(() -> assertCacheFallsBackAndOnlyTheBuildSavesIt(ci))
         .isInstanceOf(AssertionError.class);
   }
 
   /**
    * O valor efetivo de {@code MAVEN_ARGS} no passo do Maven de cada job (o do passo, senão o do
-   * job, senão o do workflow) é o mesmo nos dois jobs e traz as duas propriedades de repetição. O
+   * job, senão o do workflow) é o mesmo nos três jobs e traz as duas propriedades de repetição. O
    * valor fica declarado no workflow, uma vez.
    */
   private static void assertSameRetrySettings(Map<Object, Object> ci) {
     String declared = String.valueOf(map(ci.get("env")).get(MAVEN_ARGS));
     String build = effectiveEnv(ci, "build", mavenStep(ci, "build", BUILD_COMMAND), MAVEN_ARGS);
+    String stress =
+        effectiveEnv(
+            ci, "outbox-stress", mavenStep(ci, "outbox-stress", STRESS_COMMAND), MAVEN_ARGS);
     String jdk21 =
         effectiveEnv(
             ci, "jdk21-rejected", mavenStep(ci, "jdk21-rejected", JDK21_COMMAND), MAVEN_ARGS);
@@ -256,17 +334,18 @@ class CiWorkflowTest {
       assertThat(build).as("build step").containsPattern(property + "=\\d+");
     }
     assertThat(build).as("build step").isEqualTo(declared);
+    assertThat(stress).as("stress step").isEqualTo(build);
     assertThat(jdk21).as("jdk21 step").isEqualTo(build);
   }
 
   /**
-   * O build restaura e salva o cache do Maven com uma chave de reserva por prefixo. O job do JDK 21
-   * roda depois do build, só restaura (nunca salva um cache parcial) e usa o mesmo caminho, a mesma
-   * chave e a mesma reserva. Nenhum dos dois liga o cache do setup-java, que não tem reserva.
+   * O build restaura e salva o cache do Maven com uma chave de reserva por prefixo. Os outros jobs
+   * do Maven só restauram (nunca salvam um cache parcial) e usam o mesmo caminho, a mesma chave e a
+   * mesma reserva; o do JDK 21 roda depois do build. Nenhum liga o cache do setup-java, que não tem
+   * reserva.
    */
-  private static void assertCacheFallsBackAndJdk21OnlyRestores(Map<Object, Object> ci) {
+  private static void assertCacheFallsBackAndOnlyTheBuildSavesIt(Map<Object, Object> ci) {
     Map<String, Object> build = cacheWith(ci, "build", "actions/cache");
-    Map<String, Object> jdk21 = cacheWith(ci, "jdk21-rejected", "actions/cache/restore");
 
     String key = String.valueOf(build.get("key"));
     String fallback = String.valueOf(build.get("restore-keys")).strip();
@@ -274,13 +353,15 @@ class CiWorkflowTest {
     assertThat(key).contains("hashFiles(").contains("pom.xml");
     assertThat(fallback).isNotBlank().doesNotContain("hashFiles(");
     assertThat(key).startsWith(fallback);
-    assertThat(jdk21)
-        .containsEntry("path", build.get("path"))
-        .containsEntry("key", build.get("key"))
-        .containsEntry("restore-keys", build.get("restore-keys"));
-    assertThat(stepsUsing(ci, "jdk21-rejected", "actions/cache")).isEmpty();
+    for (String job : List.of("outbox-stress", "jdk21-rejected")) {
+      assertThat(cacheWith(ci, job, "actions/cache/restore"))
+          .containsEntry("path", build.get("path"))
+          .containsEntry("key", build.get("key"))
+          .containsEntry("restore-keys", build.get("restore-keys"));
+      assertThat(stepsUsing(ci, job, "actions/cache")).isEmpty();
+    }
     assertThat(map(map(ci.get("jobs")).get("jdk21-rejected")).get("needs")).isEqualTo("build");
-    for (String job : List.of("build", "jdk21-rejected")) {
+    for (String job : List.of("build", "outbox-stress", "jdk21-rejected")) {
       assertThat(stepsUsing(ci, job, "actions/setup-java"))
           .allSatisfy(step -> assertThat(map(step.get("with"))).doesNotContainKey("cache"));
     }

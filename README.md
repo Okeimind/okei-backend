@@ -294,7 +294,7 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável
 
 O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
 
-O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
+O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando, com o estresse do outbox num job à parte (seção "CI").
 
 Dependência com mais de uma licença passa quando uma delas está em `allowed`, mesmo que outra esteja em `denied`. A isca `license-dual-one-denied` declara MIT ou GPL-2.0, nas duas ordens, e passa; o plugin registra que a GPL-2.0 fica aceita porque a dependência também tem a MIT. A isca `license-dual-both-denied`, com AGPL-3.0 ou GPL-3.0, falha.
 
@@ -310,8 +310,19 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 
 | Workflow | O que faz |
 |---|---|
-| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. No push para a `main`, passa também `-Dokei.outbox.stress.committed=200000`, o volume cheio do estresse do outbox (`docs/dev/outbox.md`). Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
+| `ci.yml` | Build, testes, licenças, SBOM e a recusa do JDK 21, nos jobs da tabela abaixo. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
+
+Jobs do `ci.yml`:
+
+| Job | O que faz |
+|---|---|
+| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT`, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Limite de 30 minutos. |
+| `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
+| `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
+
+Os três primeiros usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
 
 ## Hooks de pre-commit e commit-msg
 

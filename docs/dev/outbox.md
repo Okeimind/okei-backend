@@ -138,6 +138,8 @@ O volume do estresse é de 5.000 transações confirmadas por rodada. A propried
 ./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false -Dit.test=OutboxConcurrencyIT -Dokei.outbox.stress.committed=200000
 ```
 
-No CI de um push para a `main`, o teste falha se receber menos de 200.000. Ele reconhece esse caso por `GITHUB_EVENT_NAME` e `GITHUB_REF`, que o GitHub Actions define em todo job. Pull request fica com o volume comum.
+No CI, quem roda a classe é o job `outbox-stress`, em paralelo ao `build`: com 200.000 no push para a `main` e com o volume comum, 5.000, no pull request. No push para a `main`, o teste falha se receber menos de 200.000. Ele reconhece esse caso por `GITHUB_EVENT_NAME` e `GITHUB_REF`, que o GitHub Actions define em todo job.
+
+O job `build` do CI não roda essa classe, e o relatório do JaCoCo que ele publica não traz a cobertura dela. O `verify` local roda a classe, com o volume comum.
 
 As regras do `ArchitectureTest` sobre o outbox estão no README.
