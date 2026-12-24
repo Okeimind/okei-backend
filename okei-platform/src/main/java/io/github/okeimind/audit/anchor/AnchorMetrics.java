@@ -1,10 +1,12 @@
 package io.github.okeimind.audit.anchor;
 
+import io.github.okeimind.shared.ClockAnomaly;
 import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.EnumMap;
 import java.util.HashMap;
@@ -44,7 +46,14 @@ public final class AnchorMetrics {
   private final Map<String, LastSuccessGauge> checkpoints = new HashMap<>();
   private final Map<String, LastSuccessGauge> conferences = new HashMap<>();
 
-  public AnchorMetrics(MeterRegistry registry) {
+  private final Clock clock;
+  private final ClockAnomaly checkpointClock;
+  private final ClockAnomaly conferenceClock;
+
+  public AnchorMetrics(MeterRegistry registry, Clock clock) {
+    this.clock = clock;
+    this.checkpointClock = new ClockAnomaly(registry, "checkpoint");
+    this.conferenceClock = new ClockAnomaly(registry, "conference");
     for (String environment : CheckpointWorm.ENVIRONMENTS) {
       Map<AnchorAlert, Counter> byAlert = new EnumMap<>(AnchorAlert.class);
       for (AnchorAlert alert : AnchorAlert.values()) {
@@ -68,6 +77,7 @@ public final class AnchorMetrics {
           environment,
           new LastSuccessGauge(
               registry,
+              clock,
               CHECKPOINT_LAST_SUCCESS,
               "Instante do último checkpoint gravado, em segundos desde a época",
               tags));
@@ -75,6 +85,7 @@ public final class AnchorMetrics {
           environment,
           new LastSuccessGauge(
               registry,
+              clock,
               CONFERENCE_LAST_SUCCESS,
               "Instante da última conferência diária concluída, em segundos desde a época",
               tags));
@@ -109,13 +120,30 @@ public final class AnchorMetrics {
     halted.get(environment).set(value ? 1 : 0);
   }
 
-  /** O ambiente tem um checkpoint gravado neste instante. Um anterior ao conhecido não conta. */
+  /** Esta instância gravou um checkpoint do ambiente neste instante. */
   void checkpointed(String environment, Instant at) {
-    checkpoints.get(environment).advance(at);
+    checkpoints.get(environment).concluded(at);
+  }
+
+  /**
+   * O último checkpoint do ambiente, achado no banco, conta com o {@code created_at} dele. No
+   * futuro, não é publicado e conta como anomalia de relógio: até ele passar nenhum outro
+   * checkpoint é devido, e a âncora parada pareceria recente.
+   */
+  void checkpointFound(String environment, Instant createdAt) {
+    if (createdAt.isAfter(clock.instant())) {
+      checkpointClock.record();
+    } else {
+      checkpoints.get(environment).restored(createdAt);
+    }
   }
 
   /** A conferência do ambiente terminou neste instante. */
   void conferred(String environment, Instant at) {
-    conferences.get(environment).advance(at);
+    LastSuccessGauge gauge = conferences.get(environment);
+    if (gauge.ahead()) {
+      conferenceClock.record();
+    }
+    gauge.concluded(at);
   }
 }

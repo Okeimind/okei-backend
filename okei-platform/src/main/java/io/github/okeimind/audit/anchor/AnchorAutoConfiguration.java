@@ -55,8 +55,8 @@ public class AnchorAutoConfiguration {
   static final Duration DEFAULT_TSA_READ_TIMEOUT = Duration.ofSeconds(10);
 
   @Bean
-  AnchorMetrics anchorMetrics(ObjectProvider<MeterRegistry> registry) {
-    return new AnchorMetrics(registry.getIfAvailable(SimpleMeterRegistry::new));
+  AnchorMetrics anchorMetrics(ObjectProvider<MeterRegistry> registry, Clock clock) {
+    return new AnchorMetrics(registry.getIfAvailable(SimpleMeterRegistry::new), clock);
   }
 
   @Bean

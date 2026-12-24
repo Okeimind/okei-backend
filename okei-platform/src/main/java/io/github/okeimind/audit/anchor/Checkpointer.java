@@ -163,22 +163,14 @@ public final class Checkpointer {
   void publishLastCheckpoints() {
     try {
       for (String environment : CheckpointWorm.ENVIRONMENTS) {
-        store.read(environment).last().ifPresent(last -> publishFound(environment, last));
+        store
+            .read(environment)
+            .last()
+            .ifPresent(last -> metrics.checkpointFound(environment, last.header().createdAt()));
       }
     } catch (RuntimeException e) {
       // Só a classe: a mensagem pode trazer detalhe do banco
       LOG.warn("anchor last checkpoint not read at startup: failure={}", e.getClass().getName());
-    }
-  }
-
-  /**
-   * O checkpoint achado conta com o {@code created_at} dele. Um instante no futuro não é publicado:
-   * até ele passar, nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
-   */
-  private void publishFound(String environment, StoredCheckpoint found) {
-    Instant createdAt = found.header().createdAt();
-    if (!createdAt.isAfter(clock.instant())) {
-      metrics.checkpointed(environment, createdAt);
     }
   }
 
@@ -211,7 +203,7 @@ public final class Checkpointer {
     metrics.halted(environment, false);
     Optional<StoredCheckpoint> last = reconciliation.last();
     // Já conferido com a WORM: pode ser de outra instância, ou regravado depois de uma queda
-    last.ifPresent(stored -> publishFound(environment, stored));
+    last.ifPresent(stored -> metrics.checkpointFound(environment, stored.header().createdAt()));
 
     List<AnchorLeaf> heads = store.advancedHeads(environment);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);

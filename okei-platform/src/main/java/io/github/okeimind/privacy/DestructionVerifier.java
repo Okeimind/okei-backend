@@ -3,6 +3,7 @@ package io.github.okeimind.privacy;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
+import io.github.okeimind.shared.ClockAnomaly;
 import io.github.okeimind.shared.LastSuccessGauge;
 import io.github.okeimind.shared.WormPort;
 import io.micrometer.core.instrument.Counter;
@@ -123,6 +124,7 @@ public final class DestructionVerifier {
   private final List<Check> extraChecks;
   private final Clock clock;
   private final LastSuccessGauge lastSuccess;
+  private final ClockAnomaly clockAnomaly;
   private final Map<Alert, AtomicInteger> gauges = new EnumMap<>(Alert.class);
   private final Counter passedRuns;
   private final Counter failedRuns;
@@ -139,9 +141,11 @@ public final class DestructionVerifier {
     this.worm = new WormTombstones(worm);
     this.extraChecks = List.copyOf(extraChecks);
     this.clock = clock;
+    this.clockAnomaly = new ClockAnomaly(registry, "destruction_verifier");
     this.lastSuccess =
         new LastSuccessGauge(
             registry,
+            clock,
             LAST_SUCCESS_METRIC,
             "Instante da última verificação de destruição concluída, em segundos desde a época",
             Tags.empty());
@@ -209,7 +213,10 @@ public final class DestructionVerifier {
 
     Report report = new Report(findings, investigate);
     publish(report);
-    lastSuccess.advance(clock.instant());
+    if (lastSuccess.ahead()) {
+      clockAnomaly.record();
+    }
+    lastSuccess.concluded(clock.instant());
     return report;
   }
 

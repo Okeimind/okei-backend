@@ -2,6 +2,7 @@ package io.github.okeimind.privacy.internal.keys;
 
 import io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier.Finding;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository.State;
+import io.github.okeimind.shared.ClockAnomaly;
 import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -30,6 +31,7 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -178,6 +180,7 @@ public final class KeystoreRewrite {
   private final @Nullable KeystoreWalCycle walCycle;
   private final Instant started;
   private final LastSuccessGauge roundLastSuccess;
+  private final ClockAnomaly clockAnomaly;
   private final Map<String, LastSuccessGauge> lastSuccessGauges = new ConcurrentHashMap<>();
   private final Map<String, AtomicLong> overdueGauges = new ConcurrentHashMap<>();
   private volatile Map<Integer, State> lastKnown = Map.of();
@@ -229,9 +232,11 @@ public final class KeystoreRewrite {
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
       overdueGauge(Integer.toString(remainder));
     }
+    this.clockAnomaly = new ClockAnomaly(registry, "keystore_rewrite");
     this.roundLastSuccess =
         new LastSuccessGauge(
             registry,
+            clock,
             ROUND_LAST_SUCCESS_METRIC,
             "Instante do fim da última rodada diária da reescrita, em segundos desde a época",
             Tags.empty());
@@ -244,7 +249,9 @@ public final class KeystoreRewrite {
    */
   public void publishLastSuccesses() {
     try {
-      publish(states.states());
+      Map<Integer, State> known = states.states();
+      checkClock(known);
+      publish(known);
       if (walCycle != null) {
         walCycle.publishLastSuccess();
       }
@@ -280,6 +287,7 @@ public final class KeystoreRewrite {
       return new Round(
           List.of(), verified, findings, overdue(List.of(), unreachable()), walCycle());
     }
+    checkClock(known);
     List<PartitionResult> results = new ArrayList<>();
     for (SignerKeyPartition partition : partitions) {
       State state = partition.expected() ? known.get(partition.remainder()) : null;
@@ -343,17 +351,31 @@ public final class KeystoreRewrite {
     }
   }
 
+  /** Um instante gravado no futuro soma uma anomalia por leitura do estado. */
+  private void checkClock(Map<Integer, State> known) {
+    Instant now = clock.instant();
+    if (known.values().stream()
+        .flatMap(state -> Stream.concat(state.lastSuccess().stream(), state.lastAttempt().stream()))
+        .anyMatch(at -> at.isAfter(now))) {
+      clockAnomaly.record();
+    }
+  }
+
+  /**
+   * A partição é devida. Um instante no futuro conta como vencido: a data dele não diz quando foi a
+   * última reescrita, e esperar por ela pararia o controle.
+   */
   private boolean due(@Nullable State state, Instant now) {
     if (state == null) {
       return true;
     }
     if (state.lastSuccess().isPresent()
-        && Duration.between(state.lastSuccess().get(), now).compareTo(MIN_INTERVAL) < 0) {
+        && !ClockAnomaly.elapsed(state.lastSuccess().get(), now, MIN_INTERVAL)) {
       return false;
     }
     return state.consecutiveFailures() == 0
         || state.lastAttempt().isEmpty()
-        || Duration.between(state.lastAttempt().get(), now).compareTo(retryInterval) >= 0;
+        || ClockAnomaly.elapsed(state.lastAttempt().get(), now, retryInterval);
   }
 
   /** Reescreve uma partição numa conexão própria, sem transação. */
@@ -453,16 +475,21 @@ public final class KeystoreRewrite {
    * restos reescritos em menos de 23 h, a rodada terminou no instante do último. Fora disso ela
    * está em curso ou tem partição atrasada, e o valor não muda; se o processo ainda não conhece
    * nenhum, porque acabou de subir, publica o instante da partição mais antiga, que não esconde a
-   * idade de nenhuma. Se algum resto nunca teve reescrita bem-sucedida, não publica nada.
+   * idade de nenhuma. Se algum resto nunca teve reescrita bem-sucedida, ou tem uma datada do
+   * futuro, não publica nada.
    */
   private void publish(Map<Integer, State> known) {
     known.forEach((remainder, state) ->
-        state.lastSuccess().ifPresent(at -> lastSuccessGauge(Integer.toString(remainder)).set(at)));
+        state
+            .lastSuccess()
+            .ifPresent(at -> lastSuccessGauge(Integer.toString(remainder)).restored(at)));
+    Instant now = clock.instant();
     List<Instant> successes =
         IntStream.range(0, SignerKeyPartition.MODULUS)
             .mapToObj(known::get)
             .filter(Objects::nonNull)
             .flatMap(state -> state.lastSuccess().stream())
+            .filter(at -> !at.isAfter(now))
             .sorted()
             .toList();
     if (successes.size() < SignerKeyPartition.MODULUS) {
@@ -471,16 +498,16 @@ public final class KeystoreRewrite {
     Instant oldest = successes.getFirst();
     Instant newest = successes.getLast();
     if (Duration.between(oldest, newest).compareTo(MIN_INTERVAL) < 0) {
-      roundLastSuccess.advance(newest);
+      roundLastSuccess.restored(newest);
     } else {
-      roundLastSuccess.setIfUnknown(oldest);
+      roundLastSuccess.restoredIfUnknown(oldest);
     }
   }
 
   /**
    * Confere a idade da última reescrita bem-sucedida de cada partição listada e de cada resto com
-   * estado, e alerta as que têm 24 h ou mais. Sem reescrita gravada, a referência é a subida da
-   * instância.
+   * estado, e alerta as que têm 24 h ou mais, ou uma data no futuro. Sem reescrita gravada, a
+   * referência é a subida da instância.
    */
   private Set<String> overdue(List<SignerKeyPartition> partitions, Map<Integer, State> known) {
     Map<String, Instant> reference = new TreeMap<>();
@@ -492,7 +519,7 @@ public final class KeystoreRewrite {
     Instant now = clock.instant();
     Set<String> overdue = new TreeSet<>();
     reference.forEach((label, last) -> {
-      boolean late = Duration.between(last, now).compareTo(OVERDUE_AFTER) >= 0;
+      boolean late = ClockAnomaly.elapsed(last, now, OVERDUE_AFTER);
       overdueGauge(label).set(late ? 1 : 0);
       if (late) {
         overdue.add(label);
@@ -599,6 +626,7 @@ public final class KeystoreRewrite {
         key ->
             new LastSuccessGauge(
                 registry,
+                clock,
                 LAST_SUCCESS_METRIC,
                 "Instante da última reescrita da partição, em segundos desde a época",
                 tags(key)));
