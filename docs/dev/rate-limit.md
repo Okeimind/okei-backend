@@ -83,14 +83,14 @@ Numa instância só, a tabela nunca passa do teto. Com várias, o teto é aproxi
 
 ## Teto de linhas novas por endereço
 
-Quem tem uma faixa grande de IPv6 troca de rede de 64 bits a cada requisição, e cada rede nova criaria uma linha. Nas quatro classes de rota pública e na das falhas por endereço, o `BucketCreationRate` limita as linhas que cada instância cria a `max-new-buckets-per-minute` (1.000) por classe, nos últimos 60 segundos. A janela anda com cada requisição: o lugar volta um minuto depois da criação que o ocupou, e não na virada do minuto do relógio.
+Quem tem uma faixa grande de IPv6 troca de rede de 64 bits a cada requisição, e cada rede nova criaria uma linha. Nas quatro classes de rota pública e na das falhas por endereço, o `NewKeyRateCeiling` limita as linhas que cada instância cria a `max-new-buckets-per-minute` (1.000) por classe, nos últimos 60 segundos. A janela anda com cada requisição: o lugar volta um minuto depois da criação que o ocupou, e não na virada do minuto do relógio.
 
 - O endereço que já tem linha passa sempre, continua no seu balde e não conta. Saber disso custa uma consulta pela chave primária a cada comando dessas classes.
 - Acima do teto, o endereço novo não cria linha e tem o destino da chave nova com o mapa local no teto: segue sem limite na troca do token e em assinar, e gasta do balde de transbordo da instância no validador e nas falhas de autenticação. A requisição conta em `okei.ratelimit.decision` com `result=local_full`.
 - A credencial correta continua sem passar por esses baldes.
 - A conta fica na memória da instância. Um contador no banco seria uma linha que toda requisição de endereço novo atualiza, uma disputa que o atacante provoca quando quer. Com K instâncias, o ritmo máximo é K vezes o teto.
 
-O teto segura o ritmo, e não o total: as linhas vencidas ficam na tabela até a limpeza em lote.
+O teto segura o ritmo, e não o total. Ele não apaga nada: as linhas vencidas são apagadas por outro job, do papel `worker`, que ainda não existe.
 
 ## Ordem dos filtros
 
@@ -169,6 +169,8 @@ Com os sete mapas cheios nos tetos padrão (700.000 chaves), os baldes locais oc
 
 As fichas gastas no balde local não chegam ao banco. Quando o banco volta a decidir, o balde local passa a valer o saldo visto no global menos o que foi gasto só nele e que o tempo ainda não repôs; uma disputa seguinte não recomeça do saldo cheio. As requisições que o banco aprova nesse intervalo seguem o balde global, e o saldo local pode ficar negativo, até uma capacidade. Nesse caso a chave leva até o dobro da janela (20 s no padrão) para encher.
 
+A métrica `okei.ratelimit.decision` leva `bucket` (o rótulo da classe) e `result`, que é uma lista fechada: `queue_full` (grupo da chave cheio), `table_full` (teto de baldes de `key_id` na tabela) e `local_full` (mapa local no teto ou linhas novas do minuto esgotadas).
+
 A métrica `okei.ratelimit.store_failure` leva `bucket` (o rótulo da classe) e `result` (`contended`, `unavailable` ou `saturated`), sem identificador. A linha de log `ratelimit_store_unavailable bucket=<classe> result=<resultado>` sai para `unavailable` e `saturated`, sem exceção, identificador nem endereço, porque a mensagem de um erro do banco pode trazer o valor da chave. A `contended` fica só na métrica: quem a provoca é a rajada, e uma linha por requisição faria do log um amplificador. O alerta sobre o sinal fica com a operação.
 
 No modo degradado, o pior caso por credencial é a capacidade vezes o número de instâncias, enquanto a degradação durar. A razão de não falhar fechado continua: o estado fica no mesmo PostgreSQL do negócio, e nenhum segredo depende do limitador para resistir a força bruta. O limitador protege capacidade e custo.
@@ -246,14 +248,16 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, em toda classe e em toda origem do 429, e a chave do balde separada por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |
 | `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; quem segurava um balde removido gasta do novo; o saldo negativo é pago com o tempo; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |
+| `RateLimitSignalsTest` | A lista fechada dos resultados das duas métricas, e só a classe e o resultado como rótulos. |
+| `RateLimitDocsTest` | Este guia declara os tetos da tabela, o que é aproximado entre instâncias, quem apaga as linhas vencidas e os resultados da métrica. |
 | `RateLimitStoreFailureTest` | Gerenciador que lança, que devolve a tabela ausente, que devolve 55P03, que demora mais que o prazo e que segura a única vaga: o balde local decide (100 passam, a 101ª recebe 429); sinal só para `unavailable` e `saturated`; com o mapa da classe no teto, a chave nova segue sem limite na credencial e na página de assinatura e divide o balde de transbordo no validador e nas falhas, e o mesmo vale para o endereço acima do teto de linhas novas; encher uma classe não muda a decisão da credencial; o balde local nasce do último saldo visto. |
 | `BucketCeilingTest` | O teto de linhas de uma classe: a chave nova para nele, também com chamadas simultâneas, e a conhecida segue; uma contagem por segundo; linhas vencidas saem no teto; contagem que falha vale como teto cheio. |
-| `BucketCreationRateTest` | O teto de linhas novas por minuto: a chave nova para nele, também com chamadas simultâneas; a conhecida passa e não conta; o lugar volta 60 segundos depois da criação, e a virada do minuto do relógio não o devolve. |
+| `NewKeyRateCeilingTest` | O teto de linhas novas por minuto: a chave nova para nele, também com chamadas simultâneas; a conhecida passa e não conta; o lugar volta 60 segundos depois da criação, e a virada do minuto do relógio não o devolve. |
 | `AuthFailureLimiterTest` | A 31ª falha do endereço e a do `key_id`; toda falha conta nos dois baldes; a maior espera; sem `key_id`, só o endereço; o balde de transbordo. |
 | `ApiKeyAuthenticationFilterTest` | O 429 no lugar do 401 só depois da autenticação, com `Retry-After`; a credencial correta não consulta os baldes das falhas. |
 | `AuthFailureThrottleIT` | Pela cadeia real: a 31ª falha do endereço e a do `key_id`, a mesma resposta para o que existe e o que não existe, todo tipo de falha conta e a credencial correta segue até o limite dela. |
 | `AuthFailureCeilingIT` | Com o teto em 5: `key_id` inventados não passam dele e dividem o transbordo; quem já tinha balde fica no seu; as linhas vencidas abrem lugar. |
-| `AddressBucketCreationIT` | Com o teto em 5: centenas de redes de 64 bits criam 5 linhas por classe; assinar nunca é recusado, o validador e as falhas dividem o transbordo; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
+| `NewKeyRateCeilingIT` | Com o teto em 5: centenas de redes de 64 bits criam 5 linhas por classe; assinar nunca é recusado, o validador e as falhas dividem o transbordo; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
 | `RateLimitKeyConfigTest` | No papel `api` fora do modo local, sem a chave, com 31 bytes ou igual à do cursor a aplicação não sobe e a mensagem não traz valor; com 32 bytes e diferente, sobe; no modo local, as duas chaves geradas são diferentes; o tempo máximo padrão é 200 ms. |
 | `HmacKeysTest` | Lista literal de `HmacKeys.PROPERTIES`; propriedade fora da lista recusada; fora do modo local, sem a chave, recusa em qualquer perfil; chaves iguais recusadas. |
 | `ApiRoleRegistrationTest` | Nos quatro papéis: a cadeia da `/v1/**`, o filtro de chave, o limitador, o teto de corpo, a conta-alvo, a paginação e as rotas da `/v1` só no `api`; nos outros, 404 no modelo de erro, também para um `POST` acima de 256 KiB, e nenhuma chave de HMAC. |

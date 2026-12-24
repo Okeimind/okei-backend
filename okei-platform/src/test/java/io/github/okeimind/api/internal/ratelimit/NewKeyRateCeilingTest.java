@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
  * já tem linha passa e não conta; e o lugar volta quando a criação completa um minuto, sem folga na
  * virada do minuto do relógio.
  */
-class BucketCreationRateTest {
+class NewKeyRateCeilingTest {
 
   private final MutableClock clock =
       new MutableClock(Instant.parse("2026-12-23T10:00:30Z"), ZoneOffset.UTC);
@@ -33,7 +33,7 @@ class BucketCreationRateTest {
 
   @Test
   void newKeysStopAtTheCeilingAndKnownKeysKeepPassing() {
-    BucketCreationRate rate = rate(3);
+    NewKeyRateCeiling rate = rate(3);
 
     assertThat(createUpTo(rate, 0, 1_000)).isEqualTo(3);
 
@@ -47,7 +47,7 @@ class BucketCreationRateTest {
   /** Quem já tem linha não gasta o lugar das chaves novas. */
   @Test
   void knownKeysDoNotCount() {
-    BucketCreationRate rate = rate(3);
+    NewKeyRateCeiling rate = rate(3);
     rows.add(500);
 
     for (int i = 0; i < 100; i++) {
@@ -60,7 +60,7 @@ class BucketCreationRateTest {
   /** Cada lugar volta 60 segundos depois da criação que o ocupou, e nem um instante antes. */
   @Test
   void roomReturnsAMinuteAfterEachCreation() {
-    BucketCreationRate rate = rate(3);
+    NewKeyRateCeiling rate = rate(3);
     assertThat(createUpTo(rate, 0, 1)).isEqualTo(1);
     clock.advance(Duration.ofSeconds(20));
     assertThat(createUpTo(rate, 10, 20)).isEqualTo(2);
@@ -80,7 +80,7 @@ class BucketCreationRateTest {
 
   @Test
   void simultaneousNewKeysNeverPassTheCeiling() throws Exception {
-    BucketCreationRate rate = rate(50);
+    NewKeyRateCeiling rate = rate(50);
     ExecutorService callers = Executors.newFixedThreadPool(8);
     try {
       List<Future<Integer>> created = new ArrayList<>();
@@ -119,8 +119,8 @@ class BucketCreationRateTest {
           inside.decrementAndGet();
           return clock.instant();
         };
-    BucketCreationRate rate =
-        new BucketCreationRate(key -> false, 1, meeting.withZone(ZoneOffset.UTC));
+    NewKeyRateCeiling rate =
+        new NewKeyRateCeiling(key -> false, 1, meeting.withZone(ZoneOffset.UTC));
     ExecutorService callers = Executors.newFixedThreadPool(2);
     try {
       Future<Boolean> first = callers.submit(() -> rate.admits(key(1)));
@@ -140,12 +140,12 @@ class BucketCreationRateTest {
         .hasMessage("rate limit new buckets per minute must be at least 1");
   }
 
-  private BucketCreationRate rate(int maxPerMinute) {
-    return new BucketCreationRate(key -> rows.contains(number(key)), maxPerMinute, clock);
+  private NewKeyRateCeiling rate(int maxPerMinute) {
+    return new NewKeyRateCeiling(key -> rows.contains(number(key)), maxPerMinute, clock);
   }
 
   /** Cria a linha de cada chave aceita, como o consumo faz, e diz quantas passaram. */
-  private int createUpTo(BucketCreationRate rate, int from, int to) {
+  private int createUpTo(NewKeyRateCeiling rate, int from, int to) {
     int admitted = 0;
     for (int i = from; i < to; i++) {
       if (rate.admits(key(i))) {

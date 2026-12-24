@@ -33,7 +33,7 @@ import org.springframework.test.context.TestPropertySource;
       "okei.api.rate-limit.statement-timeout=5s",
       "okei.api.rate-limit.store-timeout=5s"
     })
-class AddressBucketCreationIT extends ApiTestBase {
+class NewKeyRateCeilingIT extends ApiTestBase {
 
   private static final int CEILING = 5;
   private static final int SIGN_PER_MINUTE = 30;

@@ -17,7 +17,7 @@ import java.util.function.Predicate;
  * atualizasse seria um ponto de disputa que o atacante escolhe. A chave aceita conta mesmo que o
  * consumo dela falhe em seguida.
  */
-public final class BucketCreationRate implements BucketAdmission {
+public final class NewKeyRateCeiling implements BucketAdmission {
 
   /** Janela da conta. */
   static final Duration WINDOW = Duration.ofMinutes(1);
@@ -33,7 +33,7 @@ public final class BucketCreationRate implements BucketAdmission {
    * @param known se a chave já tem linha na tabela
    * @param maxPerMinute linhas novas por minuto, no mínimo 1
    */
-  public BucketCreationRate(Predicate<byte[]> known, int maxPerMinute, Clock clock) {
+  public NewKeyRateCeiling(Predicate<byte[]> known, int maxPerMinute, Clock clock) {
     if (maxPerMinute < 1) {
       throw new IllegalArgumentException("rate limit new buckets per minute must be at least 1");
     }

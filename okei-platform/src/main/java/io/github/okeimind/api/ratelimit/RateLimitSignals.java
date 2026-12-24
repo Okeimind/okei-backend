@@ -13,9 +13,8 @@ import org.slf4j.LoggerFactory;
  * <ul>
  *   <li>{@value #STORE_FAILURE_METRIC}: consulta que não voltou com o balde global, com {@code
  *       result} {@code contended}, {@code unavailable} ou {@code saturated}.
- *   <li>{@value #DECISION_METRIC}: decisão que não é falha do armazenamento, com {@code result}
- *       {@code queue_full} (grupo da chave cheio) ou {@code local_full} (mapa local da classe no
- *       teto: a chave nova seguiu sem limite ou gastou do balde de transbordo da classe).
+ *   <li>{@value #DECISION_METRIC}: decisão que não é falha do armazenamento, com {@code result} da
+ *       lista fechada {@link DecisionResult}.
  *   <li>Linha {@value #SIGNAL} para {@code unavailable} e {@code saturated}. A {@code contended}
  *       fica só na métrica, porque quem a provoca é a rajada, e a linha por requisição faria do log
  *       um amplificador.
@@ -31,6 +30,30 @@ final class RateLimitSignals {
 
   /** Sinal de log do armazenamento fora do ar ou sem vaga. */
   static final String SIGNAL = "ratelimit_store_unavailable";
+
+  /** Resultados de {@value #DECISION_METRIC}. */
+  enum DecisionResult {
+    /** O grupo de espera da chave estava cheio: 429 sem SQL. */
+    QUEUE_FULL("queue_full"),
+    /** A tabela estava no teto de baldes da classe, e a chave gastou do transbordo na tabela. */
+    TABLE_FULL("table_full"),
+    /**
+     * O mapa local estava no teto, ou a instância já tinha criado as linhas do minuto: a chave nova
+     * seguiu sem limite ou gastou do balde de transbordo da instância.
+     */
+    LOCAL_FULL("local_full");
+
+    private final String label;
+
+    DecisionResult(String label) {
+      this.label = label;
+    }
+
+    /** Rótulo da métrica. */
+    String label() {
+      return label;
+    }
+  }
 
   private static final Logger LOG = LoggerFactory.getLogger(RateLimitSignals.class);
 
@@ -50,19 +73,21 @@ final class RateLimitSignals {
   }
 
   void queueFull(BucketClass bucketClass) {
-    decision(bucketClass, "queue_full");
+    decision(bucketClass, DecisionResult.QUEUE_FULL);
   }
 
   /** A tabela não tinha lugar para o balde da chave, que gastou do transbordo da classe. */
   void tableFull(BucketClass bucketClass) {
-    decision(bucketClass, "table_full");
+    decision(bucketClass, DecisionResult.TABLE_FULL);
   }
 
   void localFull(BucketClass bucketClass) {
-    decision(bucketClass, "local_full");
+    decision(bucketClass, DecisionResult.LOCAL_FULL);
   }
 
-  private void decision(BucketClass bucketClass, String result) {
-    registry.counter(DECISION_METRIC, "bucket", bucketClass.label(), "result", result).increment();
+  private void decision(BucketClass bucketClass, DecisionResult result) {
+    registry
+        .counter(DECISION_METRIC, "bucket", bucketClass.label(), "result", result.label())
+        .increment();
   }
 }
