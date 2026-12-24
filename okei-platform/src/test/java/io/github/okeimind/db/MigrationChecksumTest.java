@@ -1,0 +1,117 @@
+package io.github.okeimind.db;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.ArrayList;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.TreeMap;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Trava das migrações publicadas: nenhuma muda depois de entrar na cadeia, porque o Flyway recusa a
+ * editada em todo banco que já a aplicou. A lista fica fixa aqui e nunca é gerada pelo teste.
+ *
+ * <p>Se este teste acusa uma migração alterada, desfaça a edição e escreva outra migração. Quem
+ * cria uma migração acrescenta a linha dela no mesmo commit ({@code shasum -a 256} no arquivo).
+ */
+class MigrationChecksumTest {
+
+  /** SHA-256 e arquivo de cada migração publicada, por cadeia e na ordem das versões. */
+  private static final String PUBLISHED =
+      """
+      19b1fccce9fdb4af6c2a6f720d4afa572549df033cdab8c0a833c860d0468bbb  migration/V1__baseline_roles.sql
+      1f764d31fcffa23028fcd6b4d203721ad72bdff6660334e6f5c90c6a7a2f80e1  migration/V2__jobs.sql
+      ab90cc6828a6bb9db990c6512ccecd49d02f04397b71e62cc4f0b84a894ee037  migration/V3__storage_location.sql
+      6a80cd72e65a74d561c9654d23673fef76580235fec664acdfcbd0ce1b41dd6c  migration/V4__storage_location_normalized_endpoint.sql
+      94e366d5a63260e344f31030a9ecd24451adc7c7b273f6b5f4f2c4072bed8f03  migration/V5__tenancy.sql
+      babd81e60ff6d01ac45bab3b84670b5fa415240142afd2415b30b15d6f315737  migration/V6__bootstrap_and_queue_functions.sql
+      29820bf437f91137f8b1c648e60ad9c231b59125c8f831068341a6ddc5b13500  migration/V7__api_credential.sql
+      f018532fadec2abfe9d9751ef7c708632e443cae48be6537af78000662ad2047  migration/V10__envelopes.sql
+      563e9869d2fe184bc8f4fa25a35c8f033d39bd75e8799c6a7fb9bf2a6c002b17  migration/V11__audit_trail.sql
+      632847148f997cc37832cb77ecd89c765499ca9b4926eb0068fc61d3e3a46db8  migration/V12__signer_key_tombstone.sql
+      7d31ef130d1606c1ae40562f0a63fad8b8b72586e4c766f008e0afb4102bfc89  migration/V13__idempotency.sql
+      64e594d97b62d80382a0a92872a921900089dbe36fc8b90ab63f51577549c220  migration/V14__file_storage_location_environment.sql
+      662c3fc2a1ee269546ec07bca12eb05b8f44d299e62613d34c3860abe75b8d2a  migration/V15__anchor_checkpoint_job.sql
+      127a706369517393ff7aa4a2199f4ad4f2042295dbd46ee70e467a22d28c1194  migration/V16__list_destroyed_key_events.sql
+      6d0fb91c7ad8604b5ea9df029e3d13af4f3183470205f975efbe17e9c6d196dc  migration/V19__outbox_event.sql
+      45ec374649d961c7927afa416f9c38ad0f1f1364f1e670b7e869ddea5a669044  migration/V21__rate_limit_bucket.sql
+      2e0d0f1fe6a8e2ce1275b86a6a4f1b885a268cacb001fbebc26d9a941e368af4  migration/V22__operator_and_ops_role.sql
+      4531cac71ba3ddd4e81011ab9eacdd93fca151b1b0e7eea66e53b9dede1cc473  keystore/V1__keystore.sql
+      60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
+      4f691ea0b22e16a4f61f4b6c037a43b125bfb014b41e3cd69fb9d4f170ed8c0f  keystore/V3__rewrite_role.sql
+      c2fb412c5cc25cd5690ab2fa739489a49631cc590dfb7a12b0c653c66b9b057c  keystore/V4__secret_column_statistics.sql
+      60aa125b9afcbf80d73d2580e99b63dab1e5c0c564b3502e418deac96170b8c5  keystore/V5__rewrite_rounds_and_runtime_timeouts.sql
+      1997c991238a3beda4b83193c9eb1730971882386b8b0bee0fc70caa4ce4de93  keystore/V6__signer_key_hash_partitions.sql
+      a8e8f9685a5342576c7b0536862e2bba30e50ba5e158b677a66e0a8d1884886d  keystore/V7__secret_statistics_without_partition_locks.sql
+      9bd06dda9be17c30a1cf7bf29d551f8018dd0c768edbfaad23f164b76a18eaf1  keystore/V8__wal_cycle.sql
+      90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
+      """;
+
+  private static Map<String, String> published() {
+    Map<String, String> published = new TreeMap<>();
+    for (String line : PUBLISHED.strip().split("\n")) {
+      String[] columns = line.strip().split("\\s+");
+      assertThat(published.put(columns[1], columns[0])).as(columns[1]).isNull();
+    }
+    return published;
+  }
+
+  /** Arquivo mudado, sumido ou novo sem linha na lista, com a versão no texto. */
+  private static List<String> differences(Map<String, byte[]> files) {
+    Map<String, String> published = published();
+    List<String> differences = new ArrayList<>();
+    published.forEach((file, sha256) -> {
+      byte[] content = files.get(file);
+      if (content == null) {
+        differences.add("V" + MigrationFiles.version(file) + " removed: " + file);
+      } else if (!sha256(content).equals(sha256)) {
+        differences.add("V" + MigrationFiles.version(file) + " changed: " + file);
+      }
+    });
+    files.keySet().stream()
+        .filter(file -> !published.containsKey(file))
+        .forEach(file ->
+            differences.add("V" + MigrationFiles.version(file) + " without a line: " + file));
+    return differences;
+  }
+
+  private static String sha256(byte[] content) {
+    try {
+      return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
+    } catch (NoSuchAlgorithmException e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
+  @Test
+  void publishedMigrationsNeverChange() throws IOException {
+    assertThat(differences(MigrationFiles.contents()))
+        .as("migração publicada não muda; escreva outra (docs/dev/implantacao-das-migracoes.md)")
+        .isEmpty();
+  }
+
+  /** Iscas sobre uma cópia dos arquivos: um espaço a mais, um arquivo sumido e um novo. */
+  @Test
+  void checkPointsToAChangedARemovedAndANewMigration() throws IOException {
+    Map<String, byte[]> files = MigrationFiles.contents();
+    String changed = "keystore/V2__destroy_signer_key.sql";
+    files.put(
+        changed,
+        (new String(files.get(changed), StandardCharsets.UTF_8) + " ")
+            .getBytes(StandardCharsets.UTF_8));
+    files.remove("migration/V2__jobs.sql");
+    files.put("migration/V900__bait.sql", new byte[0]);
+
+    assertThat(differences(files))
+        .containsExactly(
+            "V2 changed: keystore/V2__destroy_signer_key.sql",
+            "V2 removed: migration/V2__jobs.sql",
+            "V900 without a line: migration/V900__bait.sql");
+  }
+}
