@@ -81,7 +81,7 @@ Todas saem no modelo de erro da API, com `request_id`. Os casos de 401 dão o me
 8. Conta-alvo: 404 ou 403.
 9. Escopo de API da rota, pela segurança de método: 403.
 
-O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401. O 401 não consome ficha da credencial; do passo 5 em diante, toda resposta consome e leva os cabeçalhos de limite restante, e com o balde esgotado a conta-alvo não é consultada.
+O 401 vem antes do 403: credencial revogada ou expirada de uma organização desativada recebe 401. O 401 não consome ficha da credencial, e conta nos limites de falhas do endereço e do `key_id` apresentado; com um deles esgotado, sai um 429 no lugar do 401, sempre depois da comparação do passo 2 (`docs/dev/rate-limit.md`). Do passo 5 em diante, toda resposta consome e leva os cabeçalhos de limite restante, e com o balde esgotado a conta-alvo não é consultada.
 
 ### Comparação do segredo
 
@@ -103,7 +103,7 @@ Com conta-alvo, a autenticação lê a conta numa transação própria do `Tenan
 
 O escopo `accounts:manage` só chega ao ator no escopo `org`. Uma credencial de conta com esse escopo, gravada à força no banco, e a credencial de organização que age numa conta-alvo não o recebem.
 
-A conta-alvo vem só do parâmetro de consulta `account_id`, declarado no OpenAPI. O filtro o lê da query string (`TargetAccountParameter`), sem ler o corpo; repetido, vazio ou malformado, ele recebe 422 `validation_failed` nomeando `account_id`, depois da autenticação. Na operação de negócio (`@RequiresTargetAccount`), a credencial de organização sem o parâmetro recebe 422 com o motivo `required`. Os detalhes estão em `docs/dev/api.md`.
+A conta-alvo vem só do parâmetro de consulta `account_id`, declarado no OpenAPI. O filtro o lê da query string (`TargetAccountParameter`), sem ler o corpo; repetido, ele recebe 400 `bad_request` com o motivo `duplicate_parameter`, e vazio ou malformado, 422 `validation_failed` com `invalid_format`, os dois nomeando `account_id` e depois da autenticação. Na operação de negócio (`@RequiresTargetAccount`), a credencial de organização sem o parâmetro recebe 422 com o motivo `required`. Os detalhes estão em `docs/dev/api.md`.
 
 O serviço lê o ator com `@AuthenticationPrincipal RequestActor` e roda o trabalho com dado de tenant em `tenantContext.call(actor.scope(), ...)`. O contexto de segurança fica só no atributo da requisição e é limpo pelo Spring Security ao fim de cada uma; o escopo de tenant vale só dentro do `call`. A requisição seguinte na mesma thread não herda nada, nem depois de exceção.
 
@@ -155,7 +155,6 @@ O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no lo
 
 ### O que fica para outras stories
 
-- Limite de tentativas por credencial e por IP: até ele chegar, tentativas inválidas repetidas não são limitadas. A defesa é o tamanho do segredo (256 bits) e do `key_id` (128 bits), a resposta igual para todo 401 e o 401 antes de qualquer acesso a dado.
 - Criar, listar, rotacionar e revogar credenciais pela API, e a gravação do último uso, que fica fora da requisição.
 
 ## Regras de build

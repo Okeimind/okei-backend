@@ -14,6 +14,10 @@ spring:
       - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
 
 server:
+  # Nenhum cabeçalho muda o endereço da conexão. Sem este valor, a detecção de plataforma do Spring
+  # Boot ligaria a válvula do Tomcat, que confia em toda rede privada. Quem lê o X-Forwarded-For é o
+  # ClientIpResolver, só dos proxies de okei.ratelimit.trusted-proxies.
+  forward-headers-strategy: none
   tomcat:
     accesslog:
       # O log de acesso grava a URL concreta, e o caminho /s/<token> leva o token do link.

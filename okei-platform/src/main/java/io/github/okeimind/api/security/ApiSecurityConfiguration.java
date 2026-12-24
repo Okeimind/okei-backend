@@ -1,5 +1,6 @@
 package io.github.okeimind.api.security;
 
+import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import jakarta.servlet.DispatcherType;
@@ -60,6 +61,7 @@ public class ApiSecurityConfiguration {
       HttpSecurity http,
       ObjectProvider<ApiKeyAuthenticator> authenticator,
       CredentialRateLimiter limiter,
+      AuthFailureLimiter failures,
       JsonMapper json)
       throws Exception {
     SecurityContextRepository contexts = new RequestAttributeSecurityContextRepository();
@@ -67,7 +69,13 @@ public class ApiSecurityConfiguration {
     var forbidden = AccessErrorWriters.forbidden(json);
     ApiKeyAuthenticationFilter filter =
         new ApiKeyAuthenticationFilter(
-            authenticator.getIfAvailable(), limiter, unauthorized, forbidden, contexts, json);
+            authenticator.getIfAvailable(),
+            limiter,
+            failures,
+            unauthorized,
+            forbidden,
+            contexts,
+            json);
     minimal(http)
         .securityMatcher(API_PATHS)
         .securityContext(context -> context.securityContextRepository(contexts))

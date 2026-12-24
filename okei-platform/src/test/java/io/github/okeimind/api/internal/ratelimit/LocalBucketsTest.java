@@ -3,16 +3,26 @@ package io.github.okeimind.api.internal.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository.ClockTimeMeter;
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets.Decision.Approved;
 import io.github.okeimind.shared.MutableClock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
+import java.util.Random;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.test.util.ReflectionTestUtils;
 
 /**
  * Baldes locais da instância. A chave sai da memória quando o balde volta a encher, e só o teto
  * ocupado por baldes ainda gastos deixa a chave nova sem lugar. O saldo visto no balde global não
- * devolve ficha gasta só no local, que o banco não conhece. O relógio é o simulado.
+ * devolve ficha gasta só no local, que o banco não conhece. Os casos que valem para toda classe de
+ * balde rodam com as políticas da credencial, das rotas públicas e das tentativas inválidas. O
+ * relógio é o simulado.
  */
 class LocalBucketsTest {
 
@@ -138,6 +148,104 @@ class LocalBucketsTest {
     assertThat(drain(local, key)).isEqualTo(BURST);
   }
 
+  /**
+   * Uma requisição pega o balde da chave e, antes de gastar, outra o tira do mapa porque ele
+   * encheu. A primeira gasta do balde que ficou no mapa, e a chave não tem a capacidade em dobro.
+   */
+  @ParameterizedTest
+  @CsvSource({"100, 600", "30, 30", "5, 5", "1, 60"})
+  void aRequestHoldingARemovedBucketSpendsFromTheNewOne(long capacity, long perMinute)
+      throws Exception {
+    LocalBuckets local = new LocalBuckets(5, time);
+    assertThat(local.decide(key(1), capacity, perMinute)).isInstanceOf(Approved.class);
+    clock.advance(windowOf(capacity, perMinute));
+    AtomicReference<LocalBuckets.Decision> held = new AtomicReference<>();
+    Thread holder = new Thread(() -> held.set(local.decide(key(1), capacity, perMinute)));
+
+    synchronized (onlyEntryOf(local)) {
+      holder.start();
+      awaitBlocked(holder);
+      // A chave 1 está cheia e sai do mapa enquanto a requisição espera a trava do balde dela.
+      assertThat(local.decide(key(2), capacity, perMinute)).isInstanceOf(Approved.class);
+      assertThat(local.size()).isEqualTo(1);
+    }
+    holder.join(TimeUnit.SECONDS.toMillis(30));
+
+    assertThat(held.get()).isInstanceOf(Approved.class);
+    assertThat(drain(local, key(1), capacity, perMinute)).isEqualTo(capacity - 1);
+  }
+
+  /**
+   * O local dá a capacidade inteira e o banco, sem saber, aprova mais uma capacidade. O saldo local
+   * fica negativo: a reposição da primeira janela paga a dívida, e só a da segunda enche o balde.
+   */
+  @ParameterizedTest
+  @CsvSource({"100, 600", "30, 30", "5, 5", "1, 60"})
+  void tokensApprovedByBothBucketsLeaveADebtThatTimePaysBack(long capacity, long perMinute) {
+    LocalBuckets local = new LocalBuckets(10, time);
+    byte[] key = key(1);
+    local.recordSeen(key, capacity, perMinute, capacity, time.currentTimeNanos());
+    assertThat(drain(local, key, capacity, perMinute)).isEqualTo(capacity);
+    local.recordSeen(key, capacity, perMinute, 0, time.currentTimeNanos());
+
+    clock.advance(windowOf(capacity, perMinute));
+    assertThat(drain(local, key, capacity, perMinute)).as("after one window").isZero();
+
+    clock.advance(windowOf(capacity, perMinute));
+    assertThat(drain(local, key, capacity, perMinute)).as("after two").isEqualTo(capacity);
+  }
+
+  /**
+   * Sequências ao acaso, com semente fixa, de gasto no global, de gasto no local e de saldo gravado
+   * com atraso: o aprovado nunca passa de uma capacidade em cada balde mais uma reposição só.
+   */
+  @ParameterizedTest
+  @CsvSource({"100, 600", "30, 30", "5, 5"})
+  void randomSequencesNeverApproveMoreThanBothBuckets(int capacity, long perMinute) {
+    long perToken = Duration.ofMinutes(1).toNanos() / perMinute;
+    for (int seed = 0; seed < 300; seed++) {
+      Random random = new Random(seed);
+      LocalBuckets local = new LocalBuckets(10, time);
+      byte[] key = key(7);
+      long start = time.currentTimeNanos();
+      long globalZeroAt = start - capacity * perToken;
+      long approved = 0;
+      long late = -1;
+      long lateAt = 0;
+      for (int step = 0; step < 100; step++) {
+        clock.advance(Duration.ofNanos(random.nextLong(4 * perToken)));
+        long now = time.currentTimeNanos();
+        globalZeroAt = Math.max(globalZeroAt, now - capacity * perToken);
+        int wanted = 1 + random.nextInt(capacity);
+        switch (random.nextInt(3)) {
+          case 0 -> {
+            long taken = Math.min(wanted, (now - globalZeroAt) / perToken);
+            globalZeroAt += taken * perToken;
+            approved += taken;
+            local.recordSeen(key, capacity, perMinute, (now - globalZeroAt) / perToken, now);
+          }
+          case 1 -> {
+            for (int i = 0; i < wanted; i++) {
+              if (local.decide(key, capacity, perMinute) instanceof Approved) {
+                approved++;
+              }
+            }
+          }
+          default -> {
+            if (late >= 0) {
+              local.recordSeen(key, capacity, perMinute, late, lateAt);
+            }
+            late = (now - globalZeroAt) / perToken;
+            lateAt = now;
+          }
+        }
+        assertThat(approved)
+            .as("seed %d step %d", seed, step)
+            .isLessThanOrEqualTo(2L * capacity + (now - start) / perToken + 1);
+      }
+    }
+  }
+
   /** Um minuto de {@code ok} e falha alternados não passa da rajada mais a reposição. */
   @Test
   void alternatingBetweenBothBucketsStaysWithinThePolicy() {
@@ -164,11 +272,34 @@ class LocalBucketsTest {
 
   /** Gasta o balde até a recusa e diz quantas passaram. */
   private static int drain(LocalBuckets local, byte[] key) {
+    return drain(local, key, BURST, PER_MINUTE);
+  }
+
+  private static int drain(LocalBuckets local, byte[] key, long capacity, long perMinute) {
     int approved = 0;
-    while (decide(local, key) instanceof LocalBuckets.Decision.Approved) {
+    while (local.decide(key, capacity, perMinute) instanceof Approved) {
       approved++;
     }
     return approved;
+  }
+
+  /** O tempo para o balde vazio encher. */
+  private static Duration windowOf(long capacity, long perMinute) {
+    return Duration.ofMinutes(1).dividedBy(perMinute).multipliedBy(capacity);
+  }
+
+  /** O objeto do único balde do mapa, que é também a trava dele. */
+  private static Object onlyEntryOf(LocalBuckets local) {
+    Map<?, ?> entries = (Map<?, ?>) ReflectionTestUtils.getField(local, "entries");
+    return entries.values().iterator().next();
+  }
+
+  private static void awaitBlocked(Thread thread) {
+    long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (thread.getState() != Thread.State.BLOCKED && System.nanoTime() < until) {
+      Thread.onSpinWait();
+    }
+    assertThat(thread.getState()).isEqualTo(Thread.State.BLOCKED);
   }
 
   private static byte[] key(int value) {

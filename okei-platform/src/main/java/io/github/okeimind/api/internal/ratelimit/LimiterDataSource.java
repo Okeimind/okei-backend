@@ -8,8 +8,10 @@ import java.time.Duration;
  * Pool próprio do limitador: um {@code HikariDataSource} à parte do pool do negócio, com o mesmo
  * papel do banco, que nenhum outro código usa. Cada conexão nasce com o {@code lock_timeout} e o
  * {@code statement_timeout} da sessão pelo parâmetro {@code options} do driver, e com o nome de
- * aplicação {@value #APPLICATION_NAME}, que a distingue no {@code pg_stat_activity}. O pool não
- * abre conexão na subida, para o limitador não pesar nela; a primeira consulta abre.
+ * aplicação {@value #APPLICATION_NAME}, que a distingue no {@code pg_stat_activity}. A subida não
+ * espera por conexão: o pool abre em segundo plano as que mantém paradas. As outras abrem com o
+ * uso, até o tamanho do pool, e fecham depois de ociosas. O limite de conexões é do servidor, e
+ * cada instância conta nele.
  */
 public final class LimiterDataSource {
 
@@ -21,16 +23,24 @@ public final class LimiterDataSource {
 
   private LimiterDataSource() {}
 
-  /** O pool com {@code size} conexões e os dois tempos máximos na sessão. */
+  /**
+   * O pool com até {@code size} conexões, das quais mantém {@code minimumIdle} sem uso (ou todas,
+   * no pool menor que isso), e os dois tempos máximos na sessão.
+   */
   public static HikariDataSource create(
       String url,
       String username,
       String password,
       int size,
+      int minimumIdle,
       Duration lockTimeout,
       Duration statementTimeout) {
     if (size < 1) {
       throw new IllegalArgumentException("okei.api.rate-limit.pool-size must be at least 1");
+    }
+    if (minimumIdle < 1) {
+      throw new IllegalArgumentException(
+          "okei.api.rate-limit.pool-minimum-idle must be at least 1");
     }
     HikariConfig config = new HikariConfig();
     config.setPoolName(APPLICATION_NAME);
@@ -38,7 +48,7 @@ public final class LimiterDataSource {
     config.setUsername(username);
     config.setPassword(password);
     config.setMaximumPoolSize(size);
-    config.setMinimumIdle(size);
+    config.setMinimumIdle(Math.min(minimumIdle, size));
     config.setConnectionTimeout(CONNECTION_TIMEOUT.toMillis());
     config.setInitializationFailTimeout(-1);
     config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);
