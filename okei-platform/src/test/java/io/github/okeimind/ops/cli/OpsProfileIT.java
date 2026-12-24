@@ -138,7 +138,8 @@ class OpsProfileIT {
                       || type.startsWith("io.github.okeimind.shared.adapters.")
                       || type.startsWith("org.springframework.boot.tomcat.")
                       || type.equals("io.github.okeimind.iam.ApiKeyAuthenticator")
-                      || type.startsWith("io.github.okeimind.iam.internal.KeyAuthenticator"))
+                      || type.startsWith("io.github.okeimind.iam.internal.KeyAuthenticator")
+                      || type.startsWith("io.github.okeimind.WorkerStartup"))
               .toList();
       assertThat(forbidden).isEmpty();
       try (Connection connection = context.getBean(DataSource.class).getConnection();

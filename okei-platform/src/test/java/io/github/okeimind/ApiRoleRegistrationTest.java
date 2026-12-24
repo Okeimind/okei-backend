@@ -77,7 +77,10 @@ class ApiRoleRegistrationTest {
     }
   }
 
-  /** Fora do modo local, o worker só sobe com uma {@code WormPort} em modo compliance. */
+  /**
+   * Fora do modo local, o worker só sobe com uma {@code WormPort} em modo compliance e com os beans
+   * da âncora e das lápides, que precisam do banco principal.
+   */
   @Nested
   @ActiveProfiles("worker")
   @Import({InMemoryKms.class, CompliantWormConfiguration.class})
@@ -91,6 +94,7 @@ class ApiRoleRegistrationTest {
       ProfilesHealthTest.registerTsa(registry);
       ProfilesHealthTest.registerKeystore(registry);
       registry.add("okei.worm.minimum-retention", () -> "P3650D");
+      ProfilesHealthTest.registerUnusedDatabase(registry);
     }
   }
 

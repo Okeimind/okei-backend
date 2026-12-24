@@ -11,8 +11,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param interval intervalo entre rodadas, também a espera antes da primeira
  * @param lockAtMostFor tempo máximo da trava do ShedLock de uma rodada; precisa passar da soma dos
  *     prazos de uma rodada nos dois ambientes ({@link #requireLockCovers})
- * @param wormTimeout prazo reservado às chamadas à WORM de uma rodada de um ambiente; o adaptador
- *     do provedor usa o mesmo valor
+ * @param wormTimeout prazo reservado às chamadas à WORM de uma rodada de um ambiente, usado só na
+ *     conta da trava; o adaptador do provedor tem prazos próprios, por chamada
  * @param conferenceInterval intervalo entre conferências diárias contra a WORM, também a espera
  *     antes da primeira
  * @param conferenceLockAtMostFor tempo máximo da trava do ShedLock de uma conferência

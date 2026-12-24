@@ -5,8 +5,9 @@ spring:
     # A saída padrão leva só o log JSON, um objeto por linha.
     banner-mode: off
   # Os perfis api, worker, seal e validator ainda não têm configuração de banco.
-  # Enquanto ela não existir, o DataSource e o Flyway ficam desligados e a aplicação sobe
-  # sem banco. O perfil que trouxer a conexão limpa esta lista.
+  # Enquanto ela não existir, o DataSource e o Flyway ficam desligados. O api, o seal e o
+  # validator sobem sem banco; o worker fora do modo local não sobe sem ele. Quem trouxer a
+  # conexão limpa esta lista.
   autoconfigure:
     exclude:
       - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
@@ -28,6 +29,8 @@ logging:
     # O OnlineTSPSource grava em INFO o texto de estado devolvido pela TSA. A porta registra o
     # resultado por conta própria, sem esse texto.
     eu.europa.esig.dss.service.tsp.OnlineTSPSource: WARN
+    # Em DEBUG, o cliente S3 registra cada requisição, com o bucket, a chave e a assinatura.
+    software.amazon.awssdk: WARN
     # Em DEBUG, o Spring Security registra o caminho e a query string de cada requisição, por onde
     # uma chave de API pode chegar. Fica em INFO em todo perfil.
     org.springframework.security: INFO

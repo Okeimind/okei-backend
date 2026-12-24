@@ -1,25 +1,33 @@
 package io.github.okeimind.audit.anchor;
 
+import io.github.okeimind.WorkerStartupConfiguration;
 import io.github.okeimind.audit.verify.AnchorLeaf;
 import io.github.okeimind.audit.verify.CheckpointHeader;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.WormBucketLock;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormEnvironment;
+import io.github.okeimind.shared.WormException;
 import io.github.okeimind.shared.WormLockMode;
+import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.WormRetention;
-import io.github.okeimind.shared.adapters.worm.WormWorkerAutoConfiguration;
+import io.github.okeimind.shared.adapters.worm.S3WormAutoConfiguration;
+import io.github.okeimind.shared.adapters.worm.SimulatedS3;
+import io.github.okeimind.shared.adapters.worm.SimulatedWorm;
 import java.io.PrintWriter;
 import java.io.StringWriter;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -31,9 +39,14 @@ import org.springframework.boot.test.context.runner.ApplicationContextRunner;
  * com o carimbo, o escopo ou a chave trocados por um canário, versão extra, cauda apagada, banco à
  * frente da WORM, checkpoint regravado que não confere e as rodadas paradas seguintes, todas pelo
  * {@link AnchorJob}, que registra a falha da rodada. Também a conferência diária (linha com o
- * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar)
- * e a subida do {@code worker} recusada sem {@code WormPort} e com um bucket fora do modo
- * compliance. Os canários são gerados por código, só com letras.
+ * carimbo canário, versão extra, versões fora do modo compliance, chave canário e WORM fora do ar;
+ * e a mesma divergência em duas conferências, com o carimbo e a chave da linha trocados) e a subida
+ * do {@code worker} recusada sem {@code WormPort}, com um bucket fora do modo compliance, sem os
+ * beans da âncora e com a WORM do provedor pela metade. E o adaptador do provedor sobre o servidor
+ * S3 simulado, com o canário na chave de acesso, no segredo e na chave da WORM: gravação e
+ * consultas recusadas, corpo ilegível, conexão derrubada, chave de outro ambiente e marcador de
+ * exclusão. O corpo de erro do servidor repete o bucket, a chave e a chave de acesso. Os canários
+ * são gerados por código, só com letras.
  */
 public final class AnchorLogScan {
 
@@ -44,13 +57,21 @@ public final class AnchorLogScan {
   public final List<String> controlLines = new ArrayList<>();
   public final List<String> outcomes = new ArrayList<>();
 
-  /** Canários: no carimbo, no escopo e na chave da WORM. */
+  /** Corpos de erro que o servidor simulado mandou ao adaptador do provedor. */
+  public final List<String> providerErrorBodies = new ArrayList<>();
+
+  /** Rótulos das métricas da âncora depois das falhas. */
+  public final List<String> metricTags = new ArrayList<>();
+
+  /** Canários: no carimbo, no escopo, na chave da WORM e na credencial do provedor. */
   public final Map<String, String> canaries = new LinkedHashMap<>();
 
   private AnchorLogScan() {
     canaries.put("token", "canarytoken" + letters());
     canaries.put("scope", "canaryscope" + letters());
     canaries.put("key", "canarykey" + letters());
+    canaries.put("access key", "canaryaccess" + letters());
+    canaries.put("secret key", "canarysecret" + letters());
   }
 
   /** Hexadecimal com os dígitos trocados por letras, para a máscara de PII não o confundir. */
@@ -207,18 +228,69 @@ public final class AnchorLogScan {
         new AnchorConference(
             daily.store, down, compliance, Duration.ofMinutes(75), daily.clock, daily.metrics));
 
+    // Divergência repetida: a linha 2 com o carimbo e a chave trocados por canários, conferida duas
+    // vezes pela mesma instância, com a marca no 1. No log também se procura o prefixo da chave
+    // real, porque a máscara cobre os 20 dígitos do id
+    UnitRig repeated = new UnitRig(start);
+    repeated.store.heads("production", List.of(head));
+    job(repeated, repeated.checkpointer());
+    repeated.clock.advance(Duration.ofHours(1));
+    job(repeated, repeated.checkpointer());
+    repeated
+        .store
+        .checkpoints
+        .get("production")
+        .computeIfPresent(
+            2L,
+            (id, row) ->
+                withToken(row, canaries.get("token").getBytes(StandardCharsets.UTF_8))
+                    .withWorm("checkpoints/production/" + canaries.get("key"), "1"));
+    canaries.put("key prefix", CheckpointWorm.prefix("production"));
+    AnchorConference held =
+        new AnchorConference(
+            repeated.store,
+            repeated.worm,
+            compliance,
+            Duration.ofMinutes(75),
+            repeated.clock,
+            repeated.metrics);
+    for (int day = 0; day < 2; day++) {
+      conference(repeated, held);
+      repeated.clock.advance(Duration.ofDays(1));
+    }
+
+    provider(start);
+
     // Subida do worker recusada: sem WormPort, com o bucket configurado com um canário, e com o
     // bucket de um ambiente fora do modo compliance
     ApplicationContextRunner worker =
         new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(WormWorkerAutoConfiguration.class))
+            .withUserConfiguration(WorkerStartupConfiguration.class)
             .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker"))
             .withPropertyValues(
                 "okei.environment=production",
                 "okei.worm.minimum-retention=P3650D",
                 "okei.worm.provider.production.bucket=" + canaries.get("key"));
     worker.run(context -> refused(context.getStartupFailure()));
+    // A WORM em compliance, sem a TSA; e a do provedor pela metade
     worker
+        .withBean(
+            io.github.okeimind.shared.WormPort.class,
+            io.github.okeimind.shared.adapters.worm.VersionAppendingWorm::new)
+        .run(context -> refused(context.getStartupFailure()));
+    worker
+        .withConfiguration(AutoConfigurations.of(S3WormAutoConfiguration.class))
+        .withPropertyValues(
+            "okei.worm.provider.endpoint=" + canaries.get("key"),
+            "okei.worm.provider.region=us-east-1",
+            "okei.worm.provider.access-key=" + canaries.get("access key"),
+            "okei.worm.provider.secret-key=" + canaries.get("secret key"),
+            "okei.worm.provider.sandbox.bucket=" + canaries.get("key"))
+        .run(context -> refused(context.getStartupFailure()));
+    worker
+        .withBean(
+            io.github.okeimind.shared.TimestampPort.class,
+            () -> new FakeTimestamps(new MutableClock(start, ZoneOffset.UTC)))
         .withBean(
             io.github.okeimind.shared.WormPort.class,
             () ->
@@ -227,6 +299,66 @@ public final class AnchorLogScan {
                         WormEnvironment.SANDBOX,
                         new WormBucketLock(WormLockMode.GOVERNANCE, Duration.ofDays(3650))))
         .run(context -> refused(context.getStartupFailure()));
+  }
+
+  /** Falhas e avisos do adaptador do provedor, direto e pelo job. */
+  private void provider(Instant start) {
+    MutableClock clock = new MutableClock(start, ZoneOffset.UTC);
+    try (SimulatedWorm simulated =
+        SimulatedWorm.start(clock, canaries.get("access key"), canaries.get("secret key"))) {
+      SimulatedS3 server = simulated.server;
+      WormPort worm = simulated.conditional();
+      String key = "checkpoints/production/" + canaries.get("key");
+      String version = worm.putIfAbsent(key, new byte[] {1});
+      List<Runnable> calls =
+          List.of(
+              () -> worm.putIfAbsent(key + "-other", new byte[] {1}),
+              () -> worm.read(key, version),
+              () -> worm.list("checkpoints/"),
+              () -> worm.versions(key),
+              () -> worm.retention(key, version),
+              () -> worm.bucketLock(WormEnvironment.PRODUCTION));
+      List<String> operations =
+          List.of(
+              "PutObject",
+              "GetObjectVersion",
+              "ListObjectVersions",
+              "GetObjectRetention",
+              "GetObjectLockConfiguration");
+      List<Consumer<String>> failures =
+          List.of(
+              operation -> server.failing(operation, 403, "AccessDenied", Integer.MAX_VALUE),
+              operation -> server.failing(operation, 503, "SlowDown", Integer.MAX_VALUE),
+              operation -> server.failing(operation, 500, canaries.get("key"), Integer.MAX_VALUE),
+              operation -> server.answering(operation, "<Broken>" + canaries.get("key")),
+              server::droppingBeforeTheResponse);
+      for (Consumer<String> failure : failures) {
+        server.healthy();
+        operations.forEach(failure);
+        for (Runnable call : calls) {
+          try {
+            call.run();
+          } catch (WormException e) {
+            StringWriter trace = new StringWriter();
+            e.printStackTrace(new PrintWriter(trace));
+            exceptionTexts.add(e.getMessage() + trace);
+          }
+        }
+        UnitRig rig = new UnitRig(start);
+        rig.store.heads("production", List.of(UnitRig.head("a", 1)));
+        job(
+            rig,
+            new Checkpointer(
+                rig.store, worm, rig.timestamps, rig.clock, rig.metrics, Checkpointer.Hooks.NONE));
+        rig.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
+      }
+      server.healthy();
+      providerErrorBodies.addAll(server.errorBodies());
+
+      server.write(simulated.production, "checkpoints/sandbox/" + canaries.get("key"), new byte[1]);
+      server.mark(simulated.production, key);
+      worm.list("checkpoints/");
+    }
   }
 
   private void refused(Throwable failure) {

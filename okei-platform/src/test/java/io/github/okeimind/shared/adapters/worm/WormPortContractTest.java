@@ -3,6 +3,8 @@ package io.github.okeimind.shared.adapters.worm;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
 import io.github.okeimind.shared.InvalidWormKeyException;
 import io.github.okeimind.shared.LocalAdapter;
 import io.github.okeimind.shared.SharedConfiguration;
@@ -18,7 +20,12 @@ import java.lang.reflect.Modifier;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -26,6 +33,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -36,10 +44,11 @@ import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 /**
- * Contrato da {@link WormPort}, que roda contra o adaptador local e contra um duplo de teste que
- * acrescenta versões. Depois do contrato, o que só o adaptador local tem: a queda no meio da
- * gravação, outra instância sobre o mesmo diretório, arquivos só para leitura, a assinatura pública
- * sem método de apagar, de mudar retenção nem de configurar, e o bean só no modo local.
+ * Contrato da {@link WormPort}, que roda contra o adaptador local, contra um duplo de teste que
+ * acrescenta versões e contra o adaptador do provedor sobre o servidor S3 simulado. Depois do
+ * contrato, o que só o adaptador local tem: a queda no meio da gravação, outra instância sobre o
+ * mesmo diretório, arquivos só para leitura, a assinatura pública sem método de apagar, de mudar
+ * retenção nem de configurar, e o bean só no modo local.
  */
 class WormPortContractTest {
 
@@ -225,6 +234,50 @@ class WormPortContractTest {
     }
   }
 
+  /** O adaptador do provedor, com um bucket simulado para cada ambiente das chaves do contrato. */
+  @Nested
+  class ProviderOverTheSimulatedServer extends Contract {
+
+    private SimulatedWorm simulated;
+    private WormPort worm;
+
+    @BeforeEach
+    void start() {
+      simulated =
+          SimulatedWorm.start(Clock.fixed(Instant.parse("2026-12-19T10:00:00Z"), ZoneOffset.UTC));
+      simulated.server.lockedBucket("worm-test", "COMPLIANCE", SimulatedWorm.RETENTION_DAYS);
+      Map<String, String> buckets = new HashMap<>(simulated.buckets());
+      buckets.put("test", "worm-test");
+      worm = simulated.adapter(S3WormProperties.WriteMode.CONDITIONAL, buckets);
+    }
+
+    @AfterEach
+    void close() {
+      simulated.close();
+    }
+
+    @Override
+    WormPort worm() {
+      return worm;
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "/tombstones/a", "Tombstones/a", "tombstones/../a", "a b", "_a"})
+    void anInvalidKeyMakesNoRequest(String key) {
+      assertThatThrownBy(() -> worm.putIfAbsent(key, FIRST))
+          .isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm.read(key, "1")).isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm.versions(key)).isInstanceOf(InvalidWormKeyException.class);
+      assertThatThrownBy(() -> worm.retention(key, "1"))
+          .isInstanceOf(InvalidWormKeyException.class);
+      if (!key.isEmpty() && !key.equals("_a")) {
+        assertThatThrownBy(() -> worm.list(key)).isInstanceOf(InvalidWormKeyException.class);
+      }
+      assertThat(simulated.server.requests()).isEmpty();
+      assertThat(simulated.server.connections()).isZero();
+    }
+  }
+
   // Só o adaptador local
 
   @Nested
@@ -306,18 +359,32 @@ class WormPortContractTest {
   // Assinatura pública
 
   @Test
-  void portAndLocalAdapterHaveNoMethodToDeleteChangeRetentionOrConfigure() {
+  void portAndAdaptersHaveNoMethodToDeleteChangeRetentionOrConfigure() {
     assertThat(publicMethods(WormPort.class)).isEqualTo(PUBLIC_METHODS);
-    assertThat(publicMethods(LocalWormAdapter.class))
-        .isEqualTo(
-            new TreeSet<>(
-                Set.of("putIfAbsent", "read", "list", "versions", "retention", "bucketLock")));
-    for (Class<?> type : List.of(WormPort.class, LocalWormAdapter.class)) {
+    for (Class<?> adapter : List.of(LocalWormAdapter.class, S3WormAdapter.class)) {
+      assertThat(publicMethods(adapter))
+          .as(adapter.getSimpleName())
+          .isEqualTo(
+              new TreeSet<>(
+                  Set.of("putIfAbsent", "read", "list", "versions", "retention", "bucketLock")));
+    }
+    for (Class<?> type : adapterPackage()) {
       assertThat(publicMethods(type))
           .as(type.getSimpleName())
           .filteredOn(name -> !QUERY_METHODS.containsKey(name))
           .noneMatch(name -> FORBIDDEN_METHOD.matcher(name).matches());
     }
+  }
+
+  /** A porta e toda classe de produção do pacote dos adaptadores, inclusive as aninhadas. */
+  private static List<Class<?>> adapterPackage() {
+    List<Class<?>> types = new ArrayList<>(List.of(WormPort.class));
+    new ClassFileImporter()
+        .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+        .importPackages(S3WormAdapter.class.getPackageName())
+        .forEach(type -> types.add(type.reflect()));
+    assertThat(types).contains(S3WormAdapter.class, S3WormClients.class, LocalWormAdapter.class);
+    return types;
   }
 
   /** As duas consultas devolvem só o que o provedor reporta e não recebem nada para mudar. */
@@ -369,14 +436,17 @@ class WormPortContractTest {
           "requireValidKey(String)");
 
   @Test
-  void portAndLocalAdapterSignaturesAreTheFixedList() {
+  void portAndAdapterSignaturesAreTheFixedList() {
     assertThat(publicSignatures(WormPort.class)).isEqualTo(new TreeSet<>(PORT_SIGNATURES));
-    assertThat(publicSignatures(LocalWormAdapter.class))
-        .isEqualTo(
-            new TreeSet<>(
-                PORT_SIGNATURES.stream()
-                    .filter(signature -> !signature.startsWith("requireValidKey"))
-                    .collect(Collectors.toSet())));
+    for (Class<?> adapter : List.of(LocalWormAdapter.class, S3WormAdapter.class)) {
+      assertThat(publicSignatures(adapter))
+          .as(adapter.getSimpleName())
+          .isEqualTo(
+              new TreeSet<>(
+                  PORT_SIGNATURES.stream()
+                      .filter(signature -> !signature.startsWith("requireValidKey"))
+                      .collect(Collectors.toSet())));
+    }
   }
 
   private static Set<String> publicSignatures(Class<?> type) {

@@ -6,10 +6,11 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.Nullable;
 
 /**
- * WORM dos testes que delega a outra e pode falhar na leitura ou na escrita, ou segurar a escrita
- * até o teste liberar.
+ * WORM dos testes que delega a outra e pode falhar na leitura ou na escrita, ou só na leitura do
+ * objeto ou na retenção de uma chave, ou segurar a escrita até o teste liberar.
  */
 final class SwitchableWorm implements WormPort {
 
@@ -20,11 +21,29 @@ final class SwitchableWorm implements WormPort {
   /** A escrita responde como gravada e não grava nada: a linha vai ao banco sem o objeto. */
   volatile boolean dropWrites;
 
+  /** Chave cujo objeto não se lê; a listagem e as consultas dela respondem. */
+  volatile @Nullable String failObjectReadOf;
+
+  private volatile @Nullable String failRetentionOf;
+  private volatile int retentionAnswersLeft;
+
   private volatile CountDownLatch holdWrites = new CountDownLatch(0);
   private volatile CountDownLatch writeArrived = new CountDownLatch(0);
 
   SwitchableWorm(WormPort delegate) {
     this.delegate = delegate;
+  }
+
+  /** A consulta de retenção da chave responde {@code answers} vezes e depois falha. */
+  void failRetentionOf(String key, int answers) {
+    retentionAnswersLeft = answers;
+    failRetentionOf = key;
+  }
+
+  /** A leitura do objeto e a consulta de retenção voltam a responder para toda chave. */
+  void healKeys() {
+    failObjectReadOf = null;
+    failRetentionOf = null;
   }
 
   /** A próxima escrita espera {@link #release()}. */
@@ -60,7 +79,7 @@ final class SwitchableWorm implements WormPort {
 
   @Override
   public Optional<byte[]> read(String key, String versionId) {
-    if (failReads) {
+    if (failReads || key.equals(failObjectReadOf)) {
       throw new WormException("WORM read failed");
     }
     return delegate.read(key, versionId);
@@ -84,7 +103,7 @@ final class SwitchableWorm implements WormPort {
 
   @Override
   public Optional<io.github.okeimind.shared.WormRetention> retention(String key, String versionId) {
-    if (failReads) {
+    if (failReads || key.equals(failRetentionOf) && retentionAnswersLeft-- <= 0) {
       throw new WormException("WORM retention failed");
     }
     return delegate.retention(key, versionId);
