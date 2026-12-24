@@ -20,6 +20,7 @@ import java.util.TreeSet;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -32,6 +33,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * nunca são lidas da migração.
  */
 @Testcontainers
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class KeystoreMigrationIT {
 
   @Container private static final PostgreSQLContainer KEYSTORE = KeystorePostgres.newContainer();
@@ -169,9 +171,14 @@ class KeystoreMigrationIT {
       List.of(
           "app_migrator", "app_api", "app_worker", "app_seal", "app_validator", "app_bootstrap");
 
+  /** As migrações sobre as quais os testes rodam; a cadeia de outro administrador troca aqui. */
+  KeystorePostgres migrated(PostgreSQLContainer container) throws SQLException {
+    return KeystorePostgres.migrate(container);
+  }
+
   @BeforeAll
-  static void migrate() {
-    keystore = KeystorePostgres.migrate(KEYSTORE);
+  void migrate() throws SQLException {
+    keystore = migrated(KEYSTORE);
     main = MigratedPostgres.migrate(MAIN);
   }
 
@@ -618,14 +625,8 @@ class KeystoreMigrationIT {
   @Test
   void migrationClearsStatisticsGatheredBeforeIt() throws Exception {
     String database = "okei_keystore_statistics";
-    keystore.executeAsAdmin("CREATE DATABASE " + database);
-    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .target("3")
-        .load()
-        .migrate();
+    String url = keystore.createDatabase(database);
+    keystore.flyway(url).target("3").load().migrate();
     try (Connection admin =
         DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())) {
       insertKek(admin, 1);
@@ -640,12 +641,7 @@ class KeystoreMigrationIT {
     }
 
     // Até a V5: a conversão da V6 recusa a tabela com linha.
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .target("5")
-        .load()
-        .migrate();
+    keystore.flyway(url).target("5").load().migrate();
 
     try (Connection admin =
         DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())) {
@@ -784,14 +780,8 @@ class KeystoreMigrationIT {
   @Test
   void conversionRefusesATableWithARowAndLeavesItAsItWas() throws Exception {
     String database = "okei_keystore_refusal";
-    keystore.executeAsAdmin("CREATE DATABASE " + database);
-    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .target("5")
-        .load()
-        .migrate();
+    String url = keystore.createDatabase(database);
+    keystore.flyway(url).target("5").load().migrate();
     UUID keyRef = UUID.randomUUID();
     byte[] wrapped = randomBytes(60);
     long relfilenode;
@@ -802,12 +792,7 @@ class KeystoreMigrationIT {
       relfilenode = signerKeyFile(admin);
     }
 
-    assertThatThrownBy(() ->
-            org.flywaydb.core.Flyway.configure()
-                .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-                .locations("classpath:db/keystore")
-                .load()
-                .migrate())
+    assertThatThrownBy(() -> keystore.flyway(url).load().migrate())
         .isInstanceOf(org.flywaydb.core.api.FlywayException.class)
         .satisfies(failure -> {
           StringBuilder text = new StringBuilder();
@@ -840,11 +825,7 @@ class KeystoreMigrationIT {
       statement.execute("DELETE FROM signer_key");
     }
 
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .load()
-        .migrate();
+    keystore.flyway(url).load().migrate();
     try (Connection admin =
             DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
         Statement statement = admin.createStatement();
@@ -1181,14 +1162,8 @@ class KeystoreMigrationIT {
   @Test
   void walCycleMigrationKeepsTheRowsAlreadyInTheMaintenanceRun() throws Exception {
     String database = "okei_keystore_wal_cycle";
-    keystore.executeAsAdmin("CREATE DATABASE " + database);
-    String url = keystore.jdbcUrl().replace("/" + KeystorePostgres.DATABASE, "/" + database);
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .target("7")
-        .load()
-        .migrate();
+    String url = keystore.createDatabase(database);
+    keystore.flyway(url).target("7").load().migrate();
     Instant rewritten = Instant.parse("2026-12-12T03:00:00.123456Z");
     try (Connection admin =
             DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
@@ -1200,11 +1175,7 @@ class KeystoreMigrationIT {
       insert.executeUpdate();
     }
 
-    org.flywaydb.core.Flyway.configure()
-        .dataSource(url, KEYSTORE.getUsername(), KEYSTORE.getPassword())
-        .locations("classpath:db/keystore")
-        .load()
-        .migrate();
+    keystore.flyway(url).load().migrate();
 
     try (Connection admin =
             DriverManager.getConnection(url, KEYSTORE.getUsername(), KEYSTORE.getPassword());
@@ -1224,6 +1195,48 @@ class KeystoreMigrationIT {
       assertThat(result.getTimestamp(3)).isNull();
       assertThat(result.getLong(4)).isZero();
       assertThat(result.next()).isFalse();
+    }
+  }
+
+  /** A filiação direta de cada papel é a da lista do código, que a migração também confere. */
+  @Test
+  void everyKeystoreRoleHasExactlyTheExpectedMemberships() throws Exception {
+    try (Connection admin = keystore.admin()) {
+      assertThat(RoleCatalog.membershipDifferences(admin, "ks_")).isEmpty();
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT pg_monitor TO ks_maintainer");
+
+        assertThat(RoleCatalog.membershipDifferences(admin, "ks_"))
+            .containsExactly("ks_maintainer é membro de pg_monitor");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /** Só o administrador que migra é membro do dono das tabelas. Um membro a mais aparece. */
+  @Test
+  void onlyTheMigratingAdministratorIsAMemberOfTheKeystoreOwner() throws Exception {
+    String administrator = keystore.migrationUser();
+    String expected = "ks_migrator <- " + administrator + " set=true inherit=true admin=false";
+    try (Connection admin = keystore.admin()) {
+      assertThat(RoleCatalog.membersOf(admin, administrator, "ks_migrator"))
+          .containsExactly(expected);
+      assertThat(RoleCatalog.creatorsInPublicSchema(admin, "ks_")).containsExactly("ks_migrator");
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("CREATE ROLE bait_member");
+        statement.execute("GRANT ks_migrator TO bait_member WITH SET FALSE, INHERIT FALSE");
+
+        assertThat(RoleCatalog.membersOf(admin, administrator, "ks_migrator"))
+            .containsExactly(
+                "ks_migrator <- bait_member set=false inherit=false admin=false", expected);
+      } finally {
+        admin.rollback();
+      }
     }
   }
 
@@ -1510,7 +1523,8 @@ class KeystoreMigrationIT {
             "5 rewrite rounds and runtime timeouts",
             "6 signer key hash partitions",
             "7 secret statistics without partition locks",
-            "8 wal cycle");
+            "8 wal cycle",
+            "9 wal cycle grants check");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

@@ -29,10 +29,15 @@ public final class MigratedPostgres {
   private static final SecureRandom RANDOM = new SecureRandom();
 
   private final PostgreSQLContainer container;
+  private final String migrationUser;
+  private final String migrationPassword;
   private final Map<String, String> rolePasswords = new ConcurrentHashMap<>();
 
-  private MigratedPostgres(PostgreSQLContainer container) {
+  private MigratedPostgres(
+      PostgreSQLContainer container, String migrationUser, String migrationPassword) {
     this.container = container;
+    this.migrationUser = migrationUser;
+    this.migrationPassword = migrationPassword;
   }
 
   public static PostgreSQLContainer newContainer() {
@@ -55,7 +60,40 @@ public final class MigratedPostgres {
   /** Aplica as migrações de {@code db/migration} com o administrador e devolve o acesso. */
   public static MigratedPostgres migrate(PostgreSQLContainer container) {
     migrate(container.getJdbcUrl(), container);
-    return new MigratedPostgres(container);
+    return new MigratedPostgres(container, container.getUsername(), container.getPassword());
+  }
+
+  /**
+   * Como {@link #migrate(PostgreSQLContainer)}, com um administrador sem superusuário, que recebe a
+   * posse do banco do contêiner. {@link #admin()} continua sendo o superusuário, para o apoio dos
+   * testes.
+   */
+  static MigratedPostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
+      throws SQLException {
+    ManagedAdministrator administrator =
+        ManagedAdministrator.create(container, ManagedAdministrator.MAIN_ATTRIBUTES);
+    administrator.takeOver(container.getDatabaseName());
+    administrator.flyway(container.getDatabaseName(), "classpath:db/migration").load().migrate();
+    return new MigratedPostgres(container, administrator.name(), administrator.password());
+  }
+
+  /** Papel que aplicou as migrações. */
+  String migrationUser() {
+    return migrationUser;
+  }
+
+  /** Cria outro banco do cluster, com quem migra como dono, e devolve a URL dele. */
+  String createDatabase(String name) throws SQLException {
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("CREATE DATABASE " + name + " OWNER " + migrationUser);
+    }
+    return jdbcUrlOf(container, name);
+  }
+
+  /** Aplica as migrações noutro banco do cluster com quem migrou o primeiro. */
+  void migrateDatabase(String jdbcUrl, String... extraLocations) {
+    migrate(jdbcUrl, migrationUser, migrationPassword, Map.of(), extraLocations);
   }
 
   /**
@@ -72,11 +110,21 @@ public final class MigratedPostgres {
       PostgreSQLContainer container,
       Map<String, String> placeholders,
       String... extraLocations) {
+    migrate(
+        jdbcUrl, container.getUsername(), container.getPassword(), placeholders, extraLocations);
+  }
+
+  private static void migrate(
+      String jdbcUrl,
+      String user,
+      String password,
+      Map<String, String> placeholders,
+      String... extraLocations) {
     String[] locations = new String[extraLocations.length + 1];
     locations[0] = "classpath:db/migration";
     System.arraycopy(extraLocations, 0, locations, 1, extraLocations.length);
     Flyway.configure()
-        .dataSource(jdbcUrl, container.getUsername(), container.getPassword())
+        .dataSource(jdbcUrl, user, password)
         .locations(locations)
         .placeholders(placeholders)
         .load()
@@ -134,7 +182,7 @@ public final class MigratedPostgres {
     }
   }
 
-  private static String generatedPassword() {
+  static String generatedPassword() {
     byte[] bytes = new byte[24];
     RANDOM.nextBytes(bytes);
     return HexFormat.of().formatHex(bytes);
