@@ -168,6 +168,9 @@ class OperatorDocsTest {
     assertThat(section(guide, "Comandos"))
         .contains("nenhum caractere de controle")
         .contains("espaço de largura zero")
+        .contains("Marca combinante")
+        .contains("braile vazio")
+        .contains("nomes persas que o usam e emojis compostos são recusados")
         .contains("7 quando o comando gravou e a saída padrão falhou");
     assertThat(section(guide, "Como rodar"))
         .contains("histórico do shell")

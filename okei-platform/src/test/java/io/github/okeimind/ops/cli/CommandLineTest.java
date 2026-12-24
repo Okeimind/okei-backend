@@ -112,7 +112,18 @@ class CommandLineTest {
             "\ud800",
             "a\u2028b",
             "\u00a0\u00a0",
-            "tab\tnome");
+            "tab\tnome",
+            "\u0301",
+            "\ufe0f",
+            "\u034f",
+            "\u3164",
+            "\uffa0",
+            "\u115f",
+            "\u2800",
+            "\u2800\u0301",
+            "Org\ue000",
+            "Org\u0378",
+            "\ud83f\udffe");
     for (String name : names) {
       assertThatThrownBy(() ->
               CommandLine.parse(
@@ -131,7 +142,13 @@ class CommandLineTest {
   @Test
   void nameWithAccentsSpacesAndSymbolsIsAccepted() throws UsageException {
     for (String name :
-        List.of("Organização São João", "Ana-Maria d'Ávila", "Org & Cia. (filial 2)")) {
+        List.of(
+            "Organização São João",
+            "Ana-Maria d'Ávila",
+            "Org & Cia. (filial 2)",
+            "Joa\u0303o",
+            "株式会社",
+            "Loja \ud83c\udf55")) {
       assertThat(
               CommandLine.parse(
                       new String[] {
