@@ -80,6 +80,8 @@ Se o registro falhar ou passar do prazo, não há assinatura. Se a assinatura fa
 
 Refazer um pedido é normal, por exemplo quando o `seal` cai antes de guardar a resposta. Cada pedido tem o próprio objeto, e o segundo também é assinado.
 
+Num SIGTERM, o processo para de aceitar conexões, espera até 5 s pelos pedidos em curso e termina. As assinaturas feitas nessa espera e o evento `signer_stopped` ainda saem no log do processo.
+
 ## Objeto do registro
 
 A chave do objeto é `signer/{ambiente}/{AAAA-MM-DD}/{id}`, com a data em UTC e um UUIDv7 gerado pelo processo. A gravação só cria: uma chave que já existe é recusada.
@@ -161,7 +163,7 @@ As duas dependem das permissões do provedor e precisam de teste próprio lá.
 
 ```bash
 ./mvnw -B -pl okei-signer-protocol,okei-seal-signer -am verify \
-  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT' \
+  -Dit.test='SealSignerServerIT,SealSignerMtlsIT,SignatureLogIT,KeyCustodyScanIT,SealSignerAnchorIT,SignerStopLogIT' \
   -Dfailsafe.failIfNoSpecifiedTests=false
 ```
 
@@ -174,3 +176,4 @@ Nenhum deles precisa de Docker. O servidor sobe em loopback, com material gerado
 | `SignatureLogIT` | Registro antes da assinatura, falha, prazo e repetição |
 | `SealSignerAnchorIT` | Âncoras e a tabela de origem das ACs de teste |
 | `KeyCustodyScanIT` | Varredura de arquivos e saídas do processo |
+| `SignerStopLogIT` | Parada do processo real: código de saída e o que fica no log |
