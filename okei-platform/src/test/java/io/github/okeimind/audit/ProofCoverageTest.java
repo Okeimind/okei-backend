@@ -166,6 +166,13 @@ class ProofCoverageTest {
         "audit.anchor.WormComplianceIT"
             + "#versionOutOfComplianceFailsTheFullVerificationAndAlertsTheDailyConference");
     control(
+        "marca da conferência diária antes da primeira divergência",
+        "audit.anchor.AnchorDailyConferenceIT#markStopsBeforeARowWithAHighIdAndNoKey",
+        "audit.anchor.AnchorDailyConferenceIT"
+            + "#theSameInstanceStopsTheMarkInTheMiddleOfTheNewCheckpoints",
+        "audit.anchor.AnchorDailyConferenceIT"
+            + "#anInstanceThatStartsOverStopsTheMarkBeforeTheFirstDivergence");
+    control(
         "lápide lida antes da gravação na WORM",
         "privacy.DestructionVerifierIT#destroyingTheSameKeyTwiceWritesOneTombstoneVersion",
         "privacy.DestructionVerifierIT"
@@ -266,7 +273,7 @@ class ProofCoverageTest {
   @Test
   void everyControlHasATestThatRuns() {
     assertThat(problems(CONTROLS)).isEmpty();
-    assertThat(CONTROLS).hasSize(28);
+    assertThat(CONTROLS).hasSize(29);
   }
 
   @Test

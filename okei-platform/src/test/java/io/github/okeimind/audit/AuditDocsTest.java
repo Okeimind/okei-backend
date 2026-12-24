@@ -162,6 +162,7 @@ class AuditDocsTest {
     String limits = section(audit, "Limites da prova");
     assertThat(limits)
         .contains("Evento inventado", "Âncora parada", "WORM local", "Conferência diária")
+        .contains("nem depois de reiniciar o `worker`", "abaixo da marca")
         .contains("- Provedor da WORM: ", "não há testemunha independente dele")
         .contains("- Âncora parada por configuração: ", "`okei.audit.anchor.interval`")
         .contains("por até 8 dias")
