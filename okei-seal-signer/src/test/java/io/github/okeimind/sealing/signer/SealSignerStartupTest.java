@@ -198,11 +198,15 @@ class SealSignerStartupTest {
     "okei.signer.max-connections, 257, 256",
     "okei.signer.handshake-timeout-ms, 5001, 5000",
     "okei.signer.max-handshakes, 257, 256",
-    "okei.signer.max-handshakes-per-address, 33, 32"
+    "okei.signer.max-handshakes-per-address, 33, 32",
+    "okei.signer.max-handshakes-per-seal-address, 33, 32"
   })
   void eachOperationalValueHasACeilingOutsideTheLocalMode(
       String property, String above, String ceiling) {
     SignerRig deployed = deployed();
+    // Reserva em que cabe o maior limite por endereço do seal.
+    deployed.properties.put("okei.signer.max-handshakes", "64");
+    deployed.properties.put("okei.signer.reserved-handshakes", "32");
     deployed.properties.put(property, above);
 
     assertRefused(deployed::open, property + " is above the ceiling of " + ceiling);
@@ -229,7 +233,7 @@ class SealSignerStartupTest {
     OperationalLimits limits =
         OperationalLimits.from(SignerProperties.of(java.util.Map.of()), Deployment.OTHER);
 
-    assertThat(limits).isEqualTo(new OperationalLimits(2_000, 5_000, 5_000, 32, 4, 4, 16));
+    assertThat(limits).isEqualTo(new OperationalLimits(2_000, 5_000, 5_000, 32, 4, 8, 8, 16));
   }
 
   // Configuração da instância

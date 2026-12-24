@@ -14,6 +14,7 @@ final class HandshakeBudget {
 
   private final int total;
   private final int perAddress;
+  private final int perSealAddress;
   private final int reserved;
   private final SealNetworks seal;
   private final Map<InetAddress, Integer> byOrigin = new HashMap<>();
@@ -22,18 +23,20 @@ final class HandshakeBudget {
   HandshakeBudget(OperationalLimits limits, SealNetworks seal) {
     this.total = limits.maxHandshakes();
     this.perAddress = limits.maxHandshakesPerAddress();
+    this.perSealAddress = limits.maxHandshakesPerSealAddress();
     this.reserved = limits.reservedHandshakes();
     this.seal = seal;
   }
 
   /** Toma uma vaga, que volta por {@link #leave}, ou diz por que não há. */
   synchronized Optional<HandshakeRefusal> enter(InetAddress source) {
+    boolean fromSeal = seal.contains(source);
     InetAddress counted = SourceAddress.counted(source);
     int own = byOrigin.getOrDefault(counted, 0);
-    if (own >= perAddress) {
+    if (own >= (fromSeal ? perSealAddress : perAddress)) {
       return Optional.of(HandshakeRefusal.ADDRESS_LIMIT);
     }
-    if (taken >= (seal.contains(source) ? total : total - reserved)) {
+    if (taken >= (fromSeal ? total : total - reserved)) {
       return Optional.of(HandshakeRefusal.HANDSHAKE_LIMIT);
     }
     byOrigin.put(counted, own + 1);

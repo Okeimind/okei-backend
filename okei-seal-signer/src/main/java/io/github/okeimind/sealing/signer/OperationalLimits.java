@@ -9,6 +9,7 @@ package io.github.okeimind.sealing.signer;
  * @param maxHandshakes handshakes ao mesmo tempo
  * @param maxHandshakesPerAddress handshakes ao mesmo tempo de uma origem: um endereço IPv4 ou um
  *     /64 em IPv6
+ * @param maxHandshakesPerSealAddress o mesmo, para uma origem dos blocos do {@code seal}
  * @param reservedHandshakes parte de {@code maxHandshakes} que só o {@code seal} usa
  * @param maxConnections conexões autenticadas ao mesmo tempo
  */
@@ -18,6 +19,7 @@ record OperationalLimits(
     int logTimeoutMillis,
     int maxHandshakes,
     int maxHandshakesPerAddress,
+    int maxHandshakesPerSealAddress,
     int reservedHandshakes,
     int maxConnections) {
 
@@ -28,7 +30,8 @@ record OperationalLimits(
     LOG_TIMEOUT("okei.signer.log-timeout-ms", 5_000, 30_000),
     MAX_HANDSHAKES("okei.signer.max-handshakes", 32, 256),
     MAX_HANDSHAKES_PER_ADDRESS("okei.signer.max-handshakes-per-address", 4, 32),
-    RESERVED_HANDSHAKES("okei.signer.reserved-handshakes", 4, 64),
+    MAX_HANDSHAKES_PER_SEAL_ADDRESS("okei.signer.max-handshakes-per-seal-address", 8, 32),
+    RESERVED_HANDSHAKES("okei.signer.reserved-handshakes", 8, 64),
     MAX_CONNECTIONS("okei.signer.max-connections", 16, 256);
 
     final String property;
@@ -59,6 +62,7 @@ record OperationalLimits(
             Setting.LOG_TIMEOUT.read(properties, deployment),
             Setting.MAX_HANDSHAKES.read(properties, deployment),
             Setting.MAX_HANDSHAKES_PER_ADDRESS.read(properties, deployment),
+            Setting.MAX_HANDSHAKES_PER_SEAL_ADDRESS.read(properties, deployment),
             Setting.RESERVED_HANDSHAKES.read(properties, deployment),
             Setting.MAX_CONNECTIONS.read(properties, deployment));
     if (limits.reservedHandshakes >= limits.maxHandshakes) {
@@ -66,6 +70,13 @@ record OperationalLimits(
           Setting.RESERVED_HANDSHAKES.property
               + " must be below "
               + Setting.MAX_HANDSHAKES.property);
+    }
+    // Com a reserva menor, uma origem do seal só chegaria ao limite dela fora de um ataque.
+    if (limits.maxHandshakesPerSealAddress > limits.reservedHandshakes) {
+      throw new StartupRefusedException(
+          Setting.MAX_HANDSHAKES_PER_SEAL_ADDRESS.property
+              + " must not be above "
+              + Setting.RESERVED_HANDSHAKES.property);
     }
     return limits;
   }

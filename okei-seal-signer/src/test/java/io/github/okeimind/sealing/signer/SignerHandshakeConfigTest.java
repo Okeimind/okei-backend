@@ -210,12 +210,29 @@ class SignerHandshakeConfigTest {
   void theReserveIsPartOfTheHandshakes(String reserved, String total) {
     SignerRig rig = rig("test");
     rig.properties.put("okei.signer.reserved-handshakes", reserved);
+    rig.properties.put("okei.signer.max-handshakes-per-seal-address", "1");
     rig.properties.put("okei.signer.max-handshakes", total);
 
     assertThatThrownBy(rig::open)
         .hasMessage(
             "Refusing to start: okei.signer.reserved-handshakes must be below"
                 + " okei.signer.max-handshakes");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"9, 8", "8, 7"})
+  void oneAddressOfTheSealFitsInTheReserve(String perAddress, String reserved) {
+    for (String environment : List.of("test", "staging")) {
+      SignerRig rig = rig(environment);
+      rig.properties.put("okei.signer.max-handshakes-per-seal-address", perAddress);
+      rig.properties.put("okei.signer.reserved-handshakes", reserved);
+
+      assertThatThrownBy(rig::open)
+          .isInstanceOf(StartupRefusedException.class)
+          .hasMessage(
+              "Refusing to start: okei.signer.max-handshakes-per-seal-address must not be above"
+                  + " okei.signer.reserved-handshakes");
+    }
   }
 
   @Test

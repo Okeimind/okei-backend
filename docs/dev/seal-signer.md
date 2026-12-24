@@ -64,7 +64,9 @@ A rede só abre a porta do `seal-signer` para o `seal`. Essa regra é a primeira
 
 Uma conexão começa numa vaga de handshake e só passa para uma vaga de pedido depois que o certificado do cliente é aceito. Conexões mudas ou recusadas nunca tomam as vagas de pedido.
 
-As vagas de handshake são 32 no total e no máximo 4 por endereço de origem. Em IPv6 o limite é de cada `/64`, porque uma máquina sozinha costuma ter o `/64` inteiro. Quatro delas ficam reservadas aos blocos de endereço do `seal`, em `okei.signer.seal-networks`. O limite por origem também vale para o `seal`: uma instância dele faz até 4 handshakes ao mesmo tempo, e em IPv6 as instâncias no mesmo `/64` dividem esses 4. O endereço decide só a vaga. Quem é atendido continua sendo decidido pelo certificado.
+As vagas de handshake são 32 no total. Oito delas ficam reservadas aos blocos de endereço do `seal`, em `okei.signer.seal-networks`. Cada endereço de origem ocupa no máximo 4 vagas, ou 8 se estiver nesses blocos. Em IPv6 o limite é de cada `/64`, porque uma máquina sozinha costuma ter o `/64` inteiro. O endereço decide só a vaga. Quem é atendido continua sendo decidido pelo certificado.
+
+Uma instância do `seal` pede uma assinatura por vez, então implante no máximo 8 instâncias do `seal` por endereço de saída, ou por `/64` em IPv6. As que saem pelo mesmo NAT contam juntas. Com mais do que isso, parte dos handshakes é recusada sem ataque nenhum.
 
 Fora de `local` e `test`, a subida é recusada sem os blocos. O tamanho deles tem limite em todo ambiente, para que a reserva não acabe valendo para qualquer origem: cada bloco vai no máximo a `/16` em IPv4 e `/48` em IPv6, e a soma de cada família não passa de quatro blocos desse tamanho. Blocos repetidos ou dentro de outro contam uma vez. Um IPv4 mapeado em IPv6 (`::ffff:10.20.0.0/112`) é lido como o IPv4 (`10.20.0.0/16`).
 
@@ -188,10 +190,13 @@ Estes valores têm teto, conferido na subida fora do modo local:
 | `okei.signer.handshake-timeout-ms` | 2000 | 5000 |
 | `okei.signer.max-handshakes` | 32 | 256 |
 | `okei.signer.max-handshakes-per-address` | 4 | 32 |
-| `okei.signer.reserved-handshakes` | 4 | 64 |
+| `okei.signer.max-handshakes-per-seal-address` | 8 | 32 |
+| `okei.signer.reserved-handshakes` | 8 | 64 |
 | `okei.signer.read-timeout-ms` | 5000 | 30000 |
 | `okei.signer.log-timeout-ms` | 5000 | 30000 |
 | `okei.signer.max-connections` | 16 | 256 |
+
+A reserva precisa ser menor que o total, e o limite por endereço do `seal` não pode passar da reserva. Fora disso a subida é recusada.
 
 O handshake e a leitura do pedido têm prazos separados. Mandar um byte de cada vez não renova nenhum dos dois.
 

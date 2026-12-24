@@ -28,6 +28,7 @@ class SignerAcceptLoopIT {
     rig.properties.put("okei.signer.max-connections", String.valueOf(LIMIT));
     rig.properties.put("okei.signer.max-handshakes", String.valueOf(LIMIT));
     rig.properties.put("okei.signer.reserved-handshakes", "1");
+    rig.properties.put("okei.signer.max-handshakes-per-seal-address", "1");
     return rig;
   }
 

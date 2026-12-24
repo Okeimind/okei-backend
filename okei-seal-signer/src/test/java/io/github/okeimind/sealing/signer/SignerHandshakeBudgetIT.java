@@ -11,8 +11,10 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
@@ -33,6 +35,9 @@ class SignerHandshakeBudgetIT {
 
   /** O padrão por endereço, por literal. */
   private static final int PER_ADDRESS = 4;
+
+  /** O padrão por endereço dos blocos do {@code seal}, por literal. */
+  private static final int PER_SEAL_ADDRESS = 8;
 
   /** Prazo de um pedido do {@code seal}, do connect à resposta. */
   private static final Duration DEADLINE = Duration.ofSeconds(5);
@@ -145,16 +150,67 @@ class SignerHandshakeBudgetIT {
     rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
     rig.start();
     try (LogCapture capture = new LogCapture()) {
-      // Tantas quantas as vagas no total, das quais 4 são reservadas.
+      // Tantas quantas as vagas no total, das quais 8 são reservadas.
       for (int i = 0; i < 32; i++) {
         mute(attacker(i % 8));
       }
       capture.await("reason=HANDSHAKE_LIMIT");
     }
 
-    for (int i = 0; i < 10; i++) {
-      assertThat(signed(SEAL)).isTrue();
+    assertThat(signedInParallel(3)).isEqualTo(3 * PER_SEAL_ADDRESS);
+  }
+
+  /** Oito pedidos ao mesmo tempo de um endereço só, repetidos: nenhum é recusado. */
+  @Test
+  void eightParallelRequestsOfOneSealAddressAreAllServed() throws Exception {
+    // O que está em prova é a vaga, e não a velocidade da máquina que roda o teste.
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+
+    assertThat(signedInParallel(40)).isEqualTo(40 * PER_SEAL_ADDRESS);
+  }
+
+  /** Quantos foram atendidos, com cada um dos oito clientes mandando {@code times} em sequência. */
+  private int signedInParallel(int times) throws Exception {
+    AtomicInteger served = new AtomicInteger();
+    CyclicBarrier together = new CyclicBarrier(PER_SEAL_ADDRESS);
+    ExecutorService clients = Executors.newFixedThreadPool(PER_SEAL_ADDRESS);
+    try {
+      List<Future<?>> running = new ArrayList<>();
+      for (int i = 0; i < PER_SEAL_ADDRESS; i++) {
+        running.add(
+            clients.submit(() -> {
+              for (int n = 0; n < times; n++) {
+                together.await(60, TimeUnit.SECONDS);
+                if (signed(SEAL)) {
+                  served.incrementAndGet();
+                }
+              }
+              return null;
+            }));
+      }
+      for (Future<?> client : running) {
+        client.get(120, TimeUnit.SECONDS);
+      }
+    } finally {
+      clients.shutdownNow();
     }
+    return served.get();
+  }
+
+  @Test
+  void oneAddressOfTheSealHoldsAtMostEightHandshakes() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    for (int i = 0; i < PER_SEAL_ADDRESS; i++) {
+      mute(SEAL);
+    }
+
+    try (LogCapture capture = new LogCapture()) {
+      assertThat(SignerRig.drain(mute(SEAL))).isEmpty();
+      capture.await("reason=ADDRESS_LIMIT");
+    }
+    assertThat(signed("10.20.0.8")).isTrue();
   }
 
   @Test
