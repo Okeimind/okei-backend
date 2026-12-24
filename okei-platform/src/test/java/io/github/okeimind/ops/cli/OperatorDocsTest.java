@@ -159,7 +159,8 @@ class OperatorDocsTest {
   @Test
   void organizationRowLockNameRuleAndPasswordOutsideTheShellHistoryAreDescribed() {
     assertThat(section(guide, "Organização e credencial de organização"))
-        .contains("`FOR UPDATE`")
+        .contains("`FOR NO KEY UPDATE`")
+        .contains("`FOR KEY SHARE`")
         .contains("relê o estado confirmado");
     assertThat(section(guide, "Comandos"))
         .contains("nenhum caractere de controle")

@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -153,6 +155,80 @@ class OrganizationRaceIT {
                     + " AND environment = 'sandbox' ORDER BY seq",
                 target))
         .containsExactly("1|organization.deactivated");
+  }
+
+  /**
+   * Quem grava evento na cadeia da organização por fora da ferramenta (uma conexão {@code app_api}
+   * na ordem do escritor da trilha: trava a cabeça, insere o evento, avança a cabeça) segura a
+   * cabeça enquanto a ferramenta trava a organização e espera a cabeça. O evento da API pede {@code
+   * FOR KEY SHARE} na organização pela chave estrangeira, que a trava da ferramenta não bloqueia: a
+   * API grava, a ferramenta segue depois dela, e o banco não conta deadlock. Desativar e emitir.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"deactivate-organization", "issue-organization-credential"})
+  void eventWrittenOnTheOrganizationChainOutsideTheToolDoesNotDeadlockWithIt(String command)
+      throws Exception {
+    UUID target = organization();
+    String[] args =
+        command.equals("deactivate-organization")
+            ? statusCommand(command, target)
+            : new String[] {
+              command,
+              "--organization",
+              target.toString(),
+              "--environment",
+              "production",
+              "--operator",
+              operator
+            };
+    long deadlocks = deadlocks();
+    ExecutorService pool = Executors.newSingleThreadExecutor();
+    Run run;
+    try (Connection api = tool.database().connectAs("app_api")) {
+      api.setAutoCommit(false);
+      try (Statement statement = api.createStatement()) {
+        statement.execute(
+            "SELECT public.open_tenant_context('org', 'production', '" + target + "', NULL)");
+        statement.execute(
+            "SELECT last_seq FROM public.audit_chain WHERE environment = 'production'"
+                + " AND scope_type = 'organization' AND scope_id = '"
+                + target
+                + "' FOR UPDATE");
+        Future<Run> running = pool.submit(() -> OpsToolHarness.run(first, args));
+        Thread.sleep(700);
+        statement.execute(
+            "INSERT INTO public.audit_event (environment, scope_type, scope_id, seq,"
+                + " organization_id, event_type, occurred_at, actor_type, actor_id, prev_hash, hash,"
+                + " payload) SELECT 'production', 'organization', '"
+                + target
+                + "', c.last_seq + 1, '"
+                + target
+                + "', 'organization.created', now(), 'credential', '"
+                + UUID.randomUUID()
+                + "', c.last_hash, repeat('a', 64), '{}' FROM public.audit_chain c"
+                + " WHERE c.scope_type = 'organization'");
+        statement.execute(
+            "UPDATE public.audit_chain SET last_seq = last_seq + 1, last_hash = repeat('a', 64)"
+                + " WHERE scope_type = 'organization'");
+        api.commit();
+        run = running.get(60, TimeUnit.SECONDS);
+      }
+    } finally {
+      pool.shutdownNow();
+    }
+
+    assertThat(run.exit()).as(run.err()).isZero();
+    assertThat(deadlocks()).isEqualTo(deadlocks);
+    assertThat(
+            tool.rows(
+                "SELECT seq, actor_type FROM public.audit_event WHERE scope_id = ?"
+                    + " AND environment = 'production' AND seq > 2 ORDER BY seq",
+                target))
+        .containsExactly("3|credential", "4|operator");
+  }
+
+  private static long deadlocks() throws SQLException {
+    return tool.count("SELECT deadlocks FROM pg_stat_database WHERE datname = current_database()");
   }
 
   private static String[] statusCommand(String command, UUID target) {
