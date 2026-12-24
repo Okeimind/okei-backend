@@ -6,6 +6,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.regex.MatchResult;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
@@ -21,6 +22,7 @@ import org.junit.jupiter.api.Test;
 class AnchorDocsTest {
 
   private static String guide;
+  private static String keystore;
   private static String readme;
   private static String audit;
 
@@ -36,6 +38,10 @@ class AnchorDocsTest {
       Pattern.compile(
           "\\b(af|ap|ca|eu|il|me|mx|sa|us)-[a-z]{2,}-[0-9]+\\b", Pattern.CASE_INSENSITIVE);
 
+  /** Ferramentas citadas nos textos cujo nome traz o de um provedor. */
+  private static final Pattern TOOLS =
+      Pattern.compile("SDK da AWS|AWS SDK v2|Amazon Q\\b|google-java-format");
+
   @BeforeAll
   static void readGuides() throws IOException {
     Path root =
@@ -43,6 +49,7 @@ class AnchorDocsTest {
             .toAbsolutePath()
             .getParent();
     guide = Files.readString(root.resolve("docs/dev/anchor.md"), StandardCharsets.UTF_8);
+    keystore = Files.readString(root.resolve("docs/dev/keystore.md"), StandardCharsets.UTF_8);
     readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
     audit = Files.readString(root.resolve("docs/dev/audit.md"), StandardCharsets.UTF_8);
   }
@@ -129,11 +136,20 @@ class AnchorDocsTest {
         .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
   }
 
-  /** O guia vale para qualquer provedor S3: nem nome de provedor nem de região. */
+  /** Os textos valem para qualquer provedor S3: nem nome de provedor nem de região. */
   @Test
-  void theGuideNamesNoProviderAndNoRegion() {
-    assertThat(NAMED_PROVIDER.matcher(guide).results().map(MatchResult::group)).isEmpty();
-    assertThat(NAMED_REGION.matcher(guide).results().map(MatchResult::group)).isEmpty();
+  void theGuidesNameNoProviderAndNoRegion() {
+    Map<String, String> documents =
+        Map.of("anchor.md", guide, "keystore.md", keystore, "README.md", readme);
+    documents.forEach((name, text) -> {
+      String checked = TOOLS.matcher(text).replaceAll("");
+      assertThat(NAMED_PROVIDER.matcher(checked).results().map(MatchResult::group))
+          .as(name)
+          .isEmpty();
+      assertThat(NAMED_REGION.matcher(checked).results().map(MatchResult::group))
+          .as(name)
+          .isEmpty();
+    });
   }
 
   /** O resultado da sonda com a versão da imagem, e o provedor sem afirmação de que funciona. */
