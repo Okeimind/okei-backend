@@ -35,6 +35,25 @@ GRANT pg_checkpoint TO keystore_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 
 Com essas opções, o administrador só repassa o `pg_checkpoint` e não roda `CHECKPOINT` ele mesmo. Nas duas funções, o PostgreSQL não separa o direito de repassar do direito de executar.
 
+## Antes da primeira migração de um banco novo
+
+As migrações não olham o privilégio padrão nem a configuração por papel que já estavam no banco. Um `ALTER DEFAULT PRIVILEGES` anterior à V1 dá a um papel privilégio em toda tabela que a cadeia cria, sem nenhum aviso. Confira as duas coisas em cada banco, o principal e o do keystore, antes de migrar:
+
+```sql
+-- privilégio padrão: nenhuma linha
+SELECT pg_get_userbyid(defaclrole) AS de_quem, defaclobjtype AS objeto, defaclacl AS privilegios
+  FROM pg_default_acl;
+-- configuração por papel
+SELECT coalesce(r.rolname, 'todos') AS papel, coalesce(d.datname, 'todos') AS banco, s.setconfig
+  FROM pg_db_role_setting s
+  LEFT JOIN pg_roles r ON r.oid = s.setrole
+  LEFT JOIN pg_database d ON d.oid = s.setdatabase;
+```
+
+O `pg_default_acl` precisa estar vazio. Se não estiver, tire o privilégio com `ALTER DEFAULT PRIVILEGES ... REVOKE`, como quem o deu. No `pg_db_role_setting`, nenhum papel da aplicação aparece, com uma exceção: num cluster em que o keystore já migrou outro banco, o `ks_app` traz `statement_timeout`, `idle_in_transaction_session_timeout` e `plan_cache_mode`, gravados pela V5 e pela V6 do keystore. Outra configuração sai com `ALTER ROLE ... RESET`.
+
+Depois de migrar, o `pg_default_acl` tem uma linha por banco, a das V1, que tira de `PUBLIC` o `EXECUTE` das funções do `app_migrator` e do `ks_migrator`.
+
 ## O que as migrações fazem com cada papel
 
 Papéis são objetos do cluster, e a mesma cadeia roda em mais de um banco dele. Para cada papel, a migração:

@@ -145,6 +145,14 @@ class DeploymentDocsTest {
         .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
   }
 
+  /** Um privilégio padrão dado antes da V1 vale para toda tabela da cadeia, e ela não o vê. */
+  @Test
+  void guideAsksForAnEmptyDefaultAclBeforeTheFirstMigration() throws IOException {
+    assertThat(section(read(GUIDE), "## Antes da primeira migração de um banco novo"))
+        .contains("FROM pg_default_acl", "O `pg_default_acl` precisa estar vazio")
+        .contains("FROM pg_db_role_setting", "`ALTER DEFAULT PRIVILEGES`", "`plan_cache_mode`");
+  }
+
   @Test
   void guideSaysWhatEachProcessChecksOnStartup() throws IOException {
     String section = section(read(GUIDE), "## Conferência na subida dos processos");
