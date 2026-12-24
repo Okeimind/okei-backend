@@ -16,6 +16,23 @@ Cada credencial tem um balde de 100 fichas, que se reabastece aos poucos a 600 p
 
 O limitador é consultado dentro da autenticação, pelo `CredentialCheckpoint` do `iam`: o filtro de chave da cadeia da `/v1/**` passa ao `ApiKeyAuthenticator` um ponto de controle que o autenticador chama logo depois de o segredo conferir e antes das checagens de organização, de conta e de conta-alvo. Os três cabeçalhos de limite restante entram na resposta assim que o limitador decide, antes de qualquer outra resposta da requisição. A ordem na requisição é `RequestIdValve`, `RequestIdFilter`, teto de corpo, cadeia de segurança (resolução da credencial e, logo depois, o limite), checagens de estado e de conta-alvo, e controller. A requisição limitada não chega ao controller, não abre transação de negócio e não grava registro de idempotência.
 
+## Endereço do cliente
+
+O `ClientIpResolver` dá o endereço que vale para os baldes por endereço. É o da conexão. Nenhum cabeçalho o muda, a não ser que a conexão venha de um proxy confiável, uma das faixas de `okei.ratelimit.trusted-proxies` (CIDRs, vazia por padrão).
+
+Vindo de um proxy confiável, vale a entrada mais à direita de `X-Forwarded-For` que não esteja na lista. As da direita foram escritas pelos proxies; as da esquerda chegaram com a requisição, e quem chama escreve nelas o que quiser. Se todas estiverem na lista, vale o endereço da conexão.
+
+- O cabeçalho repetido é lido em ordem, como um só.
+- Uma entrada que não seja um endereço puro descarta o cabeçalho inteiro, em qualquer posição: vazia, `unknown`, com porta, com colchetes, com zona de IPv6 ou IPv4 fora dos quatro números decimais. Mais de 10 entradas também. Vale então o endereço da conexão.
+- `Forwarded`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` e `X-Client-IP` nunca são lidos, nem de um proxy confiável.
+- `::ffff:a.b.c.d` é o IPv4 `a.b.c.d`.
+- O IPv4 conta inteiro. O IPv6 conta pelos primeiros `okei.ratelimit.ipv6-prefix` bits (64 por padrão), porque quem recebe um bloco troca de endereço à vontade dentro dele.
+- Nenhum texto é consultado no DNS.
+
+`server.forward-headers-strategy` é `none`: em algumas plataformas o Spring Boot ligaria a válvula do Tomcat, que confia em toda rede privada e trocaria o endereço da conexão antes de a aplicação vê-lo. A lista de proxies tem de trazer só os proxies da infraestrutura. Com uma faixa larga demais, um cliente dentro dela escolhe o próprio endereço. Com um proxy de fora da lista, todos os clientes atrás dele dividem o mesmo balde.
+
+Uma faixa malformada recusa a subida do papel `api`, sem mostrar o valor.
+
 ## Política
 
 A `RateLimitPolicy` tem o limite por minuto e a rajada. O padrão é 600 por minuto com rajada de 100. Nenhuma política fica abaixo de 60 por minuto, a rajada fica entre 1 e o limite por minuto, e a construção recusa o resto.
@@ -129,6 +146,8 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
+| `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale |
+| `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde, de 1 a 128 |
 | `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 ## Testes
@@ -136,6 +155,8 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | Teste | O que confere |
 |---|---|
 | `RateLimitPolicyTest` | Padrão de 600 por minuto e rajada de 100; recusa abaixo de 60, rajada menor que 1 e maior que o limite; a fonte-isca que devolve 10 vira o padrão e conta, sem rótulo. |
+| `ClientIpResolverTest` | O endereço da conexão com qualquer cabeçalho; de um proxy confiável, a entrada mais à direita fora da lista; cabeçalho repetido, malformado e com mais de 10 entradas; IPv4 mapeado, IPv4 inteiro, prefixo de IPv6 padrão e configurado; faixa malformada recusada sem o valor. |
+| `RemoteAddressConfigTest` | Nenhuma válvula nem filtro de cabeçalho de proxy no servidor, também na plataforma em que o Spring Boot os ligaria. |
 | `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, e a chave do balde separada por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |
 | `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; quem segurava um balde removido gasta do novo; o saldo negativo é pago com o tempo; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |

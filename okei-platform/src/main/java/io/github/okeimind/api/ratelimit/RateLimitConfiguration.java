@@ -30,12 +30,18 @@ import org.springframework.core.env.Environment;
  */
 @Configuration(proxyBeanMethods = false)
 @Profile("api")
-@EnableConfigurationProperties(RateLimitProperties.class)
+@EnableConfigurationProperties({RateLimitProperties.class, AddressRateLimitProperties.class})
 public class RateLimitConfiguration {
 
   @Bean
   BucketKeys bucketKeys(Environment environment) {
     return new BucketKeys(HmacKeys.resolve(environment, HmacKeys.BUCKET_KEY));
+  }
+
+  /** Faixa malformada em {@code okei.ratelimit.trusted-proxies} recusa a subida aqui. */
+  @Bean
+  ClientIpResolver clientIpResolver(AddressRateLimitProperties properties) {
+    return properties.clientIpResolver();
   }
 
   @Bean

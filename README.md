@@ -154,11 +154,15 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
+| `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale para o endereço do cliente |
+| `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde |
 | `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 | Teste | O que confere |
 |---|---|
 | `RateLimitPolicyTest` | Padrão, piso de 60 e limites da rajada; fonte-isca com valor inválido vira o padrão e conta. |
+| `ClientIpResolverTest` | Endereço do cliente pela conexão ou pelo `X-Forwarded-For` de um proxy confiável; cabeçalho malformado, IPv4 mapeado e prefixo de IPv6. |
+| `RemoteAddressConfigTest` | O servidor não troca o endereço da conexão pelo de um cabeçalho. |
 | `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
