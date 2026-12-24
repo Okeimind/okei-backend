@@ -93,6 +93,100 @@ class ProvisioningToolOutputTest {
     assertThat(err.toString(StandardCharsets.UTF_8)).doesNotContain(key.substring(41));
   }
 
+  /**
+   * Na reemissão com a saída padrão quebrada, a saída de erro traz a credencial, o {@code key_id} e
+   * o aviso, e nunca a chave nem o segredo.
+   */
+  @Test
+  void brokenStandardOutputOnTheReissueNeverPutsTheKeyOnTheErrorOutput() {
+    ByteArrayOutputStream err = new ByteArrayOutputStream();
+
+    int exit =
+        tool.execute(
+            broken(),
+            new PrintStream(err, true, StandardCharsets.UTF_8),
+            "issue-organization-credential",
+            "--organization",
+            UUID.randomUUID().toString(),
+            "--environment",
+            "sandbox",
+            "--operator",
+            operator.toString());
+
+    String key = String.valueOf(tool.lastKey);
+    String text = err.toString(StandardCharsets.UTF_8);
+    assertThat(exit).isEqualTo(ExitCode.OUTPUT_FAILED);
+    assertThat(List.of(text.split("\n")))
+        .containsExactly(
+            "erro: output_failed",
+            text.split("\n")[1],
+            "key_id: " + key.substring(8, 40),
+            OpsCommands.LOST_KEY_NOTICE);
+    assertThat(text.split("\n")[1]).matches("Credencial: [0-9a-f-]{36}");
+    assertThat(text).doesNotContain("ak_test_").doesNotContain(key.substring(41));
+  }
+
+  /** Nos comandos sem credencial, a saída de erro traz o que foi gravado, com os ids. */
+  @Test
+  void brokenStandardOutputOnTheOtherCommandsTellsTheRecordedIds() {
+    UUID second = tool.activeOperator();
+    UUID organization = UUID.randomUUID();
+    Object[][] cases = {
+      {
+        new String[] {"register-operator", "--name", "Nova", "--operator", operator.toString()},
+        "Operador: [0-9a-f-]{36}"
+      },
+      {
+        new String[] {
+          "deactivate-operator", "--target", second.toString(), "--operator", operator.toString()
+        },
+        "Operador inativado: " + second
+      },
+      {
+        new String[] {
+          "deactivate-organization",
+          "--organization",
+          organization.toString(),
+          "--operator",
+          operator.toString()
+        },
+        "Organização desativada: " + organization
+      },
+      {
+        new String[] {
+          "reactivate-organization",
+          "--organization",
+          organization.toString(),
+          "--operator",
+          operator.toString()
+        },
+        "Organização reativada: " + organization
+      }
+    };
+    for (Object[] each : cases) {
+      String[] args = (String[]) each[0];
+      ByteArrayOutputStream err = new ByteArrayOutputStream();
+      int exit = tool.execute(broken(), new PrintStream(err, true, StandardCharsets.UTF_8), args);
+      List<String> lines = List.of(err.toString(StandardCharsets.UTF_8).split("\n"));
+      assertThat(exit).as(args[0]).isEqualTo(ExitCode.OUTPUT_FAILED);
+      assertThat(lines).as(args[0]).hasSize(2);
+      assertThat(lines.get(0)).isEqualTo("erro: output_failed");
+      assertThat(lines.get(1)).as(args[0]).matches((String) each[1]);
+    }
+  }
+
+  private static PrintStream broken() {
+    return new PrintStream(
+        new OutputStream() {
+          @Override
+          public void write(int b) throws IOException {
+            throw new IOException("Broken pipe");
+          }
+        },
+        true,
+        StandardCharsets.UTF_8);
+  }
+
   @Test
   void keyIsNotPrintedWhenTheCommitFails() {
     tool.commitFailure = OpsToolFakes.commitFailure("40001");

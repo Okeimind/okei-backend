@@ -128,6 +128,9 @@ class OperatorDocsTest {
         .contains("SQLSTATE")
         .contains("Failing row contains")
         .contains("sai com 7")
+        .contains("a credencial continua ativa")
+        .contains("inteira, em parte ou não ter chegado")
+        .contains("revogue a credencial pelo `key_id`")
         .contains("`erro: output_failed`")
         .contains("`key_id`")
         .contains("Se a conexão com o banco cair durante o `COMMIT`");

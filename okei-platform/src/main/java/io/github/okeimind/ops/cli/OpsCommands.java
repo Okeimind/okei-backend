@@ -63,10 +63,17 @@ final class OpsCommands {
     this.clock = Objects.requireNonNull(clock, "clock");
   }
 
-  /** Aviso da saída de erro quando a saída padrão falha depois de uma credencial gravada. */
+  /**
+   * Aviso da saída de erro quando a saída padrão falha depois de uma credencial gravada. A falha
+   * pode ter vindo depois de a chave ser escrita (disco cheio no aviso, leitor que fechou o cano):
+   * o aviso não afirma que ela se perdeu.
+   */
   static final String LOST_KEY_NOTICE =
-      "A credencial foi gravada, mas a chave não chegou à saída padrão e não pode ser mostrada de"
-          + " novo. Emita outra com issue-organization-credential.";
+      "A credencial foi gravada e continua ativa. A saída padrão falhou, e a chave pode ter chegado"
+          + " ao destino inteira, em parte ou não ter chegado: apague o que foi escrito nele. Para"
+          + " tirar esta chave de uso, revogue a credencial pelo key_id; até existir a rota de"
+          + " credenciais, só o administrador do banco revoga (revoked_at). Para ter uma chave nova,"
+          + " emita outra com issue-organization-credential.";
 
   /**
    * Resultado de um comando: as linhas da saída padrão e o que a saída de erro diz se a saída

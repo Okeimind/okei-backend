@@ -52,6 +52,7 @@ public final class OpsToolFakes {
   public record Output(int exit, String out, String err) {}
 
   public final Map<UUID, String> operatorStatuses = new HashMap<>();
+  public final Map<UUID, Organizations.Status> organizationStatuses = new HashMap<>();
   public final List<String> appended = new ArrayList<>();
   public @Nullable RuntimeException commitFailure;
   public @Nullable RuntimeException organizationFailure;
@@ -182,7 +183,7 @@ public final class OpsToolFakes {
 
   private final class FakeOrganizations implements Organizations {
 
-    private final Map<UUID, Status> statuses = new HashMap<>();
+    private final Map<UUID, Status> statuses = organizationStatuses;
 
     @Override
     public void create(UUID id, String name, Instant createdAt) {
