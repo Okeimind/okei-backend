@@ -40,6 +40,12 @@ class CiWorkflowTest {
 
   private static final String JDK21_COMMAND = "./scripts/check-jdk21-rejected.sh";
   private static final String MAVEN_ARGS = "MAVEN_ARGS";
+
+  /** Valor exato: uma opção a mais aqui muda todos os comandos do Maven, sem aparecer neles. */
+  private static final String RETRY_SETTINGS =
+      "-Daether.connector.http.retryHandler.count=6"
+          + " -Daether.connector.http.retryHandler.interval=10000";
+
   private static final List<String> RETRY_PROPERTIES =
       List.of(
           "-Daether.connector.http.retryHandler.count",
@@ -246,6 +252,28 @@ class CiWorkflowTest {
   @Test
   void everyMavenJobRetriesTheRepositoryWithTheSameSettings() throws IOException {
     assertSameRetrySettings(load("ci.yml"));
+  }
+
+  /** Um -DskipITs fora da linha de comando desligaria os testes de integração sem falhar nada. */
+  @Test
+  void noMavenOptionComesFromOutsideTheCommands() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    assertThat(ci).doesNotContainKey("defaults");
+    assertThat(map(ci.get("env")))
+        .containsOnlyKeys("GITLEAKS_VERSION", "GITLEAKS_SHA256", MAVEN_ARGS)
+        .containsEntry(MAVEN_ARGS, RETRY_SETTINGS);
+    for (String name : map(ci.get("jobs")).keySet()) {
+      assertThat(job(ci, name)).as(name).doesNotContainKeys("env", "defaults", "container");
+      assertThat(runs(ci, name)).as(name).noneMatch(run -> run.contains("GITHUB_ENV"));
+    }
+    assertThat(mavenStep(ci, "build", BUILD_COMMAND)).containsOnlyKeys("name", "run");
+    assertThat(mavenStep(ci, "outbox-stress", STRESS_COMMAND)).containsOnlyKeys("name", "run");
+    assertThat(map(mavenStep(ci, "jdk21-rejected", JDK21_COMMAND).get("env")))
+        .containsOnlyKeys("JAVA21_HOME");
+    for (String file : List.of("maven.config", "jvm.config", "extensions.xml")) {
+      assertThat(WorkflowFiles.ROOT.resolve(".mvn").resolve(file)).doesNotExist();
+    }
   }
 
   @Test
