@@ -390,7 +390,10 @@ class AnchorDocsTest {
         .contains(
             "`okei.security.control.clock.anomaly`", "Nenhuma dessas séries publica um instante")
         .contains("`keystore_rewrite`", "`keystore_wal_cycle`", "`destruction_verifier`")
-        .contains("A âncora não grava outro checkpoint até a data", "`lock_until`");
+        .contains("a âncora não grava outro checkpoint até a data")
+        .contains("conferida e solta com a hora do banco, com a sessão em UTC")
+        .contains("a tabela `shedlock` não recebe instante da aplicação");
+    assertThat(readme).contains("A trava do ShedLock usa a hora do banco");
   }
 
   @Test
