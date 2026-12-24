@@ -125,6 +125,14 @@ class JobPhasesDocsTest {
         .contains("reflexão", "não recusa a transação que o tratador abre dentro de `call`");
   }
 
+  /** A exceção da segunda fase, com o motivo e o limite dela. */
+  @Test
+  void keyDestructionIsTheDeclaredExceptionToTheCallWithoutTransaction() {
+    assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
+        .contains("`KeyDestruction`", "`docs/dev/keystore.md`", "com a lápide só na WORM")
+        .contains("nenhuma transação aberta em `call` envolve a chamada externa");
+  }
+
   @Test
   void guideNamesNoProviderAndNoInternalIdentifier() {
     assertThat(INTERNAL_ID.matcher(guide).find()).isFalse();

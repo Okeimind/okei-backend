@@ -20,7 +20,7 @@ O `PhasedJobHandler` só é aceito no perfil `worker`. Em qualquer outro perfil 
 | Fase | Método | Transação | Pode | Não pode |
 |---|---|---|---|---|
 | 1 | `prepare(job)` | Transação curta no escopo `account` do job, com o prazo de `prepareDeadline()` e `COMMIT` no fim | Gravar o que reconhece a repetição, limitar as tentativas, gerar o valor da chamada | Chamar serviço externo |
-| 2 | `call(job, value)` | Nenhuma, e nenhuma conexão do pool emprestada | Chamar o serviço e devolver o resultado | Usar o banco, abrir transação, devolver `null` |
+| 2 | `call(job, value)` | Nenhuma, e nenhuma conexão do pool emprestada | Chamar o serviço e devolver o resultado | Usar o banco, abrir transação, devolver `null`. A exceção está em "`NOT_SUPPORTED` em tratador" |
 | 3 | `apply(job, value, result)` | Transação nova no mesmo escopo, com o prazo de `applyDeadline()` | Gravar o resultado | Chamar serviço externo |
 
 O `JobRunner` encadeia as fases:
@@ -103,7 +103,9 @@ Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
 - a conexão solta à mão, com `TransactionSynchronizationManager.unbindResource`;
 - a suspensão dentro de uma biblioteca e a chamada por reflexão.
 
-Em execução, o `JobRunner` também não recusa a transação que o tratador abre dentro de `call`: a conexão dela fica emprestada até ela terminar.
+Em execução, o `JobRunner` também não recusa a transação que o tratador abre dentro de `call`: a conexão dela fica emprestada até ela terminar. A destruição de chave é o caso que precisa disso. A `KeyDestruction` (`docs/dev/keystore.md`), chamada na fase 2, grava a lápide do banco principal numa transação própria, entre a gravação na WORM e a do keystore. A transação é curta e não envolve nenhuma das duas, e uma recusa pararia a destruição com a lápide só na WORM.
+
+Fora desse caso, `call` não abre transação. Quem revisa confere que nenhuma transação aberta em `call` envolve a chamada externa.
 
 ## Exemplo
 
