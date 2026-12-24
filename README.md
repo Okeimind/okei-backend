@@ -163,10 +163,10 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde |
 | `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço nas classes `token-and-otp`, `sign`, `validate-by-code` e `validate-by-file` |
 | `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
-| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; acima disso, o endereço novo não cria linha |
+| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv4` e `.ipv6` | `1000` cada | Linhas novas da classe que a instância cria por minuto; acima disso, o endereço novo não cria linha; o IPv4 e o IPv6 têm contas separadas |
 | `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço |
 | `okei.ratelimit.auth-failures.per-ip.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
-| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; acima disso, um balde de transbordo |
+| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4` e `.ipv6` | `1000` cada | Linhas novas da classe que a instância cria por minuto; acima disso, um balde de transbordo; o IPv4 e o IPv6 têm contas separadas |
 | `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
 | `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela; acima dele, um balde de transbordo |
@@ -193,6 +193,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `ApiKeyAuthenticationFilterTest` | 429 no lugar do 401 depois da autenticação; credencial correta sem consulta aos baldes das falhas. |
 | `AuthFailureThrottleIT` | Falhas de autenticação limitadas por endereço e por `key_id`, com a mesma resposta para o que existe e o que não existe. |
 | `AuthFailureCeilingIT` | `key_id` inventados não passam do teto da tabela. |
+| `AddressLimiterTest` | O teto de linhas novas de uma família de endereço esgotado não muda a outra. |
 | `NewKeyRateCeilingIT` | Muitas redes de IPv6 e muitos `key_id` inventados não passam do teto de linhas novas, e quem já tem linha fica no seu balde. |
 | `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |

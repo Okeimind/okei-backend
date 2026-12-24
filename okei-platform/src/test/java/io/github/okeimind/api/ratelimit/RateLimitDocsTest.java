@@ -38,11 +38,23 @@ class RateLimitDocsTest {
   @Test
   void newKeyCeilingIsDeclaredPerMinuteAndPerInstance() {
     assertThat(section("## Teto de linhas novas por endereço"))
-        .contains("`max-new-buckets-per-minute` (1.000)")
+        .contains("`max-new-buckets-per-minute.ipv4` (1.000)")
+        .contains("`max-new-buckets-per-minute.ipv6` (1.000)")
+        .contains("contas separadas")
         .contains("cada instância")
         .contains("por classe")
         .contains("`result=local_full`")
         .contains("K vezes o teto");
+  }
+
+  /** O que o teto do IPv6 não resolve fica escrito, até haver o balde do bloco maior. */
+  @Test
+  void whatRemainsOfAnIpv6AttackIsDeclared() {
+    assertThat(section("## Teto de linhas novas por endereço"))
+        .contains("cerca de 1.000 requisições por minuto")
+        .contains("`/48`")
+        .contains("ainda não existe")
+        .contains("a proteção é a de borda");
   }
 
   @Test

@@ -59,7 +59,10 @@ final class ClassLimiter {
     return consume(key, policy, deadlineNanos, admission);
   }
 
-  private RateLimitDecision consume(
+  /**
+   * Como {@link #consume(byte[], BucketPolicy, long)}, com o teto da chave no lugar do da classe.
+   */
+  RateLimitDecision consume(
       byte[] key, BucketPolicy policy, long deadlineNanos, BucketAdmission admitted) {
     KeyCoalescer buckets = store.coalescer();
     if (buckets == null) {

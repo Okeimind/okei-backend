@@ -14,33 +14,22 @@ import java.util.function.Function;
  */
 final class PublicRouteRateLimiter {
 
-  private final BucketKeys keys;
   private final ClientIpResolver addresses;
-  private final Map<PublicRouteClass, PerMinutePolicy> policies;
-  private final Map<PublicRouteClass, ClassLimiter> limiters;
+  private final Map<PublicRouteClass, AddressLimiter> limiters;
 
   PublicRouteRateLimiter(
-      BucketKeys keys,
-      ClientIpResolver addresses,
-      Function<PublicRouteClass, PerMinutePolicy> policyOf,
-      Function<PublicRouteClass, ClassLimiter> limiterOf) {
-    this.keys = Objects.requireNonNull(keys, "keys");
+      ClientIpResolver addresses, Function<PublicRouteClass, AddressLimiter> limiterOf) {
     this.addresses = Objects.requireNonNull(addresses, "addresses");
-    this.policies = new EnumMap<>(PublicRouteClass.class);
     this.limiters = new EnumMap<>(PublicRouteClass.class);
     for (PublicRouteClass each : PublicRouteClass.values()) {
-      policies.put(each, policyOf.apply(each));
       limiters.put(each, limiterOf.apply(each));
     }
   }
 
   /** Consome uma ficha do balde do endereço na classe da rota e diz se a requisição segue. */
   RateLimitDecision consume(PublicRouteClass routeClass, HttpServletRequest request) {
-    ClassLimiter limiter = Objects.requireNonNull(limiters.get(routeClass));
-    PerMinutePolicy policy = Objects.requireNonNull(policies.get(routeClass));
-    long deadline = limiter.deadline();
-    byte[] key = keys.address(BucketClass.of(routeClass), addresses.resolve(request), policy);
-    return limiter.consume(key, policy, deadline);
+    AddressLimiter limiter = Objects.requireNonNull(limiters.get(routeClass));
+    return limiter.consume(addresses.resolve(request), limiter.deadline());
   }
 
   @Override

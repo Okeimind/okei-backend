@@ -59,10 +59,14 @@ class PublicRouteLimitFilterTest {
     AddressRateLimitProperties properties = AddressRateLimitPropertiesTest.bound(Map.of());
     PublicRouteRateLimiter limiter =
         new PublicRouteRateLimiter(
-            limiters.keys,
             properties.clientIpResolver(new SimpleMeterRegistry()),
-            properties::policyOf,
-            each -> limiters.limiters.of(BucketClass.of(each), properties.localMaxKeysOf(each)));
+            each ->
+                new AddressLimiter(
+                    limiters.keys,
+                    BucketClass.of(each),
+                    properties.policyOf(each),
+                    limiters.limiters.of(BucketClass.of(each), properties.localMaxKeysOf(each)),
+                    AddressAdmission.ANY));
     routes =
         new PublicRoutes(() ->
             context.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class));

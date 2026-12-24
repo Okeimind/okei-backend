@@ -24,18 +24,22 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
 /**
- * Teto de linhas novas por minuto nas classes por endereço e na do {@code key_id}, com o teto em 5
- * e em 7, pelo servidor real e com o banco: quem troca de rede de 64 bits a cada requisição cria no
- * máximo 5 linhas da classe, a chave que já tem linha continua no seu balde, e o lugar volta um
- * minuto depois. Os tempos do limitador ficam em 5 s: no prazo de produção, uma parada da máquina
- * levaria a requisição ao balde local, sem passar pelo teto.
+ * Teto de linhas novas por minuto nas classes por endereço e na do {@code key_id}, com o teto em 4
+ * no IPv4, em 5 no IPv6 e em 7 no {@code key_id}, pelo servidor real e com o banco: quem troca de
+ * rede de 64 bits a cada requisição cria no máximo 5 linhas da classe, a chave que já tem linha
+ * continua no seu balde, e o lugar volta um minuto depois. Os tempos do limitador ficam em 5 s: no
+ * prazo de produção, uma parada da máquina levaria a requisição ao balde local, sem passar pelo
+ * teto.
  */
 @Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
     properties = {
-      "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute=5",
-      "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute=5",
-      "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute=5",
+      "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv4=4",
+      "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv6=5",
+      "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv4=4",
+      "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv6=5",
+      "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4=4",
+      "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute=7",
       "okei.api.rate-limit.lock-timeout=5s",
       "okei.api.rate-limit.statement-timeout=5s",
@@ -44,6 +48,7 @@ import org.springframework.test.context.TestPropertySource;
 class NewKeyRateCeilingIT extends ApiTestBase {
 
   private static final int CEILING = 5;
+  private static final int IPV4_CEILING = 4;
   private static final int KEY_ID_CEILING = 7;
   private static final int SIGN_PER_MINUTE = 30;
   private static final int CODE_PER_MINUTE = 20;
@@ -108,6 +113,49 @@ class NewKeyRateCeilingIT extends ApiTestBase {
 
     assertThat(failure(network(0))).isEqualTo(401);
     assertThat(api(network(199), bearer(f.x1Key))).isEqualTo(200);
+  }
+
+  /** Um ataque por muitas redes de 64 bits não muda nada para quem chega em IPv4. */
+  @Test
+  void exhaustedIpv6LeavesANewIpv4WithItsOwnBucketInEveryClass() {
+    for (int i = 0; i < 100; i++) {
+      sign(network(i));
+      byCode(network(i));
+      failure(network(i));
+    }
+    assertThat(sign(network(200))).isEqualTo(200);
+    assertThat(byCode(network(200)).statusCode()).isEqualTo(429);
+    assertThat(failure(network(200))).isEqualTo(429);
+    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING * 3);
+
+    String address = "203.0.113.7";
+    for (int i = 0; i < SIGN_PER_MINUTE; i++) {
+      assertThat(sign(address)).as("sign %d", i + 1).isEqualTo(200);
+    }
+    assertThat(sign(address)).isEqualTo(429);
+    for (int i = 0; i < CODE_PER_MINUTE; i++) {
+      assertThat(byCode(address).statusCode()).as("code %d", i + 1).isEqualTo(200);
+    }
+    assertThat(byCode(address).statusCode()).isEqualTo(429);
+    for (int i = 0; i < FAILURES_PER_MINUTE; i++) {
+      assertThat(failure(address)).as("failure %d", i + 1).isEqualTo(401);
+    }
+    assertThat(failure(address)).isEqualTo(429);
+    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING * 3 + 3);
+  }
+
+  /** O IPv4 tem o teto dele, e esgotá-lo também não fecha o IPv6. */
+  @Test
+  void exhaustedIpv4StopsAtItsCeilingAndLeavesIpv6Open() {
+    for (int i = 1; i <= 50; i++) {
+      assertThat(sign("198.51.100." + i)).isEqualTo(200);
+    }
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING);
+
+    for (int i = 0; i < 50; i++) {
+      assertThat(sign(network(i))).isEqualTo(200);
+    }
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING + CEILING);
   }
 
   /** O {@code key_id} inventado acima do teto do minuto gasta do transbordo, sem criar linha. */

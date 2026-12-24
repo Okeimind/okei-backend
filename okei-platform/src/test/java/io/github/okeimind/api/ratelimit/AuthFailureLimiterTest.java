@@ -158,8 +158,12 @@ class AuthFailureLimiterTest {
     return new AuthFailureLimiter(
         limiters.keys,
         AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(new SimpleMeterRegistry()),
-        limiters.limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
-        new PerMinutePolicy(perIp),
+        new AddressLimiter(
+            limiters.keys,
+            BucketClass.AUTH_FAILURE_IP,
+            new PerMinutePolicy(perIp),
+            limiters.limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
+            AddressAdmission.ANY),
         limiters.limiters.of(
             BucketClass.AUTH_FAILURE_KEY_ID,
             1_000,

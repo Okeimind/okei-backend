@@ -1,5 +1,6 @@
 package io.github.okeimind.api.ratelimit;
 
+import java.net.Inet4Address;
 import java.net.Inet6Address;
 import java.net.InetAddress;
 import java.util.HexFormat;
@@ -15,6 +16,10 @@ record ClientAddress(InetAddress address, int prefix) {
 
   static ClientAddress of(InetAddress address, int ipv6Prefix) {
     return new ClientAddress(address, address instanceof Inet6Address ? ipv6Prefix : Integer.SIZE);
+  }
+
+  boolean isIpv4() {
+    return address instanceof Inet4Address;
   }
 
   /** Os bits do balde em texto, só para a entrada do HMAC. */

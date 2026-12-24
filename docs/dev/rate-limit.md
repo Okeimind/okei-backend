@@ -87,12 +87,15 @@ A linha aceita e ainda não gravada na hora da contagem também fica fora dela. 
 
 ## Teto de linhas novas por endereço
 
-Quem tem uma faixa grande de IPv6 troca de rede de 64 bits a cada requisição, e cada rede nova criaria uma linha. Nas quatro classes de rota pública e na das falhas por endereço, o `NewKeyRateCeiling` limita as linhas que cada instância cria a `max-new-buckets-per-minute` (1.000) por classe, nos últimos 60 segundos. A janela anda com cada requisição: o lugar volta um minuto depois da criação que o ocupou, e não na virada do minuto do relógio.
+Quem tem uma faixa grande de IPv6 troca de rede de 64 bits a cada requisição, e cada rede nova criaria uma linha. Nas quatro classes de rota pública e na das falhas por endereço, o `NewKeyRateCeiling` limita as linhas que cada instância cria por classe nos últimos 60 segundos, com um teto para o IPv4, `max-new-buckets-per-minute.ipv4` (1.000), e outro para o IPv6, `max-new-buckets-per-minute.ipv6` (1.000). A janela anda com cada requisição: o lugar volta um minuto depois da criação que o ocupou, e não na virada do minuto do relógio.
 
 - O endereço que já tem linha passa sempre, continua no seu balde e não conta. Saber disso custa uma consulta pela chave primária a cada comando dessas classes.
 - Acima do teto, o endereço novo não cria linha e tem o destino da chave nova com o mapa local no teto: segue sem limite na troca do token e em assinar, e gasta do balde de transbordo da instância no validador e nas falhas de autenticação. A requisição conta em `okei.ratelimit.decision` com `result=local_full`.
+- Os dois tetos têm contas separadas. Um ataque por muitas redes de IPv6 esgota só o do IPv6: o endereço IPv4 novo cria a sua linha e tem o seu balde, em todas as classes. `::ffff:a.b.c.d` conta como IPv4.
 - A credencial correta continua sem passar por esses baldes.
 - A conta fica na memória da instância. Um contador no banco seria uma linha que toda requisição de endereço novo atualiza, uma disputa que o atacante provoca quando quer. Com K instâncias, o ritmo máximo é K vezes o teto.
+
+Com o teto do IPv6 esgotado, ainda sobra o que ele não resolve. O endereço IPv6 novo segue sem limite na troca do token e em assinar, e no validador e nas falhas de autenticação divide o balde de transbordo com quem ataca, onde pode receber 429, até o ataque parar. Bastam cerca de 1.000 requisições por minuto, de redes diferentes, para manter uma instância assim. Um balde por bloco `/48` acima do teto, que devolveria um limite a esses endereços, ainda não existe. Contra quem tem muitos `/48`, ou com muitas instâncias, a proteção é a de borda. O mesmo vale no IPv4 para quem tem mais de 1.000 endereços.
 
 O teto segura o ritmo, e não o total. Ele não apaga nada: as linhas vencidas são apagadas por outro job, do papel `worker`, que ainda não existe.
 
@@ -241,10 +244,12 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde, de 1 a 128 |
 | `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço na classe, e tamanho do balde |
 | `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
-| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; menor que 1 recusa a subida |
+| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv4` | `1000` | Linhas novas de endereços IPv4 que a instância cria por minuto na classe; menor que 1 recusa a subida |
+| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv6` | `1000` | O mesmo, para as redes IPv6, em conta separada |
 | `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço |
 | `okei.ratelimit.auth-failures.per-ip.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
-| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; menor que 1 recusa a subida |
+| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4` | `1000` | Linhas novas de endereços IPv4 que a instância cria por minuto na classe; menor que 1 recusa a subida |
+| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv6` | `1000` | O mesmo, para as redes IPv6, em conta separada |
 | `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
 | `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela, aproximado entre instâncias |
@@ -275,7 +280,8 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `ApiKeyAuthenticationFilterTest` | O 429 no lugar do 401 só depois da autenticação, com `Retry-After`; a credencial correta não consulta os baldes das falhas. |
 | `AuthFailureThrottleIT` | Pela cadeia real: a 31ª falha do endereço e a do `key_id`, a mesma resposta para o que existe e o que não existe, todo tipo de falha conta e a credencial correta segue até o limite dela. |
 | `AuthFailureCeilingIT` | Com o teto em 5: `key_id` inventados não passam dele e dividem o transbordo; quem já tinha balde fica no seu; as linhas vencidas abrem lugar. |
-| `NewKeyRateCeilingIT` | Com o teto em 5: centenas de redes de 64 bits criam 5 linhas por classe; assinar nunca é recusado, o validador e as falhas dividem o transbordo; `key_id` inventados criam 7 linhas, o teto deles no teste, e dividem o da tabela; duas instâncias com a contagem velha passam do teto da tabela por 5; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
+| `AddressLimiterTest` | Sem lugar para linha nova numa família de endereço, o endereço novo da outra tem o próprio balde, em toda classe por endereço. |
+| `NewKeyRateCeilingIT` | Com o teto em 5 no IPv6 e em 4 no IPv4: centenas de redes de 64 bits criam 5 linhas por classe; assinar nunca é recusado, o validador e as falhas dividem o transbordo; com o IPv6 esgotado, o IPv4 novo tem o seu balde em assinar, no validador e nas falhas, e o contrário também; `key_id` inventados criam 7 linhas, o teto deles no teste, e dividem o da tabela; duas instâncias com a contagem velha passam do teto da tabela por 5; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
 | `RateLimitKeyConfigTest` | No papel `api` fora do modo local, sem a chave, com 31 bytes ou igual à do cursor a aplicação não sobe e a mensagem não traz valor; com 32 bytes e diferente, sobe; no modo local, as duas chaves geradas são diferentes; o tempo máximo padrão é 200 ms. |
 | `HmacKeysTest` | Lista literal de `HmacKeys.PROPERTIES`; propriedade fora da lista recusada; fora do modo local, sem a chave, recusa em qualquer perfil; chaves iguais recusadas. |
 | `ApiRoleRegistrationTest` | Nos quatro papéis: a cadeia da `/v1/**`, o filtro de chave, o limitador, o teto de corpo, a conta-alvo, a paginação e as rotas da `/v1` só no `api`; nos outros, 404 no modelo de erro, também para um `POST` acima de 256 KiB, e nenhuma chave de HMAC. |

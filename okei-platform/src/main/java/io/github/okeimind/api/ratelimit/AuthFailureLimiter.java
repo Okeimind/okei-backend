@@ -20,22 +20,19 @@ public final class AuthFailureLimiter {
 
   private final BucketKeys keys;
   private final ClientIpResolver addresses;
-  private final ClassLimiter byAddress;
-  private final PerMinutePolicy addressPolicy;
+  private final AddressLimiter byAddress;
   private final ClassLimiter byKeyId;
   private final PerMinutePolicy keyIdPolicy;
 
   AuthFailureLimiter(
       BucketKeys keys,
       ClientIpResolver addresses,
-      ClassLimiter byAddress,
-      PerMinutePolicy addressPolicy,
+      AddressLimiter byAddress,
       ClassLimiter byKeyId,
       PerMinutePolicy keyIdPolicy) {
     this.keys = Objects.requireNonNull(keys, "keys");
     this.addresses = Objects.requireNonNull(addresses, "addresses");
     this.byAddress = Objects.requireNonNull(byAddress, "byAddress");
-    this.addressPolicy = Objects.requireNonNull(addressPolicy, "addressPolicy");
     this.byKeyId = Objects.requireNonNull(byKeyId, "byKeyId");
     this.keyIdPolicy = Objects.requireNonNull(keyIdPolicy, "keyIdPolicy");
   }
@@ -49,13 +46,7 @@ public final class AuthFailureLimiter {
    */
   public Optional<Duration> failed(HttpServletRequest request, @Nullable String keyId) {
     long deadline = byAddress.deadline();
-    Duration wait =
-        waitOf(
-            byAddress.consume(
-                keys.address(
-                    BucketClass.AUTH_FAILURE_IP, addresses.resolve(request), addressPolicy),
-                addressPolicy,
-                deadline));
+    Duration wait = waitOf(byAddress.consume(addresses.resolve(request), deadline));
     if (keyId != null) {
       Duration other =
           waitOf(byKeyId.consume(keys.keyId(keyId, keyIdPolicy), keyIdPolicy, deadline));

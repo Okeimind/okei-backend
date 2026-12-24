@@ -5,9 +5,11 @@ import io.github.okeimind.api.internal.ratelimit.BucketCeiling;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.NewKeyRateCeiling;
 import io.github.okeimind.api.internal.ratelimit.PostgresBucketTable;
+import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.NewBucketsPerMinute;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 
@@ -57,11 +59,18 @@ final class LimiterStore implements AutoCloseable {
     return new NewKeyRateCeiling(table::contains, maxPerMinute, clock, ceiling::reserve);
   }
 
-  /** Teto de {@code maxPerMinute} linhas novas por minuto, criadas por esta instância. */
-  BucketAdmission newKeyRateCeiling(int maxPerMinute, Clock clock) {
-    return rows == null
-        ? BucketAdmission.ANY
-        : new NewKeyRateCeiling(PostgresBucketTable.lookup(rows), maxPerMinute, clock);
+  /**
+   * Os tetos de linhas novas por minuto de uma classe por endereço, criadas por esta instância: um
+   * contador para o IPv4 e outro para o IPv6.
+   */
+  AddressAdmission newAddressCeilings(NewBucketsPerMinute max, Clock clock) {
+    if (rows == null) {
+      return AddressAdmission.ANY;
+    }
+    Predicate<byte[]> known = PostgresBucketTable.lookup(rows);
+    return new AddressAdmission(
+        new NewKeyRateCeiling(known, max.ipv4(), clock),
+        new NewKeyRateCeiling(known, max.ipv6(), clock));
   }
 
   /** O prazo da requisição que chega agora, pelo {@link System#nanoTime}. */
