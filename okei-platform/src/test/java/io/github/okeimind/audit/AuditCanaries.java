@@ -2,14 +2,20 @@ package io.github.okeimind.audit;
 
 import io.github.okeimind.audit.AuditCatalog.EventType;
 import io.github.okeimind.audit.AuditCatalog.Field;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.time.Instant;
+import java.util.Base64;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
@@ -83,6 +89,32 @@ final class AuditCanaries {
   /** Todos os valores em texto, inclusive os de forma alternativa. */
   List<String> allText() {
     return List.copyOf(text.values());
+  }
+
+  /** Cada forma de cada canário que uma varredura procura: como veio, normalizada e codificada. */
+  Set<String> forms() {
+    Set<String> forms = new LinkedHashSet<>();
+    for (String value : text.values()) {
+      byte[] bytes = value.getBytes(StandardCharsets.UTF_8);
+      forms.add(value);
+      forms.add(value.toLowerCase(Locale.ROOT));
+      forms.add(URLEncoder.encode(value, StandardCharsets.UTF_8));
+      forms.add(Base64.getEncoder().encodeToString(bytes));
+      forms.add(HexFormat.of().formatHex(bytes));
+    }
+    for (PersonalField field : PersonalField.values()) {
+      forms.add(field.normalize(forField(field)));
+    }
+    forms.add(PersonalField.CPF.normalize(text.get("formatted cpf")));
+    forms.add(PersonalField.IP.normalize(text.get("ipv6")));
+    numbers.values().forEach(number -> forms.add(Long.toString(number)));
+    forms.add(text.get("phone").substring(3));
+    return forms;
+  }
+
+  /** As formas de canário que aparecem no texto. */
+  List<String> foundIn(String output) {
+    return forms().stream().filter(output::contains).toList();
   }
 
   /**

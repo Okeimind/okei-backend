@@ -76,7 +76,14 @@ public final class DestructionFixture {
   public static DestructionFixture start(
       PostgreSQLContainer mainContainer, KeystorePostgres keystore, KmsPort kms, Path wormDirectory)
       throws SQLException {
-    MigratedPostgres main = MigratedPostgres.migrate(mainContainer);
+    return start(MigratedPostgres.migrate(mainContainer), keystore, kms, wormDirectory);
+  }
+
+  /** Usa o principal e o keystore já migrados por quem chama, com as senhas de papel dele. */
+  public static DestructionFixture start(
+      MigratedPostgres main, KeystorePostgres keystore, KmsPort kms, Path wormDirectory)
+      throws SQLException {
+    PostgreSQLContainer mainContainer = main.container();
     PGSimpleDataSource worker = new PGSimpleDataSource();
     worker.setUrl(mainContainer.getJdbcUrl());
     worker.setUser("app_worker");

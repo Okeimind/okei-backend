@@ -253,6 +253,22 @@ public final class EnvelopeFixtures {
     return created.envelope();
   }
 
+  /**
+   * Grava o envelope com um documento e o arquivo dele na transação corrente do administrador, e
+   * devolve o id do envelope. O signatário fica com quem chama.
+   */
+  public static UUID envelopeWithDocument(Connection admin, Tenant tenant, Instant now)
+      throws SQLException {
+    Ids created =
+        newIds(
+            new UuidV7Generator(Clock.fixed(now, ZoneOffset.UTC)),
+            storageLocation(admin, tenant.environment()));
+    for (String table : List.of("file", "envelope", "document")) {
+      insert(admin, table, defaults(table, created, tenant, now));
+    }
+    return created.envelope();
+  }
+
   /** {@code INSERT} com as colunas do mapa. */
   static int insert(Connection connection, String table, Map<String, @Nullable Object> columns)
       throws SQLException {
