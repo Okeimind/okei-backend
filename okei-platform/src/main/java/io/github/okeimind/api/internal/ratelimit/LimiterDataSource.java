@@ -9,7 +9,9 @@ import java.time.Duration;
  * papel do banco, que nenhum outro código usa. Cada conexão nasce com o {@code lock_timeout} e o
  * {@code statement_timeout} da sessão pelo parâmetro {@code options} do driver, e com o nome de
  * aplicação {@value #APPLICATION_NAME}, que a distingue no {@code pg_stat_activity}. O pool não
- * abre conexão na subida, para o limitador não pesar nela; a primeira consulta abre.
+ * abre conexão na subida, para o limitador não pesar nela; a primeira consulta abre. Parado, ele
+ * mantém {@value #MINIMUM_IDLE} conexão; as outras abrem com o uso, até o tamanho do pool, e fecham
+ * depois de ociosas. O limite de conexões é do servidor, e cada instância conta nele.
  */
 public final class LimiterDataSource {
 
@@ -19,9 +21,12 @@ public final class LimiterDataSource {
   /** Menor espera por conexão que o HikariCP aceita ({@code com.zaxxer.hikari.timeoutMs.floor}). */
   static final Duration CONNECTION_TIMEOUT = Duration.ofMillis(250);
 
+  /** Conexões que o pool mantém sem uso, qualquer que seja o tamanho dele. */
+  static final int MINIMUM_IDLE = 1;
+
   private LimiterDataSource() {}
 
-  /** O pool com {@code size} conexões e os dois tempos máximos na sessão. */
+  /** O pool com até {@code size} conexões e os dois tempos máximos na sessão. */
   public static HikariDataSource create(
       String url,
       String username,
@@ -38,7 +43,7 @@ public final class LimiterDataSource {
     config.setUsername(username);
     config.setPassword(password);
     config.setMaximumPoolSize(size);
-    config.setMinimumIdle(size);
+    config.setMinimumIdle(MINIMUM_IDLE);
     config.setConnectionTimeout(CONNECTION_TIMEOUT.toMillis());
     config.setInitializationFailTimeout(-1);
     config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);

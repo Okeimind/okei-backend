@@ -2,12 +2,21 @@ package io.github.okeimind.api.ratelimit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariConfig;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
+import org.springframework.boot.env.YamlPropertySourceLoader;
+import org.springframework.core.env.PropertySource;
+import org.springframework.core.io.ClassPathResource;
 
 /**
  * O que o guia docs/dev/rate-limit.md precisa declarar sobre os tetos da tabela e a métrica.
@@ -50,6 +59,44 @@ class RateLimitDocsTest {
         .contains("`okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute` (1.000)")
         .contains("até 1.000 linhas por instância além da que conta")
         .contains("`okei.api.rate-limit.pool-size` menos 1");
+  }
+
+  /** A soma dos pools de uma instância é a dos tamanhos que a aplicação usa. */
+  @Test
+  void connectionsOfAnInstanceAreTheSumOfItsPools() throws IOException {
+    PropertySource<?> api = resource("application-api.yml");
+    PropertySource<?> common = resource("application.yml");
+    for (PropertySource<?> source : List.of(api, common)) {
+      assertThat(source.getProperty("spring.datasource.hikari.maximum-pool-size")).isNull();
+      assertThat(source.getProperty("okei.api.rate-limit.pool-size")).isNull();
+    }
+    HikariConfig defaults = new HikariConfig();
+    defaults.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/none");
+    defaults.validate();
+    int business = defaults.getMaximumPoolSize();
+    assertThat(defaults.getMinimumIdle()).isEqualTo(business);
+    int limiter =
+        new Binder(new MapConfigurationPropertySource(Map.of()))
+            .bindOrCreate("okei.api.rate-limit", RateLimitProperties.class)
+            .poolSize();
+    int keystore =
+        (int)
+            Objects.requireNonNull(
+                resource("application-keystore.yml")
+                    .getProperty("okei.keystore.datasource.maximum-pool-size"));
+
+    assertThat(section("### Conexões por instância"))
+        .contains("abre até " + (business + limiter + keystore) + " conexões")
+        .contains("No banco principal são até " + (business + limiter) + " por instância")
+        .contains("e " + (business + 1) + " com ela parada")
+        .contains("`app_api` | " + business + ", o padrão do HikariCP | " + business + " |")
+        .contains("`app_api` | " + limiter + " | 1 |")
+        .contains("`ks_app` | " + keystore + " | " + keystore + " |")
+        .contains("`max_connections = 100`");
+  }
+
+  private static PropertySource<?> resource(String name) throws IOException {
+    return new YamlPropertySourceLoader().load(name, new ClassPathResource(name)).getFirst();
   }
 
   @Test

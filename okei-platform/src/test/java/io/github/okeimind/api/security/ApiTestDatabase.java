@@ -78,6 +78,8 @@ final class ApiTestDatabase {
     registry.add("spring.datasource.username", () -> "app_api");
     registry.add("spring.datasource.password", () -> db.passwordOf("app_api"));
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> Integer.toString(poolSize));
+    // Os contextos do Spring ficam vivos até o fim da suíte e dividem o mesmo PostgreSQL.
+    registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
     registry.add("server.tomcat.threads.max", () -> Integer.toString(tomcatThreads));
     registry.add("server.tomcat.threads.min-spare", () -> Integer.toString(tomcatThreads));
     registry.add(HmacKeys.CURSOR_KEY, () -> CURSOR_KEY);

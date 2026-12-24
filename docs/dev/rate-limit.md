@@ -133,11 +133,23 @@ Assim, a fila na linha do banco tem no máximo um comando por instância, qualqu
 
 ## Pool e executor próprios
 
-O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSource`), com a URL, o usuário e a senha de `spring.datasource` (o papel `app_api`) e `okei.api.rate-limit.pool-size` conexões (padrão 4). Cada conexão nasce com `lock_timeout = 100ms` e `statement_timeout = 150ms` na sessão, pelo parâmetro `options` do driver, e com o nome de aplicação `okei-ratelimit`, que a distingue no `pg_stat_activity`. O pool só serve ao limitador: nada do negócio herda os dois tempos, e o limitador não tira conexão do pool do negócio. A espera por conexão do pool é o piso do HikariCP 7.1.0, 250 ms, e a requisição não espera por ela, porque o prazo de 200 ms corta antes. O `requestTimeout` do Bucket4j fica como teto de reserva entre os comandos. O limitador não muda configuração de sessão de outra conexão, e o `TenantContext` não entra nesse caminho.
+O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSource`), com a URL, o usuário e a senha de `spring.datasource` (o papel `app_api`) e até `okei.api.rate-limit.pool-size` conexões (padrão 4). Parado, ele mantém 1; as outras abrem com o uso e fecham depois de 10 minutos ociosas. Cada conexão nasce com `lock_timeout = 100ms` e `statement_timeout = 150ms` na sessão, pelo parâmetro `options` do driver, e com o nome de aplicação `okei-ratelimit`, que a distingue no `pg_stat_activity`. O pool só serve ao limitador: nada do negócio herda os dois tempos, e o limitador não tira conexão do pool do negócio. A espera por conexão do pool é o piso do HikariCP 7.1.0, 250 ms, e a requisição não espera por ela, porque o prazo de 200 ms corta antes. O `requestTimeout` do Bucket4j fica como teto de reserva entre os comandos. O limitador não muda configuração de sessão de outra conexão, e o `TenantContext` não entra nesse caminho.
 
 O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando.
 
 A vaga volta ao fim de cada comando. Se a chave tem um grupo à espera, a primeira requisição dele disputa a vaga de novo, na própria thread, atrás de quem já esperava (o semáforo é justo). Assim, P credenciais com tráfego contínuo atrasam as outras em um comando, sem ocupar todas as vagas. Quem disputa a vaga e vence o prazo sai em `saturated` e passa a vez à seguinte do grupo.
+
+### Conexões por instância
+
+Uma instância do papel `api` abre até 18 conexões, somando os três pools:
+
+| Pool | Banco e papel | Máximo | Parado |
+|---|---|---|---|
+| Negócio (`spring.datasource`) | Principal, `app_api` | 10, o padrão do HikariCP | 10 |
+| Limitador (`okei.api.rate-limit.pool-size`) | Principal, `app_api` | 4 | 1 |
+| Keystore (`okei.keystore.datasource.maximum-pool-size`) | Keystore, `ks_app` | 4 | 4 |
+
+No banco principal são até 14 por instância, e 11 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 500, e o limitador passa a decidir pelo balde local.
 
 ## Disputa, indisponibilidade e balde local
 
@@ -254,6 +266,7 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; quem segurava um balde removido gasta do novo; o saldo negativo é pago com o tempo; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |
 | `RateLimitSignalsTest` | A lista fechada dos resultados das duas métricas, e só a classe e o resultado como rótulos. |
 | `RateLimitDocsTest` | Este guia declara os tetos da tabela, o que é aproximado entre instâncias, quem apaga as linhas vencidas e os resultados da métrica. |
+| `LimiterDataSourceTest` | O pool do limitador, de qualquer tamanho, mantém uma conexão sem uso. |
 | `RateLimitStoreFailureTest` | Gerenciador que lança, que devolve a tabela ausente, que devolve 55P03, que demora mais que o prazo e que segura a única vaga: o balde local decide (100 passam, a 101ª recebe 429); sinal só para `unavailable` e `saturated`; com o mapa da classe no teto, a chave nova segue sem limite na credencial e na página de assinatura e divide o balde de transbordo no validador e nas falhas, e o mesmo vale para o endereço acima do teto de linhas novas; encher uma classe não muda a decisão da credencial; o balde local nasce do último saldo visto. |
 | `BucketCeilingTest` | O teto de linhas de uma classe: a chave nova para nele, também com chamadas simultâneas, e a conhecida segue; uma contagem por segundo; linhas vencidas saem no teto; contagem que falha vale como teto cheio; com uma, duas e três instâncias e a contagem quase vencida, o excesso é de um teto por minuto para cada instância além de uma. |
 | `NewKeyRateCeilingTest` | O teto de linhas novas por minuto: a chave nova para nele, também com chamadas simultâneas; a conhecida passa e não conta; o lugar volta 60 segundos depois da criação, e a virada do minuto do relógio não o devolve. |
