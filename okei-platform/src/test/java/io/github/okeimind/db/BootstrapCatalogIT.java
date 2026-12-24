@@ -30,6 +30,7 @@ import java.util.stream.Stream;
 import org.flywaydb.core.Flyway;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -49,6 +50,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * runtime que executa cada função.
  */
 @Testcontainers
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class BootstrapCatalogIT {
 
   static final String LIST_RESOURCE = "/db/security-definer-functions.txt";
@@ -93,9 +95,14 @@ class BootstrapCatalogIT {
   private static final String ENVIRONMENT = "production";
   private static final AtomicInteger SEQUENCE = new AtomicInteger();
 
+  /** As migrações sobre as quais os testes rodam; a cadeia de outro administrador troca aqui. */
+  MigratedPostgres migrated(PostgreSQLContainer container) throws SQLException {
+    return MigratedPostgres.migrate(container);
+  }
+
   @BeforeAll
-  static void migrate() throws SQLException, IOException {
-    database = MigratedPostgres.migrate(POSTGRES);
+  void migrate() throws SQLException, IOException {
+    database = migrated(POSTGRES);
     listed = readList();
     try (Connection admin = database.admin()) {
       Instant now = Instant.parse("2026-03-02T12:00:00Z");

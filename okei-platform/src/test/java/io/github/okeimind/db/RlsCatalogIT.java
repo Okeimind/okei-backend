@@ -16,6 +16,7 @@ import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
@@ -32,6 +33,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * <p>Toda migração que cria tabela de tenant precisa manter este teste verde.
  */
 @Testcontainers
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RlsCatalogIT {
 
   private static final List<String> RUNTIME_ROLES =
@@ -259,9 +261,14 @@ class RlsCatalogIT {
   /** Expressão de cada variante como o PostgreSQL a guarda, lida de uma política de referência. */
   private static Map<PolicyVariant, String> referenceExpressions;
 
+  /** As migrações sobre as quais os testes rodam; a cadeia de outro administrador troca aqui. */
+  MigratedPostgres migrated(PostgreSQLContainer container) throws SQLException {
+    return MigratedPostgres.migrate(container);
+  }
+
   @BeforeAll
-  static void migrate() throws SQLException {
-    database = MigratedPostgres.migrate(POSTGRES);
+  void migrate() throws SQLException {
+    database = migrated(POSTGRES);
     referenceExpressions = referenceExpressions();
   }
 
@@ -568,13 +575,9 @@ class RlsCatalogIT {
 
   @Test
   void migrationsAfterTheBaselineCreateObjectsOwnedByTheMigrator() throws SQLException {
-    try (Connection admin = database.admin();
-        Statement statement = admin.createStatement()) {
-      statement.execute("CREATE DATABASE okei_owner_pattern");
-    }
-    String url = MigratedPostgres.jdbcUrlOf(POSTGRES, "okei_owner_pattern");
+    String url = database.createDatabase("okei_owner_pattern");
 
-    MigratedPostgres.migrate(url, POSTGRES, "classpath:db/owner-pattern");
+    database.migrateDatabase(url, "classpath:db/owner-pattern");
 
     try (Connection probe =
         DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword())) {
@@ -1611,8 +1614,6 @@ class RlsCatalogIT {
         statement.execute("GRANT app_migrator TO app_seal");
         statement.execute("GRANT app_bootstrap TO app_migrator");
         statement.execute("GRANT app_queue TO app_worker");
-        // Superusuário: o administrador do contêiner.
-        statement.execute("GRANT " + POSTGRES.getUsername() + " TO app_validator");
         // BYPASSRLS fora do prefixo app_, alcançado por um papel intermediário sem atributo.
         statement.execute("CREATE ROLE bait_bypass NOLOGIN BYPASSRLS");
         statement.execute("CREATE ROLE bait_group NOLOGIN");
@@ -1624,9 +1625,8 @@ class RlsCatalogIT {
         statement.execute("ALTER TABLE bait_owned_table OWNER TO bait_owner");
         statement.execute("GRANT bait_owner TO app_api");
 
-        // A checagem segue a herança: app_seal chega ao app_bootstrap pelo app_migrator,
-        // app_worker chega ao bait_bypass pelo bait_group, e app_validator, pelo administrador
-        // dono do banco, chega ao pg_database_owner, dono do schema public.
+        // A checagem segue a herança: app_seal chega ao app_bootstrap pelo app_migrator, e
+        // app_worker chega ao bait_bypass pelo bait_group.
         assertThat(rolesThatReachPrivilegedRoles(admin))
             .containsExactly(
                 "app_api -> app_bootstrap",
@@ -1634,13 +1634,103 @@ class RlsCatalogIT {
                 "app_migrator -> app_bootstrap",
                 "app_seal -> app_bootstrap",
                 "app_seal -> app_migrator",
-                "app_validator -> " + POSTGRES.getUsername(),
-                "app_validator -> pg_database_owner",
                 "app_worker -> app_queue",
                 "app_worker -> bait_bypass");
       } finally {
         admin.rollback();
       }
+    }
+  }
+
+  /**
+   * Pelo administrador que migrou, dono do banco, o papel chega ao {@code pg_database_owner}, dono
+   * do schema public, e aos três donos de objeto de que o administrador é membro.
+   */
+  @Test
+  void membershipCheckPointsToTheMigratingAdministrator() throws SQLException {
+    String administrator = database.migrationUser();
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        // Sem ser superusuário, o administrador recebe do PostgreSQL o ADMIN de cada papel que
+        // cria, e a filiação inversa seria circular.
+        statement.execute("REVOKE app_validator FROM " + administrator);
+        statement.execute("GRANT " + administrator + " TO app_validator");
+
+        assertThat(rolesThatReachPrivilegedRoles(admin))
+            .containsExactly(
+                "app_validator -> app_bootstrap",
+                "app_validator -> app_migrator",
+                "app_validator -> app_queue",
+                "app_validator -> " + administrator,
+                "app_validator -> pg_database_owner");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /** A filiação direta de cada papel é a da lista do código, que a migração também confere. */
+  @Test
+  void everyRoleHasExactlyTheExpectedMemberships() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(RoleCatalog.membershipDifferences(admin, "app_")).isEmpty();
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT app_validator TO app_ops");
+        statement.execute("GRANT pg_monitor TO app_worker");
+        statement.execute("CREATE ROLE app_unlisted");
+
+        assertThat(RoleCatalog.membershipDifferences(admin, "app_"))
+            .containsExactly(
+                "app_ops é membro de app_validator",
+                "app_unlisted não está na lista",
+                "app_worker é membro de pg_monitor");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /**
+   * Só o administrador que migra é membro do dono das tabelas e dos dois donos de função, com
+   * {@code SET} e {@code INHERIT}: as migrações trocam o dono de uma função e depois dão e tiram o
+   * {@code EXECUTE} dela, o que pede agir como o novo dono. Um membro a mais aparece.
+   */
+  @Test
+  void onlyTheMigratingAdministratorIsAMemberOfTheOwnerRoles() throws SQLException {
+    String administrator = database.migrationUser();
+    try (Connection admin = database.admin()) {
+      assertThat(
+              RoleCatalog.membersOf(
+                  admin, administrator, "app_migrator", "app_bootstrap", "app_queue"))
+          .containsExactly(
+              "app_bootstrap <- " + administrator + " set=true inherit=true admin=false",
+              "app_migrator <- " + administrator + " set=true inherit=true admin=false",
+              "app_queue <- " + administrator + " set=true inherit=true admin=false");
+
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("CREATE ROLE bait_member");
+        statement.execute("GRANT app_queue TO bait_member WITH SET FALSE, INHERIT FALSE");
+
+        assertThat(RoleCatalog.membersOf(admin, administrator, "app_queue"))
+            .containsExactly(
+                "app_queue <- bait_member set=false inherit=false admin=false",
+                "app_queue <- " + administrator + " set=true inherit=true admin=false");
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  /** O PostgreSQL exige do novo dono de uma função o CREATE no schema; nenhum outro papel o tem. */
+  @Test
+  void onlyTheOwnerRolesCreateInThePublicSchema() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(RoleCatalog.creatorsInPublicSchema(admin, "app_"))
+          .containsExactly("app_bootstrap", "app_migrator", "app_queue");
     }
   }
 
@@ -1695,16 +1785,15 @@ class RlsCatalogIT {
   @Test
   void migrationAppliesToASecondDatabaseOfTheSameClusterAndRestoresRoleAttributes()
       throws SQLException {
+    String secondUrl = database.createDatabase("okei_second");
     try (Connection admin = database.admin();
         Statement statement = admin.createStatement()) {
-      statement.execute("CREATE DATABASE okei_second");
       statement.execute("ALTER ROLE app_api BYPASSRLS");
       statement.execute("ALTER ROLE app_queue LOGIN BYPASSRLS CREATEDB");
     }
-    String secondUrl = MigratedPostgres.jdbcUrlOf(POSTGRES, "okei_second");
 
     try {
-      MigratedPostgres.migrate(secondUrl, POSTGRES);
+      database.migrateDatabase(secondUrl);
 
       assertThat(roles().get("app_api").bypassRls()).isFalse();
       RoleAttributes queue = roles().get(QUEUE);
