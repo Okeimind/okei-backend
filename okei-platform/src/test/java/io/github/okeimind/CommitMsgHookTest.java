@@ -452,20 +452,41 @@ class CommitMsgHookTest {
 
   /** CPU do script de regras com os primeiros 8 KiB e com os primeiros 64 KiB do texto. */
   private CpuGrowth growth(Path scripts, String text) throws Exception {
-    String script = scripts.resolve("check-ai-attribution.sh").toString();
     Path small = outside.resolve("pequena.txt");
     Path large = outside.resolve("limite.txt");
     Files.write(small, atMost(text, SIZE_LIMIT / CpuGrowth.SCALE));
     Files.write(large, atMost(text, SIZE_LIMIT));
+    return growth(scripts, MESSAGE, small, large);
+  }
+
+  /**
+   * CPU do script de regras com cada arquivo na entrada padrão, sem o hook em volta: o hook sobe o
+   * perl três vezes, e esse custo fixo esconderia o crescimento.
+   */
+  private CpuGrowth growth(Path scripts, List<String> mode, Path small, Path large)
+      throws Exception {
+    String script = scripts.resolve("check-ai-attribution.sh").toString();
     return CpuGrowth.measure(
         outside.resolve("cpu.txt"),
-        wrapper -> git.run(CpuGrowth.join(wrapper, List.of("bash", script, small.toString()))),
+        wrapper -> assertThat(measured(wrapper, script, mode, small).exitCode()).isIn(0, 1),
         wrapper -> {
-          Result check =
-              git.run(CpuGrowth.join(wrapper, List.of("bash", script, large.toString())));
+          Result check = measured(wrapper, script, mode, large);
           // O processo morto pelo limite de CPU é acusado pela medida
           assertThat(check.exitCode()).as(check.output()).isIn(0, 1, CpuGrowth.OUT_OF_CPU);
         });
+  }
+
+  private Result measured(List<String> wrapper, String script, List<String> mode, Path input)
+      throws Exception {
+    List<String> check =
+        List.of(
+            "bash",
+            "-c",
+            "input=\"$1\"; shift; exec bash \"$@\" - <\"$input\"",
+            "check",
+            input.toString(),
+            script);
+    return git.run(CpuGrowth.join(wrapper, CpuGrowth.join(check, mode)));
   }
 
   private static void assertLinear(String shape, CpuGrowth growth) {
@@ -474,15 +495,18 @@ class CommitMsgHookTest {
         .isTrue();
   }
 
-  /** O hook inteiro, com a mensagem verbosa no limite dos dois lados da linha de corte. */
+  /** A mensagem verbosa no limite dos dois lados da linha de corte, que o hook inteiro aceita. */
   @Test
   void checkingTheLargestVerboseMessageGrowsLinearlyUnderLoad() throws Exception {
     Path small = verbose("pequena.txt", SIZE_LIMIT / CpuGrowth.SCALE, SIZE_LIMIT / CpuGrowth.SCALE);
     Path large = verbose("mensagem.txt", SIZE_LIMIT, 500_000);
 
     try (CpuGrowth.Load load = new CpuGrowth.Load()) {
-      assertLinear("mensagem verbosa", hookGrowth(small, large, Map.of(), Map.of(), 0));
+      assertLinear("mensagem verbosa", growth(HookTestRepository.scripts(), MESSAGE, small, large));
     }
+
+    Result hook = runHook(large, Map.of());
+    assertThat(hook.exitCode()).as(hook.output()).isZero();
   }
 
   private Path verbose(String name, int before, int after) throws Exception {
@@ -496,27 +520,6 @@ class CommitMsgHookTest {
                     + "com o o o ".repeat(50_000),
                 after)));
     return message;
-  }
-
-  /** CPU do hook instalado, chamado direto, com cada mensagem e ambiente. */
-  private CpuGrowth hookGrowth(
-      Path small,
-      Path large,
-      Map<String, String> smallEnv,
-      Map<String, String> largeEnv,
-      int exitCode)
-      throws Exception {
-    return CpuGrowth.measure(
-        outside.resolve("cpu.txt"),
-        wrapper -> measuredHook(wrapper, small, smallEnv, exitCode),
-        wrapper -> measuredHook(wrapper, large, largeEnv, exitCode));
-  }
-
-  private void measuredHook(
-      List<String> wrapper, Path message, Map<String, String> env, int exitCode) throws Exception {
-    List<String> command = List.of("bash", ".git/hooks/commit-msg", message.toString());
-    Result hook = git.run(CpuGrowth.join(wrapper, command), env);
-    assertThat(hook.exitCode()).as(hook.output()).isEqualTo(exitCode);
   }
 
   @Test
@@ -600,23 +603,39 @@ class CommitMsgHookTest {
   }
 
   /**
-   * O mesmo autor, só no hook: a recusa pelo tamanho vem antes de aparar o nome, que com
-   * alternância teria custo quadrático nos espaços.
+   * O mesmo autor, só no script de regras: a recusa pelo tamanho vem antes de aparar o nome, que
+   * com alternância teria custo quadrático nos espaços.
    */
   @Test
   void refusingAnAuthorOfSpacesGrowsLinearlyUnderLoad() throws Exception {
-    Path message = neutralMessage();
-
     try (CpuGrowth.Load load = new CpuGrowth.Load()) {
-      assertLinear(
-          "autor de espaços",
-          hookGrowth(
-              message,
-              message,
-              Map.of("GIT_AUTHOR_NAME", spacedName(AUTHOR_SPACES / CpuGrowth.SCALE)),
-              Map.of("GIT_AUTHOR_NAME", spacedName(AUTHOR_SPACES)),
-              1));
+      assertLinear("autor de espaços", authorGrowth(HookTestRepository.scripts()));
     }
+  }
+
+  /** Controle: aparar o nome com alternância antes de conferir o tamanho reprova na medida. */
+  @Test
+  void trimmingTheAuthorBeforeTheSizeCheckIsNotLinear() throws Exception {
+    String original =
+        Files.readString(HookTestRepository.scripts().resolve("check-ai-attribution.sh"));
+    String anchor = "  return 2 if length($name) > 2 * $MAX_IDENT";
+    assertThat(original).containsOnlyOnce(anchor);
+    Path scripts = Files.createDirectory(outside.resolve("aparado"));
+    Files.writeString(
+        scripts.resolve("check-ai-attribution.sh"),
+        original.replace(anchor, "  $name =~ s/^\\s+|\\s+$//g;\n" + anchor));
+
+    CpuGrowth growth = authorGrowth(scripts);
+
+    assertThat(growth.linear()).as("%s", growth).isFalse();
+  }
+
+  private CpuGrowth authorGrowth(Path scripts) throws Exception {
+    Path small = outside.resolve("autor-pequeno.txt");
+    Path large = outside.resolve("autor-grande.txt");
+    Files.writeString(small, spacedName(AUTHOR_SPACES / CpuGrowth.SCALE) + " <a@example.com>");
+    Files.writeString(large, spacedName(AUTHOR_SPACES) + " <a@example.com>");
+    return growth(scripts, List.of("--ident"), small, large);
   }
 
   private static String spacedName(int spaces) {
@@ -625,6 +644,9 @@ class CommitMsgHookTest {
 
   /** Espaços no meio do autor: abaixo dos 128 KiB que o Linux aceita numa variável de ambiente. */
   private static final int AUTHOR_SPACES = 120 * 1024;
+
+  /** Modo do script que confere uma mensagem: nenhuma opção antes da entrada. */
+  private static final List<String> MESSAGE = List.of();
 
   /** Tamanho máximo da mensagem que o script analisa. */
   private static final int SIZE_LIMIT = 64 * 1024;
@@ -655,8 +677,11 @@ class CommitMsgHookTest {
     Files.writeString(large, dotsAndHyphens(200));
 
     try (CpuGrowth.Load load = new CpuGrowth.Load()) {
-      assertLinear("pontos e hífens", hookGrowth(small, large, Map.of(), Map.of(), 0));
+      assertLinear("pontos e hífens", growth(HookTestRepository.scripts(), MESSAGE, small, large));
     }
+
+    Result commit = git.run(List.of("git", "commit", "-F", large.toString()));
+    assertThat(commit.exitCode()).as(commit.output()).isZero();
   }
 
   private static String dotsAndHyphens(int each) {

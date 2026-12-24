@@ -57,9 +57,8 @@ record CpuGrowth(Duration small, Duration large) {
     for (int run = 1; run < RUNS; run++) {
       least = min(least, cpu(times, small, SMALL_BUDGET));
     }
-    // O primeiro segundo inteiro acima do aceito. O processo que chega a ele já reprovou, e a
-    // medida
-    // não se repete; o sistema o mata um segundo depois
+    // O primeiro segundo inteiro acima do aceito: quem chega a ele já reprovou, e a medida não
+    // se repete. O sistema mata o processo um segundo depois
     long excess = least.multipliedBy(LIMIT).toSeconds() + 1;
     long budget = excess + 1;
     CpuGrowth growth = new CpuGrowth(least, cpu(times, large, budget));
