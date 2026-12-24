@@ -338,6 +338,12 @@ final class AuditLogScan {
     public TenantScope currentScope() {
       return scope;
     }
+
+    @Override
+    public <T extends @Nullable Object> T switchScope(
+        TenantScope scope, java.util.function.Supplier<T> work) {
+      throw new UnsupportedOperationException("the scope switch is only for the ops tool");
+    }
   }
 
   /**

@@ -368,8 +368,9 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `seal` | Montagem do selo PAdES nos PDFs, sem acesso à chave de selo |
 | `validator` | Validador público de documentos assinados |
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
+| `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Todos os perfis expõem o health em `/actuator/health`.
+Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
@@ -396,6 +397,8 @@ A `V15__anchor_checkpoint_job.sql` prepara o job de checkpoint da âncora (`audi
 A `V16__list_destroyed_key_events.sql` cria a função de bootstrap `list_destroyed_key_events`, que devolve só `key_ref` e a quantidade de eventos `signer.key_destroyed` de todos os tenants, em ordem de `key_ref`, para o item 3 do verificador de destruição, e o índice parcial que a sustenta; só o `app_worker` a executa. O catálogo de eventos, o evento de destruição de chave e o item 3 estão em `docs/dev/audit.md`.
 
 A `V19__outbox_event.sql` cria a tabela `outbox_event`, de tenant, com RLS forçada, `envelope_id` obrigatório, o trio de tenant preso ao do envelope por chave composta, os ids do `payload` iguais às colunas e um gatilho que recusa a linha sem o evento de trilha do mesmo `seq` e tipo. O `OutboxWriter` do módulo `webhooks` grava nela, na transação do negócio e logo depois da trilha, todo evento de tipo de webhook do catálogo, com o `seq` da trilha como `sequence`, um `event_id` UUIDv7 e o payload só com ids, status, canal, destino mascarado e as referências do integrador do envelope e do signatário. Os papéis de runtime só leem e inserem. O guia é `docs/dev/outbox.md`.
+
+A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da plataforma, sem tenant e sem RLS, com o nome de exibição sem estatística do planejador, e o papel `app_ops` da ferramenta de operação, sem `BYPASSRLS` e com grant por coluna em `organization`, `api_credential`, `operator` e na trilha. Os papéis de runtime leem só `id` e `status` de `operator`. O cadastro, a identidade e a ferramenta estão em `docs/dev/operador.md`; a matriz do `app_ops`, em `docs/dev/tenant-isolation.md`.
 
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 

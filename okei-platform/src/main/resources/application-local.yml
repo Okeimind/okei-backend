@@ -16,10 +16,13 @@ spring:
   # Liga o DataSource e o Flyway, desligados no application.yml.
   autoconfigure:
     exclude: []
+  # A aplicação conecta como app_api. A ferramenta de operação (perfil ops) troca o usuário e a
+  # senha pelos do app_ops em okei.local.datasource, que só o application-ops.yml define; assim
+  # vale o app_ops em qualquer ordem dos perfis.
   datasource:
     url: jdbc:postgresql://localhost:${OKEI_PORT_POSTGRES:15432}/okei
-    username: app_api
-    password: ${OKEI_DB_API_PASSWORD}
+    username: ${okei.local.datasource.username:app_api}
+    password: ${okei.local.datasource.password:${OKEI_DB_API_PASSWORD}}
   # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime. O
   # db/local, só deste perfil, grava as rotas de storage do SeaweedFS do compose.yaml depois de
   # cada migrate (callback afterMigrate.sql), com o endpoint do placeholder okei_s3_endpoint.
@@ -84,3 +87,4 @@ okei:
       trust-anchors:
         - optional:file:.okei-local/pki/root.crt
         - optional:file:../.okei-local/pki/root.crt
+
