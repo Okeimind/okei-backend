@@ -93,7 +93,7 @@ Os dois tetos ficam na propriedade `okei.api`:
 | `okei.api.max-request-body` | `256KB` (262.144 bytes) | Corpo acima do teto em toda a `/v1`: 413 `payload_too_large` |
 | `okei.api.max-error-fields` | `20` | Itens em `fields`; acima disso, corte e `fields_truncated: true` |
 
-O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da cadeia do Spring Security. Com `Content-Length` acima do teto, ele responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, hoje vazia; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos.
+O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da cadeia do Spring Security. Com `Content-Length` acima do teto, ele responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, cada uma com método, caminho e teto, hoje nenhuma; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos. O filtro a lê pelo bean `BinaryUploads`, o mesmo que a subida do papel `api` confere contra as rotas registradas: rota com parâmetro `BinaryBody` fora da lista, ou item da lista sem exatamente uma rota registrada com esse parâmetro, e a aplicação não sobe.
 
 A segunda barreira é o parser: o `StrictJson` cria o parser com `StreamReadConstraints.maxDocumentLength` igual à mesma propriedade, e a recusa dele sai com o mesmo 413.
 
@@ -182,7 +182,18 @@ record NewEnvelope(@NotBlank String title) {}
 ResponseEntity<?> create(@Valid @RequestBody NewEnvelope body) { ... }
 ```
 
-O `@Valid` é obrigatório em todo `@RequestBody`, `@RequestPart` e `@ModelAttribute` de controller: o `ValidRequestBodyRuleTest` recusa o build sem ele. O `@Validated` também vale, direto ou por anotação composta, desde que os grupos dele incluam o `Default` (ou um grupo que o estende); com outro grupo só, as restrições do grupo padrão não rodam. O método de rota não lê o corpo por `HttpEntity` nem `RequestEntity`, que o Spring não valida. Sem o `@Valid`, ou sem o provedor no classpath, o Spring lê o corpo e não aplica as restrições, e o campo inválido entra sem erro nem aviso.
+O `@Valid` é obrigatório em todo `@RequestBody`, `@RequestPart` e `@ModelAttribute` de controller: o `ValidRequestBodyRuleTest` recusa o build sem ele. O `@Validated` também vale, direto ou por anotação composta, desde que os grupos dele incluam o `Default` (ou um grupo que o estende); com outro grupo só, as restrições do grupo padrão não rodam. O método de rota não lê o corpo por `HttpEntity` nem `RequestEntity`, que o Spring não valida.
+
+Sem o `@Valid`, ou sem o provedor no classpath, o Spring lê o corpo e não aplica as restrições, e o campo inválido entra sem erro nem aviso.
+
+Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou classe concreta da aplicação), que o leitor estrito lê campo a campo. O mesmo teste recusa:
+
+- parâmetro `InputStream` ou `Reader`;
+- `@RequestBody` de `String`, `byte[]`, `Map`, lista, `JsonNode`, `Object` ou outro tipo que não é DTO;
+- `@ModelAttribute`, também o implícito, que é o objeto sem anotação nenhuma: a ligação por parâmetros ignora o parâmetro desconhecido, e o filtro não documentado tem de responder 400. A listagem recebe um `PageRequest`;
+- `BinaryBody` em rota fora da lista de operações binárias. O tipo existe sem comportamento, e a lista de produção está vazia.
+
+Sem anotação de ligação, só passam `PageRequest`, `HttpServletRequest` e `HttpServletResponse`; o tipo novo resolvido por argumento próprio entra na lista fixa do teste. Nenhum controller, em qualquer caminho, chama `getInputStream`, `getReader`, `getPart` ou `getParts` da requisição. O `RequestBodyRoutesTest` cobra as mesmas regras das rotas que a aplicação registrou no papel `api`.
 
 O `@Valid` do parâmetro valida o objeto do corpo e desce só onde há outro `@Valid`: um record aninhado precisa de `@Valid` no componente (`@Valid Address address`), e o elemento de lista ou de mapa, no tipo do elemento (`List<@Valid Item> items`). Sem isso, as restrições de dentro do aninhado são ignoradas sem aviso.
 
@@ -214,7 +225,8 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 | `FieldPathsTest` | Nome do campo pelo validador da aplicação: o do JSON, com `@JsonProperty` ou regra de nomes, aninhado e em lista; chave de mapa fora, índice de lista dentro, erro de um `Validator` do Spring sem violação e o teto de 64 nos dois casos; controle com o adaptador padrão do Spring, que falha com a chave na mensagem. |
 | `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio, a restrição fora da tabela e um item por campo; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
 | `ValidationGuideTest` | Este guia cita os motivos, o `@JsonProperty` e a ordem do esquema, e não volta a derivar o motivo do nome da restrição. |
-| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`, com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO e o objeto sem anotação; a leitura do corpo pela requisição; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `RequestBodyRoutesTest` | As regras do corpo sobre as rotas registradas no papel `api`, com iscas; a lista de operações binárias contra as rotas nos dois sentidos, a mesma lista no filtro e a recusa na subida. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
 
 ## Caminho das rotas
@@ -225,7 +237,7 @@ Toda rota de controller começa por um segmento de texto fixo, como `/v1/...` ou
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

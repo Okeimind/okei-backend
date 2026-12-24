@@ -7,6 +7,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.domain.JavaCodeUnitAccess;
 import com.tngtech.archunit.core.domain.JavaMethod;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
@@ -14,21 +15,44 @@ import com.tngtech.archunit.lang.ArchCondition;
 import com.tngtech.archunit.lang.ArchRule;
 import com.tngtech.archunit.lang.ConditionEvents;
 import com.tngtech.archunit.lang.SimpleConditionEvent;
+import io.github.okeimind.api.BinaryBody;
+import io.github.okeimind.api.limits.BinaryUpload;
+import io.github.okeimind.api.limits.BinaryUploads;
+import io.github.okeimind.api.limits.RequestBodyLimitFilter;
+import io.github.okeimind.api.paging.PageRequest;
+import jakarta.servlet.ServletRequest;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import jakarta.validation.groups.Default;
+import java.io.InputStream;
+import java.io.Reader;
 import java.lang.annotation.Annotation;
+import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.HttpEntity;
+import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.MatrixVariable;
 import org.springframework.web.bind.annotation.ModelAttribute;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestAttribute;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
+import org.springframework.web.bind.annotation.SessionAttribute;
 
 /**
  * Regra de build: todo corpo lido por método de controller passa pela Bean Validation do grupo
@@ -38,6 +62,15 @@ import org.springframework.web.bind.annotation.RequestPart;
  * e não aplica as restrições do DTO, e o campo inválido entra calado. O método de rota não lê o
  * corpo por {@code HttpEntity} nem {@code RequestEntity}, que o Spring MVC não valida. Vale para
  * todo controller, em qualquer caminho.
+ *
+ * <p>Sob a {@code /v1}, o corpo só entra por {@code @RequestBody} de um DTO, lido pelo leitor
+ * estrito. Ficam de fora {@code InputStream}, {@code Reader}, {@code @RequestBody} de texto, bytes,
+ * mapa, lista, {@code JsonNode} ou {@code Object} e {@code @ModelAttribute}, que ignora parâmetro
+ * desconhecido. O parâmetro sem anotação de ligação é um {@code @ModelAttribute} implícito, a não
+ * ser que o tipo esteja em {@link #RESOLVED_TYPES}. O {@link BinaryBody} só entra em rota da lista
+ * de operações binárias. O {@link RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
+ *
+ * <p>Nenhum controller, em qualquer caminho, lê o corpo pelo {@code HttpServletRequest}.
  */
 class ValidRequestBodyRuleTest {
 
@@ -48,10 +81,49 @@ class ValidRequestBodyRuleTest {
   private static final List<Class<? extends Annotation>> BODY_BINDINGS =
       List.of(RequestBody.class, RequestPart.class, ModelAttribute.class);
 
+  /**
+   * Tipos aceitos sem anotação de ligação num método da {@code /v1}: os que o projeto resolve por
+   * argumento próprio e os do Servlet. Lista fechada; um tipo novo entra aqui no mesmo commit do
+   * resolvedor dele.
+   */
+  static final Set<Class<?>> RESOLVED_TYPES =
+      Set.of(PageRequest.class, HttpServletRequest.class, HttpServletResponse.class);
+
+  /** Anotações que dizem de onde vem o valor de um parâmetro que não é corpo. */
+  private static final List<Class<? extends Annotation>> VALUE_BINDINGS =
+      List.of(
+          RequestParam.class,
+          PathVariable.class,
+          RequestHeader.class,
+          CookieValue.class,
+          MatrixVariable.class,
+          RequestAttribute.class,
+          SessionAttribute.class,
+          AuthenticationPrincipal.class);
+
+  /** Pacotes de tipos que não são DTO da aplicação. */
+  private static final List<String> LIBRARY_PACKAGES =
+      List.of(
+          "java.", "jakarta.", "tools.jackson.", "com.fasterxml.jackson.", "org.springframework.");
+
+  /** Métodos do {@code HttpServletRequest} que entregam o corpo. */
+  private static final Set<String> BODY_READERS =
+      Set.of("getInputStream", "getReader", "getPart", "getParts");
+
   static final String DESCRIPTION =
       "validate every body parameter of a controller method (@RequestBody, @RequestPart,"
-          + " @ModelAttribute) with @Valid or @Validated in the default group, and read no body"
-          + " through HttpEntity";
+          + " @ModelAttribute) with @Valid or @Validated in the default group, read no body through"
+          + " HttpEntity and, under /v1, take the body only as a @RequestBody DTO";
+
+  static final String READS_DESCRIPTION = "not read the body from the HttpServletRequest";
+
+  private static final BinaryUploads PRODUCTION_UPLOADS =
+      new BinaryUploads(RequestBodyLimitFilter.BINARY_UPLOADS);
+
+  /** Lista de teste, com a única rota de isca que pode receber o {@link BinaryBody}. */
+  private static final BinaryUploads BAIT_UPLOADS =
+      new BinaryUploads(
+          List.of(new BinaryUpload("PUT", "/v1/raw/{id}/content", DataSize.ofMegabytes(1))));
 
   private static JavaClasses production;
 
@@ -64,7 +136,7 @@ class ValidRequestBodyRuleTest {
             .importPackages(ROOT);
   }
 
-  static ArchRule requestBodiesAreValidated(String root) {
+  static ArchRule requestBodiesAreValidated(String root, BinaryUploads uploads) {
     return classes()
         .that()
         .resideInAPackage(root + "..")
@@ -75,8 +147,13 @@ class ValidRequestBodyRuleTest {
               public void check(JavaClass controller, ConditionEvents events) {
                 for (JavaMethod method : controller.getAllMethods()) {
                   boolean handler = ControllerMappings.isHandler(method);
+                  boolean v1 = handler && ControllerMappings.underV1(controller, method);
+                  boolean listed =
+                      handler
+                          && ControllerMappings.routes(controller, method).stream()
+                              .allMatch(uploads::contains);
                   for (Parameter parameter : method.reflect().getParameters()) {
-                    problem(parameter, handler)
+                    problem(parameter, handler, v1, listed)
                         .map(text -> method.getFullName() + " reads parameter " + text)
                         .ifPresent(text -> events.add(SimpleConditionEvent.violated(method, text)));
                   }
@@ -85,9 +162,66 @@ class ValidRequestBodyRuleTest {
             });
   }
 
-  /** Problema do parâmetro, já com o índice no começo do texto, ou vazio. */
-  private static Optional<String> problem(Parameter parameter, boolean handler) {
+  static ArchRule controllersDoNotReadTheRequestBody(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .and(DescribedPredicate.describe("are controllers", ValidRequestBodyRuleTest::inController))
+        .should(
+            new ArchCondition<JavaClass>(READS_DESCRIPTION) {
+              @Override
+              public void check(JavaClass controller, ConditionEvents events) {
+                bodyReads(controller)
+                    .forEach(text -> events.add(SimpleConditionEvent.violated(controller, text)));
+              }
+            });
+  }
+
+  /** O próprio controller ou uma classe declarada dentro dele. */
+  private static boolean inController(JavaClass type) {
+    return ControllerMappings.isController(type)
+        || type.getEnclosingClass().map(ValidRequestBodyRuleTest::inController).orElse(false);
+  }
+
+  /** Chamadas que leem o corpo pela requisição, na classe e nas superclasses dela. */
+  static List<String> bodyReads(JavaClass controller) {
+    return Stream.concat(Stream.of(controller), controller.getAllRawSuperclasses().stream())
+        .flatMap(type ->
+            Stream.<JavaCodeUnitAccess<?>>concat(
+                type.getMethodCallsFromSelf().stream(),
+                type.getMethodReferencesFromSelf().stream()))
+        .filter(access -> BODY_READERS.contains(access.getTarget().getName()))
+        .filter(access -> access.getTargetOwner().isAssignableTo(ServletRequest.class))
+        .map(access ->
+            access.getOrigin().getFullName()
+                + " reads the body with "
+                + access.getTarget().getName()
+                + " of the request")
+        .distinct()
+        .sorted()
+        .toList();
+  }
+
+  /**
+   * Problema do parâmetro, já com o índice no começo do texto, ou vazio.
+   *
+   * @param handler o método é de rota
+   * @param v1 a rota fica sob a {@code /v1}
+   * @param listed a rota está na lista de operações binárias
+   */
+  static Optional<String> problem(
+      Parameter parameter, boolean handler, boolean v1, boolean listed) {
     String position = indexOf(parameter) + " ";
+    Class<?> type = parameter.getType();
+    if (v1 && (InputStream.class.isAssignableFrom(type) || Reader.class.isAssignableFrom(type))) {
+      return Optional.of(
+          position + "as " + type.getSimpleName() + ", which reads the body by hand");
+    }
+    if (handler && BinaryBody.class.isAssignableFrom(type)) {
+      return listed
+          ? Optional.empty()
+          : Optional.of(position + "as BinaryBody in a route outside the list of binary uploads");
+    }
     if (handler && HttpEntity.class.isAssignableFrom(parameter.getType())) {
       return Optional.of(
           position
@@ -109,7 +243,43 @@ class ValidRequestBodyRuleTest {
         return Optional.of(position + "with " + name + " without @Valid or @Validated");
       }
     }
-    return Optional.empty();
+    return v1 ? problemUnderV1(parameter).map(text -> position + text) : Optional.empty();
+  }
+
+  private static Optional<String> problemUnderV1(Parameter parameter) {
+    Class<?> type = parameter.getType();
+    if (parameter.getAnnotation(ModelAttribute.class) != null) {
+      return Optional.of("with @ModelAttribute, which ignores unknown parameters");
+    }
+    if (parameter.getAnnotation(RequestBody.class) != null) {
+      return isDto(type)
+          ? Optional.empty()
+          : Optional.of("with @RequestBody of " + type.getSimpleName() + ", which is not a DTO");
+    }
+    if (parameter.getAnnotation(RequestPart.class) != null
+        || RESOLVED_TYPES.contains(type)
+        || VALUE_BINDINGS.stream()
+            .anyMatch(binding -> AnnotatedElementUtils.isAnnotated(parameter, binding))) {
+      return Optional.empty();
+    }
+    return Optional.of(
+        "of type "
+            + type.getSimpleName()
+            + " without a binding annotation, an implicit @ModelAttribute");
+  }
+
+  /**
+   * Objeto da aplicação que o leitor estrito lê campo a campo: um record ou uma classe concreta.
+   */
+  private static boolean isDto(Class<?> type) {
+    return !type.isPrimitive()
+        && !type.isArray()
+        && !type.isEnum()
+        && !Modifier.isAbstract(type.getModifiers())
+        && !Map.class.isAssignableFrom(type)
+        && !Iterable.class.isAssignableFrom(type)
+        && !CharSequence.class.isAssignableFrom(type)
+        && LIBRARY_PACKAGES.stream().noneMatch(type.getName()::startsWith);
   }
 
   /** Sem grupo, o {@code @Validated} usa o {@code Default}. */
@@ -132,22 +302,34 @@ class ValidRequestBodyRuleTest {
   void productionControllersValidateEveryRequestBody() {
     assertThat(production.stream().filter(ControllerMappings::isController)).isNotEmpty();
 
-    requestBodiesAreValidated(ROOT).check(production);
+    requestBodiesAreValidated(ROOT, PRODUCTION_UPLOADS).check(production);
+  }
+
+  @Test
+  void productionControllersDoNotReadTheRequestBody() {
+    controllersDoNotReadTheRequestBody(ROOT).check(production);
+  }
+
+  /** Nenhuma operação do contrato recebe corpo binário ainda. */
+  @Test
+  void productionHasNoBinaryUpload() {
+    assertThat(PRODUCTION_UPLOADS.operations()).isEmpty();
   }
 
   @Test
   void requestBodyWithoutValidIsRejected() {
     String base = FIXTURES + ".api.";
     String entities = base + "EntityController.";
+    String raw = base + "RawBodyController.";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
 
-    assertThatThrownBy(() -> requestBodiesAreValidated(FIXTURES).check(fixtures))
+    assertThatThrownBy(() -> requestBodiesAreValidated(FIXTURES, BAIT_UPLOADS).check(fixtures))
         .isInstanceOf(AssertionError.class)
         .satisfies(error -> {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (9 times)")
+              .contains("should " + DESCRIPTION + "' was violated (19 times)")
               .contains(
                   base
                       + "DraftController.rename("
@@ -178,18 +360,70 @@ class ValidRequestBodyRuleTest {
                       + "model("
                       + base
                       + "DraftController$Draft) reads parameter 0 with"
-                      + " @ModelAttribute without @Valid or @Validated")
+                      + " @ModelAttribute without @Valid or @Validated",
+                  entities
+                      + "validModel("
+                      + base
+                      + "DraftController$Draft) reads parameter 0 with"
+                      + " @ModelAttribute, which ignores unknown parameters")
+              .contains(
+                  raw
+                      + "stream(java.io.InputStream) reads parameter 0 as InputStream, which reads"
+                      + " the body by hand",
+                  raw
+                      + "reader(java.io.Reader) reads parameter 0 as Reader, which reads the body"
+                      + " by hand",
+                  raw + "text(java.lang.String) reads parameter 0 with @RequestBody of String,",
+                  raw + "bytes([B) reads parameter 0 with @RequestBody of byte[], which is not",
+                  raw + "map(java.util.Map) reads parameter 0 with @RequestBody of Map, which is",
+                  raw
+                      + "tree(tools.jackson.databind.JsonNode) reads parameter 0 with @RequestBody"
+                      + " of JsonNode, which is not a DTO",
+                  raw + "any(java.lang.Object) reads parameter 0 with @RequestBody of Object,",
+                  raw
+                      + "implicit("
+                      + base
+                      + "DraftController$Draft) reads parameter 0 of type Draft without a binding"
+                      + " annotation, an implicit @ModelAttribute",
+                  raw
+                      + "upload(java.lang.String, io.github.okeimind.api.BinaryBody) reads parameter 1 as BinaryBody"
+                      + " in a route outside the list of binary uploads")
+              .doesNotContain(raw + "listedUpload(")
+              .doesNotContain(raw + "page(")
+              .doesNotContain(raw + "servlet(")
               .doesNotContain(entities + "groupedWithDefault(")
               .doesNotContain(entities + "extended(")
               .doesNotContain(entities + "composed(")
               .doesNotContain(entities + "validPart(")
-              .doesNotContain(entities + "validModel(")
               .doesNotContain(entities + "describe(")
               .doesNotContain(base + "DraftController.create(")
               .doesNotContain(base + "DraftController.replace(")
               .doesNotContain(base + "DraftController.archive(")
               .doesNotContain(base + "DraftReader");
         });
+  }
+
+  @Test
+  void bodyReadFromTheRequestIsRejected() {
+    String reader = FIXTURES + ".api.RequestReaderController.";
+    String request = "(jakarta.servlet.http.HttpServletRequest) reads the body with ";
+    JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
+
+    assertThatThrownBy(() -> controllersDoNotReadTheRequestBody(FIXTURES).check(fixtures))
+        .isInstanceOf(AssertionError.class)
+        .satisfies(error ->
+            assertThat(error.getMessage())
+                .contains("should " + READS_DESCRIPTION + "' was violated (5 times)")
+                .contains(
+                    reader + "stream" + request + "getInputStream of the request",
+                    reader + "text" + request + "getReader of the request",
+                    reader + "part" + request + "getPart of the request",
+                    reader + "parts" + request + "getParts of the request",
+                    FIXTURES
+                        + ".api.RequestReaderController$Helper.read"
+                        + request
+                        + "getInputStream of the request")
+                .doesNotContain("RawBodyController"));
   }
 
   /**
@@ -205,6 +439,6 @@ class ValidRequestBodyRuleTest {
     assertThat(tests.contain(ROOT + ".idempotency.IdempotencyTestController")).isTrue();
     assertThat(tests.contain(ROOT + ".shared.KernelTestController")).isTrue();
 
-    requestBodiesAreValidated(ROOT).check(tests);
+    requestBodiesAreValidated(ROOT, PRODUCTION_UPLOADS).check(tests);
   }
 }

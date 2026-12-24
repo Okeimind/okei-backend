@@ -28,39 +28,41 @@ import tools.jackson.databind.json.JsonMapper;
  * </ul>
  *
  * <p>A resposta não depende da credencial, não traz nada da requisição além do request id e não
- * passa pelo log. Ficam fora só as operações de {@link #BINARY_UPLOADS}, de envio binário, que têm
- * teto próprio.
+ * passa pelo log. Ficam fora só as operações de envio binário da lista {@link BinaryUploads}.
  */
 public final class RequestBodyLimitFilter extends HttpFilter {
 
   private static final long serialVersionUID = 1L;
 
   /**
-   * Operações de envio binário, fora deste teto, como {@code POST /v1/caminho/{id}}. Vazia: o
-   * contrato ainda não tem envio binário.
+   * Operações de envio binário de produção, fora deste teto. Vazia: o contrato ainda não tem envio
+   * binário. A aplicação a lê pelo bean {@link BinaryUploads}.
    */
-  public static final List<String> BINARY_UPLOADS = List.of();
+  public static final List<BinaryUpload> BINARY_UPLOADS = List.of();
 
   private final long maxBytes;
   private final transient JsonMapper json;
+  private final transient BinaryUploads binaryUploads;
   private final transient List<Exclusion> exclusions;
 
-  public RequestBodyLimitFilter(long maxBytes, JsonMapper json) {
-    this(maxBytes, json, BINARY_UPLOADS);
-  }
-
-  RequestBodyLimitFilter(long maxBytes, JsonMapper json, List<String> binaryUploads) {
+  RequestBodyLimitFilter(long maxBytes, JsonMapper json, BinaryUploads binaryUploads) {
     if (maxBytes < 1) {
       throw new IllegalArgumentException("maxBytes must be positive");
     }
     this.maxBytes = maxBytes;
     this.json = json;
-    this.exclusions = binaryUploads.stream().map(Exclusion::parse).toList();
+    this.binaryUploads = binaryUploads;
+    this.exclusions = binaryUploads.operations().stream().map(Exclusion::of).toList();
   }
 
   /** Teto em bytes. */
   public long maxBytes() {
     return maxBytes;
+  }
+
+  /** Operações fora do teto, a mesma lista da conferência das rotas. */
+  public BinaryUploads binaryUploads() {
+    return binaryUploads;
   }
 
   @Override
@@ -102,12 +104,8 @@ public final class RequestBodyLimitFilter extends HttpFilter {
 
   private record Exclusion(String method, PathPattern path) {
 
-    static Exclusion parse(String operation) {
-      String[] parts = operation.split(" ", 2);
-      if (parts.length != 2) {
-        throw new IllegalArgumentException("operation must be METHOD /path: " + operation);
-      }
-      return new Exclusion(parts[0], PathPatternParser.defaultInstance.parse(parts[1]));
+    static Exclusion of(BinaryUpload upload) {
+      return new Exclusion(upload.method(), PathPatternParser.defaultInstance.parse(upload.path()));
     }
 
     boolean matches(String requestMethod, PathContainer requestPath) {
