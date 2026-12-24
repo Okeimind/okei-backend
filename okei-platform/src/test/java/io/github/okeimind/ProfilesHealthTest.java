@@ -22,6 +22,11 @@ import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
+import io.github.okeimind.shared.outbound.HostLookup;
+import io.github.okeimind.shared.outbound.OutboundClients;
+import io.github.okeimind.shared.outbound.OutboundHttp;
+import io.github.okeimind.shared.outbound.OutboundProperties;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.github.okeimind.tenancy.Organizations;
 import java.math.BigInteger;
 import java.net.URI;
@@ -68,9 +73,9 @@ import org.springframework.test.context.DynamicPropertySource;
 
 /**
  * Sobe a aplicação em cada perfil de papel e confere que o health responde UP, que a porta do
- * carimbo do tempo existe só nos perfis worker e seal e que o keystore e o {@code KeyService}
- * existem só nos perfis api, worker e seal. Fora do modo local, esses três perfis não sobem sem a
- * configuração do keystore nem sem uma {@code KmsPort}.
+ * carimbo do tempo e a saída HTTP existem só nos perfis worker e seal e que o keystore e o {@code
+ * KeyService} existem só nos perfis api, worker e seal. Fora do modo local, esses três perfis não
+ * sobem sem a configuração do keystore nem sem uma {@code KmsPort}.
  *
  * <p>O servidor escuta só em {@code 127.0.0.1}, e a requisição vai a esse endereço. Com o servidor
  * em todas as interfaces, outro processo ouvindo em {@code 127.0.0.1} na mesma porta recebe a
@@ -104,6 +109,7 @@ class ProfilesHealthTest {
   @ActiveProfiles("worker")
   @Import({
     InMemoryKms.class,
+    TestOutbound.FixedLookup.class,
     io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration.class
   })
   class Worker extends HealthCheck {
@@ -122,7 +128,7 @@ class ProfilesHealthTest {
 
   @Nested
   @ActiveProfiles("seal")
-  @Import(InMemoryKms.class)
+  @Import({InMemoryKms.class, TestOutbound.FixedLookup.class})
   class Seal extends HealthCheck {
     Seal() {
       super("seal");
@@ -137,6 +143,9 @@ class ProfilesHealthTest {
 
   /** Perfis em que a porta do carimbo do tempo existe. */
   private static final Set<String> WITH_TIMESTAMP_PORT = Set.of("worker", "seal");
+
+  /** Perfis com egress para webhooks ou para a TSA. Lista fixa. */
+  private static final Set<String> WITH_OUTBOUND = Set.of("worker", "seal");
 
   /** Perfis em que o keystore e o {@link KeyService} existem. Lista fixa. */
   private static final Set<String> WITH_KEYSTORE = Set.of("api", "worker", "seal");
@@ -172,10 +181,11 @@ class ProfilesHealthTest {
         .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .profiles(profile)
         .web(WebApplicationType.NONE)
+        .initializers(TestOutbound.fixedLookup())
         .properties(TestCursorKeys.property())
         .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
         .properties(
-            "okei.tsa.production.url=https://203.0.113.10/tsa",
+            "okei.tsa.production.url=https://" + TestOutbound.PUBLIC_HOST + "/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());
   }
 
@@ -269,7 +279,7 @@ class ProfilesHealthTest {
    * pública (um endereço de documentação, sem tráfego) e uma âncora em PEM gerada no teste.
    */
   static void registerTsa(DynamicPropertyRegistry registry) {
-    registry.add("okei.tsa.production.url", () -> "https://203.0.113.10/tsa");
+    registry.add("okei.tsa.production.url", () -> "https://" + TestOutbound.PUBLIC_HOST + "/tsa");
     registry.add("okei.tsa.production.trust-anchors", ProfilesHealthTest::anchorPem);
   }
 
@@ -431,6 +441,19 @@ class ProfilesHealthTest {
     void timestampPortExistsOnlyInWorkerAndSeal() {
       assertThat(context.getBeanNamesForType(TimestampPort.class))
           .hasSize(WITH_TIMESTAMP_PORT.contains(profile) ? 1 : 0);
+    }
+
+    /**
+     * Sem egress, o papel não tem cliente de saída, consulta de nomes nem as propriedades deles.
+     */
+    @Test
+    void outboundClientAndNameLookupExistOnlyInWorkerAndSeal() {
+      int expected = WITH_OUTBOUND.contains(profile) ? 1 : 0;
+      assertThat(context.getBeanNamesForType(OutboundClients.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(HostLookup.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(OutboundProperties.class)).hasSize(expected);
+      assertThat(context.getBeanNamesForType(OutboundHttp.class))
+          .hasSize(profile.equals("worker") ? 1 : 0);
     }
 
     /** Só o worker deste teste tem a porta da WORM; o validator a recusa mesmo configurada. */

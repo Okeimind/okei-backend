@@ -117,6 +117,7 @@ class TimestampJobRetryIT {
                 "--spring.datasource.username=app_worker",
                 "--spring.datasource.password=" + database.passwordOf("app_worker"),
                 "--okei.environment=test",
+                "--okei.outbound.allow-loopback=true",
                 "--okei.jobs.enabled=false",
                 "--okei.jobs.backoff-base=" + BACKOFF_BASE,
                 "--okei.jobs.backoff-max=1h",

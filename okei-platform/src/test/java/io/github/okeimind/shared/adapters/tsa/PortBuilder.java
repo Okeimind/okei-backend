@@ -1,6 +1,9 @@
 package io.github.okeimind.shared.adapters.tsa;
 
 import io.github.okeimind.shared.TimestampEnvironment;
+import io.github.okeimind.shared.outbound.HostLookup;
+import io.github.okeimind.shared.outbound.OutboundClients;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.InetAddress;
 import java.net.URI;
@@ -24,7 +27,8 @@ final class PortBuilder {
   private Duration maxRetryAfter = Duration.ofMinutes(10);
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private boolean localOrTest = true;
-  private TsaEndpoint.Resolver resolver = TsaEndpoint.Resolver.system();
+  private HostLookup resolver = HostLookup.system();
+  private Integer[] ports = {443};
   private @Nullable Predicate<InetAddress> approvedAddress;
 
   private PortBuilder(Clock clock) {
@@ -92,13 +96,19 @@ final class PortBuilder {
     return this;
   }
 
-  PortBuilder resolver(TsaEndpoint.Resolver value) {
+  PortBuilder resolver(HostLookup value) {
     resolver = value;
     return this;
   }
 
   PortBuilder approvedAddress(Predicate<InetAddress> value) {
     approvedAddress = value;
+    return this;
+  }
+
+  /** Portas aceitas fora do modo local, no lugar da 443. */
+  PortBuilder ports(Integer... values) {
+    ports = values;
     return this;
   }
 
@@ -112,13 +122,15 @@ final class PortBuilder {
   }
 
   TsaTimestampAdapter build() {
-    return TsaTimestampAdapter.create(
-        properties(),
-        clock,
-        registry,
-        localOrTest,
-        TestTls.get().client,
-        resolver,
-        approvedAddress != null ? approvedAddress : GuardedDnsResolver.policy(localOrTest));
+    return TsaTimestampAdapter.create(properties(), clock, registry, outbound());
+  }
+
+  OutboundClients outbound() {
+    TestOutbound outbound =
+        localOrTest ? TestOutbound.localMode() : TestOutbound.outsideLocalMode();
+    if (approvedAddress != null) {
+      outbound.policy(approvedAddress);
+    }
+    return outbound.lookup(resolver).ports(ports).tls(TestTls.get().client).build();
   }
 }

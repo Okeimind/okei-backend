@@ -10,6 +10,12 @@ import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.StoredTimestampCheck;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
+import io.github.okeimind.shared.outbound.AddressPolicy;
+import io.github.okeimind.shared.outbound.HostLookup;
+import io.github.okeimind.shared.outbound.OutboundAutoConfiguration;
+import io.github.okeimind.shared.outbound.OutboundClients;
+import io.github.okeimind.shared.outbound.OutboundException;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.math.BigInteger;
@@ -22,6 +28,7 @@ import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -42,14 +49,13 @@ class TimestampConfigTest {
   private static final Clock CLOCK = Clock.fixed(TsaTestPki.START, ZoneOffset.UTC);
 
   /** Resolução de nomes falsa: só os nomes daqui resolvem. */
-  private static final TsaEndpoint.Resolver RESOLVER =
+  private static final HostLookup RESOLVER =
       host -> {
         Map<String, String> names =
             Map.of(
-                "tsa.example.com", "203.0.113.10",
+                "tsa.example.com", "93.184.216.34",
                 "internal.example.com", "10.1.2.3",
-                "metadata.example.com", "169.254.169.254",
-                "203.0.113.10", "203.0.113.10");
+                "metadata.example.com", "169.254.169.254");
         String address = names.get(host);
         if (address == null) {
           if (host.matches("[0-9.]+") || host.contains(":")) {
@@ -73,12 +79,14 @@ class TimestampConfigTest {
   @Test
   void defaultsFollowTheArchitectureValues() {
     new ApplicationContextRunner()
-        .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+        .withConfiguration(
+            AutoConfigurations.of(OutboundAutoConfiguration.class, TsaAutoConfiguration.class))
         .withBean(Clock.class, () -> CLOCK)
         .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("worker", "test"))
         .withPropertyValues(
             "okei.environment=test",
+            "okei.outbound.allow-loopback=true",
             "okei.tsa.production.url=http://localhost:28318/tsa",
             "okei.tsa.production.trust-anchors=" + anchor)
         .run(context -> {
@@ -130,7 +138,7 @@ class TimestampConfigTest {
   @Test
   void publicHttpsIsAcceptedOutsideLocalAndTest() {
     TsaEndpoint endpoint = read(endpoint("https://tsa.example.com/tsa", null, null), false);
-    assertThat(endpoint.url()).isEqualTo(URI.create("https://tsa.example.com/tsa"));
+    assertThat(endpoint.url().toUri()).isEqualTo(URI.create("https://tsa.example.com/tsa"));
     assertThat(endpoint.https()).isTrue();
   }
 
@@ -295,17 +303,16 @@ class TimestampConfigTest {
 
   @Test
   void environmentWithoutAnyValueIsNotConfigured() {
-    assertThat(TsaEndpoint.read(SANDBOX, null, false, RESOLVER)).isNull();
+    assertThat(TsaEndpoint.read(SANDBOX, null, outbound(false))).isNull();
     assertThat(
             TsaEndpoint.read(
-                SANDBOX, new TsaProperties.Endpoint(null, null, null, null, null), false, RESOLVER))
+                SANDBOX, new TsaProperties.Endpoint(null, null, null, null, null), outbound(false)))
         .isNull();
     assertThatThrownBy(() ->
             TsaEndpoint.read(
                 SANDBOX,
                 new TsaProperties.Endpoint(null, List.of(anchor), null, null, null),
-                false,
-                RESOLVER))
+                outbound(false)))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("okei.tsa.sandbox.url is required");
   }
@@ -331,7 +338,7 @@ class TimestampConfigTest {
   void onlyTheWorkerHasTheStoredStampCheck(String profile, boolean present) {
     runner(profile)
         .withPropertyValues(
-            "okei.tsa.sandbox.url=https://203.0.113.10/tsa",
+            "okei.tsa.sandbox.url=https://tsa.example.com/tsa",
             "okei.tsa.sandbox.trust-anchors=" + anchor)
         .run(context -> {
           assertThat(context).hasNotFailed().hasSingleBean(TimestampPort.class);
@@ -344,7 +351,7 @@ class TimestampConfigTest {
   void workerAndSealHaveThePort(String profile) {
     runner(profile)
         .withPropertyValues(
-            "okei.tsa.sandbox.url=https://203.0.113.10/tsa",
+            "okei.tsa.sandbox.url=https://tsa.example.com/tsa",
             "okei.tsa.sandbox.trust-anchors=" + anchor)
         .run(context -> assertThat(context).hasSingleBean(TimestampPort.class));
   }
@@ -365,7 +372,7 @@ class TimestampConfigTest {
   void workerAndSealOutsideLocalDoNotStartWithAnHttpTsa(String profile) {
     runner(profile)
         .withPropertyValues(
-            "okei.tsa.production.url=http://203.0.113.10/tsa/" + canary,
+            "okei.tsa.production.url=http://tsa.example.com/tsa/" + canary,
             "okei.tsa.production.trust-anchors=" + anchor)
         .run(context ->
             assertThat(context)
@@ -410,12 +417,14 @@ class TimestampConfigTest {
     "198.18.0.0/15, 198.18.0.1",
     "192.0.0.0/24, 192.0.0.8",
     "240.0.0.0/4, 240.0.0.1",
-    "broadcast, 255.255.255.255"
+    "broadcast, 255.255.255.255",
+    "6to4 com IPv4 público, 2002:5db8:d822::",
+    "Teredo com IPv4 público, 2001:0:5db8:d822::34ff:8ef8"
   })
   void embeddedInternalIpv4IsRefusedAtStartupAndOnEachConnection(String form, String literal)
       throws Exception {
     InetAddress address = InetAddress.getByName(literal);
-    assertThat(TsaEndpoint.isInternal(address)).as(form).isTrue();
+    assertThat(AddressPolicy.publicOnly().test(address)).as(form).isFalse();
 
     String host = literal.contains(":") ? "[" + literal + "]" : literal;
     assertThatThrownBy(() -> read(endpoint("https://" + host + "/tsa", null, null), false))
@@ -423,28 +432,20 @@ class TimestampConfigTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("must not point to a loopback, link-local or private address");
 
-    GuardedDnsResolver guard =
-        new GuardedDnsResolver(name -> List.of(address), GuardedDnsResolver.policy(false));
-    assertThatThrownBy(() -> guard.resolve("tsa.example.com"))
-        .as(form)
-        .isInstanceOf(GuardedDnsResolver.BlockedAddressException.class);
+    assertThat(check(address)).as(form).hasValue(OutboundException.Reason.BLOCKED_ADDRESS);
   }
 
-  /** As mesmas formas com um IPv4 público embutido continuam aceitas. */
+  /** O IPv6 que embute um IPv4 público, nos prefixos de tradução, continua aceito. */
   @ParameterizedTest(name = "{0}: {1}")
   @CsvSource({
-    "NAT64, 64:ff9b::cb00:7107",
-    "6to4, 2002:cb00:7107::",
-    "IPv4-compatível, ::cb00:7107",
-    "Teredo, 2001:0:cb00:7107::34ff:8ef8",
+    "NAT64, 64:ff9b::5db8:d822",
+    "IPv4-compatível, ::5db8:d822",
     "IPv6 global, 2606:4700::1111"
   })
   void embeddedPublicIpv4IsAccepted(String form, String literal) throws Exception {
     InetAddress address = InetAddress.getByName(literal);
-    assertThat(TsaEndpoint.isInternal(address)).as(form).isFalse();
-    GuardedDnsResolver guard =
-        new GuardedDnsResolver(name -> List.of(address), GuardedDnsResolver.policy(false));
-    assertThat(guard.resolve("tsa.example.com")).containsExactly(address);
+    assertThat(AddressPolicy.publicOnly().test(address)).as(form).isTrue();
+    assertThat(check(address)).as(form).isEmpty();
   }
 
   // Modo local: perfil local ou test e okei.environment local ou test, os dois juntos
@@ -460,7 +461,19 @@ class TimestampConfigTest {
   })
   void httpOnTheLoopbackStartsOnlyInLocalMode(String okeiEnvironment, String profiles) {
     localModeRunner(okeiEnvironment, profiles.split(" "))
+        .withPropertyValues("okei.outbound.allow-loopback=true")
         .run(context -> assertThat(context).hasSingleBean(TimestampPort.class));
+  }
+
+  /** Sem a liberação do loopback, nem o modo local aceita a TSA em loopback. */
+  @Test
+  void loopbackTsaInLocalModeNeedsTheRelease() {
+    localModeRunner("test", "worker", "test")
+        .run(context ->
+            assertThat(context)
+                .getFailure()
+                .rootCause()
+                .hasMessageContaining("okei.outbound.allow-loopback"));
   }
 
   @ParameterizedTest(name = "okei.environment={0}, perfis {1}")
@@ -515,7 +528,8 @@ class TimestampConfigTest {
       String okeiEnvironment, String... profiles) {
     ApplicationContextRunner runner =
         new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+            .withConfiguration(
+                AutoConfigurations.of(OutboundAutoConfiguration.class, TsaAutoConfiguration.class))
             .withBean(Clock.class, () -> CLOCK)
             .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
             .withInitializer(context -> context.getEnvironment().setActiveProfiles(profiles))
@@ -529,9 +543,11 @@ class TimestampConfigTest {
 
   private static ApplicationContextRunner runner(String profile) {
     return new ApplicationContextRunner()
-        .withConfiguration(AutoConfigurations.of(TsaAutoConfiguration.class))
+        .withConfiguration(
+            AutoConfigurations.of(OutboundAutoConfiguration.class, TsaAutoConfiguration.class))
         .withBean(Clock.class, () -> CLOCK)
         .withBean(MeterRegistry.class, SimpleMeterRegistry::new)
+        .withBean(HostLookup.class, () -> RESOLVER)
         .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile));
   }
 
@@ -539,8 +555,21 @@ class TimestampConfigTest {
     return new TsaProperties.Endpoint(url, List.of(anchor), username, password, null);
   }
 
+  private static OutboundClients outbound(boolean localOrTest) {
+    TestOutbound outbound =
+        localOrTest ? TestOutbound.localMode() : TestOutbound.outsideLocalMode();
+    return outbound.lookup(RESOLVER).build();
+  }
+
+  /** A guarda da conexão com o nome resolvendo só para o endereço dado. */
+  private static Optional<OutboundException.Reason> check(InetAddress address) {
+    OutboundClients clients =
+        TestOutbound.outsideLocalMode().lookup(name -> List.of(address)).build();
+    return clients.check(clients.read("https://tsa.example.com/tsa"));
+  }
+
   private static TsaEndpoint read(TsaProperties.Endpoint endpoint, boolean localOrTest) {
-    TsaEndpoint read = TsaEndpoint.read(PRODUCTION, endpoint, localOrTest, RESOLVER);
+    TsaEndpoint read = TsaEndpoint.read(PRODUCTION, endpoint, outbound(localOrTest));
     assertThat(read).isNotNull();
     return read;
   }

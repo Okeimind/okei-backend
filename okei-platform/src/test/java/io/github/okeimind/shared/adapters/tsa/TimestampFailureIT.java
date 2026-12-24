@@ -16,6 +16,7 @@ import io.github.okeimind.shared.TimestampUnavailableException.Reason;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Expected;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.SkewHolder;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Verified;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import java.io.IOException;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -319,8 +320,7 @@ class TimestampFailureIT {
         TsaEndpoint.read(
             PRODUCTION,
             PortBuilder.endpoint(spy.uri(), fixtures.anchorOf(fixtures.production)),
-            true,
-            TsaEndpoint.Resolver.system());
+            TestOutbound.localMode().build());
     TimestampResponseVerifier failing =
         new TimestampResponseVerifier(CLOCK, Duration.ofMinutes(5)) {
           @Override
@@ -331,14 +331,14 @@ class TimestampFailureIT {
     try (TsaTimestampAdapter port =
         new TsaTimestampAdapter(
             Map.of(PRODUCTION, endpoint),
-            new TsaHttpClient(
-                TestTls.get().client,
-                CONNECT,
-                READ,
-                (int) MAX.toBytes(),
-                Duration.ofMinutes(10),
+            TsaHttpClient.open(
+                PortBuilder.with(CLOCK)
+                    .connectTimeout(CONNECT)
+                    .readTimeout(READ)
+                    .maxResponseSize(MAX)
+                    .properties(),
                 CLOCK,
-                new GuardedDnsResolver(TsaEndpoint.Resolver.system(), address -> true)),
+                TestOutbound.localMode().build()),
             failing,
             new TsaMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry()))) {
       TimestampException failure = invoke(port, PRODUCTION);

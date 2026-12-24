@@ -13,6 +13,7 @@ import io.github.okeimind.api.security.TargetAccountConfiguration;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import jakarta.servlet.Filter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -83,7 +84,7 @@ class ApiRoleRegistrationTest {
    */
   @Nested
   @ActiveProfiles("worker")
-  @Import({InMemoryKms.class, CompliantWormConfiguration.class})
+  @Import({InMemoryKms.class, CompliantWormConfiguration.class, TestOutbound.FixedLookup.class})
   class Worker extends RoleContext {
     Worker() {
       super("worker");
@@ -100,7 +101,7 @@ class ApiRoleRegistrationTest {
 
   @Nested
   @ActiveProfiles("seal")
-  @Import(InMemoryKms.class)
+  @Import({InMemoryKms.class, TestOutbound.FixedLookup.class})
   class Seal extends RoleContext {
     Seal() {
       super("seal");
