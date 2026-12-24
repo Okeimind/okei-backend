@@ -23,6 +23,8 @@ import javax.xml.xpath.XPathConstants;
 import javax.xml.xpath.XPathFactory;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.w3c.dom.Document;
 import org.w3c.dom.NodeList;
 
@@ -38,7 +40,7 @@ class CiTestClassesTest {
 
   private static final Pattern TEST_ANNOTATION =
       Pattern.compile(
-          "(?m)^\\s*@(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|ArchTest)\\b");
+          "(?m)^\\s*@(?:[\\w.]+\\.)?(Test|ParameterizedTest|RepeatedTest|TestFactory|TestTemplate|ArchTest)\\b");
 
   private static final XPath XPATH = XPathFactory.newInstance().newXPath();
 
@@ -236,6 +238,26 @@ class CiTestClassesTest {
   @Test
   void aNewClassEntersTheBuildWithoutChangingTheWorkflow() {
     assertThat(problems(with("SomethingNewIT", "SomethingNewTest"), build, stress)).isEmpty();
+  }
+
+  /** O nome fora do padrão só é achado pela anotação, curta ou com o pacote por extenso. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "@Test",
+        "  @Test void burst() {}",
+        "  @org.junit.jupiter.api.Test",
+        "  @org.junit.jupiter.params.ParameterizedTest(name = \"{0}\")"
+      })
+  void theAnnotationIsFoundInBothForms(String line) {
+    assertThat(TEST_ANNOTATION.matcher("class Burst {\n" + line + "\n}\n").find()).isTrue();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"  @TestConfiguration", "  // @Test", "import org.junit.jupiter.api.Test;"})
+  void otherLinesAreNotTestAnnotations(String line) {
+    assertThat(TEST_ANNOTATION.matcher("class Burst {\n" + line + "\n}\n").find()).isFalse();
   }
 
   @Test
