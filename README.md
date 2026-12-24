@@ -324,6 +324,23 @@ Jobs do `ci.yml`:
 
 Os três primeiros usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
 
+### Quando a `main` está verde
+
+A `main` recebe push direto depois do `verify` local, então o resultado do CI sai depois do push, e nenhuma verificação bloqueia antes dele. Um commit está verde quando o `ci.yml` e o `forbidden-terms.yml` do push terminaram e todos os jobs, inclusive o `Resultado do CI`, estão em `success` na última tentativa. Job com falha, cancelado, pulado ou ausente não conta como verde. Quem confere é o script, que precisa do `gh` com login e do `jq`:
+
+```sh
+./scripts/ci-main-green.sh <commit>
+```
+
+| Saída | Significado |
+|---|---|
+| 0 | Verde. |
+| 1 | Vermelho. A mensagem diz o job e a conclusão. |
+| 2 | Sem resultado: execução em andamento, ou execução ou job ausente. |
+| 3 | Erro de consulta: sem login, commit inexistente ou resposta que não dá para ler. |
+
+Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `result` sai com 2.
+
 ## Hooks de pre-commit e commit-msg
 
 O `scripts/install-hooks.sh` instala os dois hooks; num worktree, eles vão para o diretório de hooks comum do repositório.
