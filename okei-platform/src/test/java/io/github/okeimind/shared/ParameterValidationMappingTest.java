@@ -6,12 +6,16 @@ import io.github.okeimind.api.error.ApiExceptionHandler;
 import java.lang.reflect.Method;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.context.support.DefaultMessageSourceResolvable;
 import org.springframework.core.MethodParameter;
 import org.springframework.http.ResponseEntity;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.validation.method.MethodValidationResult;
 import org.springframework.validation.method.ParameterValidationResult;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.MatrixVariable;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.context.request.ServletWebRequest;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
@@ -86,7 +90,44 @@ class ParameterValidationMappingTest {
                 null));
   }
 
+  /** O nome público do cookie e da variável de matriz é o da anotação, e não o do código. */
+  @ParameterizedTest
+  @CsvSource({"cookie, session_hint", "matrix, unit_code"})
+  void cookieAndMatrixVariableUseTheNameOfTheAnnotation(String handler, String name)
+      throws Exception {
+    Method method = Endpoint.class.getDeclaredMethod(handler, String.class);
+    ParameterValidationResult result =
+        new ParameterValidationResult(
+            new MethodParameter(method, 0),
+            "x",
+            List.of(new DefaultMessageSourceResolvable(new String[] {"Pattern"}, "pattern")),
+            null,
+            null,
+            null,
+            (error, type) -> error);
+
+    ResponseEntity<Object> response =
+        new ApiExceptionHandler()
+            .handleException(
+                new HandlerMethodValidationException(
+                    MethodValidationResult.create(new Endpoint(), method, List.of(result))),
+                new ServletWebRequest(new MockHttpServletRequest()));
+
+    assertThat(response).isNotNull();
+    ErrorResponse body = (ErrorResponse) response.getBody();
+    assertThat(body).isNotNull();
+    assertThat(body.error().fields()).containsExactly(new FieldViolation(name, "invalid_format"));
+  }
+
   static class Endpoint {
+    String cookie(@CookieValue("session_hint") String cookieInCode) {
+      return cookieInCode;
+    }
+
+    String matrix(@MatrixVariable("unit_code") String matrixInCode) {
+      return matrixInCode;
+    }
+
     int list(@RequestParam("page_size") int pageSize) {
       return pageSize;
     }

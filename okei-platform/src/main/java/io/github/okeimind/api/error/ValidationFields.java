@@ -21,6 +21,8 @@ import org.springframework.validation.FieldError;
 import org.springframework.validation.ObjectError;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.CookieValue;
+import org.springframework.web.bind.annotation.MatrixVariable;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -103,16 +105,18 @@ final class ValidationFields {
     return refusals;
   }
 
-  /** Ordena pelo esquema e deixa um item por campo. */
+  /** Ordena pelo esquema e deixa um item por nome que sai na resposta. */
   private static List<FieldViolation> arrange(List<Refusal> refusals) {
     Map<String, String> byField = new LinkedHashMap<>();
     refusals.stream()
         .sorted(Comparator.comparing(Refusal::order, ValidationFields::compare))
         .forEach(refusal ->
             byField.merge(
-                refusal.field(), refusal.reason(), BinaryOperator.minBy(FieldReasons.PRECEDENCE)));
+                FieldNames.forResponse(refusal.field()),
+                refusal.reason(),
+                BinaryOperator.minBy(FieldReasons.PRECEDENCE)));
     return byField.entrySet().stream()
-        .map(entry -> new FieldViolation(FieldNames.forResponse(entry.getKey()), entry.getValue()))
+        .map(entry -> new FieldViolation(entry.getKey(), entry.getValue()))
         .toList();
   }
 
@@ -168,6 +172,14 @@ final class ValidationFields {
     PathVariable pathVariable = parameter.getParameterAnnotation(PathVariable.class);
     if (pathVariable != null) {
       return firstNonEmpty(pathVariable.name(), pathVariable.value(), parameter);
+    }
+    CookieValue cookie = parameter.getParameterAnnotation(CookieValue.class);
+    if (cookie != null) {
+      return firstNonEmpty(cookie.name(), cookie.value(), parameter);
+    }
+    MatrixVariable matrix = parameter.getParameterAnnotation(MatrixVariable.class);
+    if (matrix != null) {
+      return firstNonEmpty(matrix.name(), matrix.value(), parameter);
     }
     return firstNonEmpty("", "", parameter);
   }

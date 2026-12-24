@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.fasterxml.jackson.annotation.JsonSubTypes;
+import com.fasterxml.jackson.annotation.JsonTypeInfo;
+import com.fasterxml.jackson.annotation.JsonUnwrapped;
 import io.github.okeimind.api.json.FieldNames;
 import io.github.okeimind.shared.ErrorResponse;
 import io.github.okeimind.shared.FieldViolation;
@@ -14,6 +17,7 @@ import jakarta.validation.Validator;
 import jakarta.validation.ValidatorFactory;
 import jakarta.validation.constraints.AssertTrue;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.NotNull;
 import java.lang.reflect.Method;
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -212,6 +216,86 @@ class FieldPathsTest {
         .containsExactly("range", "range.base_name", "range.starts_at");
   }
 
+  // Sem nome conhecido no JSON
+
+  @JsonTypeInfo(use = JsonTypeInfo.Id.NAME, property = "type")
+  @JsonSubTypes(@JsonSubTypes.Type(value = Square.class, name = "square"))
+  sealed interface Shape permits Square {
+    @JsonProperty("shape_label")
+    @NotBlank
+    String labelInCode();
+  }
+
+  record Square(
+      @JsonProperty("shape_label") String labelInCode,
+      @JsonProperty("side_length") @NotBlank String sideInCode)
+      implements Shape {}
+
+  record Drawing(@JsonProperty("all_shapes") List<@Valid Shape> shapes, @Valid Shape single) {}
+
+  record Hidden(@JsonIgnore @NotNull String secretInCode, @NotBlank String shown) {}
+
+  record Outer(@JsonProperty("hidden_part") @Valid Hidden hidden) {}
+
+  record Untyped(@JsonProperty("any_value") @Valid Object anyInCode) {}
+
+  /** O tipo declarado não tem a propriedade do subtipo, e o campo é o objeto recusado. */
+  @Test
+  void propertyOfASubtypeIsReportedOnTheObjectAroundIt() {
+    Drawing drawing =
+        new Drawing(List.of(new Square("ok", "1"), new Square("ok", "")), new Square("ok", ""));
+
+    assertThat(names(drawing)).containsExactly("all_shapes[1]", "single");
+  }
+
+  @Test
+  void ignoredComponentOfARecordIsReportedOnTheObjectAroundIt() {
+    assertThat(names(new Hidden(null, ""))).containsExactly("shown", "body");
+    assertThat(names(new Outer(new Hidden(null, ""))))
+        .containsExactly("hidden_part", "hidden_part.shown");
+  }
+
+  @Test
+  void propertyBehindAnUntypedFieldIsReportedOnThatField() {
+    assertThat(names(new Untyped(new Entry("")))).containsExactly("any_value");
+  }
+
+  // Campos no objeto de fora
+
+  record Flat(
+      @JsonProperty("flat_name") @NotBlank String flatInCode,
+      @JsonUnwrapped @Valid Address addressInCode,
+      @JsonUnwrapped(prefix = "billing_", suffix = "_br") @NotNull @Valid Block blockInCode,
+      @NotBlank String last) {}
+
+  record Block(
+      @JsonProperty("street_name") @NotBlank String streetInCode,
+      @JsonUnwrapped(prefix = "geo_") @Valid Point pointInCode,
+      @JsonProperty("lines") List<@Valid Entry> linesInCode) {}
+
+  record Point(@JsonProperty("lat") @NotBlank String latInCode) {}
+
+  /** O JSON traz os campos do {@code @JsonUnwrapped} no objeto de fora, com prefixo e sufixo. */
+  @Test
+  void unwrappedPropertyHasTheNameThatTheClientSends() {
+    JsonMapper json = JsonMapper.builder().build();
+    String sent =
+        """
+        {"flat_name": "", "postal_code": "", "billing_street_name_br": "",
+         "billing_geo_lat_br": "", "billing_lines_br": [{"display_name": ""}], "last": ""}
+        """;
+
+    assertThat(names(json.readValue(sent, Flat.class)))
+        .containsExactly(
+            "flat_name",
+            "postal_code",
+            "billing_street_name_br",
+            "billing_geo_lat_br",
+            "billing_lines_br[0].display_name",
+            "last");
+    assertThat(names(new Flat("ok", new Address("ok"), null, "ok"))).containsExactly("body");
+  }
+
   // Teto de 64 no caminho do DTO
 
   record Deep63(@JsonProperty(NAME_31) @NotBlank String inner) {}
@@ -222,6 +306,10 @@ class FieldPathsTest {
 
   record AboveCeiling(@JsonProperty(NAME_32) @Valid Deep64 tooLong) {}
 
+  record TwoAboveCeiling(
+      @JsonProperty(NAME_32) @Valid Deep64 first,
+      @JsonProperty(NAME_32 + "2") @Valid Deep64 second) {}
+
   private static final String NAME_31 = "nested_name_with_thirty_one_let";
   private static final String NAME_32 = "nested_name_with_thirty_two_lett";
 
@@ -231,6 +319,9 @@ class FieldPathsTest {
 
     assertThat(names(new Ceiling(new Deep63("")))).containsExactly(NAME_32 + "." + NAME_31);
     assertThat(names(new AboveCeiling(new Deep64("")))).containsExactly(FieldNames.INVALID);
+    // Dois campos sem nome para sair: um item só.
+    assertThat(names(new TwoAboveCeiling(new Deep64(""), new Deep64(""))))
+        .containsExactly(FieldNames.INVALID);
   }
 
   /** A chave com 200 caracteres e símbolos fora do alfabeto também some. */
@@ -243,7 +334,10 @@ class FieldPathsTest {
     assertThat(fields(body)).containsExactly("attrs[]");
   }
 
-  /** Erro de um {@code Validator} do Spring, sem violação: o texto entre colchetes sai. */
+  /**
+   * Erro de um {@code Validator} do Spring, sem violação e num parâmetro que não vem do JSON: os
+   * nomes ficam, e o texto entre colchetes sai.
+   */
   @Test
   void fieldErrorWithoutAViolationDropsBracketedKeys() {
     String secret = HexFormat.of().formatHex(bytes(12));
@@ -312,18 +406,19 @@ class FieldPathsTest {
   private static List<String> names(Object body, JsonMapper json) {
     BeanPropertyBindingResult errors = new BeanPropertyBindingResult(body, "body");
     keyless.validate(body, errors);
-    return named(errors, json);
+    return named(errors, json, "jsonEndpoint");
   }
 
   private static String nameOf(FieldError error) {
     BeanPropertyBindingResult errors = new BeanPropertyBindingResult(new Object(), "body");
     errors.addError(error);
-    return named(errors, JsonMapper.builder().build()).getFirst();
+    return named(errors, JsonMapper.builder().build(), "endpoint").getFirst();
   }
 
-  private static List<String> named(BeanPropertyBindingResult errors, JsonMapper json) {
+  private static List<String> named(
+      BeanPropertyBindingResult errors, JsonMapper json, String endpoint) {
     try {
-      Method method = FieldPathsTest.class.getDeclaredMethod("jsonEndpoint", Object.class);
+      Method method = FieldPathsTest.class.getDeclaredMethod(endpoint, Object.class);
       return new ValidationFields(json, List.of())
           .of(new MethodArgumentNotValidException(new MethodParameter(method, 0), errors)).stream()
               .map(FieldViolation::field)

@@ -4,23 +4,22 @@ import io.github.okeimind.api.error.ViolationPaths.Element;
 import io.github.okeimind.api.error.ViolationPaths.Property;
 import io.github.okeimind.api.error.ViolationPaths.Step;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.lang.reflect.RecordComponent;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.LinkedHashMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import org.jspecify.annotations.Nullable;
 import org.springframework.core.MethodParameter;
-import org.springframework.util.StringUtils;
+import tools.jackson.databind.BeanDescription;
 import tools.jackson.databind.DeserializationConfig;
 import tools.jackson.databind.JavaType;
 import tools.jackson.databind.introspect.BeanPropertyDefinition;
 import tools.jackson.databind.introspect.ClassIntrospector;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.util.NameTransformer;
 
 /**
  * Nome e lugar de um campo no esquema do corpo, a partir do caminho no DTO. O nome é o que o
@@ -47,8 +46,20 @@ final class JsonFieldNames {
    */
   record Located(String name, List<Integer> order) {}
 
-  /** Propriedade de um DTO como o Jackson a lê; o nome é nulo quando o Jackson não a lê. */
-  private record Mapped(@Nullable String name, int position, @Nullable JavaType type) {}
+  /**
+   * Propriedade de um DTO como o Jackson a lê; o nome é nulo quando o Jackson não a lê. A de
+   * {@code @JsonUnwrapped} tem a troca de nomes: o JSON traz os campos dela no objeto de fora, com
+   * o prefixo e o sufixo da anotação.
+   */
+  private record Mapped(
+      @Nullable String name,
+      int position,
+      @Nullable JavaType type,
+      @Nullable NameTransformer unwrapped) {
+
+    /** Propriedade sem nome conhecido no JSON. */
+    static final Mapped UNKNOWN = new Mapped(null, UNDECLARED, null, null);
+  }
 
   /** Tipo da raiz do corpo: o declarado no parâmetro ou, se o valor é de um subtipo, o do valor. */
   JavaType rootType(MethodParameter parameter, @Nullable Object value) {
@@ -61,13 +72,15 @@ final class JsonFieldNames {
 
   /**
    * O campo do caminho dado. Sem o tipo da raiz (parâmetro ligado por outra coisa que não o JSON),
-   * os nomes do caminho ficam. Uma propriedade do DTO que o Jackson não lê não existe para o
-   * cliente, e o campo passa a ser o objeto que a contém.
+   * os nomes do caminho ficam. Com ele, uma propriedade sem nome conhecido no JSON sai como o
+   * objeto que a contém, e nunca com o nome Java: a que o Jackson não lê do corpo e a que o tipo
+   * declarado não tem, como a de um subtipo.
    */
   Located locate(List<Step> steps, @Nullable JavaType root) {
     StringBuilder name = new StringBuilder();
     List<Integer> order = new ArrayList<>();
     JavaType type = root;
+    NameTransformer outer = NameTransformer.NOP;
     for (Step step : steps) {
       switch (step) {
         case Element element -> {
@@ -76,13 +89,21 @@ final class JsonFieldNames {
           type = type == null ? null : type.getContentType();
         }
         case Property property -> {
-          Mapped mapped = find(type, property.name());
+          Mapped mapped =
+              root == null
+                  ? new Mapped(property.name(), UNDECLARED, null, null)
+                  : find(type, property.name());
           if (mapped.name() == null) {
             return new Located(name.toString(), order);
           }
-          ViolationPaths.append(name, mapped.name());
           order.add(mapped.position());
           type = mapped.type();
+          if (mapped.unwrapped() != null) {
+            outer = NameTransformer.chainedTransformer(outer, mapped.unwrapped());
+          } else {
+            ViolationPaths.append(name, outer.transform(mapped.name()));
+            outer = NameTransformer.NOP;
+          }
         }
       }
     }
@@ -94,37 +115,34 @@ final class JsonFieldNames {
     while (bean != null && (bean.isContainerType() || bean.isReferenceType())) {
       bean = bean.getContentType();
     }
-    Mapped given = new Mapped(property, UNDECLARED, null);
-    if (bean == null) {
-      return given;
-    }
-    Mapped mapped = byType.computeIfAbsent(bean, this::propertiesOf).get(property);
-    if (mapped != null) {
-      return mapped;
-    }
-    return hasGetter(bean.getRawClass(), property) ? new Mapped(null, UNDECLARED, null) : given;
+    return bean == null
+        ? Mapped.UNKNOWN
+        : byType.computeIfAbsent(bean, this::propertiesOf).getOrDefault(property, Mapped.UNKNOWN);
   }
 
   private Map<String, Mapped> propertiesOf(JavaType type) {
     List<String> declared = declaredNames(type.getRawClass());
-    Map<String, Mapped> properties = new LinkedHashMap<>();
-    for (String name : declared) {
-      properties.put(name, new Mapped(null, UNDECLARED, null));
-    }
+    Map<String, Mapped> properties = new HashMap<>();
     DeserializationConfig config = json.deserializationConfig();
     ClassIntrospector introspector = config.classIntrospectorInstance().forOperation(config);
-    for (BeanPropertyDefinition property :
-        introspector
-            .introspectForDeserialization(type, introspector.introspectClassAnnotations(type))
-            .findProperties()) {
-      if (property.couldDeserialize()) {
+    BeanDescription bean =
+        introspector.introspectForDeserialization(
+            type, introspector.introspectClassAnnotations(type));
+    for (BeanPropertyDefinition property : bean.findProperties()) {
+      // O componente de record com @JsonIgnore continua na lista, e só o conjunto dos ignorados diz
+      // que o Jackson não o lê.
+      if (property.couldDeserialize()
+          && !bean.getIgnoredPropertyNames().contains(property.getName())) {
         int position = declared.indexOf(property.getInternalName());
         properties.put(
             property.getInternalName(),
             new Mapped(
                 property.getName(),
                 position < 0 ? UNDECLARED : position,
-                property.getPrimaryType()));
+                property.getPrimaryType(),
+                config
+                    .getAnnotationIntrospector()
+                    .findUnwrappingNameTransformer(config, property.getPrimaryMember())));
       }
     }
     return properties;
@@ -144,14 +162,5 @@ final class JsonFieldNames {
               .toList());
     }
     return names;
-  }
-
-  private static boolean hasGetter(Class<?> type, String property) {
-    String suffix = StringUtils.capitalize(property);
-    Set<String> getters = Set.of("get" + suffix, "is" + suffix);
-    return Arrays.stream(type.getMethods())
-        .filter(method -> method.getParameterCount() == 0)
-        .map(Method::getName)
-        .anyMatch(getters::contains);
   }
 }
