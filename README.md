@@ -417,6 +417,8 @@ Na aplicação, o contexto é aberto pelo `TenantContext` do módulo `tenancy`, 
 
 Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e os perfis `api`, `seal` e `validator` sobem sem banco. O `worker` fora do modo local não sobe sem ele, porque a âncora e a destruição de chaves não nasceriam (`docs/dev/anchor.md`). Fora do modo local ele também recusa um intervalo, uma trava ou um `cron` dos controles periódicos de segurança acima do teto ou abaixo do piso; a tabela está no mesmo guia. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
+Todo processo, inclusive a ferramenta de operação, confere na subida o papel de cada conexão de banco dele: recusa subir se o papel tem filiação ou atributo a mais do que a lista de `ExpectedRoleMemberships`, ou se um papel dono de tabelas ou funções tem outro membro além do administrador que aplica as migrações. O nome desse administrador vem de `okei.database.migration-role` e de `okei.keystore.migration-role`, obrigatórias fora do modo local para quem usa o banco. A regra e o que fazer em cada recusa estão em `docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos".
+
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
 A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de lease de `job`, as funções de transição da fila e recria a `claim_jobs`. A lista das funções `SECURITY DEFINER` permitidas fica em `okei-platform/src/test/resources/db/security-definer-functions.txt`.

@@ -1,0 +1,12 @@
+package io.github.okeimind;
+
+import java.util.Map;
+import java.util.Set;
+
+/** Isca: uma cópia da lista na conferência da subida. O app_worker do comentário não conta. */
+final class SecondRoleList {
+
+  // app_seal também não
+  static final Map<String, Set<String>> MEMBERSHIPS =
+      Map.of("app_api", Set.of(), "ks_maintainer", Set.of("pg_checkpoint"));
+}

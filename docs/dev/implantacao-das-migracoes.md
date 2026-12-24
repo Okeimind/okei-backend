@@ -67,7 +67,7 @@ Essas filiações são permanentes. Nenhuma migração as revoga no fim, porque 
 
 O banco não limita esse uso. O controle é a custódia: a credencial do administrador só entra no passo que aplica as migrações, com acesso restrito a quem o roda. Fora do ambiente local, nenhum processo da aplicação precisa dela.
 
-O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catálogo e recusam um membro a mais em qualquer papel da aplicação.
+O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catálogo e recusam um membro a mais em qualquer papel da aplicação. No banco implantado, quem confere os membros dos papéis donos é a subida de cada processo (seção "Conferência na subida dos processos").
 
 ### Suspeita de vazamento da credencial
 
@@ -194,7 +194,7 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 | `tuple concurrently updated` | Bancos do mesmo cluster migraram ao mesmo tempo e alteraram o mesmo papel. A migração volta inteira: aplicar de novo, ou migrar um banco por vez. |
 | `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
 | `permission denied to alter role` | Falta um atributo num papel que outro administrador criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como quem criou o papel. |
-| `role <papel> is a member of <outro>` | Descobrir quem deu a filiação e por quê, e tirá-la com `REVOKE`. |
+| `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la com `REVOKE`. |
 | `role ks_maintainer lacks <direito>; the WAL cycle of the keystore cannot run without it` | Ver abaixo. |
 
 Cada migração roda numa transação: a que falha não deixa nada para trás, e a cadeia continua dela depois da correção.
@@ -204,6 +204,51 @@ Cada migração roda numa transação: a que falha não deixa nada para trás, e
 A `V9__wal_cycle_grants_check.sql` do keystore confere que o `ks_maintainer` executa `pg_switch_wal()` e `pg_ls_waldir()` e tem o papel `pg_checkpoint`. Ela existe porque a V8 pode terminar sem ter concedido: quando o administrador tem algum privilégio na função e não pode repassá-lo, o `GRANT` do PostgreSQL só avisa. É o caso do membro de `pg_monitor` com a `pg_ls_waldir()`.
 
 Sem os três direitos, o ciclo de WAL do keystore não roda, e a chave destruída fica no `pg_wal` sem prazo em tempo. O ambiente não serve para o keystore até um superusuário conceder o que falta direto ao `ks_maintainer`, ou até a escolha do ambiente de banco ser revista. A V8 não roda de novo; depois da concessão, basta aplicar as migrações outra vez.
+
+## Conferência na subida dos processos
+
+A migração só vê o que existia quando ela rodou. Uma concessão feita depois, como um `app_api` membro do `app_migrator`, é pega na subida: cada processo lê do catálogo do PostgreSQL o papel da própria conexão (`current_user`) e recusa subir se ele tiver mais do que a lista do código prevê.
+
+| Processo | Papel no banco principal | Papel no keystore |
+|---|---|---|
+| `api` | `app_api` | `ks_app` |
+| `worker` | `app_worker` | `ks_app` e `ks_maintainer` |
+| `seal` | `app_seal` | `ks_app` |
+| `validator` | `app_validator` | não usa |
+| `ops` | `app_ops` | não usa |
+
+O que a conferência olha em cada conexão:
+
+1. o papel é de runtime. Um administrador, um papel dono ou um papel desconhecido não serve;
+2. o papel não é membro direto (`pg_auth_members`) de outro papel, com qualquer opção da concessão. A lista é a mesma das migrações e do teste de catálogo, em `ExpectedRoleMemberships`: vazia para todos, menos para o `ks_maintainer`, que é membro só do `pg_checkpoint`;
+3. o papel não tem `SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`;
+4. os papéis donos do banco (`app_migrator`, `app_bootstrap` e `app_queue` no principal, `ks_migrator` no keystore) só têm um membro, o administrador que aplica as migrações. Este item olha todos os membros, e por isso um papel de runtime dentro de um papel dono impede a subida de todos os processos daquele banco.
+
+O nome do administrador vem de duas propriedades, obrigatórias fora do modo local para o processo que usa o banco. Elas levam só o nome do papel; a credencial dele continua fora dos processos:
+
+| Propriedade | Variável de ambiente | Banco |
+|---|---|---|
+| `okei.database.migration-role` | `OKEI_DATABASE_MIGRATION_ROLE` | principal |
+| `okei.keystore.migration-role` | `OKEI_KEYSTORE_MIGRATION_ROLE` | keystore |
+
+A conferência abre uma conexão própria, que fecha em seguida, antes do servidor HTTP e das tarefas agendadas. A `OkeiApplication` e a ferramenta de operação a importam direto (`DatabaseRoleStartupConfiguration`), e `spring.autoconfigure.exclude` não a desliga: sem o pool do banco, ela conecta com as propriedades da conexão. O processo sem banco configurado não tem papel a conferir.
+
+No modo local, o papel da lista é conferido do mesmo jeito. O papel fora da lista e o banco fora do ar só escrevem um aviso no log, e sem a propriedade do administrador vale um membro só por papel dono.
+
+Ela não confere privilégio em tabela ou função, configuração por papel, se o papel é o do perfil do processo (só a ferramenta de operação exige o `app_ops`) nem quem é membro do próprio administrador. Uma concessão feita com o processo de pé só aparece na próxima subida.
+
+### Quando um processo recusa a subida
+
+As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de atributo e de propriedade, e o `SQLSTATE`.
+
+| Mensagem | O que fazer |
+|---|---|
+| `role <papel> is a member of <outro>` | A concessão a mais veio do administrador, ou de quem usou a credencial dele. Descobrir quem a deu e por quê, revogar com `REVOKE <outro> FROM <papel>` e subir de novo. Sem explicação, seguir "Suspeita de vazamento da credencial". |
+| `role <papel> has the attribute <atributo>` | O mesmo, com `ALTER ROLE <papel> NO<atributo>`. |
+| `owner role <dono> has the member <papel>` | `REVOKE <dono> FROM <papel>`, se o membro não é quem aplica as migrações. Se é, a propriedade do administrador tem outro nome. |
+| `role <papel> is not a known runtime role` | O processo está com a credencial errada. Usar a do papel de runtime dele. |
+| `<propriedade> is required outside the local mode` | Definir a propriedade com o nome do papel que aplica as migrações daquele banco. |
+| `the connection role of the <banco> could not be checked` | O banco não respondeu ou recusou a conexão. O `SQLSTATE` diz o motivo: `08001` é rede ou endereço, `28P01` é senha. |
 
 ## Migração publicada não muda
 
@@ -217,7 +262,7 @@ Quem tem um banco local de antes da correção vê o Flyway falhar com `Migratio
 
 ## Regras para migração nova
 
-- Criar papel segue o bloco da V1: `unique_violation` junto de `duplicate_object`, recusa do atributo a mais que amplia poder, aviso antes de dar o que falta, filiação conferida. Nenhuma migração tira atributo de papel. O papel novo entra em `ExpectedRoleMemberships`.
+- Criar papel segue o bloco da V1: `unique_violation` junto de `duplicate_object`, recusa do atributo a mais que amplia poder, aviso antes de dar o que falta, filiação conferida. Nenhuma migração tira atributo de papel. O papel novo entra em `ExpectedRoleMemberships`, como papel de runtime ou papel dono, e a conferência da subida passa a olhá-lo.
 - `REVOKE` e `GRANT` numa função vêm antes do `OWNER TO`, ainda como dono das tabelas, e o `OWNER TO` é a última instrução sobre ela. Assim a migração não depende da herança do novo dono.
 
 O `MigrationRoleBlocksTest` confere as duas coisas nas fontes. O `ManagedAdminMigrationIT` e o `ManagedAdminKeystoreMigrationIT` aplicam as duas cadeias com um administrador sem superusuário, em dois bancos do mesmo cluster, e rodam sobre o resultado os testes de catálogo de papéis, funções, RLS e esquema.

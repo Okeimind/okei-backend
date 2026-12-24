@@ -1,9 +1,11 @@
 package io.github.okeimind.ops;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import io.github.okeimind.OkeiApplication;
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
@@ -11,6 +13,7 @@ import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.shared.RoleCatalogDriver;
 import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
@@ -36,11 +39,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.logging.logback.StructuredLogEncoder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
@@ -392,6 +401,72 @@ class LogPiiScanTest {
         .contains("{\"field\":\"note\",\"reason\":\"too_long\"}")
         .contains("\"request_id\":\"")
         .doesNotContain(secret);
+  }
+
+  /**
+   * Subida recusada pela conferência do papel de conexão, na concessão a mais, na conexão e na
+   * consulta: o driver de teste põe a URL, o usuário e a senha na mensagem dele, e nem o log nem a
+   * exceção da subida os traz.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "memberOf=app_migrator, role app_api is a member of app_migrator.",
+    "connect=refused, could not be checked (SQLSTATE 08001).",
+    "query=refused, could not be checked (SQLSTATE 42501)."
+  })
+  void startupRefusedByTheDatabaseRoleCheckTellsNoConnectionValue(String catalog, String reason) {
+    String databaseName = "db" + UUID.randomUUID().toString().replace("-", "");
+    String password = LogTestData.linkToken();
+    SpringApplicationBuilder application =
+        new SpringApplicationBuilder(OkeiApplication.class)
+            .profiles("api")
+            .web(WebApplicationType.NONE)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
+            .initializers(new ApiRole.Initializer());
+
+    Throwable failure;
+    List<String> logged;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      failure =
+          withTheLogAsItIs(() ->
+              catchThrowable(() ->
+                  application
+                      .run(
+                          "--spring.autoconfigure.exclude=",
+                          "--spring.flyway.enabled=false",
+                          "--spring.datasource.driver-class-name="
+                              + RoleCatalogDriver.class.getName(),
+                          "--spring.datasource.url="
+                              + RoleCatalogDriver.PREFIX
+                              + databaseName
+                              + "?"
+                              + catalog,
+                          "--spring.datasource.username=app_api",
+                          "--spring.datasource.password=" + password,
+                          "--okei.database.migration-role=okei_admin")
+                      .close()));
+      logged = captured.lines();
+    }
+
+    assertThat(failure).as("the api must not start").isNotNull();
+    StringBuilder told = new StringBuilder(String.join("", logged));
+    assertThat(told).contains("Refusing to start: ").contains(reason);
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      told.append(cause);
+    }
+    Set<String> canaries = formsOf(password);
+    canaries.addAll(formsOf(databaseName));
+    assertThat(canaries).noneMatch(canary -> told.indexOf(canary) >= 0);
+  }
+
+  /** Sobe outra aplicação sem ela reconfigurar o Logback, que perderia o appender do teste. */
+  private static <T> T withTheLogAsItIs(Supplier<T> start) {
+    System.setProperty(LoggingSystem.SYSTEM_PROPERTY, LoggingSystem.NONE);
+    try {
+      return start.get();
+    } finally {
+      System.clearProperty(LoggingSystem.SYSTEM_PROPERTY);
+    }
   }
 
   @Test

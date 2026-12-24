@@ -145,6 +145,30 @@ class DeploymentDocsTest {
         .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
   }
 
+  @Test
+  void guideSaysWhatEachProcessChecksOnStartup() throws IOException {
+    String section = section(read(GUIDE), "## Conferência na subida dos processos");
+
+    assertThat(section)
+        .contains("`pg_auth_members`", "`current_user`", "`ExpectedRoleMemberships`")
+        .contains("vazia para todos, menos para o `ks_maintainer`", "só do `pg_checkpoint`")
+        .contains("`SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`")
+        .contains("`app_migrator`, `app_bootstrap` e `app_queue` no principal, `ks_migrator`")
+        .contains("| `okei.database.migration-role` |", "| `okei.keystore.migration-role` |")
+        .contains("`spring.autoconfigure.exclude` não a desliga", "Uma concessão feita depois");
+    assertThat(section)
+        .contains(
+            "| `api` | `app_api` | `ks_app` |",
+            "| `worker` | `app_worker` | `ks_app` e `ks_maintainer` |",
+            "| `seal` | `app_seal` | `ks_app` |",
+            "| `validator` | `app_validator` | não usa |",
+            "| `ops` | `app_ops` | não usa |");
+    assertThat(section(read(GUIDE), "### Quando um processo recusa a subida"))
+        .contains("`role <papel> is a member of <outro>`", "`REVOKE <outro> FROM <papel>`")
+        .contains("has the attribute", "has the member", "is not a known runtime role")
+        .contains("is required outside the local mode", "could not be checked");
+  }
+
   /** A seção se acha pela mensagem do Flyway e traz os três comandos na ordem. */
   @Test
   void localGuideTellsHowToRecreateTheDatabaseAfterTheChecksumMismatch() throws IOException {

@@ -3,8 +3,10 @@ package io.github.okeimind.ops.cli;
 import io.github.okeimind.ops.cli.CommandLine.Invocation;
 import io.github.okeimind.ops.cli.CommandLine.UsageException;
 import io.github.okeimind.ops.cli.OpsProfileGuard.OpsProfileRefusedException;
+import io.github.okeimind.shared.DatabaseRoleRefusedException;
 import java.io.PrintStream;
 import java.util.function.Consumer;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -49,9 +51,8 @@ public final class OpsTool {
     try {
       context = start(customization);
     } catch (RuntimeException failure) {
-      OpsProfileRefusedException refused = refusal(failure);
-      err.println(
-          "erro: startup_failed" + (refused == null ? "" : " (" + refused.getMessage() + ")"));
+      String reason = refusal(failure);
+      err.println("erro: startup_failed" + (reason == null ? "" : " (" + reason + ")"));
       err.flush();
       return ExitCode.STARTUP_FAILED;
     }
@@ -74,10 +75,12 @@ public final class OpsTool {
     return builder.run();
   }
 
-  private static OpsProfileRefusedException refusal(Throwable failure) {
+  /** Mensagem das recusas que não trazem dado de configuração; das outras, nada. */
+  private static @Nullable String refusal(Throwable failure) {
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-      if (cause instanceof OpsProfileRefusedException refused) {
-        return refused;
+      if (cause instanceof OpsProfileRefusedException
+          || cause instanceof DatabaseRoleRefusedException) {
+        return cause.getMessage();
       }
     }
     return null;

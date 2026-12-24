@@ -153,6 +153,7 @@ O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.envi
 O `application-local.yml` importa `.okei-local/compose.env` e `.okei-local/ports.env` como arquivos de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. Cada porta usa a variável do Compose com o mesmo padrão (`${OKEI_PORT_POSTGRES:15432}`, por exemplo). O perfil:
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost`, na porta de `OKEI_PORT_POSTGRES`;
+- define em `okei.database.migration-role` e `okei.keystore.migration-role` os administradores que aplicam as migrações, `okei_admin` e `okei_keystore_admin`, para a conferência da subida (`docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos");
 - define o banco do keystore em `okei.keystore.datasource.*` (`localhost`, porta de `OKEI_PORT_KEYSTORE`, papel `ks_app`);
 - aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS, região `us-east-1`. O endpoint vem do placeholder `okei_s3_endpoint` do Flyway, que o perfil define como `http://localhost:${OKEI_PORT_S3:18333}`;

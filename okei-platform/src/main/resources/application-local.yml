@@ -39,9 +39,14 @@ spring:
 # okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
 # subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:
+  # Papel que aplica as migrações de cada banco. A conferência da subida só aceita ele como membro
+  # dos papéis donos.
+  database:
+    migration-role: okei_admin
   # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
   # administrador do keystore, porque a V1 cria os papéis.
   keystore:
+    migration-role: okei_keystore_admin
     datasource:
       url: jdbc:postgresql://localhost:${OKEI_PORT_KEYSTORE:15433}/okei_keystore
       username: ks_app

@@ -1,0 +1,417 @@
+package io.github.okeimind.shared;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.catchThrowable;
+
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
+import com.zaxxer.hikari.HikariDataSource;
+import io.github.okeimind.DatabaseRoleStartupConfiguration;
+import io.github.okeimind.OkeiApplication;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.context.annotation.Import;
+import org.springframework.core.io.ClassPathResource;
+import org.springframework.mock.env.MockEnvironment;
+
+/**
+ * A conferência do papel de conexão sobre um catálogo de mentira ({@link RoleCatalogDriver}): o que
+ * recusa, o que passa, o que muda no modo local e o que a mensagem e o log trazem. Os papéis reais
+ * no PostgreSQL ficam no {@code RoleMembershipStartupIT}.
+ */
+class RoleMembershipStartupTest {
+
+  private static final String MAIN_ADMIN = "okei_admin";
+  private static final String KEYSTORE_ADMIN = "okei_keystore_admin";
+
+  private final String canary = "canary" + UUID.randomUUID().toString().replace("-", "");
+  private final ListAppender<ILoggingEvent> log = new ListAppender<>();
+
+  /** Conexões de um processo e o ambiente dele. O padrão é fora do modo local. */
+  private final class Process {
+    private final MockEnvironment environment = new MockEnvironment();
+    private final StaticListableBeanFactory beans = new StaticListableBeanFactory();
+
+    Process(String profile) {
+      environment.setActiveProfiles(profile);
+      environment.setProperty("okei.environment", "production");
+      environment.setProperty("okei.database.migration-role", MAIN_ADMIN);
+      environment.setProperty("okei.keystore.migration-role", KEYSTORE_ADMIN);
+    }
+
+    Process local() {
+      environment.addActiveProfile("local");
+      return with("okei.environment", "local");
+    }
+
+    Process with(String property, String value) {
+      environment.setProperty(property, value);
+      return this;
+    }
+
+    Process without(String property) {
+      return with(property, "");
+    }
+
+    Process main(String role, String catalog) {
+      return connection("spring.datasource.", role, catalog);
+    }
+
+    Process keystore(String role, String catalog) {
+      return connection("okei.keystore.datasource.", role, catalog);
+    }
+
+    Process maintenance(String role, String catalog) {
+      return connection("okei.keystore.maintenance.", role, catalog);
+    }
+
+    private Process connection(String prefix, String role, String catalog) {
+      return with(prefix + "url", RoleCatalogDriver.PREFIX + canary + "?" + catalog)
+          .with(prefix + "username", role)
+          .with(prefix + "password", "password-" + canary);
+    }
+
+    void start() {
+      new DatabaseRoleStartupCheck(beans, environment).afterSingletonsInstantiated();
+    }
+
+    String refusal() {
+      Throwable failure = catchThrowable(this::start);
+      assertThat(failure).isInstanceOf(DatabaseRoleRefusedException.class).hasNoCause();
+      assertThat(failure.getSuppressed()).isEmpty();
+      assertThat(failure.getMessage()).startsWith("Refusing to start: ").doesNotContain(canary);
+      return failure.getMessage().substring("Refusing to start: ".length());
+    }
+  }
+
+  @BeforeEach
+  void listen() {
+    log.start();
+    logger().addAppender(log);
+  }
+
+  @AfterEach
+  void stopListening() {
+    logger().detachAppender(log);
+  }
+
+  private static Logger logger() {
+    return (Logger) LoggerFactory.getLogger(DatabaseRoleStartupCheck.class);
+  }
+
+  // Filiação do papel de conexão
+
+  @ParameterizedTest
+  @CsvSource({
+    "api, app_api",
+    "worker, app_worker",
+    "seal, app_seal",
+    "validator, app_validator",
+    "ops, app_ops"
+  })
+  void roleWithNothingExtraStartsAndOneExtraMembershipDoesNot(String profile, String role) {
+    assertThatCode(() -> new Process(profile).main(role, "").start()).doesNotThrowAnyException();
+
+    assertThat(new Process(profile).main(role, "memberOf=some_role").refusal())
+        .isEqualTo(
+            "role " + role + " is a member of some_role. Revoke the membership and start again.");
+    assertThat(log.list).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal"})
+  void keystoreRoleIsCheckedInTheProfilesThatHaveTheKeystore(String profile) {
+    assertThatCode(() -> new Process(profile).keystore("ks_app", "").start())
+        .doesNotThrowAnyException();
+
+    assertThat(new Process(profile).keystore("ks_app", "memberOf=ks_migrator").refusal())
+        .startsWith("role ks_app is a member of ks_migrator.");
+  }
+
+  @Test
+  void maintenanceRoleMayOnlyHaveTheCheckpointRole() {
+    assertThatCode(() ->
+            new Process("worker").maintenance("ks_maintainer", "memberOf=pg_checkpoint").start())
+        .doesNotThrowAnyException();
+
+    assertThat(
+            new Process("worker")
+                .maintenance("ks_maintainer", "memberOf=pg_checkpoint&memberOf=pg_monitor")
+                .refusal())
+        .startsWith("role ks_maintainer is a member of pg_monitor.");
+  }
+
+  /** Sem URL própria, a reescrita usa a do keystore. */
+  @Test
+  void maintenanceUsesTheKeystoreAddressWhenItHasNone() {
+    Process worker =
+        new Process("worker")
+            .keystore("ks_app", "attribute=CREATEDB")
+            .with("okei.keystore.maintenance.username", "ks_maintainer");
+
+    assertThat(worker.refusal()).startsWith("role ks_app has the attribute CREATEDB.");
+    worker.with("okei.keystore.datasource.username", "ks_maintainer");
+    assertThat(worker.refusal()).startsWith("role ks_maintainer has the attribute CREATEDB.");
+  }
+
+  /** O validator não tem keystore, e só o worker tem a reescrita. */
+  @Test
+  void processOnlyLooksAtItsOwnConnections() {
+    assertThatCode(
+            () -> {
+              new Process("validator")
+                  .main("app_validator", "")
+                  .keystore("ks_app", "memberOf=ks_migrator")
+                  .start();
+              new Process("api")
+                  .keystore("ks_app", "")
+                  .maintenance("ks_maintainer", "memberOf=pg_monitor")
+                  .start();
+            })
+        .doesNotThrowAnyException();
+  }
+
+  /** O pool pode ter credencial diferente da propriedade comum. Vale a do pool. */
+  @Test
+  void credentialsOfThePoolWinOverTheProperties() {
+    Process api = new Process("api").main("app_api", "");
+    try (HikariDataSource pool = new HikariDataSource()) {
+      pool.setJdbcUrl(RoleCatalogDriver.PREFIX + canary + "?memberOf=app_migrator");
+      pool.setUsername("app_worker");
+      pool.setPassword("password-" + canary);
+      api.beans.addBean("dataSource", pool);
+
+      assertThat(api.refusal()).startsWith("role app_worker is a member of app_migrator.");
+    }
+  }
+
+  // Atributos
+
+  @ParameterizedTest
+  @ValueSource(strings = {"SUPERUSER", "BYPASSRLS", "REPLICATION", "CREATEROLE", "CREATEDB"})
+  void attributeThatWidensPowerIsRefused(String attribute) {
+    assertThat(new Process("api").main("app_api", "attribute=" + attribute).refusal())
+        .isEqualTo(
+            "role app_api has the attribute "
+                + attribute
+                + ". Remove it with ALTER ROLE and start again.");
+  }
+
+  // Papel fora da lista
+
+  @ParameterizedTest
+  @ValueSource(strings = {"okei_admin", "postgres", "another_role", "app_migrator", "ks_app"})
+  void roleThatIsNotOfRuntimeIsRefusedByNameOutsideTheLocalMode(String role) {
+    assertThat(new Process("api").main(role, "").refusal())
+        .isEqualTo(
+            "role "
+                + role
+                + " is not a known runtime role of the main database."
+                + " Connect with the runtime role of the process.");
+  }
+
+  // Membros dos papéis donos
+
+  @ParameterizedTest
+  @CsvSource({"app_migrator, app_worker", "app_bootstrap, app_queue", "app_queue, intruder"})
+  void memberOfAnOwnerRoleOtherThanTheAdministratorIsRefused(String owner, String member) {
+    assertThat(
+            new Process("api")
+                .main("app_api", "member=" + owner + "/okei_admin&member=" + owner + "/" + member)
+                .refusal())
+        .isEqualTo(
+            "owner role "
+                + owner
+                + " has the member "
+                + member
+                + ". Only the role named in okei.database.migration-role may be a member of it."
+                + " Revoke the membership and start again.");
+  }
+
+  @Test
+  void administratorOfEachDatabaseMayBeAMemberOfTheOwnerRoles() {
+    assertThatCode(() ->
+            new Process("api")
+                .main(
+                    "app_api",
+                    "member=app_migrator/okei_admin&member=app_bootstrap/okei_admin"
+                        + "&member=app_queue/okei_admin")
+                .keystore("ks_app", "member=ks_migrator/okei_keystore_admin")
+                .start())
+        .doesNotThrowAnyException();
+
+    assertThat(new Process("api").keystore("ks_app", "member=ks_migrator/okei_admin").refusal())
+        .startsWith("owner role ks_migrator has the member okei_admin.")
+        .contains("okei.keystore.migration-role")
+        .doesNotContain(KEYSTORE_ADMIN);
+  }
+
+  /** A propriedade com o nome de um papel de runtime não o autoriza. */
+  @Test
+  void runtimeRoleInTheAdministratorPropertyIsStillRefused() {
+    assertThat(
+            new Process("api")
+                .main("app_api", "member=app_migrator/app_worker")
+                .with("okei.database.migration-role", "app_worker")
+                .refusal())
+        .startsWith("owner role app_migrator has the member app_worker.");
+  }
+
+  @Test
+  void administratorPropertyOfEachDatabaseIsRequiredOutsideTheLocalMode() {
+    assertThat(
+            new Process("api")
+                .main("app_api", "")
+                .without("okei.database.migration-role")
+                .refusal())
+        .startsWith("okei.database.migration-role is required outside the local mode.");
+    assertThat(
+            new Process("seal")
+                .keystore("ks_app", "")
+                .without("okei.keystore.migration-role")
+                .refusal())
+        .startsWith("okei.keystore.migration-role is required outside the local mode.");
+  }
+
+  @Test
+  void processWithoutADatabaseNeedsNoProperty() {
+    assertThatCode(() ->
+            new Process("validator")
+                .without("okei.database.migration-role")
+                .without("okei.keystore.migration-role")
+                .start())
+        .doesNotThrowAnyException();
+  }
+
+  // Modo local
+
+  @Test
+  void localModeStillRefusesWhatIsExtraInARoleOfTheList() {
+    assertThat(
+            new Process("validator")
+                .local()
+                .main("app_validator", "memberOf=app_migrator")
+                .refusal())
+        .startsWith("role app_validator is a member of app_migrator.");
+    assertThat(
+            new Process("validator").local().main("app_validator", "attribute=BYPASSRLS").refusal())
+        .startsWith("role app_validator has the attribute BYPASSRLS.");
+    assertThat(
+            new Process("validator")
+                .local()
+                .main("app_validator", "member=app_queue/app_worker")
+                .refusal())
+        .startsWith("owner role app_queue has the member app_worker.");
+  }
+
+  @Test
+  void localModeOnlyWarnsAboutARoleOutsideTheList() {
+    new Process("api").local().main("okei_admin", "attribute=SUPERUSER").start();
+
+    assertWarning(
+        "Local mode: the connection role of the main database is not a known runtime role; its"
+            + " memberships and attributes were not checked.");
+  }
+
+  @Test
+  void localModeWithoutThePropertyAcceptsOneMemberAndNotTwo() {
+    Process one =
+        new Process("api")
+            .local()
+            .without("okei.database.migration-role")
+            .main("app_api", "member=app_migrator/test");
+    assertThatCode(one::start).doesNotThrowAnyException();
+
+    Process two = one.main("app_api", "member=app_migrator/test&member=app_migrator/intruder");
+    assertThat(two.refusal()).startsWith("owner role app_migrator has the member intruder, test.");
+  }
+
+  /** O perfil sozinho, ou o ambiente sozinho, não é o modo local. */
+  @Test
+  void partOfTheLocalModeIsNotTheLocalMode() {
+    assertThat(
+            new Process("api").with("okei.environment", "local").main("okei_admin", "").refusal())
+        .startsWith("role okei_admin is not a known runtime role");
+    assertThat(
+            new Process("api")
+                .local()
+                .with("okei.environment", "production")
+                .main("okei_admin", "")
+                .refusal())
+        .startsWith("role okei_admin is not a known runtime role");
+  }
+
+  // Banco fora do ar
+
+  @ParameterizedTest
+  @CsvSource({"connect=refused, 08001", "query=refused, 42501"})
+  void databaseThatDoesNotAnswerIsRefusedWithoutValues(String failure, String state) {
+    assertThat(new Process("api").main("app_api", failure).refusal())
+        .isEqualTo(
+            "the connection role of the main database could not be checked (SQLSTATE "
+                + state
+                + ").");
+    assertThat(new Process("api").keystore("ks_app", failure).refusal())
+        .isEqualTo(
+            "the connection role of the keystore could not be checked (SQLSTATE " + state + ").");
+    assertThat(log.list).isEmpty();
+  }
+
+  @Test
+  void databaseThatDoesNotAnswerOnlyWarnsInTheLocalMode() {
+    new Process("api").local().main("app_api", "connect=refused").start();
+
+    assertWarning(
+        "Local mode: the connection role of the main database could not be checked (SQLSTATE"
+            + " 08001).");
+  }
+
+  private void assertWarning(String message) {
+    assertThat(log.list).hasSize(1);
+    ILoggingEvent event = log.list.getFirst();
+    assertThat(event.getLevel()).isEqualTo(Level.WARN);
+    assertThat(event.getFormattedMessage()).isEqualTo(message).doesNotContain(canary);
+    assertThat(event.getThrowableProxy()).isNull();
+  }
+
+  // Ponto de importação
+
+  /** A exclusão de configuração automática só alcança o que está no arquivo de importação. */
+  @Test
+  void bothApplicationsImportTheCheckAndItIsNotAnAutoConfiguration() throws Exception {
+    Map<String, Class<?>[]> imports = new LinkedHashMap<>();
+    for (String application :
+        List.of(OkeiApplication.class.getName(), "io.github.okeimind.ops.cli.OpsToolApplication")) {
+      imports.put(application, Class.forName(application).getAnnotation(Import.class).value());
+    }
+
+    assertThat(imports.values())
+        .allSatisfy(
+            imported -> assertThat(imported).contains(DatabaseRoleStartupConfiguration.class));
+    assertThat(autoConfigurations())
+        .contains("io.github.okeimind.privacy.internal.keys.KeysAutoConfiguration")
+        .doesNotContain("DatabaseRole");
+  }
+
+  private static String autoConfigurations() throws IOException {
+    return new ClassPathResource(
+            "META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports",
+            OkeiApplication.class.getClassLoader())
+        .getContentAsString(StandardCharsets.UTF_8);
+  }
+}
