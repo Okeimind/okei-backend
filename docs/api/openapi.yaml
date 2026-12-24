@@ -48,8 +48,9 @@ info:
       conta desativada e o 404 e o 422 de `account_id`, e a resposta traz
       `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
       Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
-      cabeçalhos, no lugar dessas recusas. O 401 e o 413 vêm antes do limite
-      e não trazem os cabeçalhos.
+      cabeçalhos, no lugar dessas recusas. O 401, o 413, o 415 e o 400 de
+      corpo em `GET`, `HEAD` ou `DELETE` vêm antes do limite e não trazem os
+      cabeçalhos.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -1863,12 +1864,6 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
-        X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
-        X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
-        X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1946,12 +1941,6 @@ components:
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
-        X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
-        X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
-        X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:

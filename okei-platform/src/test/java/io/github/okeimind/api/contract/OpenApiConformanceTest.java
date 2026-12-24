@@ -273,6 +273,38 @@ class OpenApiConformanceTest {
             "GET /v1/envelopes/{id} (getEnvelope) 404 response without X-RateLimit-Remaining");
   }
 
+  /** Status que sai antes do limite, com um dos cabeçalhos: o contrato promete o que não vem. */
+  @Test
+  void responseBeforeTheLimitWithTheRateLimitHeadersFails() {
+    for (String name :
+        List.of("BadRequest", "Unauthorized", "PayloadTooLarge", "UnsupportedMediaType")) {
+      OpenApiContract bait = contract.copy();
+      node(bait, "/components/responses/" + name + "/headers").putObject("X-RateLimit-Limit");
+      String status =
+          switch (name) {
+            case "BadRequest" -> "400";
+            case "Unauthorized" -> "401";
+            case "PayloadTooLarge" -> "413";
+            default -> "415";
+          };
+
+      assertThat(ContractConventions.rateLimitHeaders(bait))
+          .as(name)
+          .isNotEmpty()
+          .allMatch(problem ->
+              problem.endsWith(" " + status + " response before the limit with X-RateLimit-Limit"));
+    }
+
+    OpenApiContract admission = contract.copy();
+    ObjectNode responses = node(admission, "/paths/~1envelopes~1{id}/get/responses");
+    responses.set("503", responses.get("200").deepCopy());
+
+    assertThat(ContractConventions.rateLimitHeaders(admission))
+        .contains(
+            "GET /v1/envelopes/{id} (getEnvelope) 503 response before the limit with"
+                + " X-RateLimit-Limit");
+  }
+
   @Test
   void operationWithoutResponsesFails() {
     OpenApiContract bait = contract.copy();
