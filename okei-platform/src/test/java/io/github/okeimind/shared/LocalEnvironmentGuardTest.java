@@ -187,6 +187,43 @@ class LocalEnvironmentGuardTest {
     }
   }
 
+  @ParameterizedTest(name = "okei.environment={0}, perfis {1}")
+  @CsvSource({"local, local worker api", "production, worker api", "integration, worker api"})
+  void twoRolesInTheSameProcessAreRefusedInAnyEnvironmentAndTheMessageNamesThem(
+      String okeiEnvironment, String profiles) {
+    SpringApplicationBuilder builder =
+        application(profiles(profiles))
+            .environment(withVariables(Map.of("OKEI_ENVIRONMENT", okeiEnvironment)));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining(
+            "Refusing to start: a process runs a single role, and the profiles api, worker are"
+                + " active together");
+  }
+
+  @Test
+  void checkRefusesEveryPairOfRolesAndAcceptsOneOrNone() {
+    List<String> roles = List.of("api", "worker", "seal", "validator");
+    for (String role : roles) {
+      assertThatCode(() -> LocalEnvironmentGuard.checkSingleRole(List.of("local", role)))
+          .as(role)
+          .doesNotThrowAnyException();
+      for (String other : roles) {
+        if (!other.equals(role)) {
+          assertThatThrownBy(() -> LocalEnvironmentGuard.checkSingleRole(List.of(role, other)))
+              .as(role + " " + other)
+              .isInstanceOf(IllegalStateException.class)
+              .hasMessageContaining(role)
+              .hasMessageContaining(other);
+        }
+      }
+    }
+    for (List<String> without : List.of(List.<String>of(), List.of("local"), List.of("ops"))) {
+      assertThatCode(() -> LocalEnvironmentGuard.checkSingleRole(without))
+          .doesNotThrowAnyException();
+    }
+  }
+
   @Test
   void workerProfileWithoutTheEnvironmentIsRefused() {
     SpringApplicationBuilder builder = application("worker").environment(withVariables(Map.of()));

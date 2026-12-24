@@ -370,7 +370,7 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
 | `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
+Cada processo roda um papel: `api`, `worker`, `seal` e `validator` ativos dois a dois são recusados na subida, em qualquer ambiente. Os quatro expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
