@@ -145,7 +145,7 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 
 ## Limite de requisições
 
-O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e nunca por IP; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; sem limite nenhum, só com o teto de chaves locais cheio. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. O guia está em `docs/dev/rate-limit.md`.
+O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e nunca por IP; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; cada classe de balde tem o seu mapa local, e a credencial só segue sem limite com o mapa dela no teto. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. O guia está em `docs/dev/rate-limit.md`.
 
 | Propriedade | Padrão | Uso |
 |---|---|---|
@@ -154,7 +154,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
-| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves dos baldes locais da instância |
+| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 | Teste | O que confere |
 |---|---|
@@ -162,7 +162,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
-| `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; teto local cheio segue sem limite. |
+| `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
 | `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |

@@ -380,8 +380,15 @@ class RateLimitConcurrencyIT {
 
   // Apoio
 
+  /** O coalescedor que o limitador montado usa, lido só pelo teste. */
+  private static KeyCoalescer coalescerOf(CredentialRateLimiter limiter) {
+    Object buckets = ReflectionTestUtils.getField(limiter, "buckets");
+    Object store = ReflectionTestUtils.getField(buckets, "store");
+    return (KeyCoalescer) ReflectionTestUtils.getField(store, "coalescer");
+  }
+
   private KeyCoalescer coalescer() {
-    return (KeyCoalescer) ReflectionTestUtils.getField(limiter, "store");
+    return coalescerOf(limiter);
   }
 
   /** Contadores de {@code contended}, {@code unavailable} e {@code saturated}. */
@@ -535,7 +542,7 @@ class RateLimitConcurrencyIT {
       database.clearRateLimitBuckets();
       String key = bearer(database.fixtures().x1Key);
       assertThat(client.get(BAITS, key).statusCode()).isEqualTo(200);
-      KeyCoalescer coalescer = (KeyCoalescer) ReflectionTestUtils.getField(heldLimiter, "store");
+      KeyCoalescer coalescer = coalescerOf(heldLimiter);
       double queueFull = queueFull();
       ExecutorService group = Executors.newFixedThreadPool(BURST + 1);
       List<CompletableFuture<HttpResponse<String>>> pending = new ArrayList<>();

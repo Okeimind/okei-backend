@@ -6,7 +6,6 @@ import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository.ClockTimeMeter;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LimiterDataSource;
-import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
@@ -20,9 +19,10 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 
 /**
- * Monta o {@link CredentialRateLimiter}, só no perfil {@code api}, o único que registra a {@code
- * /v1}. A chave do HMAC do balde vem do {@link HmacKeys} ({@link HmacKeys#BUCKET_KEY}), com a
- * recusa de subida fora do modo local.
+ * Monta os limitadores, só no perfil {@code api}, o único que registra a {@code /v1}. Todas as
+ * classes de balde dividem o armazenamento ({@link LimiterStore}); cada uma tem o seu mapa local. A
+ * chave do HMAC do balde vem do {@link HmacKeys} ({@link HmacKeys#BUCKET_KEY}), com a recusa de
+ * subida fora do modo local.
  *
  * <p>O estado fica no banco da aplicação, lido por um pool próprio do limitador ({@link
  * LimiterDataSource}), com a URL, o usuário e a senha de {@code spring.datasource}, e não pelo pool
@@ -34,23 +34,19 @@ import org.springframework.core.env.Environment;
 public class RateLimitConfiguration {
 
   @Bean
-  CredentialRateLimiter credentialRateLimiter(
-      Environment environment,
+  BucketKeys bucketKeys(Environment environment) {
+    return new BucketKeys(HmacKeys.resolve(environment, HmacKeys.BUCKET_KEY));
+  }
+
+  @Bean
+  LimiterStore limiterStore(
       RateLimitProperties properties,
       ObjectProvider<DataSource> dataSource,
       ObjectProvider<DataSourceProperties> dataSourceProperties,
-      ObjectProvider<MeterRegistry> registry,
       Clock clock) {
-    BucketKeys keys = new BucketKeys(HmacKeys.resolve(environment, HmacKeys.BUCKET_KEY));
-    MeterRegistry meters = registry.getIfAvailable(SimpleMeterRegistry::new);
-    LocalBuckets local = new LocalBuckets(properties.localMaxKeys(), new ClockTimeMeter(clock));
-    RateLimitPolicyResolver policies =
-        new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, meters);
-    RateLimitSignals signals = new RateLimitSignals(meters);
     DataSourceProperties database = dataSourceProperties.getIfAvailable();
     if (dataSource.getIfUnique() == null || database == null) {
-      return new CredentialRateLimiter(
-          keys, policies, null, local, signals, properties.storeTimeout(), () -> {});
+      return new LimiterStore(null, properties.storeTimeout(), () -> {});
     }
     HikariDataSource pool =
         LimiterDataSource.create(
@@ -60,21 +56,38 @@ public class RateLimitConfiguration {
             properties.poolSize(),
             properties.lockTimeout(),
             properties.statementTimeout());
-    KeyCoalescer store =
+    KeyCoalescer coalescer =
         new KeyCoalescer(
             BucketStateRepository.postgres(pool, clock, properties.storeTimeout()),
             properties.poolSize(),
             properties.localMaxKeys());
-    return new CredentialRateLimiter(
-        keys,
-        policies,
-        store,
-        local,
-        signals,
+    return new LimiterStore(
+        coalescer,
         properties.storeTimeout(),
         () -> {
-          store.close();
+          coalescer.close();
           pool.close();
         });
+  }
+
+  @Bean
+  ClassLimiters classLimiters(
+      LimiterStore store, ObjectProvider<MeterRegistry> registry, Clock clock) {
+    RateLimitSignals signals =
+        new RateLimitSignals(registry.getIfAvailable(SimpleMeterRegistry::new));
+    return new ClassLimiters(store, signals, new ClockTimeMeter(clock));
+  }
+
+  @Bean
+  CredentialRateLimiter credentialRateLimiter(
+      BucketKeys keys,
+      ClassLimiters limiters,
+      RateLimitProperties properties,
+      ObjectProvider<MeterRegistry> registry) {
+    return new CredentialRateLimiter(
+        keys,
+        new RateLimitPolicyResolver(
+            RateLimitPolicySource.DEFAULT, registry.getIfAvailable(SimpleMeterRegistry::new)),
+        limiters.of(BucketClass.CREDENTIAL, properties.localMaxKeys()));
   }
 }

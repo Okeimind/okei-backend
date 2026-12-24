@@ -14,8 +14,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param lockTimeout {@code lock_timeout} da sessão das conexões do limitador; acima dele, a
  *     disputa pela linha termina em 55P03
  * @param statementTimeout {@code statement_timeout} da sessão das conexões do limitador
- * @param localMaxKeys teto de chaves dos baldes locais da instância; cheio, a requisição que
- *     precisa de um balde local novo segue sem limite
+ * @param localMaxKeys teto de chaves do mapa de baldes locais das credenciais; cheio, a requisição
+ *     que precisa de um balde local novo segue sem limite
  */
 @ConfigurationProperties("okei.api.rate-limit")
 public record RateLimitProperties(

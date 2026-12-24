@@ -33,14 +33,14 @@ class RateLimitDecisionTest {
     // Grupo de 5, com 3 fichas no balde: as 3 primeiras passam, o saldo final é 0.
     Batch batch = new Batch(5, 3, 0, 100 * MILLI, 0);
 
-    assertThat(CredentialRateLimiter.fromBatch(POLICY, 0, batch))
+    assertThat(ClassLimiter.fromBatch(POLICY, 0, batch))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 2, 0)));
-    assertThat(CredentialRateLimiter.fromBatch(POLICY, 1, batch))
+    assertThat(ClassLimiter.fromBatch(POLICY, 1, batch))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 1, 0)));
-    assertThat(CredentialRateLimiter.fromBatch(POLICY, 2, batch))
+    assertThat(ClassLimiter.fromBatch(POLICY, 2, batch))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 0, 1)));
     for (int refused : List.of(3, 4)) {
-      assertThat(CredentialRateLimiter.fromBatch(POLICY, refused, batch))
+      assertThat(ClassLimiter.fromBatch(POLICY, refused, batch))
           .isEqualTo(
               new RateLimitDecision.Limited(new RateLimitQuota(600, 0, 1), Duration.ofMillis(100)));
     }
@@ -48,14 +48,14 @@ class RateLimitDecisionTest {
 
   @Test
   void singleRequestWithTokensLeftHasNoWait() {
-    assertThat(CredentialRateLimiter.fromBatch(POLICY, 0, new Batch(1, 1, 42, 0, 0)))
+    assertThat(ClassLimiter.fromBatch(POLICY, 0, new Batch(1, 1, 42, 0, 0)))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 42, 0)));
   }
 
   @Test
   void refusedWaitsForOneTokenRoundedUp() {
     RateLimitDecision decision =
-        CredentialRateLimiter.fromBatch(POLICY, 0, new Batch(1, 0, 0, 100 * MILLI, 0));
+        ClassLimiter.fromBatch(POLICY, 0, new Batch(1, 0, 0, 100 * MILLI, 0));
 
     assertThat(decision)
         .isEqualTo(
@@ -67,7 +67,7 @@ class RateLimitDecisionTest {
   void absurdWaitFromTheStoreIsCappedAtTheFullWindow() {
     RateLimitDecision.Limited limited =
         (RateLimitDecision.Limited)
-            CredentialRateLimiter.fromBatch(POLICY, 0, new Batch(1, 0, 0, Long.MAX_VALUE, 0));
+            ClassLimiter.fromBatch(POLICY, 0, new Batch(1, 0, 0, Long.MAX_VALUE, 0));
 
     assertThat(limited.retryAfter()).isEqualTo(POLICY.window()).isEqualTo(Duration.ofSeconds(10));
     assertThat(limited.quota().resetSeconds()).isEqualTo(10);
@@ -79,7 +79,7 @@ class RateLimitDecisionTest {
     for (long wait : List.of(0L, -5L)) {
       RateLimitDecision.Limited limited =
           (RateLimitDecision.Limited)
-              CredentialRateLimiter.fromBatch(POLICY, 0, new Batch(1, 0, -3, wait, 0));
+              ClassLimiter.fromBatch(POLICY, 0, new Batch(1, 0, -3, wait, 0));
 
       assertThat(limited.retryAfter()).isPositive();
       assertThat(retryAfter(limited.retryAfter())).isEqualTo("1");
@@ -91,7 +91,7 @@ class RateLimitDecisionTest {
   void windowOfTheFloorPolicyIsOneMinute() {
     RateLimitDecision.Limited limited =
         (RateLimitDecision.Limited)
-            CredentialRateLimiter.fromBatch(
+            ClassLimiter.fromBatch(
                 new RateLimitPolicy(60, 60), 0, new Batch(1, 0, 0, Long.MAX_VALUE, 0));
 
     assertThat(retryAfter(limited.retryAfter())).isEqualTo("60");
@@ -100,8 +100,7 @@ class RateLimitDecisionTest {
 
   @Test
   void fullGroupIsRefusedWithRetryAfterOneAndNoTokensLeft() {
-    RateLimitDecision.Limited limited =
-        (RateLimitDecision.Limited) CredentialRateLimiter.queueFull(POLICY);
+    RateLimitDecision.Limited limited = (RateLimitDecision.Limited) ClassLimiter.queueFull(POLICY);
 
     assertThat(limited.quota()).isEqualTo(new RateLimitQuota(600, 0, 1));
     assertThat(retryAfter(limited.retryAfter())).isEqualTo("1");
@@ -109,18 +108,14 @@ class RateLimitDecisionTest {
 
   @Test
   void localBucketDecidesWithItsOwnBalance() {
-    assertThat(CredentialRateLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Approved(7, 0)))
+    assertThat(ClassLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Approved(7, 0)))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 7, 0)));
-    assertThat(
-            CredentialRateLimiter.fromLocal(
-                POLICY, new LocalBuckets.Decision.Approved(0, 30 * MILLI)))
+    assertThat(ClassLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Approved(0, 30 * MILLI)))
         .isEqualTo(new RateLimitDecision.Allowed(new RateLimitQuota(600, 0, 1)));
-    assertThat(
-            CredentialRateLimiter.fromLocal(
-                POLICY, new LocalBuckets.Decision.Rejected(Long.MAX_VALUE)))
+    assertThat(ClassLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Rejected(Long.MAX_VALUE)))
         .isEqualTo(
             new RateLimitDecision.Limited(new RateLimitQuota(600, 0, 10), Duration.ofSeconds(10)));
-    assertThat(CredentialRateLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Full()))
+    assertThat(ClassLimiter.fromLocal(POLICY, new LocalBuckets.Decision.Full()))
         .isEqualTo(new RateLimitDecision.Unlimited());
   }
 

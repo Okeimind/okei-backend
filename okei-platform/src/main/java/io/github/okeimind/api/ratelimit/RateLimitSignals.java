@@ -14,8 +14,8 @@ import org.slf4j.LoggerFactory;
  *   <li>{@value #STORE_FAILURE_METRIC}: consulta que não voltou com o balde global, com {@code
  *       result} {@code contended}, {@code unavailable} ou {@code saturated}.
  *   <li>{@value #DECISION_METRIC}: decisão que não é falha do armazenamento, com {@code result}
- *       {@code queue_full} (grupo da chave cheio) ou {@code local_full} (sem lugar no balde local,
- *       requisição sem limite).
+ *       {@code queue_full} (grupo da chave cheio) ou {@code local_full} (mapa local da classe no
+ *       teto: a chave nova seguiu sem limite ou gastou do balde de transbordo da classe).
  *   <li>Linha {@value #SIGNAL} para {@code unavailable} e {@code saturated}. A {@code contended}
  *       fica só na métrica, porque quem a provoca é a rajada, e a linha por requisição faria do log
  *       um amplificador.
@@ -40,20 +40,24 @@ final class RateLimitSignals {
     this.registry = Objects.requireNonNull(registry, "registry");
   }
 
-  void storeFailure(String bucketClass, FailureClass failure) {
+  void storeFailure(BucketClass bucketClass, FailureClass failure) {
     registry
-        .counter(STORE_FAILURE_METRIC, "bucket", bucketClass, "result", failure.label())
+        .counter(STORE_FAILURE_METRIC, "bucket", bucketClass.label(), "result", failure.label())
         .increment();
     if (failure != FailureClass.CONTENDED) {
-      LOG.warn("{} bucket={} result={}", SIGNAL, bucketClass, failure.label());
+      LOG.warn("{} bucket={} result={}", SIGNAL, bucketClass.label(), failure.label());
     }
   }
 
-  void queueFull(String bucketClass) {
-    registry.counter(DECISION_METRIC, "bucket", bucketClass, "result", "queue_full").increment();
+  void queueFull(BucketClass bucketClass) {
+    decision(bucketClass, "queue_full");
   }
 
-  void localFull(String bucketClass) {
-    registry.counter(DECISION_METRIC, "bucket", bucketClass, "result", "local_full").increment();
+  void localFull(BucketClass bucketClass) {
+    decision(bucketClass, "local_full");
+  }
+
+  private void decision(BucketClass bucketClass, String result) {
+    registry.counter(DECISION_METRIC, "bucket", bucketClass.label(), "result", result).increment();
   }
 }
