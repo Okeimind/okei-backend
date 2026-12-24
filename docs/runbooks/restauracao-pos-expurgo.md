@@ -13,7 +13,7 @@ O caso da queda não tem restauração: ele começa no passo 2. O `RunbookRestor
 - O serviço fica fechado do começo ao fim: nenhum processo `api`, `worker` ou `seal` no ar. Uma instância que ficou no ar pode servir da memória, por até 60 s, uma chave que os passos seguintes apagam.
 - Quem executa é o `operator`, com o id dele em mãos: ele vira o ator dos eventos refeitos.
 - Os objetos de `tombstones/` da WORM não são restaurados nem alterados à mão. Eles sobrevivem à restauração dos dois bancos, e é por eles que a chave destruída sai de novo.
-- Os passos 3 a 5 são operações da aplicação, sem rota HTTP e sem comando próprio. Os trechos em Java abaixo rodam num processo com o perfil `worker`, ligado aos bancos restaurados, com `okei.jobs.enabled=false`.
+- Os passos 3 a 5 são operações da aplicação, sem rota HTTP e sem comando próprio. Os trechos em Java abaixo rodam num processo com o perfil `worker`, ligado aos bancos restaurados, com `okei.jobs.enabled=false`. Essa configuração só sobe em modo local: fora dele, o `worker` recusa a subida com as tarefas desligadas (`docs/dev/anchor.md`, seção "Recusa de subida do worker"), e com elas ligadas o job da âncora e a manutenção de chaves rodariam no meio da restauração.
 - O evento do passo 4 depende de um `DestructionScopeResolver` que ache o signatário pelo `key_ref`. O padrão da aplicação não acha nenhum: com ele, só a lápide é gravada, e o passo 5 reprova. No `RunbookRestoreIT` o resolvedor é um duplo que lê a tabela `signer`.
 
 ## Passo 1: restaurar o keystore para o ponto escolhido
@@ -120,7 +120,7 @@ O `key_ref` que o passo 4 listou em `withoutSigner` reprova no terceiro item, e 
 
 ## O que o runbook não cobre
 
-- Comando para o operador: a aplicação não tem um que rode a união das lápides ou o verificador sob demanda. Quem executa os passos 3 a 5 precisa de um processo próprio que chame as duas operações, como faz o `RunbookRestoreIT`.
+- Comando para o operador: a aplicação não tem um que rode a união das lápides ou o verificador sob demanda. Os passos 3 a 5 só foram executados em modo local, pelo `RunbookRestoreIT`. Num ambiente com provedor eles ainda não têm como rodar do jeito descrito aqui, porque o `worker` não sobe com as tarefas desligadas.
 - Restauração com perda declarada: não há como registrar que o que veio depois do ponto se perdeu. Um signatário criado depois do ponto e já destruído deixa a lápide sem evento, o verificador continua reprovando depois da união, e o serviço fica fechado.
 - Chave destruída nas cópias de recuperação: depois da destruição, a chave embrulhada continua no WAL arquivado, nos backups-base e nos snapshots por até 8 dias, com a reescrita diária em dia, e a união não a tira de lá. Quem tem uma dessas cópias e `Decrypt` no KMS reconstrói a chave. As janelas estão em `docs/dev/keystore.md`, seção "Janela da chave destruída".
 - A restauração apagou também eventos e checkpoints da trilha posteriores ao ponto. A verificação completa contra a WORM reprova e o job da âncora para (`docs/dev/anchor.md`), e a união das lápides não repõe esses eventos.

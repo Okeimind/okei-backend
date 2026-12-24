@@ -166,6 +166,16 @@ class ProofCoverageTest {
         "audit.anchor.WormComplianceIT#oneBucketOutOfComplianceRefusesTheStartAndNamesItsEnvironment",
         "audit.anchor.WormComplianceIT"
             + "#versionOutOfComplianceFailsTheFullVerificationAndAlertsTheDailyConference");
+    control(
+        "lápide lida antes da gravação na WORM",
+        "privacy.DestructionVerifierIT#destroyingTheSameKeyTwiceWritesOneTombstoneVersion",
+        "privacy.DestructionVerifierIT"
+            + "#retryingADestructionWhoseWriteTimedOutAfterBeingAppliedWritesOneVersion");
+    control(
+        "recusa de subida do worker fora da configuração automática",
+        "audit.anchor.WormComplianceIT#excludingAnAutoConfigurationDoesNotTurnOffTheRefusal",
+        "audit.anchor.WormComplianceIT#turningOffTheScheduledJobsDoesNotTurnOffTheRefusal",
+        "audit.anchor.WormComplianceIT#theRefusalIsNotAnAutoConfiguration");
 
     // Cenários
     scenario(
@@ -250,7 +260,7 @@ class ProofCoverageTest {
   @Test
   void everyControlHasATestThatRuns() {
     assertThat(problems(CONTROLS)).isEmpty();
-    assertThat(CONTROLS).hasSize(26);
+    assertThat(CONTROLS).hasSize(28);
   }
 
   @Test

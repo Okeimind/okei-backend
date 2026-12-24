@@ -179,6 +179,8 @@ class RunbookDocsTest {
         .contains("sem rota HTTP e sem comando próprio")
         .contains("O padrão da aplicação não acha nenhum")
         .contains("- Comando para o operador: a aplicação não tem um")
+        .contains("Essa configuração só sobe em modo local")
+        .contains("Os passos 3 a 5 só foram executados em modo local")
         .contains("- Restauração com perda declarada: não há como registrar")
         .contains("não foram executadas")
         .contains("## Saída registrada");
