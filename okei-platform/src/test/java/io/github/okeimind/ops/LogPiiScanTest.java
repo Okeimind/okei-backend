@@ -888,7 +888,7 @@ class LogPiiScanTest {
             + scan.valueTexts;
     assertThat(output)
         .contains("failed on attempt 1", "lost its lease before finishing")
-        .contains("ended with java.lang.AssertionError and keeps its lease")
+        .contains("ended with java.lang.AssertionError", "keeps its lease")
         .contains("something failed after its commit: java.lang.IllegalStateException")
         .contains("something failed after its commit: java.lang.AssertionError")
         .doesNotContain(scan.canaries);

@@ -124,9 +124,9 @@ Um `afterCommit` que venha a ser necessário passa pelo `JobRunner`, que registr
 | Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada. O que `prepare` gravou fica |
 | Fase 3 | O job já terminou em `done` no mesmo `COMMIT` e continua assim |
 
-O `Error` sai do laço só com a classe e a pilha, como o de uma fase. Na fase 1, o job fica com o lease.
+O `Error` sai do laço só com a classe e a pilha, como o de uma fase. Na fase 1, o job fica com o lease. O log tem duas linhas: `ended with`, com a classe, sai antes de qualquer acesso ao banco, e a segunda diz como o job ficou. Com o banco sem responder, a segunda demora ou não sai.
 
-O log da fase 3 é uma linha `ERROR`, `is done, and something failed after its commit`, com o id, o tipo e a classe da exceção. Ela não pede para repetir o job: o que `apply` gravou vale, e só o que vinha depois do `COMMIT` se perdeu.
+O job da fase 3 tem no log a linha `ERROR` `is done, and something failed after its commit`, com o id, o tipo e a classe da exceção. Essa linha não pede para repetir o job: o que `apply` gravou vale, e só o que vinha depois do `COMMIT` se perdeu.
 
 Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
 

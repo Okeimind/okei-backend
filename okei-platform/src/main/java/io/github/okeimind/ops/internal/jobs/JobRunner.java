@@ -325,28 +325,26 @@ public class JobRunner {
   }
 
   /**
-   * O {@link Error} pode ter subido depois do {@code COMMIT} que concluiu o job: o estado gravado
-   * decide o que o log diz. A leitura que falha não esconde o {@link Error} original.
+   * A classe do {@link Error} vai para o log antes de qualquer acesso ao banco, que pode estar fora
+   * do ar ou sem responder. O {@link Error} pode ter subido depois do {@code COMMIT} que concluiu o
+   * job, e por isso uma segunda linha diz como o job ficou. A leitura que falha não esconde o
+   * {@link Error} original.
    */
   private void logError(ClaimedJob claimed, String error) {
+    LOG.error("job {} of type {} ended with {}", claimed.id(), claimed.type(), error);
     StoredJob stored;
     try {
       stored = tenants.call(claimed.scope(), status -> store.find(claimed.id()).orElse(null));
     } catch (RuntimeException | Error e) {
-      LOG.error(
-          "job {} of type {} ended with {}, and its state could not be read: {}",
+      LOG.warn(
+          "job {} of type {} may still hold its lease, its state could not be read: {}",
           claimed.id(),
           claimed.type(),
-          error,
           e.getClass().getName());
       return;
     }
     if (stored != null && stored.attempts() == claimed.attempt() && isRunning(stored)) {
-      LOG.error(
-          "job {} of type {} ended with {} and keeps its lease",
-          claimed.id(),
-          claimed.type(),
-          error);
+      LOG.warn("job {} of type {} keeps its lease", claimed.id(), claimed.type());
     } else {
       logNotRecorded(claimed, stored, error);
     }

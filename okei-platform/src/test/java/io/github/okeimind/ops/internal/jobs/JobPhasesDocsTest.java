@@ -162,7 +162,9 @@ class JobPhasesDocsTest {
         .contains("| Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada")
         .contains("continua assim", "O `Error` sai do laço só com a classe e a pilha")
         .contains("`is done, and something failed after its commit`")
-        .contains("Ela não pede para repetir o job");
+        .contains("Essa linha não pede para repetir o job")
+        .contains("`ended with`, com a classe, sai antes de qualquer acesso ao banco")
+        .contains("Com o banco sem responder, a segunda demora ou não sai");
   }
 
   /** O que a regra da sincronização não vê fica escrito, forma por forma. */
