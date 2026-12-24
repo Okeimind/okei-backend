@@ -1,6 +1,6 @@
 # Âncora da trilha
 
-Este guia descreve o job de checkpoint do módulo `audit` (`audit.anchor`): o que ele grava, quando, em que ordem, o que faz diante da WORM, a parada persistente e como se reconhece, a verificação completa contra a WORM, a conferência diária, o modo compliance, os alertas e as métricas, e o que a simulação local não prova. A trilha está em `docs/dev/audit.md`, o verificador em `docs/dev/audit-verify.md`, a porta do carimbo em `docs/dev/tsa.md` e a `WormPort` em `docs/dev/keystore.md`.
+Este guia descreve o job de checkpoint do módulo `audit` (`audit.anchor`): o que ele grava, quando, em que ordem, o que faz diante da WORM, a parada persistente e como se reconhece, a verificação completa contra a WORM, a conferência diária, o modo compliance, a WORM do provedor, os alertas e as métricas, e o que a simulação local não prova. A trilha está em `docs/dev/audit.md`, o verificador em `docs/dev/audit-verify.md`, a porta do carimbo em `docs/dev/tsa.md` e a `WormPort` em `docs/dev/keystore.md`.
 
 ## Job por ambiente
 
@@ -8,7 +8,22 @@ Há uma âncora por ambiente: `production` e `sandbox` têm cada um a própria c
 
 O job (`AnchorJob`) existe só no perfil `worker`, com o banco principal, o laço de tarefas recorrentes, uma `WormPort` e a `TimestampPort`. Roda com `@Scheduled` a cada `okei.audit.anchor.interval` e com `@SchedulerLock` do ShedLock (trava `audit-anchor`), uma rodada por ambiente, com o `Clock` injetado. Nos perfis `api`, `seal` e `validator` não há bean do job, da conferência diária nem da escrita em `checkpoints/`.
 
-Fora do modo local, o `worker` não sobe sem as duas portas. Sem a `TimestampPort`, a recusa é a da TSA (`docs/dev/tsa.md`). Sem a `WormPort`, a recusa nomeia as propriedades do bucket da WORM do provedor que faltam, `okei.worm.provider.production.bucket` e `okei.worm.provider.sandbox.bucket`, sem trazer valor; o adaptador do provedor lê as mesmas propriedades. Não há propriedade que desligue a âncora nem as lápides: sem a `WormPort`, o job da âncora e a destruição de chaves não nascem, e o `worker` gravaria trilha sem âncora e destruiria chave sem a lápide na WORM. Até o adaptador do provedor existir, o `worker` só sobe no modo local. No modo local, a WORM é o adaptador local e pode faltar (por exemplo, sem `okei.worm.local.directory`); aí o `worker` sobe sem o job.
+Fora do modo local, o `worker` não sobe sem as duas portas. Sem a `TimestampPort`, a recusa é a da TSA (`docs/dev/tsa.md`). Sem a `WormPort`, a recusa nomeia as propriedades do bucket da WORM do provedor que faltam, `okei.worm.provider.production.bucket` e `okei.worm.provider.sandbox.bucket`, sem trazer valor; o adaptador do provedor lê as mesmas propriedades (seção "WORM do provedor"). Não há propriedade que desligue a âncora nem as lápides: sem a `WormPort`, o job da âncora e a destruição de chaves não nascem, e o `worker` gravaria trilha sem âncora e destruiria chave sem a lápide na WORM. No modo local, a WORM é o adaptador local e pode faltar (por exemplo, sem `okei.worm.local.directory`); aí o `worker` sobe sem o job.
+
+### Recusa de subida do worker
+
+A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfiguration`, que a `OkeiApplication` importa. Ela não está entre as configurações automáticas, e por isso `spring.autoconfigure.exclude` não a desliga. Roda no perfil `worker`, depois de criados todos os beans e antes de qualquer tarefa agendada, e olha a presença de cada bean, sem depender do motivo da falta. Fora do modo local, confere nesta ordem:
+
+1. a `WormPort`;
+2. a `TimestampPort`;
+3. o modo compliance dos buckets de `production` e de `sandbox` (seção "Modo compliance");
+4. os beans da âncora (`AnchorJob` e `AnchorConferenceJob`) e das lápides (`KeyDestruction`, `TombstoneUnion`, `DestructionVerifier` e `KeyMaintenanceSchedules`).
+
+A mensagem nomeia o que falta, sem valor. Os beans do item 4 precisam do banco principal e do laço de tarefas recorrentes: sem o `DataSource` ou com `okei.jobs.enabled=false`, o `worker` fora do modo local também não sobe.
+
+Quem controla a implantação do `worker` ainda para a âncora de outros jeitos, como parar o `worker` ou trocar o artefato. Isso aparece como lacuna e alerta, sem ser impedido (seção "Riscos aceitos").
+
+### Leitura da trilha
 
 O job lê a trilha com o papel `app_worker`, sem contexto de tenant, só por duas funções de bootstrap, que devolvem tipo e id do escopo, `seq` e hash, filtrados pelo ambiente pedido:
 
@@ -33,11 +48,11 @@ No pior caso saem 12 checkpoints por hora (288 por dia) por ambiente, e 24 por d
 |---|---|---|
 | `okei.audit.anchor.interval` | `1m` | Intervalo entre rodadas e espera antes da primeira |
 | `okei.audit.anchor.lock-at-most-for` | `5m` | Tempo máximo da trava do ShedLock de uma rodada |
-| `okei.audit.anchor.worm-timeout` | `30s` | Prazo reservado às chamadas à WORM numa rodada de um ambiente; o adaptador do provedor usa o mesmo valor |
+| `okei.audit.anchor.worm-timeout` | `30s` | Prazo reservado às chamadas à WORM numa rodada de um ambiente, usado só na conta da trava. O adaptador do provedor tem prazos próprios (`okei.worm.provider.connect-timeout` e `.read-timeout`, por chamada) |
 | `okei.audit.anchor.conference-interval` | `1d` | Intervalo entre conferências diárias e espera antes da primeira |
 | `okei.audit.anchor.conference-lock-at-most-for` | `1h` | Tempo máximo da trava do ShedLock de uma conferência (`audit-anchor-conference`) |
 
-O `worker` não sobe se `lock-at-most-for` não passar da soma, nos dois ambientes, do prazo de conexão e do de leitura da TSA (`okei.tsa.connect-timeout`, 5 s, e `okei.tsa.read-timeout`, 10 s) com o `worm-timeout`. Com a trava vencida durante uma TSA lenta, outra instância começaria a mesma rodada; a escrita condicional da WORM ainda deixa só uma gravar o id, mas a trava evita a corrida.
+O `worker` não sobe se `lock-at-most-for` não passar da soma, nos dois ambientes, do prazo de conexão e do de leitura da TSA (`okei.tsa.connect-timeout`, 5 s, e `okei.tsa.read-timeout`, 10 s) com o `worm-timeout`. Com a trava vencida durante uma TSA lenta, outra instância começaria a mesma rodada; a escrita condicional da WORM ainda deixa só uma gravar o id, mas a trava evita a corrida. No modo de escrita sem condição do provedor, a trava é o que impede a segunda versão, e o `worm-timeout` precisa cobrir as chamadas da rodada com os prazos e as tentativas configurados no provedor.
 
 ## Checkpoint
 
@@ -192,9 +207,113 @@ A `WormPort` tem duas consultas só de leitura: a retenção de uma versão (`re
 | `okei.worm.provider.production.bucket` | nenhum | Bucket da WORM do provedor em `production`; lida pelo adaptador do provedor e nomeada na recusa de subida sem `WormPort` |
 | `okei.worm.provider.sandbox.bucket` | nenhum | O mesmo para `sandbox` |
 
-Na subida do `worker` fora do modo local, depois de criados os beans e antes de qualquer tarefa agendada, o `WormStartupCheck` confere o bucket de `production` e o de `sandbox`: basta um sem bloqueio de objeto (`no_object_lock`), em modo governance (`governance_mode`), sem retenção padrão ou com ela menor que o prazo (`short_retention`), ou no modo simulado (`simulated_outside_local_mode`) para a subida ser recusada, com o ambiente recusado e o motivo na mensagem, sem valor. Sem o prazo, a subida também é recusada, com a propriedade nomeada. A verificação completa reprova com `WORM_NOT_COMPLIANT` e a conferência diária alerta.
+Na subida do `worker` fora do modo local, depois de criados os beans e antes de qualquer tarefa agendada, o `WorkerStartupCheck` confere o bucket de `production` e o de `sandbox`: basta um sem bloqueio de objeto (`no_object_lock`), em modo governance (`governance_mode`), sem retenção padrão ou com ela menor que o prazo (`short_retention`), ou no modo simulado (`simulated_outside_local_mode`) para a subida ser recusada, com o ambiente recusado e o motivo na mensagem, sem valor. Sem o prazo, a subida também é recusada, com a propriedade nomeada. A verificação completa reprova com `WORM_NOT_COMPLIANT` e a conferência diária alerta.
 
-O adaptador local reporta o modo simulado (`SIMULATED`), sem data, nas duas consultas; ele vale só no modo local decidido pelo `LocalEnvironmentGuard` (perfil `local` ou `test` e `okei.environment` igual a `local` ou `test`, juntos). A recusa da subida sem o modo de escrita configurado é do adaptador do provedor.
+O adaptador local reporta o modo simulado (`SIMULATED`), sem data, nas duas consultas; ele vale só no modo local decidido pelo `LocalEnvironmentGuard` (perfil `local` ou `test` e `okei.environment` igual a `local` ou `test`, juntos). A recusa da subida sem o modo de escrita configurado é do adaptador do provedor, descrito a seguir.
+
+## WORM do provedor
+
+O `S3WormAdapter` (`shared.adapters.worm`) é a `WormPort` sobre a API S3 com Object Lock. Existe só fora do modo local, nos perfis `api`, `worker` e `seal`, quando alguma das propriedades abaixo tem valor. Com só parte das obrigatórias, a aplicação não sobe, e a mensagem nomeia as que faltam, sem valor. O `validator` não tem o bean, e o `ArchitectureTest` recusa o pacote no alcance dele. A simulação em diretório continua só no modo local.
+
+| Propriedade | Padrão | Uso |
+|---|---|---|
+| `okei.worm.provider.endpoint` | nenhum | Endereço da API S3 do provedor. Use `https`; o adaptador aceita `http`, que os testes usam no loopback |
+| `okei.worm.provider.region` | nenhum | Região da assinatura das requisições |
+| `okei.worm.provider.access-key`, `okei.worm.provider.secret-key` | nenhum | Credencial da identidade que grava na WORM, separada da dos documentos |
+| `okei.worm.provider.production.bucket` | nenhum | Bucket de `production` |
+| `okei.worm.provider.sandbox.bucket` | nenhum | Bucket de `sandbox`, diferente do de `production` |
+| `okei.worm.provider.write-mode` | nenhum | `conditional` ou `unconditional` (seção "Gravação") |
+| `okei.worm.provider.path-style-access` | `false` | Bucket no caminho da URL, para o endereço que não aceita o bucket no nome do host |
+| `okei.worm.provider.connect-timeout` | `5s` | Prazo para abrir a conexão |
+| `okei.worm.provider.read-timeout` | `20s` | Prazo de cada tentativa depois de aberta a conexão, até o fim da resposta |
+| `okei.worm.provider.read-attempts` | `3` | Tentativas de cada leitura, listagem e consulta, de 1 a 10. A gravação tem sempre uma |
+
+Nada disso é lido de `okei.storage.s3`: a identidade, os buckets e as permissões da WORM são outros.
+
+### Bucket por ambiente
+
+O segundo segmento da chave escolhe o bucket: `checkpoints/production/...` e `tombstones/production/...` vão ao de `production`. A chave com outro segmento é recusada por todas as operações, sem requisição. O prefixo que traz o ambiente inteiro (`checkpoints/production/`) lista só o bucket dele; qualquer outro (`tombstones/`, ou vazio) lista os dois e junta em ordem crescente.
+
+Uma chave de um ambiente achada no bucket do outro só pode ter sido gravada fora da aplicação. Ela não é devolvida, e o adaptador registra `worm bucket holds keys of another environment`, com o ambiente do bucket e a contagem, sem a chave.
+
+A retenção padrão de cada bucket precisa ser maior ou igual à maior retenção do ambiente dele, porque checkpoints e lápides ficam no mesmo bucket.
+
+### Gravação
+
+A gravação não manda modo nem data de retenção: vale a retenção padrão do bucket, e a identidade do `worker` não precisa da permissão de mudar retenção. O modo de escrita diz só se vai a condição de gravar apenas se a chave não existir (`If-None-Match: *`):
+
+- `conditional`: o provedor atende a escrita condicional e recusa a chave que já existe;
+- `unconditional`: o provedor não atende, e a segunda gravação cria uma versão nova.
+
+Não há valor padrão. O valor sai do item (d) da sonda rodada no provedor do ambiente (seção "Sonda de Object Lock"). A aplicação não descobre sozinha, porque descobrir exige gravar, e o que se grava em modo compliance não se apaga.
+
+Nos dois modos, depois de gravar, o adaptador lista as versões da chave. Só devolve sucesso se houver uma, a que acabou de gravar; com mais de uma, sai `WormObjectExistsException`. Isso também pega o provedor que ignora a condição em silêncio. O custo é uma listagem por checkpoint e por lápide.
+
+A gravação não é repetida automaticamente, nem quando a conexão cai sem resposta. Tempo esgotado, queda da conexão, 5xx e 403 saem como `WormException`, nunca como sucesso nem como chave existente. Quando o provedor aplicou a gravação e a resposta não chegou, o objeto fica na WORM sem a linha no banco; a rodada seguinte lê a WORM primeiro, regrava a linha e emite `anchor_restored_from_worm`. Esse alerta logo depois de uma `WORM_UNAVAILABLE` pode vir só disso, sem ataque.
+
+No modo `unconditional`, repetir uma gravação cria uma versão que fica até o fim da retenção. Por isso nenhum chamador repete uma gravação sem ler antes: o job da âncora lê a última chave da WORM no começo da rodada, e a destruição de chave (`docs/dev/keystore.md`) lista as versões da lápide e só grava se não houver nenhuma. Repetir uma destruição, inclusive depois de um tempo esgotado em que o provedor já tinha gravado, usa a lápide que está lá.
+
+A leitura não fecha a corrida: no modo `unconditional`, duas destruições da mesma chave ao mesmo tempo leem vazio e gravam as duas. As duas terminam certas, com a lápide mais antiga, mas a segunda versão fica até o fim da retenção, e o verificador de destruição emite `anchor_extra_version` em toda rodada. Hoje nenhum código de produção chama a destruição. Quem passar a chamar usa a fila de jobs, com no máximo um job pendente por chave. Uma chamada fora da fila durante o job ainda pode causar esse alerta, que se investiga como qualquer segunda versão. O modo `conditional` fecha a corrida no provedor.
+
+### Leitura e marcador de exclusão
+
+`list` e `versions` saem da listagem de versões, com todas as páginas. Uma página que não diz se acabou é falha, e a listagem nunca volta incompleta. As versões vêm da mais antiga para a mais nova pelo instante de modificação e, no empate, pela ordem inversa da resposta. O corpo cortado no meio também é falha.
+
+Um `DELETE` sem versão deixa o conteúdo onde está e cria um marcador de exclusão, que esconderia a chave na listagem comum. Aqui a chave continua listada, as versões de conteúdo continuam legíveis e a leitura pelo identificador do marcador volta vazia. Só quem tem permissão de apagar cria marcador, e nenhuma identidade da aplicação tem; o adaptador registra `worm bucket holds delete markers`, com o ambiente do bucket e a contagem, sem a chave.
+
+Nas duas consultas, a falta de configuração de Object Lock vira falta de bloqueio, e a versão sem retenção, falta de retenção. Falha de rede, erro do provedor, modo desconhecido e campo ausente saem como `WormException`: nada disso é lido como modo compliance. O log de falha traz a operação, o ambiente, o status e o código de erro do provedor (`worm provider call failed`), nunca a chave, o bucket, a URL ou o corpo da resposta.
+
+### Permissões
+
+O adaptador usa cinco operações da API S3. A identidade do `worker` precisa destas permissões, em `checkpoints/` e `tombstones/` dos buckets da WORM dos dois ambientes, e de nenhuma outra:
+
+| Operação | Permissão |
+|---|---|
+| Gravar um objeto, sem cabeçalho de Object Lock | `s3:PutObject` |
+| Ler uma versão | `s3:GetObjectVersion` |
+| Listar versões | `s3:ListBucketVersions` |
+| Ler a retenção de uma versão | `s3:GetObjectRetention` |
+| Ler a configuração de bloqueio do bucket | `s3:GetBucketObjectLockConfiguration` |
+
+O `WormOperations`, nos testes, compara toda requisição recebida com essa lista. Apagar, mudar retenção, configurar o bucket e a listagem comum de objetos ficam fora dela. Os nomes são os da API S3; o equivalente no provedor entra aqui quando for conferido nele.
+
+### Sonda de Object Lock
+
+A `ObjectLockProbe` (em `src/test`) roda nove operações num servidor S3 e dá a cada uma o veredito `atende`, `diverge` ou `não atende`, comparando com a documentação da API. O relatório fica em `okei-platform/target/object-lock-probe/`. Resultado no SeaweedFS do Compose (`chrislusf/seaweedfs:4.57`):
+
+| Item | Operação | Resultado |
+|---|---|---|
+| a | Criar o bucket com Object Lock ligado | atende |
+| b | Ler e gravar a retenção padrão em compliance | atende |
+| c | Gravar um objeto e ler a retenção da versão | atende |
+| d | Escrita condicional | atende (412, uma versão) |
+| e | Segunda versão e listagem de versões | atende (a mais nova primeiro) |
+| f | Apagar versão em compliance é recusado | atende (403) |
+| g | Encurtar a retenção é recusado | atende (403) |
+| h | Exclusão sem versão cria marcador | atende |
+| i | Listagem além de 1.000 itens | atende (1.001 em duas páginas) |
+
+Fora da sonda, uma diferença apareceu: a consulta da retenção de uma versão em bucket sem Object Lock responde 404 com `ObjectLockConfigurationNotFoundError`, e a documentação traz 400 com `InvalidRequest`. O adaptador lê os dois como falta de retenção.
+
+Object Lock e escrita condicional no provedor de produção: não verificado. Antes de subir o `worker` num ambiente com provedor, rode a sonda nele, num bucket que ainda não existe e que só ela vai usar. Ela cria o bucket e grava cerca de mil objetos em modo compliance, que ficam bloqueados até o fim da retenção e não podem ser apagados antes. Use a menor retenção que o provedor aceitar. A credencial é a de administração, que cria bucket:
+
+```bash
+export OKEI_PROBE_S3_ACCESS_KEY=... OKEI_PROBE_S3_SECRET_KEY=...
+./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false \
+  -Dit.test='ObjectLockProbeIT#theConfiguredProvider' -Dfailsafe.failIfNoSpecifiedTests=false \
+  -Dokei.probe.s3.endpoint=https://<endereço> -Dokei.probe.s3.region=<região> \
+  -Dokei.probe.s3.bucket=<bucket só da sonda> -Dokei.probe.s3.retention-days=1
+```
+
+Cada propriedade também é lida da variável de ambiente de mesmo nome (`OKEI_PROBE_S3_SECRET_KEY`), e `okei.probe.s3.path-style-access` vale como no adaptador. Sem nenhuma, o teste é pulado; com parte delas, falha sem abrir conexão. O relatório termina com o resumo:
+
+- os itens (a), (b), (c), (f), (g) e (i) precisam dar `atende`; com qualquer um fora disso, o `worker` não sobe com esse provedor;
+- o (d) escolhe o modo de escrita: `atende`, `conditional`; qualquer outro resultado, `unconditional`;
+- (e) e (h) podem divergir se os testes do adaptador cobrirem a diferença.
+
+### O que o servidor simulado prova
+
+As falhas e os desvios do provedor rodam contra o `SimulatedS3`, um servidor de teste no loopback. Ele responde às operações de Object Lock como a documentação da API descreve, sem copiar o comportamento de um provedor. Prova que o adaptador fala a API como documentada e que cada falha sai como falha. Não prova o modo compliance, a retenção, as identidades separadas nem o comportamento de um provedor real.
 
 ## O que a simulação não prova
 
@@ -225,6 +344,10 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `BootstrapCatalogIT`, `RlsCatalogIT` | As duas funções de bootstrap com o ataque ao `search_path`, o teto e a separação de ambientes; a matriz de grants das quatro tabelas |
 | `WormVerificationIT` | Verificação completa: intacta nos dois modos, último e penúltimo apagados, linha sem a WORM, chave fora de sequência, segunda versão, cadeia refeita como segundas versões, os dois limites da conferência depois de regravar, carimbo de `sandbox` em `production`, carimbo de outra chave (isca, ataque com a WORM igual e caso negativo), relatórios fixados por literal e um controle negativo por conferência |
 | `AnchorDailyConferenceIT` | Conferência diária: intacta, divergência desde a anterior com parada só no ambiente, primeira conferência comparando tudo, linha sem chave, segunda versão, lacuna nos limites (segundo inteiro, `.500` e microssegundos) e WORM fora do ar; a marca antes do primeiro id com divergência de conteúdo, com linha falsa de id alto e com ids íntegros depois, e uma parada só enquanto não reconhecida |
-| `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
-| `WormPortContractTest` | As duas consultas na assinatura pública, só de leitura, e o modo simulado do adaptador local |
-| `LogPiiScanTest` | Caminhos de falha do job, da verificação completa, da conferência diária e da subida, com canário no carimbo, no escopo e na chave da WORM |
+| `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; cada classe de configuração automática da WORM, da TSA, da âncora, das lápides, das tarefas e do banco excluída pela linha de comando, com o nome do que falta; os mesmos estados com o adaptador do provedor, sobre o servidor simulado e sobre o SeaweedFS; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
+| `WormPortContractTest` | O contrato da porta no adaptador local, no duplo com versões e no adaptador do provedor; a assinatura pública da porta e dos adaptadores, sem método de apagar, de mudar retenção nem de configurar; o modo simulado do adaptador local |
+| `S3WormAdapterTest` | O adaptador do provedor sobre o servidor simulado: modos de escrita, versões, paginação, marcador, bucket por ambiente, consultas, prazos, tentativas e a lista fixa de operações |
+| `S3WormAdapterIT` | O contrato, os modos de escrita, a listagem, o marcador e as consultas sobre o SeaweedFS do Compose |
+| `S3WormAutoConfigurationTest` | Perfis, um só bean no modo local, uma recusa por propriedade que falta e nenhum valor em mensagem |
+| `ObjectLockProbeIT`, `ObjectLockProbeTest` | A sonda no SeaweedFS e no servidor simulado, com o controle que apaga versão protegida e encurta retenção; configuração incompleta e o resumo do relatório |
+| `LogPiiScanTest` | Caminhos de falha do job, da verificação completa, da conferência diária, da subida e do adaptador do provedor, com canário no carimbo, no escopo, na chave da WORM e na credencial do provedor |

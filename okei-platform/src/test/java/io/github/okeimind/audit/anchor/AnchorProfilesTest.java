@@ -58,6 +58,49 @@ class AnchorProfilesTest {
                 .doesNotHaveBean(AnchorConferenceJob.class));
   }
 
+  /**
+   * Com a WORM do provedor configurada, o job do {@code worker} usa o adaptador dela; nos outros
+   * perfis não há job, e o {@code validator} não tem nem a porta.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "api", "seal", "validator"})
+  void theProviderAdapterFeedsTheJobOnlyInTheWorker(String profile) {
+    new org.springframework.boot.test.context.runner.ApplicationContextRunner()
+        .withConfiguration(
+            org.springframework.boot.autoconfigure.AutoConfigurations.of(
+                io.github.okeimind.shared.adapters.worm.S3WormAutoConfiguration.class,
+                AnchorAutoConfiguration.class))
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile))
+        .withBean(
+            javax.sql.DataSource.class, () -> org.mockito.Mockito.mock(javax.sql.DataSource.class))
+        .withBean(
+            net.javacrumbs.shedlock.core.LockProvider.class,
+            () -> org.mockito.Mockito.mock(net.javacrumbs.shedlock.core.LockProvider.class))
+        .withBean(TimestampPort.class, () -> org.mockito.Mockito.mock(TimestampPort.class))
+        .withBean(
+            java.time.Clock.class,
+            () ->
+                java.time.Clock.fixed(
+                    Instant.parse("2026-12-19T10:00:00Z"), java.time.ZoneOffset.UTC))
+        .withPropertyValues(
+            "okei.environment=production",
+            "okei.worm.minimum-retention=P3650D",
+            "okei.worm.provider.endpoint=https://203.0.113.10",
+            "okei.worm.provider.region=us-east-1",
+            "okei.worm.provider.access-key=unused",
+            "okei.worm.provider.secret-key=unused",
+            "okei.worm.provider.production.bucket=unused-production",
+            "okei.worm.provider.sandbox.bucket=unused-sandbox",
+            "okei.worm.provider.write-mode=conditional")
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(context.getBeansOfType(WormPort.class))
+              .hasSize(profile.equals("validator") ? 0 : 1);
+          assertThat(context.getBeansOfType(AnchorJob.class))
+              .hasSize(profile.equals("worker") ? 1 : 0);
+        });
+  }
+
   /** A conferência do carimbo guardado, sem rede, existe só no {@code worker}. */
   @ParameterizedTest
   @ValueSource(strings = {"worker", "seal", "api", "validator"})

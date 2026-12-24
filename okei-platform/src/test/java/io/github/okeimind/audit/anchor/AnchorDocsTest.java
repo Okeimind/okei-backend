@@ -6,6 +6,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
+import java.util.regex.MatchResult;
+import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -19,8 +22,25 @@ import org.junit.jupiter.api.Test;
 class AnchorDocsTest {
 
   private static String guide;
+  private static String keystore;
   private static String readme;
   private static String audit;
+
+  /** Provedores de armazenamento S3 conhecidos, em ordem alfabética. */
+  private static final Pattern NAMED_PROVIDER =
+      Pattern.compile(
+          "\\b(akamai|alibaba|amazon|aws|azure|backblaze|b2|cloudflare|r2|digitalocean|exoscale"
+              + "|google|hetzner|ibm|idrive|impossible cloud|ionos|linode|magalu|oracle|ovh"
+              + "|scaleway|storj|tigris|vultr|wasabi)\\b",
+          Pattern.CASE_INSENSITIVE);
+
+  private static final Pattern NAMED_REGION =
+      Pattern.compile(
+          "\\b(af|ap|ca|eu|il|me|mx|sa|us)-[a-z]{2,}-[0-9]+\\b", Pattern.CASE_INSENSITIVE);
+
+  /** Ferramentas citadas nos textos cujo nome traz o de um provedor. */
+  private static final Pattern TOOLS =
+      Pattern.compile("SDK da AWS|AWS SDK v2|Amazon Q\\b|google-java-format");
 
   @BeforeAll
   static void readGuides() throws IOException {
@@ -29,6 +49,7 @@ class AnchorDocsTest {
             .toAbsolutePath()
             .getParent();
     guide = Files.readString(root.resolve("docs/dev/anchor.md"), StandardCharsets.UTF_8);
+    keystore = Files.readString(root.resolve("docs/dev/keystore.md"), StandardCharsets.UTF_8);
     readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
     audit = Files.readString(root.resolve("docs/dev/audit.md"), StandardCharsets.UTF_8);
   }
@@ -57,7 +78,97 @@ class AnchorDocsTest {
         .contains("Fora do modo local, o `worker` não sobe sem as duas portas")
         .contains("`okei.worm.provider.production.bucket`", "`okei.worm.provider.sandbox.bucket`")
         .contains("sem trazer valor", "Não há propriedade que desligue a âncora nem as lápides");
-    assertThat(guide).doesNotContain("o `worker` sobe sem o job; até haver o adaptador");
+    assertThat(guide)
+        .doesNotContain("o `worker` sobe sem o job; até haver o adaptador")
+        .doesNotContain("Até o adaptador do provedor existir");
+  }
+
+  /** Onde mora a recusa, o que ela confere e o limite de quem controla a implantação. */
+  @Test
+  void theRefusalToStartIsOutsideTheAutoConfigurationAndItsLimitIsDeclared() {
+    assertThat(section(guide, "Job por ambiente"))
+        .contains("`WorkerStartupConfiguration`", "`spring.autoconfigure.exclude` não a desliga")
+        .contains(
+            "`WormPort`",
+            "`TimestampPort`",
+            "`AnchorJob`",
+            "`AnchorConferenceJob`",
+            "`KeyDestruction`",
+            "`TombstoneUnion`",
+            "`DestructionVerifier`",
+            "`KeyMaintenanceSchedules`")
+        .contains("parar o `worker` ou trocar o artefato", "lacuna e alerta, sem ser impedido");
+  }
+
+  @Test
+  void providerAdapterPropertiesBucketsAndPermissions() {
+    assertThat(section(guide, "WORM do provedor"))
+        .contains(
+            "`okei.worm.provider.endpoint`",
+            "`okei.worm.provider.region`",
+            "`okei.worm.provider.access-key`",
+            "`okei.worm.provider.secret-key`",
+            "`okei.worm.provider.production.bucket`",
+            "`okei.worm.provider.sandbox.bucket`",
+            "`okei.worm.provider.write-mode`",
+            "`okei.worm.provider.path-style-access`",
+            "`okei.worm.provider.connect-timeout`",
+            "`okei.worm.provider.read-timeout`",
+            "`okei.worm.provider.read-attempts`")
+        .contains("Object Lock", "segundo segmento", "maior ou igual à maior retenção")
+        .contains("não manda modo nem data de retenção", "`checkpoints/` e `tombstones/`")
+        .contains(
+            "`s3:PutObject`",
+            "`s3:GetObjectVersion`",
+            "`s3:ListBucketVersions`",
+            "`s3:GetObjectRetention`",
+            "`s3:GetBucketObjectLockConfiguration`")
+        .contains("simulação em diretório continua só no modo local");
+  }
+
+  @Test
+  void providerAdapterWriteModesFailuresAndDeleteMarker() {
+    assertThat(section(guide, "WORM do provedor"))
+        .contains("escrita condicional", "`conditional`", "`unconditional`", "Não há valor padrão")
+        .contains("Nos dois modos, depois de gravar, o adaptador lista as versões")
+        .contains("não é repetida automaticamente", "`anchor_restored_from_worm`", "sem ataque")
+        .contains("marcador de exclusão", "sem a chave", "compliance")
+        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
+  }
+
+  /** Os textos valem para qualquer provedor S3: nem nome de provedor nem de região. */
+  @Test
+  void theGuidesNameNoProviderAndNoRegion() {
+    Map<String, String> documents =
+        Map.of("anchor.md", guide, "keystore.md", keystore, "README.md", readme);
+    documents.forEach((name, text) -> {
+      String checked = TOOLS.matcher(text).replaceAll("");
+      assertThat(NAMED_PROVIDER.matcher(checked).results().map(MatchResult::group))
+          .as(name)
+          .isEmpty();
+      assertThat(NAMED_REGION.matcher(checked).results().map(MatchResult::group))
+          .as(name)
+          .isEmpty();
+    });
+  }
+
+  /** O resultado da sonda com a versão da imagem, e o provedor sem afirmação de que funciona. */
+  @Test
+  void probeResultAndWhatIsNotVerifiedOnTheProvider() throws IOException {
+    String provider = section(guide, "WORM do provedor");
+    assertThat(provider)
+        .contains("`chrislusf/seaweedfs:4.57`", "`ObjectLockProbe`", "| a |", "| i |")
+        .contains(
+            "Object Lock e escrita condicional no provedor de produção: não verificado",
+            "`okei.probe.s3.path-style-access`",
+            "`atende`",
+            "`diverge`",
+            "`não atende`")
+        .contains("os itens (a), (b), (c), (f), (g) e (i) precisam dar `atende`")
+        .contains("bloqueados até o fim da retenção e não podem ser apagados")
+        .contains("`SimulatedS3`", "Não prova o modo compliance");
+    assertThat(provider.replaceAll("(?i)não verificado", ""))
+        .doesNotContainPattern("(?i)provedor[^.\\n]{0,40}\\bverificad[oa]");
   }
 
   @Test
@@ -112,7 +223,7 @@ class AnchorDocsTest {
   void complianceModeAtStartAndOnRead() {
     assertThat(section(guide, "Modo compliance"))
         .contains("`retention(chave, versão)`", "`bucketLock(WormEnvironment)`")
-        .contains("`okei.worm.minimum-retention`", "`WormStartupCheck`")
+        .contains("`okei.worm.minimum-retention`", "`WorkerStartupCheck`")
         .contains(
             "`no_object_lock`",
             "`governance_mode`",

@@ -96,10 +96,7 @@ public final class LocalWormAdapter implements WormPort {
 
   @Override
   public List<String> list(String prefix) {
-    if (!prefix.isEmpty()
-        && (prefix.startsWith("/") || prefix.contains("..") || !prefix.matches("[a-z0-9_./-]+"))) {
-      throw new InvalidWormKeyException();
-    }
+    WormPrefixes.requireValid(prefix);
     if (!Files.isDirectory(root)) {
       return List.of();
     }
