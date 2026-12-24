@@ -166,7 +166,12 @@ java -jar okei-devtools/target/okei-devtools-*.jar serve
 
 Os dois caminhos usam o mesmo material, e quem só precisa da TSA e da LCR não depende do Docker.
 
-Nos perfis `worker` e `seal` com o perfil `local`, a `TimestampPort` fala com a TSA do Compose: o `application-local.yml` define `okei.tsa.production` e `okei.tsa.sandbox` com `http://localhost:${OKEI_PORT_TSA:18318}/tsa` e a raiz da AC de teste (`.okei-local/pki/root.crt`) como âncora de confiança. O `http` vale só porque o ambiente é `local` e o endereço é de loopback; fora de `local` e `test`, a porta exige `https` com endereço público. O guia da porta está em `docs/dev/tsa.md`.
+Nos perfis `worker` e `seal` com o perfil `local`, a `TimestampPort` fala com a TSA do Compose: o `application-local.yml` define `okei.tsa.production` e `okei.tsa.sandbox` com `http://localhost:${OKEI_PORT_TSA:18318}/tsa` e a raiz da AC de teste (`.okei-local/pki/root.crt`) como âncora de confiança. Esses dois perfis precisam da liberação do loopback no comando, `--okei.outbound.allow-loopback=true`; sem ela, a subida recusa a URL da TSA. Fora do modo local, a propriedade ligada impede a subida, e a porta exige `https` com endereço público. Os guias estão em `docs/dev/tsa.md` e `docs/dev/outbound-http.md`.
+
+```sh
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,worker --okei.outbound.allow-loopback=true
+```
 
 Dentro do contêiner, a TSA escuta sempre em 18318 (`--tsa-port 18318`), e só a porta do host muda com `OKEI_PORT_TSA`. A LCR escuta na porta gravada no material, por isso o Compose usa `OKEI_PORT_CRL` dos dois lados do mapeamento e no healthcheck. O `scripts/dev-pki.sh` grava no material a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, a de `OKEI_PORT_CRL` do ambiente ou do `ports.env`; sem nenhuma, 18319. Cada clone ou worktree gera o próprio material. Depois de trocar as portas com `scripts/dev-ports.sh --force`, gere o material de novo com `scripts/dev-pki.sh --force` e recrie o serviço: sem `--force`, o `dev-pki.sh` mantém o material existente, com a porta antiga.
 

@@ -44,7 +44,7 @@ Toda falha é uma subclasse de `TimestampException`, com `environment()`, `reaso
 
 | Classe | Retry | Quando |
 |---|---|---|
-| `TimestampUnavailableException` | sim | Conexão recusada ou cortada, ou TLS que não confere com o nome (`connection_failed`), nome que resolve só para endereço recusado pela guarda (`blocked_address`), prazo de conexão (`connect_timeout`), prazo de resposta (`read_timeout`), HTTP 5xx e 429 (`http_status`), redirecionamento (`redirect`), resposta acima do limite (`response_too_large`), resposta vazia, truncada ou que não é DER (`malformed_response`), estado `waiting` ou recusa com `systemFailure`, `timeNotAvailable` ou `systemUnavail` (`tsa_unavailable`) |
+| `TimestampUnavailableException` | sim | Conexão recusada ou cortada, ou TLS que não confere com o nome (`connection_failed`), nome com algum endereço recusado pela guarda (`blocked_address`), prazo de conexão (`connect_timeout`), prazo de resposta (`read_timeout`), HTTP 5xx e 429 (`http_status`), redirecionamento (`redirect`), resposta acima do limite (`response_too_large`), resposta vazia, truncada ou que não é DER (`malformed_response`), estado `waiting` ou recusa com `systemFailure`, `timeNotAvailable` ou `systemUnavail` (`tsa_unavailable`) |
 | `TimestampRejectedException` | não | Recusa da TSA com outro motivo, como `badAlg`, `badRequest`, `badDataFormat`, `unacceptedPolicy` ou `unacceptedExtension` (`rejected_by_tsa`); HTTP 4xx fora do 429 (`http_status`); algoritmo ou resumo inválido na chamada |
 | `InvalidTimestampException` | não | Carimbo recusado pela conferência; a porta registra um alerta em `ERROR` |
 | `TimestampNotConfiguredException` | não | Ambiente sem TSA configurada; a porta nunca usa a configuração do outro ambiente |
@@ -63,8 +63,8 @@ A porta recusa a chamada quando há transação ativa na thread, antes de abrir 
 | Propriedade | Padrão | Uso |
 |---|---|---|
 | `okei.tsa.max-skew` | `5m` | Desvio aceito entre o `genTime` e o relógio da aplicação, nos dois sentidos |
-| `okei.tsa.connect-timeout` | `5s` | Prazo para abrir a conexão |
-| `okei.tsa.read-timeout` | `10s` | Prazo para a resposta inteira chegar depois da conexão, mesmo que a TSA mande um byte de cada vez |
+| `okei.tsa.connect-timeout` | `5s` | Prazo para abrir a conexão com cada endereço |
+| `okei.tsa.read-timeout` | `10s` | Prazo sem receber byte. A troca inteira, do DNS ao fim da resposta, tem o prazo dos dois somados, mesmo que a TSA mande um byte de cada vez |
 | `okei.tsa.max-response-size` | `256KB` | Acima disso a leitura é cortada, sem ler o resto, e a falha é `response_too_large` |
 | `okei.tsa.max-retry-after` | `10m` | Teto do `Retry-After` repassado na exceção |
 | `okei.tsa.<ambiente>.url` | | Endereço da TSA do ambiente (`production` ou `sandbox`) |
@@ -74,14 +74,14 @@ A porta recusa a chamada quando há transação ativa na thread, antes de abrir 
 
 Regras da URL, conferidas na subida da aplicação:
 
-- absoluta, `http` ou `https`, com host, sem fragmento e sem usuário e senha na própria URL (`https://usuario:senha@...` é recusada; use `username` e `password`);
-- no modo local, `http` só no loopback e sem credencial. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`); qualquer combinação parcial, como o perfil `worker` com `okei.environment=local` e sem o perfil `local`, é recusada na subida pelo `LocalEnvironmentGuard`, antes de a TSA ser lida, e fora do modo local as guardas de produção recusam a URL `http` de loopback;
-- fora dele, só `https`, e o host não pode ser nem resolver para loopback, link local, faixa privada (IPv4 e IPv6), endereço de qualquer interface, multicast, CGNAT ou as faixas reservadas 192.0.0.0/24, 198.18.0.0/15 e 240.0.0.0/4; host que não resolve também é recusado. Endereço IPv6 que embute um IPv4 (mapeado `::ffff:0:0/96`, IPv4-compatível `::/96`, NAT64 `64:ff9b::/96`, 6to4 `2002::/16` e Teredo `2001::/32`, servidor e cliente) passa pela mesma regra com o IPv4 embutido; o NAT64 de uso local (`64:ff9b:1::/48`) é sempre recusado;
+- `https`, com nome de domínio no host, numa porta de `okei.outbound.ports`, sem fragmento e sem usuário e senha na própria URL (`https://usuario:senha@...` é recusada; use `username` e `password`). Host que é um endereço IP, em qualquer forma, e nome reservado são recusados;
+- fora do modo local, o nome precisa resolver, e nenhum endereço da resposta pode ser interno ou reservado. A lista de faixas é a de `docs/dev/outbound-http.md`, a mesma dos webhooks;
+- no modo local, com `okei.outbound.allow-loopback=true`, a URL pode ser de loopback, em qualquer porta, também por `http` e, nesse caso, sem credencial. Sem a propriedade, a URL de loopback é recusada na subida. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`); qualquer combinação parcial, como o perfil `worker` com `okei.environment=local` e sem o perfil `local`, é recusada na subida pelo `LocalEnvironmentGuard`, antes de a TSA ser lida;
 - nos perfis `worker` e `seal`, fora dos ambientes local e de teste, a aplicação não sobe sem ao menos um ambiente configurado.
 
 As mensagens de erro da configuração dizem a propriedade e nunca o valor.
 
-A guarda também vale a cada conexão. O cliente HTTP é o Apache HttpClient 5 que o DSS já traz, com um `DnsResolver` próprio (`GuardedDnsResolver`): o nome é resolvido no momento da conexão, os endereços recusados (os mesmos da subida, inclusive o IPv4 embutido em IPv6) são descartados, e a conexão usa exatamente os endereços que sobraram. Não há segunda resolução entre a conferência e a conexão, e um DNS que alterna entre um IP público e um interno não leva a conexão ao interno. Sem endereço aprovado, a falha é `blocked_address`. A verificação TLS continua contra o nome da URL. Uma conexão aberta volta ao pool e é reaproveitada presa ao endereço em que foi aberta. No modo local, a guarda da conexão aceita qualquer endereço, como a da subida aceita o loopback. A política de egress de cada papel continua como segunda barreira.
+A guarda também vale a cada conexão. A porta fala com a TSA pelo cliente HTTP único da plataforma (`docs/dev/outbound-http.md`), que resolve o nome no momento da conexão, confere todos os endereços da resposta e conecta só neles. Se qualquer endereço é recusado, a tentativa inteira falha com `blocked_address`, mesmo que a resposta traga também um endereço público. Não há segunda resolução entre a conferência e a conexão, e um DNS que alterna entre um IP público e um interno não leva a conexão ao interno. A verificação TLS continua contra o nome da URL. Uma conexão aberta volta ao pool e é reaproveitada presa ao endereço em que foi aberta. No modo local, a guarda da conexão aceita além do endereço público só o loopback, com a liberação ligada. A política de egress de cada papel continua como segunda barreira.
 
 As credenciais vão só à URL do próprio ambiente e só por `https`, no cabeçalho `Authorization`. Redirecionamento (301, 302, 303, 307 e 308) nunca é seguido: vira `TimestampUnavailableException` com `redirect`, e o destino não recebe pedido nem credencial. Certificado de cliente (mTLS) não é suportado nesta versão.
 
@@ -119,10 +119,12 @@ A porta grava uma linha por chamada, com ambiente, resultado, motivo e duração
 | Teste | O que confere |
 |---|---|
 | `TimestampPortIT` | Carimbo da TSA do `okei-devtools` (`DevPkiHttpServer` com o `DevTsa`) no loopback, com relógio simulado, nos três algoritmos; `certReq` e nonce novo no pedido; recusa de algoritmo e de resumo inválidos antes da conexão; o `TSPSource` do DSS |
-| `TimestampAttackIT` | Pela porta e pelo `TSPSource`: carimbo de outra AC, do certificado de selo, de TSA com `timeStamping` não crítico, de TSA vencida, do outro ambiente, com assinatura alterada e com a cadeia trocada; nonce de outro pedido, ausente, mais um e repetição de resposta; 10.000 pedidos sem nonce repetido; outro resumo, outro algoritmo e bit trocado; 50 chamadas simultâneas com duas respostas trocadas; política diferente, recusada com `accepted-policy` e aceita sem ela; isolamento entre ambientes; credencial só no `https` do ambiente; redirecionamento não seguido; DNS que alterna IP público e `127.0.0.1` nunca leva a conexão ao interno, a conexão vai só ao endereço aprovado e o TLS confere o nome da URL |
+| `TimestampAttackIT` | Pela porta e pelo `TSPSource`: carimbo de outra AC, do certificado de selo, de TSA com `timeStamping` não crítico, de TSA vencida, do outro ambiente, com assinatura alterada e com a cadeia trocada; nonce de outro pedido, ausente, mais um e repetição de resposta; 10.000 pedidos sem nonce repetido; outro resumo, outro algoritmo e bit trocado; 50 chamadas simultâneas com duas respostas trocadas; política diferente, recusada com `accepted-policy` e aceita sem ela; isolamento entre ambientes; credencial só no `https` do ambiente; redirecionamento não seguido; DNS que alterna IP público e `127.0.0.1` nunca leva a conexão ao interno, resposta com um endereço aprovado e um interno recusada sem conexão, e o TLS confere o nome da URL |
 | `TimestampFailureIT` | Conexão recusada, prazo de conexão, TSA muda, um byte de cada vez, 5xx, 429 e 503 com e sem `Retry-After`, resposta vazia, truncada e que não é DER, estados de indisponibilidade e de recusa, 4xx, resposta acima do limite (cortada sem ler o resto), ambiente sem configuração |
 | `TimestampJobRetryIT` | Com o PostgreSQL do Testcontainers e a fila de jobs: TSA fora do ar reagendada até voltar e terminar em `done`; carimbo inválido em `failed` na primeira tentativa, só com a classe do erro |
 | `TimestampConfigTest` | Valores padrão, guarda de URL, credenciais, âncoras, política, bean só nos perfis `worker` e `seal` e a aplicação que não sobe sem a configuração |
+| `TsaEndpointTest` | A URL da TSA pela leitura e pela guarda da saída, sem cópia no pacote do adaptador |
+| `TsaOutboundIT` | A TSA do Compose pelo cliente único, no modo local |
 | `TimestampTransactionGuardTest` | Recusa com transação ativa, antes da rede; passagem fora de transação e em `NOT_SUPPORTED` |
 | `TimestampSkewMetricTest` | Desvio de 3 s, -5 s e de 6 min (recusado e publicado), tolerância configurável, contadores e rótulos fechados |
 | `TimestampSourceRuleTest` | Regra do `OnlineTSPSource` e do `TSPSource` com iscas em `archfixtures.tsp` |
