@@ -156,7 +156,7 @@ O perfil não define `okei.environment`, e nenhum outro perfil define. Modo loca
 - perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`: `--spring.profiles.active=local --okei.environment=production` não sobe;
 - `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
 - bean anotado com `@LocalAdapter` fora do modo local;
-- dois perfis de papel juntos, em qualquer ambiente: `--spring.profiles.active=api,worker` não sobe.
+- dois perfis de papel juntos, em qualquer ambiente: `--spring.profiles.active=api,worker` não sobe. Sem perfil ativo, valem os de `spring.profiles.default`.
 
 Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`. Todo teste que sobe a aplicação declara `okei.environment` (constantes em `TestEnvironments`, só no classpath de teste): `production` fora do modo local, `local` com o perfil `local` e `test` com o perfil `test`.
 

@@ -27,9 +27,9 @@ import org.springframework.core.env.Environment;
  *   <li>{@code okei.environment} é {@code local} ou {@code test} e nenhum dos dois perfis está
  *       ativo;
  *   <li>há um bean anotado com {@link LocalAdapter} fora do modo local;
- *   <li>dois perfis de papel estão ativos, em qualquer ambiente. Cada papel tem as próprias
- *       credenciais e o próprio usuário do banco, e um processo com dois juntaria, por exemplo, as
- *       rotas públicas e o acesso à fila.
+ *   <li>dois perfis de papel estão ativos, ou são os perfis padrão sem nenhum ativo, em qualquer
+ *       ambiente. Cada papel tem as próprias credenciais e o próprio usuário do banco, e um
+ *       processo com dois juntaria, por exemplo, as rotas públicas e o acesso à fila.
  * </ul>
  *
  * <p>Roda como {@link BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
@@ -86,13 +86,20 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     }
     List<String> localAdapters = List.of(beanFactory.getBeanNamesForAnnotation(LocalAdapter.class));
     check(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles(environment), localAdapters);
-    checkSingleRole(List.of(environment.getActiveProfiles()));
+    checkSingleRole(effectiveProfiles(environment));
+  }
+
+  /**
+   * Perfis que valem na subida: os ativos ou, sem nenhum, os de {@code spring.profiles.default}.
+   */
+  private static List<String> effectiveProfiles(Environment environment) {
+    String[] active = environment.getActiveProfiles();
+    return List.of(active.length > 0 ? active : environment.getDefaultProfiles());
   }
 
   /** Falha com mais de um papel no mesmo processo. */
-  static void checkSingleRole(Collection<String> activeProfiles) {
-    List<String> roles =
-        activeProfiles.stream().filter(ROLES::contains).distinct().sorted().toList();
+  static void checkSingleRole(Collection<String> profiles) {
+    List<String> roles = profiles.stream().filter(ROLES::contains).distinct().sorted().toList();
     if (roles.size() > 1) {
       throw new IllegalStateException(
           "Refusing to start: a process runs a single role, and the profiles "

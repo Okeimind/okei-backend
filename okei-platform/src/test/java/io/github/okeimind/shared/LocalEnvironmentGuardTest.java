@@ -201,6 +201,28 @@ class LocalEnvironmentGuardTest {
                 + " active together");
   }
 
+  /** Sem perfil ativo valem os de spring.profiles.default, e a recusa é a mesma. */
+  @Test
+  void twoRolesAsDefaultProfilesAreRefused() {
+    SpringApplicationBuilder builder = application();
+
+    assertThatThrownBy(() ->
+            builder
+                .run("--okei.environment=production", "--spring.profiles.default=worker,api")
+                .close())
+        .hasStackTraceContaining("the profiles api, worker are active together");
+  }
+
+  /** Com um perfil ativo, os padrão não valem e não contam. */
+  @Test
+  void defaultProfilesDoNotCountWithAnActiveProfile() {
+    try (ConfigurableApplicationContext context =
+        application("validator")
+            .run("--okei.environment=production", "--spring.profiles.default=worker,api")) {
+      assertThat(context.getEnvironment().getActiveProfiles()).containsExactly("validator");
+    }
+  }
+
   @Test
   void checkRefusesEveryPairOfRolesAndAcceptsOneOrNone() {
     List<String> roles = List.of("api", "worker", "seal", "validator");
