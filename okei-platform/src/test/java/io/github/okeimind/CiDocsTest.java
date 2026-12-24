@@ -50,7 +50,7 @@ class CiDocsTest {
         .contains("push direto", "depois do push")
         .contains("`Resultado do CI`", "`ci.yml`", "`forbidden-terms.yml`", "última tentativa")
         .contains("cancelado, pulado ou ausente não conta como verde")
-        .contains("scripts/ci-main-green.sh <commit>", "Só a saída 0")
+        .contains("scripts/ci-main-green.sh <commit>", "SHA completo", "Só a saída 0")
         .contains("| 0 |", "| 1 |", "| 2 |", "| 3 |");
   }
 

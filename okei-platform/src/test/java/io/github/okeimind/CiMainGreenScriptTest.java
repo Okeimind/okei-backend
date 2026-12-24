@@ -10,6 +10,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
@@ -25,7 +27,9 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 class CiMainGreenScriptTest {
 
+  private static final String REPO = "Okeimind/okei-backend";
   private static final String SHA = "0123456789abcdef0123456789abcdef01234567";
+  private static final String OTHER = "89abcdef0123456789abcdef0123456789abcdef";
   private static final String BUILD = "Build, licenças e segredos";
   private static final String STRESS = "Estresse do outbox";
   private static final String JDK21 = "Build recusa o JDK 21";
@@ -38,6 +42,8 @@ class CiMainGreenScriptTest {
 
   @TempDir private Path dir;
 
+  private Map<String, String> extraEnv = Map.of();
+
   @BeforeEach
   void everythingGreen() throws IOException {
     Path gh = dir.resolve("gh");
@@ -46,8 +52,9 @@ class CiMainGreenScriptTest {
         """
         #!/usr/bin/env bash
         echo "$2" >> "$FAKE_DIR/calls"
+        echo "${*:3}" >> "$FAKE_DIR/options"
         case "$2" in
-          */commits/*) file=commit ;;
+          */git/commits/*) file=commit ;;
           */workflows/ci.yml/runs*) file=ci-runs ;;
           */workflows/forbidden-terms.yml/runs*) file=terms-runs ;;
           */runs/11/jobs*) file=ci-jobs ;;
@@ -87,9 +94,9 @@ class CiMainGreenScriptTest {
   private static String run(int id, String event, String branch, String status, String conclusion) {
     return """
     {"id": %d, "run_number": %d, "event": "%s", "head_branch": "%s", "status": "%s",
-     "conclusion": %s}\
+     "conclusion": %s, "head_sha": "%s", "repository": {"full_name": "%s"}}\
     """
-        .formatted(id, id, event, branch, status, quoted(conclusion));
+        .formatted(id, id, event, branch, status, quoted(conclusion), SHA, REPO);
   }
 
   private static String mainRun(int id, String status, String conclusion) {
@@ -103,9 +110,10 @@ class CiMainGreenScriptTest {
 
   private static String job(String name, int attempt, String status, String conclusion) {
     return """
-    {"id": %d, "run_attempt": %d, "name": "%s", "status": "%s", "conclusion": %s}\
+    {"id": %d, "run_attempt": %d, "name": "%s", "status": "%s", "conclusion": %s,
+     "head_sha": "%s"}\
     """
-        .formatted(100 + attempt, attempt, name, status, quoted(conclusion));
+        .formatted(100 + attempt, attempt, name, status, quoted(conclusion), SHA);
   }
 
   private static String job(String name, String conclusion) {
@@ -125,6 +133,7 @@ class CiMainGreenScriptTest {
     builder.redirectErrorStream(true);
     builder.environment().put("FAKE_DIR", dir.toString());
     builder.environment().put("FAKE_CANARY", canary);
+    builder.environment().putAll(extraEnv);
     builder
         .environment()
         .merge("PATH", dir.toString(), (path, fake) -> fake + File.pathSeparator + path);
@@ -143,13 +152,52 @@ class CiMainGreenScriptTest {
 
   @Test
   void everyJobInSuccessIsGreen() throws Exception {
-    assertExit(0, "VERDE: " + SHA);
+    assertExit(0, "VERDE: " + REPO + " " + SHA);
+    String api = "repos/" + REPO + "/";
     assertThat(Files.readAllLines(dir.resolve("calls")))
-        .contains(
-            "repos/{owner}/{repo}/actions/workflows/ci.yml/runs?head_sha=" + SHA + "&per_page=100",
-            "repos/{owner}/{repo}/actions/workflows/forbidden-terms.yml/runs?head_sha="
-                + SHA
-                + "&per_page=100");
+        .containsExactly(
+            api + "git/commits/" + SHA,
+            api + "actions/workflows/ci.yml/runs?head_sha=" + SHA + "&per_page=100",
+            api + "actions/runs/11/jobs?filter=all&per_page=100",
+            api + "actions/workflows/forbidden-terms.yml/runs?head_sha=" + SHA + "&per_page=100",
+            api + "actions/runs/21/jobs?filter=all&per_page=100");
+  }
+
+  /** O repositório e o servidor não vêm do ambiente: o gh leria GH_REPO e GH_HOST. */
+  @Test
+  void theRepositoryDoesNotComeFromTheEnvironment() throws Exception {
+    extraEnv = Map.of("GH_REPO", "outra/copia", "GH_HOST", "git.example.com");
+
+    assertExit(0, "VERDE: " + REPO + " " + SHA);
+    assertThat(Files.readAllLines(dir.resolve("calls")))
+        .allSatisfy(call -> assertThat(call).startsWith("repos/" + REPO + "/"));
+    assertThat(Files.readAllLines(dir.resolve("options"))).containsOnly("--hostname github.com");
+  }
+
+  @Test
+  void aCommitAnsweredWithAnotherShaIsAnError() throws Exception {
+    record("commit", "{\"sha\": \"" + OTHER + "\"}");
+
+    assertExit(3, "outro commit");
+  }
+
+  /** A resposta de cada consulta precisa ser do commit pedido, mesmo que só um item destoe. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ci-runs", "ci-jobs", "terms-runs", "terms-jobs"})
+  void anAnswerAboutAnotherCommitIsAnError(String file) throws Exception {
+    String green = Files.readString(dir.resolve(file + ".json"));
+    record(file, green.replaceFirst(SHA, OTHER));
+    assertExit(3, "resposta inesperada");
+
+    record(file, green.replace("\"head_sha\": \"" + SHA + "\"", "\"head_sha\": null"));
+    assertExit(3, "resposta inesperada");
+  }
+
+  @Test
+  void aRunOfAnotherRepositoryIsAnError() throws Exception {
+    record("ci-runs", runs(mainRun(11, "completed", "success")).replace(REPO, "outra/copia"));
+
+    assertExit(3, "resposta inesperada");
   }
 
   @ParameterizedTest
@@ -305,7 +353,18 @@ class CiMainGreenScriptTest {
 
   @Test
   void anArgumentThatIsNotACommitIsAnErrorWithoutAnyQuery() throws Exception {
-    for (String[] arguments : new String[][] {{}, {"main"}, {"../x"}, {SHA, SHA}, {""}}) {
+    for (String[] arguments :
+        new String[][] {
+          {},
+          {"main"},
+          {"../x"},
+          {"abcdef1"},
+          {SHA.substring(1)},
+          {SHA + "0"},
+          {SHA.toUpperCase(Locale.ROOT)},
+          {SHA, SHA},
+          {""}
+        }) {
       assertThat(check(arguments).exitCode()).isEqualTo(3);
     }
     assertThat(dir.resolve("calls")).doesNotExist();
