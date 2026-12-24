@@ -2021,20 +2021,37 @@ components:
         rajada de 100 por credencial, salvo ajuste da conta, nunca abaixo de
         60. A requisição recusada não conta no limite. Muitas requisições
         simultâneas da mesma credencial também recebem 429, com
-        `Retry-After: 1`, quando passam da rajada. O 429 das falhas de
-        autenticação repetidas traz só o `Retry-After`: os cabeçalhos
-        `X-RateLimit-*` são da credencial.
+        `Retry-After: 1`, quando passam da rajada. O `Retry-After` vem em
+        todo 429. Os três cabeçalhos `X-RateLimit-*` são da credencial e
+        opcionais: vêm quando ela foi reconhecida, e não vêm no 429 das
+        falhas de autenticação repetidas nem no das rotas públicas, limitadas
+        pelo endereço IP.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
         X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
+          description: |
+            Só quando a credencial foi reconhecida: as requisições por minuto
+            dela.
+          required: false
+          schema:
+            type: integer
         X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
+          description: |
+            Só quando a credencial foi reconhecida: as requisições que ainda
+            cabem no limite dela, 0 no 429.
+          required: false
+          schema:
+            type: integer
         X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
+          description: |
+            Só quando a credencial foi reconhecida: os segundos, arredondados
+            para cima, até o limite dela voltar a aceitar requisições.
+          required: false
+          schema:
+            type: integer
       content:
         application/json:
           schema:

@@ -20,6 +20,7 @@ import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.api.contract.TooManyRequestsContract.Origin;
 import io.github.okeimind.api.paging.Direction;
 import io.github.okeimind.api.paging.InvalidCursorException;
 import io.github.okeimind.api.paging.ListingDeclaration;
@@ -374,7 +375,55 @@ class OpenApiConformanceTest {
     return refused.fields().stream().map(FieldViolation::field).toList();
   }
 
+  /** O 429 comum diz quando os cabeçalhos da credencial vêm e quando não vêm. */
+  @Test
+  void tooManyRequestsTellsWhenTheRateLimitHeadersCome() {
+    assertThat(responseText("TooManyRequests"))
+        .contains(
+            "O `Retry-After` vem em todo 429.",
+            "opcionais: vêm quando ela foi reconhecida",
+            "não vêm no 429 das falhas de autenticação repetidas nem no das rotas públicas");
+    for (String header : ContractConventions.RATE_LIMIT_HEADERS) {
+      var declared = contract.root().at("/components/responses/TooManyRequests/headers/" + header);
+      assertThat(description(declared)).startsWith("Só quando a credencial foi reconhecida");
+    }
+  }
+
   // Iscas do contrato quebrado
+
+  /** Sem o {@code required: false}, o contrato promete os três também a quem não os recebe. */
+  @Test
+  void tooManyRequestsWithARequiredOrMissingHeaderFails() {
+    List<String> credential =
+        List.of("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset");
+    List<String> retryOnly = List.of("retry-after");
+    OpenApiContract required = contract.copy();
+    node(required, "/components/responses/TooManyRequests/headers/X-RateLimit-Reset")
+        .put("required", true);
+    OpenApiContract silent = contract.copy();
+    node(silent, "/components/responses/TooManyRequests/headers/X-RateLimit-Reset")
+        .remove("required");
+    OpenApiContract missing = contract.copy();
+    node(missing, "/components/responses/TooManyRequests/headers").remove("X-RateLimit-Reset");
+
+    assertThat(TooManyRequestsContract.problems(contract, Origin.CREDENTIAL, credential)).isEmpty();
+    for (Origin origin : List.of(Origin.AUTHENTICATION_FAILURES, Origin.PUBLIC_ROUTE)) {
+      assertThat(TooManyRequestsContract.problems(contract, origin, retryOnly)).isEmpty();
+      assertThat(TooManyRequestsContract.problems(contract, origin, credential)).hasSize(3);
+      for (OpenApiContract bait : List.of(required, silent)) {
+        assertThat(TooManyRequestsContract.problems(bait, origin, retryOnly))
+            .containsExactly(
+                "429 of " + origin + " lacks X-RateLimit-Reset, not declared optional");
+      }
+    }
+    assertThat(TooManyRequestsContract.problems(contract, Origin.CREDENTIAL, retryOnly)).hasSize(3);
+    assertThat(TooManyRequestsContract.problems(missing, Origin.CREDENTIAL, credential))
+        .containsExactly("429 does not declare X-RateLimit-Reset");
+    assertThat(ContractConventions.commonResponses(required))
+        .containsExactly("429 response with X-RateLimit-Reset not declared optional");
+    assertThat(ContractConventions.commonResponses(silent))
+        .containsExactly("429 response with X-RateLimit-Reset not declared optional");
+  }
 
   @Test
   void responseWithoutTheRateLimitHeadersFails() {

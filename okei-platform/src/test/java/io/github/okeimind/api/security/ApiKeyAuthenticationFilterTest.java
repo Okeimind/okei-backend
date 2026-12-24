@@ -10,9 +10,13 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import io.github.okeimind.api.contract.OpenApiContract;
+import io.github.okeimind.api.contract.TooManyRequestsContract;
+import io.github.okeimind.api.contract.TooManyRequestsContract.Origin;
 import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitDecision;
+import io.github.okeimind.api.ratelimit.RateLimitQuota;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult.Authenticated;
 import io.github.okeimind.iam.AuthenticationResult.Refusal;
@@ -43,6 +47,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class ApiKeyAuthenticationFilterTest {
 
+  private static final OpenApiContract CONTRACT = OpenApiContract.load();
   private static final JsonMapper JSON = JsonMapper.builder().build();
 
   private final ApiKeyAuthenticator authenticator = mock(ApiKeyAuthenticator.class);
@@ -96,11 +101,39 @@ class ApiKeyAuthenticationFilterTest {
     assertThat(response.getContentAsString()).contains("rate_limited").doesNotContain("key-id");
     assertThat(response.containsHeader("WWW-Authenticate")).isFalse();
     assertThat(response.getHeaderNames()).noneMatch(name -> name.startsWith("X-RateLimit"));
+    assertThat(
+            TooManyRequestsContract.problems(
+                CONTRACT, Origin.AUTHENTICATION_FAILURES, response.getHeaderNames()))
+        .isEmpty();
     assertThat(chain.getRequest()).isNull();
     InOrder order = inOrder(authenticator, failures);
     order.verify(authenticator).authenticate(any(), any(), any());
     order.verify(failures).failed(request, "key-id");
     verify(limiter, never()).consume(any());
+  }
+
+  /** O 429 da credencial traz os três cabeçalhos do limite, como o contrato declara. */
+  @Test
+  void credentialWithoutTokensIsA429WithEveryDeclaredHeader() throws Exception {
+    CredentialIdentity identity =
+        new CredentialIdentity(UUID.randomUUID(), "production", UUID.randomUUID(), null);
+    when(limiter.consume(identity))
+        .thenReturn(
+            new RateLimitDecision.Limited(new RateLimitQuota(600, 0, 1), Duration.ofSeconds(1)));
+    when(authenticator.authenticate(any(), any(), any()))
+        .thenAnswer(call -> {
+          assertThat(call.getArgument(2, CredentialCheckpoint.class).admit(identity)).isFalse();
+          return Refusal.LIMITED;
+        });
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(429);
+    assertThat(
+            TooManyRequestsContract.problems(
+                CONTRACT, Origin.CREDENTIAL, response.getHeaderNames()))
+        .isEmpty();
+    verifyNoInteractions(failures);
   }
 
   @Test

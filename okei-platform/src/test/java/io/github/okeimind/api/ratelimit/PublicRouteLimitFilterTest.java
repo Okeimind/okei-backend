@@ -6,6 +6,9 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
+import io.github.okeimind.api.contract.OpenApiContract;
+import io.github.okeimind.api.contract.TooManyRequestsContract;
+import io.github.okeimind.api.contract.TooManyRequestsContract.Origin;
 import io.github.okeimind.shared.PublicRouteClass;
 import java.util.Collections;
 import java.util.List;
@@ -39,6 +42,7 @@ import tools.jackson.databind.json.JsonMapper;
 class PublicRouteLimitFilterTest {
 
   private static final String CLIENT = "203.0.113.7";
+  private static final OpenApiContract CONTRACT = OpenApiContract.load();
 
   private final TestLimiters limiters = new TestLimiters();
   private final AnnotationConfigWebApplicationContext context =
@@ -93,6 +97,10 @@ class PublicRouteLimitFilterTest {
     assertThat(refused.getHeader("Retry-After")).isEqualTo(retryAfter);
     assertThat(refused.getContentAsString()).contains("rate_limited").doesNotContain(CLIENT);
     assertThat(refused.getHeaderNames()).noneMatch(name -> name.startsWith("X-RateLimit"));
+    assertThat(
+            TooManyRequestsContract.problems(
+                CONTRACT, Origin.PUBLIC_ROUTE, refused.getHeaderNames()))
+        .isEmpty();
     assertThat(PublicRouteTestController.CALLS.get()).isEqualTo(calls);
     // Outro endereço tem o seu balde.
     assertThat(call(method, path, "198.51.100.9").getStatus()).isEqualTo(200);
