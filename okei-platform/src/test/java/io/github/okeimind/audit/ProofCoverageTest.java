@@ -53,6 +53,7 @@ class ProofCoverageTest {
         "AAD do embrulho com o ambiente, a conta e o key_ref",
         "privacy.KeyServiceIT#environmentChangedFromProductionToSandboxOnTheRowDoesNotOpen",
         "privacy.KeyServiceIT#environmentChangedFromSandboxToProductionOnTheRowDoesNotOpen",
+        "privacy.KeyServiceIT#accountChangedOnTheRowItselfDoesNotOpen",
         "privacy.KeyServiceIT#wrappedKeyCopiedToAnotherAccountDoesNotOpen",
         "privacy.KeyServiceIT#wrappedKeyCopiedToAnotherKeyRefOfTheSameAccountDoesNotOpen");
     control(
@@ -196,6 +197,7 @@ class ProofCoverageTest {
         PERSONAL + "everyPersonalFieldInTheTrailIsAnHmac",
         PERSONAL + "aValuePlantedInAnySourceIsFound",
         PERSONAL + "wormObjectsCarryTheEnvironmentAndOpaqueScopesAndNoOtherTenantData",
+        PERSONAL + "namesAndExternalReferencesOfTheTenantReachNoSource",
         "audit.AuditCatalogIT#trailTablesHaveNoCanaryInAnyForm");
     scenario(
         "força bruta sem a chave",
@@ -219,6 +221,7 @@ class ProofCoverageTest {
         "cruzamento entre contas e ambientes",
         "privacy.crypto.TrailHmacTest"
             + "#sameValueGivesDifferentHmacsInDifferentAccountsAndEnvironments",
+        "privacy.KeyServiceIT#accountChangedOnTheRowItselfDoesNotOpen",
         "privacy.crypto.CryptoKeystoreIT"
             + "#keystoreRowCopiedToAnotherAccountDoesNotUnwrapForAnyOperation",
         "privacy.crypto.CryptoKeystoreIT"

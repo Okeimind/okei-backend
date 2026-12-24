@@ -112,9 +112,11 @@ class RunbookRestoreIT {
       }
 
       try (Worker worker = lab.worker(restoredMain, lab.keystore.getJdbcUrl())) {
-        assertThat(worker.verify().of(Alert.DESTROYED_KEY_PRESENT)).isEmpty();
-        assertThat(worker.verify().of(Alert.KEY_DESTRUCTION_INCOMPLETE))
-            .as("sem a união, o verificador aponta a lápide que falta no principal")
+        DestructionVerifier.Report before = worker.verify();
+        assertThat(before.passed()).as("antes da união, o verificador reprova").isFalse();
+        assertThat(before.of(Alert.DESTROYED_KEY_PRESENT)).isEmpty();
+        assertThat(before.of(Alert.KEY_DESTRUCTION_INCOMPLETE))
+            .as("e aponta a lápide que falta no principal")
             .containsExactly(purged.keyRef());
 
         UUID operator = UUID.randomUUID();

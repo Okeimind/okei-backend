@@ -917,6 +917,39 @@ class AuditProofIT {
       assertThat(everything).doesNotContain(tenant.accountId().toString(), organization.toString());
     }
 
+    /**
+     * Nome de organização, de conta e de documento e {@code external_reference} de envelope e de
+     * signatário, lidos do banco principal: nenhum chega à trilha, à WORM, ao log ou às métricas.
+     * No controle, cada um deles posto num objeto da WORM aparece na varredura.
+     */
+    @Test
+    void namesAndExternalReferencesOfTheTenantReachNoSource() throws SQLException {
+      Map<String, String> sources = everySource();
+      for (Map.Entry<String, String> column :
+          Map.of(
+                  "organization.name", "SELECT name FROM public.organization",
+                  "account.name", "SELECT name FROM public.account",
+                  "document.name", "SELECT name FROM public.document",
+                  "envelope.external_reference", "SELECT external_reference FROM public.envelope",
+                  "signer.external_reference", "SELECT external_reference FROM public.signer")
+              .entrySet()) {
+        List<String> values;
+        try (Connection admin = rig.db.database.admin()) {
+          values = rowsAsText(admin, column.getValue()).lines().toList();
+        }
+        assertThat(values).as(column.getKey() + " no banco").isNotEmpty().doesNotContain("null");
+        for (String value : values) {
+          assertThat(value).as(column.getKey()).isNotBlank();
+          assertThat(sources)
+              .allSatisfy((name, text) -> assertThat(text).as(name).doesNotContain(value));
+          VersionAppendingWorm planted = new VersionAppendingWorm();
+          planted.putIfAbsent(
+              "tombstones/production/planted", value.getBytes(StandardCharsets.UTF_8));
+          assertThat(worm(planted).get("tombstones/")).contains(value);
+        }
+      }
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> wormObject(String key) {
       assertThat(rig.worm.versions(key)).hasSize(1);

@@ -80,7 +80,7 @@ record ProofSigner(
     try (Connection admin = database.admin()) {
       admin.setAutoCommit(false);
       UUID envelope =
-          EnvelopeFixtures.envelopeRow(
+          EnvelopeFixtures.envelopeWithDocument(
               admin,
               new EnvelopeFixtures.Tenant(
                   tenant.organizationId(), tenant.accountId(), tenant.environment()),
@@ -103,9 +103,10 @@ record ProofSigner(
             "INSERT INTO public.signer (id, envelope_id, organization_id, account_id,"
                 + " environment, role, signing_position, status, required_evidence,"
                 + " otp_required, notifications, key_ref, email_enc, phone_enc,"
-                + " email_masked, phone_masked, created_at) VALUES (?, ?, ?, ?, ?,"
+                + " email_masked, phone_masked, created_at, external_reference)"
+                + " VALUES (?, ?, ?, ?, ?,"
                 + " 'party', 1, 'pending', '[]'::jsonb, true, '{}'::jsonb, ?, ?, ?,"
-                + " 's***@***.com', '+***********00', ?)")) {
+                + " 's***@***.com', '+***********00', ?, ?)")) {
       statement.setObject(1, signerId);
       statement.setObject(2, envelope.id());
       statement.setObject(3, tenant.organizationId());
@@ -115,6 +116,7 @@ record ProofSigner(
       statement.setBytes(7, crypto.encrypt(binding("email_enc"), values.get(PersonalField.EMAIL)));
       statement.setBytes(8, crypto.encrypt(binding("phone_enc"), values.get(PersonalField.PHONE)));
       statement.setTimestamp(9, Timestamp.from(now));
+      statement.setString(10, "signer-" + signerId);
       statement.executeUpdate();
     }
   }
