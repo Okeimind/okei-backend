@@ -258,11 +258,13 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 
 Toda rota de controller começa por um segmento de texto fixo, como `/v1/...` ou `/s/{token}`. As regras da `/v1` comparam o texto do caminho, e `/{segment}/x`, `/{version:v1}/x`, `/v?/x` ou `/*/x` atenderiam um pedido em `/v1/x` sem passar por elas. O `LiteralFirstSegmentRuleTest` lê as anotações, e o `IdempotentPostRoutesTest`, as rotas registradas, com as propriedades resolvidas. Primeiro segmento vindo de propriedade só passa pela lista fixa do primeiro teste, hoje só o `${server.error.path:/error}` do `ContainerErrorController`.
 
+Só método de controller atende uma rota, porque as regras do corpo, da idempotência, do escopo e do caminho partem dele. O `ArchitectureTest` recusa a classe que implementa ou devolve `RouterFunction`, `HandlerFunction`, `HttpRequestHandler` ou o `Controller` antigo do Spring MVC. Na subida do papel `api`, o `ControllerRoutesOnly` confere os mapeamentos registrados: havendo rota funcional, em qualquer caminho, ou outro mapeamento que possa atender a `/v1`, a aplicação não sobe, e a mensagem traz só o nome do mapeamento. O mapeamento de arquivos estáticos do Spring atende `/**`, e por isso fica desligado no papel `api` (`spring.web.resources.add-mappings`).
+
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

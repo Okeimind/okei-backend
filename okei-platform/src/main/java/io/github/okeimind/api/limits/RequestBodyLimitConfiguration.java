@@ -2,6 +2,7 @@ package io.github.okeimind.api.limits;
 
 import io.github.okeimind.api.ApiLimits;
 import jakarta.servlet.DispatcherType;
+import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -39,6 +40,12 @@ public class RequestBodyLimitConfiguration {
   BinaryUploadRoutes binaryUploadRoutes(
       BinaryUploads uploads, ObjectProvider<RequestMappingInfoHandlerMapping> mappings) {
     return new BinaryUploadRoutes(uploads, mappings);
+  }
+
+  /** Recusa a subida quando outro mapeamento, que não o dos controllers, atende a {@code /v1}. */
+  @Bean
+  ControllerRoutesOnly controllerRoutesOnly(ListableBeanFactory beans) {
+    return new ControllerRoutesOnly(beans);
   }
 
   /** Recusa o corpo em operação que não o declara. */

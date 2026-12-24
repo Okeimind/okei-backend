@@ -20,6 +20,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -297,6 +298,22 @@ class RequestContentTypeTest {
       send("POST", BODYLESS, "application/json", DRAFT);
 
       assertThat(logs.lines()).isEmpty();
+    }
+  }
+
+  /** Caminho sem rota: 404 em todo método, e a URL, que pode levar um token, fora do log. */
+  @Test
+  void pathWithoutARouteIsNotFoundAndStaysOutOfTheLog() {
+    String token = "t" + UUID.randomUUID();
+    try (CapturedLogs logs = CapturedLogs.start()) {
+      for (String method : List.of("GET", "POST", "PUT", "DELETE")) {
+        Response response =
+            http.exchange(head(method, "/v1/missing/" + token, null, null), Body.none());
+
+        assertThat(response.status()).as(method).isEqualTo(404);
+        assertThat(response.json().get("error").get("code").asString()).isEqualTo("not_found");
+      }
+      assertThat(String.join("", logs.lines())).doesNotContain(token);
     }
   }
 
