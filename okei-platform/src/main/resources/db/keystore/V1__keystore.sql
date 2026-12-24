@@ -7,10 +7,9 @@
 --
 -- Papéis do cluster do keystore (não existem no cluster do banco principal). O bloco abaixo segue o
 -- da V1 do banco principal: cria o papel que falta (a criação simultânea em outro banco chega como
--- unique_violation), emite ALTER ROLE só com os atributos que diferem, confere SUPERUSER e
--- REPLICATION sem alterar e falha se um destes papéis for membro de outro. A lista de filiações
--- esperadas é a de ExpectedRoleMemberships. A migração não define senha: quem cria a senha e a
--- injeta é o ambiente.
+-- unique_violation), falha se o papel que já existe tem um atributo que amplia poder ou é membro de
+-- outro papel, e dá, com aviso, o atributo que só falta. A lista de filiações esperadas é a de
+-- ExpectedRoleMemberships. A migração não define senha: quem cria a senha e a injeta é o ambiente.
 --   ks_migrator  dono das tabelas; nunca usado em runtime
 --   ks_app       runtime: cria, lê e apaga chaves de signatário, grava KEK e lápides
 --
@@ -40,8 +39,9 @@ DO $$
 DECLARE
   expected    record;
   actual      record;
-  clauses     text;
+  excess      text;
   memberships text;
+  clauses     text;
 BEGIN
   FOR expected IN
     SELECT * FROM (VALUES
@@ -50,7 +50,9 @@ BEGIN
     ) AS role (name, can_login, bypass_rls, member_of)
   LOOP
     BEGIN
-      EXECUTE format('CREATE ROLE %I', expected.name);
+      EXECUTE format('CREATE ROLE %I', expected.name)
+        || CASE WHEN expected.can_login THEN ' LOGIN' ELSE '' END
+        || CASE WHEN expected.bypass_rls THEN ' BYPASSRLS' ELSE '' END;
     EXCEPTION WHEN duplicate_object OR unique_violation THEN
       NULL;
     END;
@@ -58,13 +60,20 @@ BEGIN
       INTO actual
       FROM pg_catalog.pg_roles
      WHERE rolname = expected.name;
-    IF actual.rolsuper THEN
-      RAISE EXCEPTION 'role % has the SUPERUSER attribute; remove it before this migration',
-        expected.name;
-    END IF;
-    IF actual.rolreplication THEN
-      RAISE EXCEPTION 'role % has the REPLICATION attribute; remove it before this migration',
-        expected.name;
+    SELECT pg_catalog.string_agg(attribute.name, ', ' ORDER BY attribute.name)
+      INTO excess
+      FROM (VALUES
+        ('SUPERUSER', actual.rolsuper),
+        ('REPLICATION', actual.rolreplication),
+        ('BYPASSRLS', actual.rolbypassrls AND NOT expected.bypass_rls),
+        ('CREATEROLE', actual.rolcreaterole),
+        ('CREATEDB', actual.rolcreatedb),
+        ('LOGIN', actual.rolcanlogin AND NOT expected.can_login)
+      ) AS attribute (name, present)
+     WHERE attribute.present;
+    IF excess IS NOT NULL THEN
+      RAISE EXCEPTION 'role % has the % attribute; remove it before this migration',
+        expected.name, excess;
     END IF;
     SELECT pg_catalog.string_agg(granted.rolname, ', ' ORDER BY granted.rolname)
       INTO memberships
@@ -78,17 +87,13 @@ BEGIN
         expected.name, memberships;
     END IF;
     clauses := '';
-    IF actual.rolcanlogin <> expected.can_login THEN
-      clauses := clauses || CASE WHEN expected.can_login THEN ' LOGIN' ELSE ' NOLOGIN' END;
+    IF expected.can_login AND NOT actual.rolcanlogin THEN
+      RAISE WARNING 'role % lacks the LOGIN attribute; this migration adds it', expected.name;
+      clauses := clauses || ' LOGIN';
     END IF;
-    IF actual.rolcreatedb THEN
-      clauses := clauses || ' NOCREATEDB';
-    END IF;
-    IF actual.rolcreaterole THEN
-      clauses := clauses || ' NOCREATEROLE';
-    END IF;
-    IF actual.rolbypassrls <> expected.bypass_rls THEN
-      clauses := clauses || CASE WHEN expected.bypass_rls THEN ' BYPASSRLS' ELSE ' NOBYPASSRLS' END;
+    IF expected.bypass_rls AND NOT actual.rolbypassrls THEN
+      RAISE WARNING 'role % lacks the BYPASSRLS attribute; this migration adds it', expected.name;
+      clauses := clauses || ' BYPASSRLS';
     END IF;
     IF clauses <> '' THEN
       EXECUTE format('ALTER ROLE %I', expected.name) || clauses;

@@ -87,7 +87,7 @@ Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-cr
 A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
 
 1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V22 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
-2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, confere os atributos, altera só o que difere e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
+2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, confere os atributos e mantém as senhas. O script do Compose cria os papéis com os atributos certos, então ela não altera nenhum; um atributo a mais num deles faria a migração falhar. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 
 ### Checksum mismatch: recriar o banco local

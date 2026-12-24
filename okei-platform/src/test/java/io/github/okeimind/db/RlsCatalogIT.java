@@ -1,6 +1,7 @@
 package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -1779,27 +1780,24 @@ class RlsCatalogIT {
   }
 
   /**
-   * Muda o estado do cluster (papel app_api) durante o teste e o restaura no fim. Os testes desta
-   * classe rodam em sequência, que é o padrão do JUnit.
+   * Muda o estado do cluster (papéis app_api e app_bootstrap) durante o teste e o restaura no fim.
+   * Os testes desta classe rodam em sequência, que é o padrão do JUnit.
    */
   @Test
-  void migrationAppliesToASecondDatabaseOfTheSameClusterAndRestoresRoleAttributes()
+  void migrationAppliesToASecondDatabaseOfTheSameClusterAndAddsTheMissingAttributes()
       throws SQLException {
     String secondUrl = database.createDatabase("okei_second");
     try (Connection admin = database.admin();
         Statement statement = admin.createStatement()) {
-      statement.execute("ALTER ROLE app_api BYPASSRLS");
-      statement.execute("ALTER ROLE app_queue LOGIN BYPASSRLS CREATEDB");
+      statement.execute("ALTER ROLE app_api NOLOGIN");
+      statement.execute("ALTER ROLE app_bootstrap NOBYPASSRLS");
     }
 
     try {
       database.migrateDatabase(secondUrl);
 
-      assertThat(roles().get("app_api").bypassRls()).isFalse();
-      RoleAttributes queue = roles().get(QUEUE);
-      assertThat(queue.canLogin()).isFalse();
-      assertThat(queue.bypassRls()).isFalse();
-      assertThat(queue.createDb()).isFalse();
+      assertThat(roles().get("app_api").canLogin()).isTrue();
+      assertThat(roles().get("app_bootstrap").bypassRls()).isTrue();
       try (Connection second =
           DriverManager.getConnection(secondUrl, POSTGRES.getUsername(), POSTGRES.getPassword())) {
         assertThat(
@@ -1829,8 +1827,25 @@ class RlsCatalogIT {
     } finally {
       try (Connection admin = database.admin();
           Statement statement = admin.createStatement()) {
+        statement.execute("ALTER ROLE app_api LOGIN");
+        statement.execute("ALTER ROLE app_bootstrap BYPASSRLS");
+      }
+    }
+  }
+
+  /** O atributo dado a mais depois da primeira cadeia para a do segundo banco, sem ser tirado. */
+  @Test
+  void migrationOfASecondDatabaseRefusesARoleThatGainedAnAttribute() throws SQLException {
+    String url = database.createDatabase("okei_refused");
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("ALTER ROLE app_api BYPASSRLS");
+      try {
+        assertThatThrownBy(() -> database.migrateDatabase(url))
+            .hasMessageContaining("role app_api has the BYPASSRLS attribute; remove it");
+        assertThat(roles().get("app_api").bypassRls()).isTrue();
+      } finally {
         statement.execute("ALTER ROLE app_api NOBYPASSRLS");
-        statement.execute("ALTER ROLE app_queue NOLOGIN NOBYPASSRLS NOCREATEDB");
       }
     }
   }

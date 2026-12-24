@@ -4,10 +4,11 @@
 #
 # Cria os papéis de login de runtime e o app_ops, da ferramenta de operação, com as senhas de
 # .okei-local/compose/postgres.env.
-# A migração V1__baseline_roles.sql encontra os papéis já criados, altera só o
-# atributo que difere e não mexe na senha; ela roda depois, pela aplicação no perfil local,
-# com o usuário administrador. O app_migrator fica sem senha: no ambiente local
-# as migrações rodam com o administrador.
+# A migração V1__baseline_roles.sql encontra os papéis já criados, com os
+# atributos certos, e não mexe neles nem na senha; um atributo a mais aqui faria
+# a migração falhar. Ela roda depois, pela aplicação no perfil local, com o
+# usuário administrador. O app_migrator fica sem senha: no ambiente local as
+# migrações rodam com o administrador.
 set -euo pipefail
 
 for name in OKEI_DB_API_PASSWORD OKEI_DB_WORKER_PASSWORD OKEI_DB_SEAL_PASSWORD \

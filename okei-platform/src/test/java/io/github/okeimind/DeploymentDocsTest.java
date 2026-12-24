@@ -57,6 +57,8 @@ class DeploymentDocsTest {
     assertThat(section(read(GUIDE), "## O que as migrações fazem com cada papel"))
         .contains("`unique_violation`", "`SUPERUSER`", "`REPLICATION`", "`ALTER ROLE`")
         .contains("role <papel> has the <atributo> attribute", "role <papel> is a member of")
+        .contains("`BYPASSRLS`, `CREATEROLE`, `CREATEDB`, ou `LOGIN`")
+        .contains("role <papel> lacks the <atributo> attribute; this migration adds it")
         .contains("`ExpectedRoleMemberships`", "A migração não define senha");
   }
 
@@ -85,7 +87,8 @@ class DeploymentDocsTest {
   @Test
   void guideSaysWhatEachFailureMeans() throws IOException {
     assertThat(section(read(GUIDE), "## Quando a migração falha"))
-        .contains("does not own database", "has the SUPERUSER attribute", "is a member of")
+        .contains(
+            "does not own database", "role <papel> has the <atributo> attribute", "is a member of")
         .contains("role ks_maintainer lacks", "pg_monitor", "V9__wal_cycle_grants_check.sql")
         .contains("a chave destruída fica no `pg_wal` sem prazo em tempo")
         .contains("não serve para o keystore");

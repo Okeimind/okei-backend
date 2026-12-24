@@ -32,12 +32,12 @@ class MigrationChecksumTest {
   /** SHA-256 e arquivo de cada migração publicada, por cadeia e na ordem das versões. */
   private static final String PUBLISHED =
       """
-      19b1fccce9fdb4af6c2a6f720d4afa572549df033cdab8c0a833c860d0468bbb  migration/V1__baseline_roles.sql
+      1d1bfd3abf2a297dfd605fdb259d23d099b4e4c41f892cc696561284b89359e0  migration/V1__baseline_roles.sql
       1f764d31fcffa23028fcd6b4d203721ad72bdff6660334e6f5c90c6a7a2f80e1  migration/V2__jobs.sql
       ab90cc6828a6bb9db990c6512ccecd49d02f04397b71e62cc4f0b84a894ee037  migration/V3__storage_location.sql
       6a80cd72e65a74d561c9654d23673fef76580235fec664acdfcbd0ce1b41dd6c  migration/V4__storage_location_normalized_endpoint.sql
       94e366d5a63260e344f31030a9ecd24451adc7c7b273f6b5f4f2c4072bed8f03  migration/V5__tenancy.sql
-      babd81e60ff6d01ac45bab3b84670b5fa415240142afd2415b30b15d6f315737  migration/V6__bootstrap_and_queue_functions.sql
+      4a7f97b2514531f863d2d8f59ef0638438e0e82df64f6a66f19f1a0f047803ab  migration/V6__bootstrap_and_queue_functions.sql
       29820bf437f91137f8b1c648e60ad9c231b59125c8f831068341a6ddc5b13500  migration/V7__api_credential.sql
       f018532fadec2abfe9d9751ef7c708632e443cae48be6537af78000662ad2047  migration/V10__envelopes.sql
       563e9869d2fe184bc8f4fa25a35c8f033d39bd75e8799c6a7fb9bf2a6c002b17  migration/V11__audit_trail.sql
@@ -49,9 +49,9 @@ class MigrationChecksumTest {
       6d0fb91c7ad8604b5ea9df029e3d13af4f3183470205f975efbe17e9c6d196dc  migration/V19__outbox_event.sql
       45ec374649d961c7927afa416f9c38ad0f1f1364f1e670b7e869ddea5a669044  migration/V21__rate_limit_bucket.sql
       2e0d0f1fe6a8e2ce1275b86a6a4f1b885a268cacb001fbebc26d9a941e368af4  migration/V22__operator_and_ops_role.sql
-      4531cac71ba3ddd4e81011ab9eacdd93fca151b1b0e7eea66e53b9dede1cc473  keystore/V1__keystore.sql
+      259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
-      4f691ea0b22e16a4f61f4b6c037a43b125bfb014b41e3cd69fb9d4f170ed8c0f  keystore/V3__rewrite_role.sql
+      56f6efcf13624ce53871dac6c843cf71a2a2c7428e988b77ad3d4ca1d2d45ffb  keystore/V3__rewrite_role.sql
       c2fb412c5cc25cd5690ab2fa739489a49631cc590dfb7a12b0c653c66b9b057c  keystore/V4__secret_column_statistics.sql
       60aa125b9afcbf80d73d2580e99b63dab1e5c0c564b3502e418deac96170b8c5  keystore/V5__rewrite_rounds_and_runtime_timeouts.sql
       1997c991238a3beda4b83193c9eb1730971882386b8b0bee0fc70caa4ce4de93  keystore/V6__signer_key_hash_partitions.sql

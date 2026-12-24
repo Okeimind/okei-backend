@@ -5,9 +5,10 @@
 # Cria os papéis do keystore com as senhas de
 # .okei-local/compose/postgres-keystore.env: ks_migrator, dono das tabelas,
 # ks_app, o runtime, e ks_maintainer, a reescrita diária da signer_key. As
-# migrações de db/keystore encontram os papéis já criados, alteram só o
-# atributo que difere e não mexem na senha; elas rodam depois, pela aplicação no perfil
-# local, com o administrador do keystore.
+# migrações de db/keystore encontram os papéis já criados, com os
+# atributos certos, e não mexem neles nem na senha; um atributo a mais aqui
+# faria a migração falhar. Elas rodam depois, pela aplicação no perfil local, com
+# o administrador do keystore.
 set -euo pipefail
 
 for name in OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD OKEI_KEYSTORE_DB_APP_PASSWORD \

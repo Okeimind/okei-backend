@@ -103,24 +103,68 @@ class ManagedAdminKeystoreMigrationIT {
 
   // Papéis que já existem
 
+  /**
+   * O atributo que amplia poder para a migração, com ou sem {@code ADMIN} de quem migra sobre o
+   * papel, e não sai dele.
+   */
   @ParameterizedTest
   @CsvSource({
     "ks_migrator, SUPERUSER",
-    "ks_app, REPLICATION",
+    "ks_migrator, REPLICATION",
+    "ks_migrator, BYPASSRLS",
+    "ks_migrator, CREATEROLE",
+    "ks_migrator, CREATEDB",
     "ks_maintainer, SUPERUSER",
-    "ks_maintainer, REPLICATION"
+    "ks_maintainer, REPLICATION",
+    "ks_maintainer, BYPASSRLS",
+    "ks_maintainer, CREATEROLE",
+    "ks_maintainer, CREATEDB"
   })
-  void attributeOnlyASuperuserRemovesMakesTheMigrationFailNamingIt(String role, String attribute)
+  void attributeThatWidensPowerMakesTheMigrationFailNamingItAndStays(String role, String attribute)
       throws SQLException {
     String password = KeystorePostgres.generatedPassword();
     administrator.superuser(
-        "postgres", "CREATE ROLE " + role + " LOGIN " + attribute + " PASSWORD '" + password + "'");
+        "postgres", "CREATE ROLE " + role + " " + attribute + " PASSWORD '" + password + "'");
 
-    assertThatThrownBy(() -> migrate(ONE))
-        .satisfies(failure ->
-            assertThat(ManagedAdministrator.messages(failure))
-                .contains("role " + role + " has the " + attribute + " attribute")
-                .doesNotContain(password));
+    for (String grant :
+        List.of(
+            "SELECT 1",
+            "GRANT " + role + " TO " + administrator.name() + " WITH ADMIN TRUE, SET FALSE")) {
+      administrator.superuser("postgres", grant);
+      assertThatThrownBy(() -> migrate(ONE))
+          .as(grant)
+          .satisfies(failure ->
+              assertThat(ManagedAdministrator.messages(failure))
+                  .contains("role " + role + " has the " + attribute + " attribute; remove it")
+                  .doesNotContain(password));
+      assertThat(administrator.attributes(role))
+          .contains(ManagedAdministrator.attributeName(attribute) + "=true");
+    }
+  }
+
+  /** O {@code LOGIN} que só falta é dado, e o log do Flyway traz o aviso com o papel. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ks_migrator", "ks_app", "ks_maintainer"})
+  void missingLoginIsAddedWithAWarningNamingTheRole(String role) throws SQLException {
+    administrator.run(ONE, "CREATE ROLE " + role + " NOLOGIN");
+
+    assertThat(administrator.migrationWarnings(ONE, LOCATION))
+        .filteredOn(warning -> warning.contains(" lacks "))
+        .singleElement()
+        .asString()
+        .contains("role " + role + " lacks the LOGIN attribute; this migration adds it");
+
+    assertThat(administrator.attributes(role)).isEqualTo(LOGIN_ONLY);
+  }
+
+  /** Num cluster novo e num segundo banco dele nada falta, e o log não traz aviso de atributo. */
+  @Test
+  void rolesTheChainCreatesNeedNoCorrection() {
+    for (String database : List.of(ONE, TWO)) {
+      assertThat(administrator.migrationWarnings(database, LOCATION))
+          .as(database)
+          .noneMatch(warning -> warning.contains(" lacks "));
+    }
   }
 
   @ParameterizedTest

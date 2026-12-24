@@ -12,7 +12,7 @@ O banco principal e o keystore têm cada um a sua cadeia de migrações do Flywa
 
 `SUPERUSER` não é preciso. O administrador do Compose local e o dos contêineres de teste são superusuários, e a mesma cadeia passa com eles.
 
-`CREATEDB` só é preciso se um papel da aplicação já existir com `CREATEDB` a mais: o PostgreSQL só deixa mudar esse atributo quem o tem.
+`CREATEDB` só é preciso se o `app_ops` já existir com `CREATEDB` a mais: a V22 tira o atributo, e o PostgreSQL só deixa mudá-lo quem o tem.
 
 Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco. Se um ambiente não os der, ele não serve sem uma revisão da arquitetura.
 
@@ -41,10 +41,12 @@ Com essas opções, o administrador só repassa o `pg_checkpoint` e não roda `C
 
 Papéis são objetos do cluster, e a mesma cadeia roda em mais de um banco dele. Para cada papel, a migração:
 
-1. cria o papel, se ele não existe. Outro banco do cluster pode criar o mesmo papel ao mesmo tempo; a recusa chega como `unique_violation`, e a migração segue com o papel que o outro criou;
-2. confere `SUPERUSER` e `REPLICATION`, sem alterar. Só um superusuário tira esses atributos. Com um dos dois, a migração falha com `role <papel> has the <atributo> attribute; remove it before this migration`;
+1. cria o papel com os atributos dele, se ele não existe. Outro banco do cluster pode criar o mesmo papel ao mesmo tempo; a recusa chega como `unique_violation`, e a migração segue com o papel que o outro criou;
+2. recusa o papel que já existe com um atributo a mais que amplia poder: `SUPERUSER`, `REPLICATION`, `BYPASSRLS`, `CREATEROLE`, `CREATEDB`, ou `LOGIN` no `app_bootstrap` e no `app_queue`, que não conectam. A migração falha com `role <papel> has the <atributo> attribute; remove it before this migration` e não tira o atributo, mesmo que quem migra possa tirá-lo: alguém o deu, e quem opera o banco precisa saber por quê;
 3. confere a filiação, sem alterar. Nenhum papel da aplicação é membro de outro papel, e a única exceção é o `ks_maintainer`, membro do `pg_checkpoint`. Uma filiação a mais falha com `role <papel> is a member of <outro>; remove the membership before this migration`. Um `app_api` membro do `app_migrator`, por exemplo, assumiria o dono das tabelas e tiraria a RLS forçada;
-4. altera só o que difere entre `LOGIN`, `CREATEDB`, `CREATEROLE` e `BYPASSRLS`. Se nada difere, não emite `ALTER ROLE`.
+4. dá o atributo que só falta: `LOGIN` num papel que conecta, ou `BYPASSRLS` no `app_bootstrap`. Antes do `ALTER ROLE`, o log do Flyway traz o aviso `role <papel> lacks the <atributo> attribute; this migration adds it`. Um papel desligado de propósito com `NOLOGIN` volta a conectar quando as migrações rodam num banco novo do cluster. Se nada falta, não há aviso nem `ALTER ROLE`.
+
+A V22, que cria o `app_ops`, foi publicada antes da regra dos itens 2 e 4. Ela recusa `SUPERUSER`, `REPLICATION` e filiação a mais, mas tira `BYPASSRLS`, `CREATEROLE` e `CREATEDB` e dá o `LOGIN` sem aviso. Quem cria o `app_ops` antes confere os atributos dele.
 
 As mensagens nomeiam o papel e o atributo, sem senha. A lista das filiações esperadas fica em `ExpectedRoleMemberships`, no módulo `shared`; o build recusa uma migração com lista diferente.
 
@@ -90,8 +92,9 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 | Mensagem | O que fazer |
 |---|---|
 | `role <administrador> does not own database <banco>; migrations must be applied by the database owner` | Passar a posse do banco a quem migra, com `ALTER DATABASE <banco> OWNER TO <administrador>`. Sem o `CREATE` no schema `public`, a recusa vem antes, na criação do histórico do Flyway (`permission denied for schema public`), pela mesma causa. |
-| `permission denied to alter role`, com `BYPASSRLS` no detalhe | O administrador não tem `BYPASSRLS`. |
-| `role <papel> has the SUPERUSER attribute` ou `REPLICATION` | Descobrir quem deu o atributo e por quê, e tirá-lo como superusuário. |
+| `permission denied to create role`, com `BYPASSRLS` no detalhe | O administrador não tem `BYPASSRLS`. |
+| `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
+| `permission denied to alter role` | Falta um atributo num papel que outro administrador criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como quem criou o papel. |
 | `role <papel> is a member of <outro>` | Descobrir quem deu a filiação e por quê, e tirá-la com `REVOKE`. |
 | `role ks_maintainer lacks <direito>; the WAL cycle of the keystore cannot run without it` | Ver abaixo. |
 
@@ -115,7 +118,7 @@ Quem tem um banco local de antes da correção vê o Flyway falhar com `Migratio
 
 ## Regras para migração nova
 
-- Criar papel segue o bloco da V1: `unique_violation` junto de `duplicate_object`, `ALTER ROLE` só com o que difere, `SUPERUSER` e `REPLICATION` só conferidos, filiação conferida. O papel novo entra em `ExpectedRoleMemberships`.
+- Criar papel segue o bloco da V1: `unique_violation` junto de `duplicate_object`, recusa do atributo a mais que amplia poder, aviso antes de dar o que falta, filiação conferida. Nenhuma migração tira atributo de papel. O papel novo entra em `ExpectedRoleMemberships`.
 - `REVOKE` e `GRANT` numa função vêm antes do `OWNER TO`, ainda como dono das tabelas, e o `OWNER TO` é a última instrução sobre ela. Assim a migração não depende da herança do novo dono.
 
 O `MigrationRoleBlocksTest` confere as duas coisas nas fontes. O `ManagedAdminMigrationIT` e o `ManagedAdminKeystoreMigrationIT` aplicam as duas cadeias com um administrador sem superusuário, em dois bancos do mesmo cluster, e rodam sobre o resultado os testes de catálogo de papéis, funções, RLS e esquema.

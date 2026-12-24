@@ -1,5 +1,9 @@
 package io.github.okeimind.db;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
@@ -7,9 +11,11 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.Future;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
+import org.slf4j.LoggerFactory;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
@@ -82,6 +88,23 @@ final class ManagedAdministrator {
 
   FluentConfiguration flyway(String database, String location) {
     return Flyway.configure().dataSource(url(database), NAME, password).locations(location);
+  }
+
+  /** Aplica a cadeia e devolve os avisos que o Flyway escreveu no log. */
+  List<String> migrationWarnings(String database, String location) {
+    Logger logger = (Logger) LoggerFactory.getLogger("org.flywaydb");
+    ListAppender<ILoggingEvent> log = new ListAppender<>();
+    log.start();
+    logger.addAppender(log);
+    try {
+      flyway(database, location).load().migrate();
+    } finally {
+      logger.detachAppender(log);
+    }
+    return log.list.stream()
+        .filter(event -> event.getLevel().isGreaterOrEqual(Level.WARN))
+        .map(ILoggingEvent::getFormattedMessage)
+        .toList();
   }
 
   /** Comandos deste administrador. */
@@ -172,6 +195,11 @@ final class ManagedAdministrator {
         statement.execute(sql);
       }
     }
+  }
+
+  /** Nome do atributo em {@link #attributes(String)}. */
+  static String attributeName(String clause) {
+    return clause.equals("SUPERUSER") ? "super" : clause.toLowerCase(Locale.ROOT);
   }
 
   /** Mensagens da falha e das causas dela, como o operador as lê. */

@@ -8,7 +8,6 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -176,28 +175,107 @@ class ManagedAdminMigrationIT {
                 .contains("permission denied to grant role \"" + role + "\""));
   }
 
+  /**
+   * O atributo que amplia poder num papel que não deve tê-lo para a migração, com ou sem {@code
+   * ADMIN} de quem migra sobre o papel, e não sai dele. O papel de login vem sem {@code LOGIN}: a
+   * recusa vem antes da correção do que falta.
+   */
   @ParameterizedTest
   @CsvSource({
     "app_api, SUPERUSER",
     "app_api, REPLICATION",
+    "app_api, BYPASSRLS",
+    "app_api, CREATEROLE",
+    "app_api, CREATEDB",
     "app_bootstrap, SUPERUSER",
     "app_bootstrap, REPLICATION",
+    "app_bootstrap, CREATEROLE",
+    "app_bootstrap, CREATEDB",
+    "app_bootstrap, LOGIN",
     "app_queue, SUPERUSER",
-    "app_queue, REPLICATION"
+    "app_queue, REPLICATION",
+    "app_queue, BYPASSRLS",
+    "app_queue, CREATEROLE",
+    "app_queue, CREATEDB",
+    "app_queue, LOGIN"
   })
-  void attributeOnlyASuperuserRemovesMakesTheMigrationFailNamingIt(String role, String attribute)
+  void attributeThatWidensPowerMakesTheMigrationFailNamingItAndStays(String role, String attribute)
       throws SQLException {
     String password = MigratedPostgres.generatedPassword();
     administrator.superuser(
         "postgres", "CREATE ROLE " + role + " " + attribute + " PASSWORD '" + password + "'");
 
+    for (String grant : List.of("SELECT 1", adminOver(role))) {
+      administrator.superuser("postgres", grant);
+      assertThatThrownBy(() -> migrate(ONE))
+          .as(grant)
+          .satisfies(failure ->
+              assertThat(ManagedAdministrator.messages(failure))
+                  .contains("role " + role + " has the " + attribute + " attribute; remove it")
+                  .doesNotContain(password));
+      assertThat(administrator.attributes(role))
+          .contains(ManagedAdministrator.attributeName(attribute) + "=true");
+    }
+  }
+
+  @Test
+  void everyExtraAttributeOfARoleIsNamedAtOnce() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE app_queue LOGIN CREATEDB BYPASSRLS");
+
     assertThatThrownBy(() -> migrate(ONE))
         .satisfies(failure ->
             assertThat(ManagedAdministrator.messages(failure))
-                .contains("role " + role + " has the " + attribute + " attribute")
-                .doesNotContain(password));
+                .contains("role app_queue has the BYPASSRLS, CREATEDB, LOGIN attribute;"));
+  }
+
+  /** O atributo que só falta é dado, e o log do Flyway traz o aviso com o papel e o atributo. */
+  @ParameterizedTest
+  @CsvSource({
+    "app_migrator, NOLOGIN, LOGIN",
+    "app_api, NOLOGIN, LOGIN",
+    "app_worker, NOLOGIN, LOGIN",
+    "app_seal, NOLOGIN, LOGIN",
+    "app_validator, NOLOGIN, LOGIN",
+    "app_bootstrap, NOBYPASSRLS, BYPASSRLS"
+  })
+  void missingAttributeIsAddedWithAWarningNamingIt(String role, String without, String missing)
+      throws SQLException {
+    administrator.run(ONE, "CREATE ROLE " + role + " " + without);
     assertThat(administrator.attributes(role))
-        .contains((attribute.equals("SUPERUSER") ? "super" : "replication") + "=true");
+        .contains(ManagedAdministrator.attributeName(missing) + "=false");
+
+    assertThat(administrator.migrationWarnings(ONE, LOCATION))
+        .filteredOn(warning -> warning.contains(" lacks "))
+        .singleElement()
+        .asString()
+        .contains("role " + role + " lacks the " + missing + " attribute; this migration adds it");
+
+    assertThat(pendingMigrations(ONE)).isZero();
+    assertThat(administrator.attributes(role))
+        .contains(ManagedAdministrator.attributeName(missing) + "=true");
+  }
+
+  /** Num cluster novo e num segundo banco dele nada falta, e o log não traz aviso de atributo. */
+  @Test
+  void rolesTheChainCreatesNeedNoCorrection() {
+    for (String database : List.of(ONE, TWO)) {
+      assertThat(administrator.migrationWarnings(database, LOCATION))
+          .as(database)
+          .noneMatch(warning -> warning.contains(" lacks "));
+    }
+  }
+
+  /** Sem {@code ADMIN} sobre o papel, a recusa de dar o que falta é a do PostgreSQL. */
+  @Test
+  void missingAttributeOfARoleOfAnotherAdministratorMakesTheMigrationFail() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE app_api NOLOGIN");
+
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains("permission denied to alter role")
+                .contains("\"app_api\""));
+    assertThat(administrator.attributes("app_api")).contains("login=false");
   }
 
   /**
@@ -242,48 +320,6 @@ class ManagedAdminMigrationIT {
                 .contains("role " + role + " is a member of bait_group"));
   }
 
-  /** O atributo a mais de um papel que o próprio administrador criou sai na migração. */
-  @ParameterizedTest
-  @CsvSource({
-    "app_api, CREATEDB",
-    "app_api, CREATEROLE",
-    "app_api, BYPASSRLS",
-    "app_queue, CREATEDB",
-    "app_queue, CREATEROLE",
-    "app_queue, BYPASSRLS"
-  })
-  void extraAttributeIsRemovedWhenTheAdministratorHasAdminOverTheRole(String role, String attribute)
-      throws SQLException {
-    boolean login = role.equals("app_api");
-    administrator.run(
-        ONE, "CREATE ROLE " + role + " " + (login ? "LOGIN " : "NOLOGIN ") + attribute);
-    assertThat(administrator.attributes(role))
-        .contains(attribute.toLowerCase(Locale.ROOT) + "=true");
-
-    migrate(ONE);
-
-    assertThat(administrator.attributes(role))
-        .isEqualTo(login ? LOGIN_ONLY : LOGIN_ONLY.replace("login=true", "login=false"));
-  }
-
-  /**
-   * Sem {@code ADMIN} sobre o papel, o atributo a mais não sai, e a migração não passa por cima.
-   */
-  @ParameterizedTest
-  @ValueSource(strings = {"CREATEDB", "CREATEROLE", "BYPASSRLS"})
-  void extraAttributeOfARoleOfAnotherAdministratorMakesTheMigrationFail(String attribute)
-      throws SQLException {
-    administrator.superuser("postgres", "CREATE ROLE app_api LOGIN " + attribute);
-
-    assertThatThrownBy(() -> migrate(ONE))
-        .satisfies(failure ->
-            assertThat(ManagedAdministrator.messages(failure))
-                .contains("permission denied to alter role")
-                .contains("\"app_api\""));
-    assertThat(administrator.attributes("app_api"))
-        .contains(attribute.toLowerCase(Locale.ROOT) + "=true");
-  }
-
   // Pré-condições do administrador
 
   /** O administrador sem {@code BYPASSRLS} não o dá ao app_bootstrap, e nada fica no banco. */
@@ -294,7 +330,7 @@ class ManagedAdminMigrationIT {
       assertThatThrownBy(() -> migrate(ONE))
           .satisfies(failure ->
               assertThat(ManagedAdministrator.messages(failure))
-                  .contains("permission denied to alter role")
+                  .contains("permission denied to create role")
                   .contains("BYPASSRLS"));
     } finally {
       administrator.superuser("postgres", "ALTER ROLE " + administrator.name() + " BYPASSRLS");
@@ -365,6 +401,10 @@ class ManagedAdminMigrationIT {
   }
 
   // Apoio
+
+  private static String adminOver(String role) {
+    return "GRANT " + role + " TO " + administrator.name() + " WITH ADMIN TRUE, SET FALSE";
+  }
 
   private static void migrate(String database) {
     administrator.flyway(database, LOCATION).load().migrate();
