@@ -311,6 +311,30 @@ class CiMainGreenScriptTest {
     assertExit(1, STRESS + ": failure");
   }
 
+  /** A branch de um fork também pode se chamar main, e push em outra branch não é a main. */
+  @ParameterizedTest
+  @CsvSource({"pull_request, main", "workflow_dispatch, main", "push, outra"})
+  void onlyAPushToMainIsEnoughForGreen(String event, String branch) throws Exception {
+    record("ci-runs", runs(run(11, event, branch, "completed", "success")));
+
+    assertExit(2, "sem execução do push na main");
+  }
+
+  /** Uma nova tentativa de um job pode começar antes de a execução voltar a ficar em andamento. */
+  @Test
+  void aJobInProgressInACompletedRunHasNoResult() throws Exception {
+    record(
+        "ci-jobs",
+        jobs(
+            job(BUILD, "success"),
+            job(STRESS, "success"),
+            job(STRESS, 2, "in_progress", null),
+            job(JDK21, "success"),
+            job(RESULT, "success")));
+
+    assertExit(2, STRESS + " em andamento (in_progress)");
+  }
+
   @Test
   void theRunOfThePushToMainWinsOverTheOthers() throws Exception {
     record(
