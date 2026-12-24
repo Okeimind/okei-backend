@@ -847,6 +847,37 @@ class LogPiiScanTest {
     }
   }
 
+  /**
+   * Job em três fases, com o valor da primeira fase na mensagem da exceção de cada fase: sucesso,
+   * falha em cada uma, repetição e lease que não confere. A fila registra o id, o tipo, a tentativa
+   * e a classe do erro. O valor não chega ao log, ao erro gravado na fila nem à exceção que
+   * atravessa a transação.
+   */
+  @Test
+  void valueOfAPhasedJobStaysOutOfLogsRecordedErrorsAndExceptions() {
+    JobPhasesLogScan scan = JobPhasesLogScan.run();
+
+    assertThat(scan.canaries).hasSize(6).doesNotHaveDuplicates();
+    assertThat(scan.applied).as("execuções que gravaram: sucesso e repetição").isEqualTo(2);
+    assertThat(scan.exceptionTexts).as("prepare, apply e lease").hasSize(3);
+    assertThat(scan.recordedErrors)
+        .containsExactly(
+            "java.lang.IllegalStateException",
+            "java.lang.IllegalStateException",
+            "java.lang.IllegalStateException");
+    assertThat(String.join("", scan.controlLines))
+        .as("controle")
+        .contains(scan.canaries.getFirst());
+    String output =
+        String.join("", scan.lines) + String.join("", scan.exceptionTexts) + scan.valueTexts;
+    assertThat(output)
+        .contains("failed on attempt 1", "lost its lease before finishing")
+        .doesNotContain(scan.canaries);
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
   private static String scopeOf(AuditLogScan scan) {
     return scan.lines.stream()
         .filter(line -> line.contains("scope=envelope:"))
