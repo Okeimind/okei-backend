@@ -53,6 +53,12 @@ class JobPhasesIT {
     new java.security.SecureRandom().nextBytes(HMAC_KEY);
   }
 
+  /**
+   * Prazo da primeira fase que espera o outro worker. Com o prazo comum, numa máquina lenta, a fase
+   * cairia por tempo antes da conferência do lease, e o caso passaria sem provar nada.
+   */
+  private static final Duration WAITS_FOR_THE_OTHER_WORKER = Duration.ofSeconds(28);
+
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
   private static PhasedJobs jobs;
@@ -234,7 +240,7 @@ class JobPhasesIT {
                 // gravar.
                 jobs.rewind(job.id(), PhasedJobs.LEASE);
                 try (ExecutorService other = Executors.newSingleThreadExecutor()) {
-                  assertThat(other.submit(() -> second.runOnce(type)).get(30, TimeUnit.SECONDS))
+                  assertThat(other.submit(() -> second.runOnce(type)).get(20, TimeUnit.SECONDS))
                       .isEqualTo(1);
                 }
                 new JdbcTemplate(pool)
@@ -242,6 +248,11 @@ class JobPhasesIT {
                         "UPDATE phases_test.challenge SET hmac = '\\x00' WHERE id = ?",
                         challengeOf(job));
                 return EphemeralValue.of("first");
+              }
+
+              @Override
+              public Duration prepareDeadline() {
+                return WAITS_FOR_THE_OTHER_WORKER;
               }
             });
 
@@ -294,8 +305,13 @@ class JobPhasesIT {
                 public EphemeralValue<String> prepare(Job job) throws Exception {
                   jobs.rewind(job.id(), PhasedJobs.LEASE);
                   secondRun.add(other.submit(() -> second.runOnce(type)));
-                  assertThat(secondIsCalling.await(30, TimeUnit.SECONDS)).isTrue();
+                  assertThat(secondIsCalling.await(20, TimeUnit.SECONDS)).isTrue();
                   return super.prepare(job);
+                }
+
+                @Override
+                public Duration prepareDeadline() {
+                  return WAITS_FOR_THE_OTHER_WORKER;
                 }
               });
 
