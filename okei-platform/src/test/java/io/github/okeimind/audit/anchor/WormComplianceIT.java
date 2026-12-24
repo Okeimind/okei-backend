@@ -29,6 +29,7 @@ import io.github.okeimind.shared.adapters.worm.SeaweedFs;
 import io.github.okeimind.shared.adapters.worm.SimulatedS3;
 import io.github.okeimind.shared.adapters.worm.SimulatedWorm;
 import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -121,8 +122,9 @@ class WormComplianceIT {
         .properties(TestCursorKeys.property())
         .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
         .initializers(KeystoreTestSupport.inMemoryKms())
+        .initializers(TestOutbound.fixedLookup())
         .properties(
-            "okei.tsa.production.url=https://203.0.113.10/tsa",
+            "okei.tsa.production.url=https://" + TestOutbound.PUBLIC_HOST + "/tsa",
             "okei.tsa.production.trust-anchors=" + pki.anchorOf(pki.production),
             "spring.task.scheduling.pool.size=1")
         .properties(properties);
@@ -176,7 +178,7 @@ class WormComplianceIT {
         .hasMessageContaining("needs a WormPort outside the local mode")
         .hasMessageContaining("okei.worm.provider.production.bucket")
         .hasMessageContaining("okei.worm.provider.sandbox.bucket")
-        .hasMessageNotContaining("203.0.113.10")
+        .hasMessageNotContaining(TestOutbound.PUBLIC_HOST)
         .hasMessageNotContaining("P3650D");
   }
 
