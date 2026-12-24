@@ -2,8 +2,10 @@ package io.github.okeimind.api.validation;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import archfixtures.fieldreasons.api.OwnRule;
 import io.github.okeimind.api.ApiProbe;
 import io.github.okeimind.api.ApiRole;
+import io.github.okeimind.api.error.OwnReason;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
 import java.io.IOException;
@@ -12,14 +14,19 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.security.SecureRandom;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
+import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -33,13 +40,30 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
-@Import({ApiProbe.class, BeanValidationTestController.class})
+@Import({
+  ApiProbe.class,
+  BeanValidationTestController.class,
+  BeanValidationContextTest.AgreementReason.class
+})
 @ApiRole
 class BeanValidationContextTest {
 
   private static final JsonMapper JSON = JsonMapper.builder().build();
   private static final String NOTES = "/v1/test/validation/notes";
+  private static final String CONTACTS = "/v1/test/validation/contacts";
+  private static final String WIDE = "/v1/test/validation/wide";
+  private static final String WIDE_BETWEEN = "/v1/test/validation/wide-between";
   private static final SecureRandom RANDOM = new SecureRandom();
+
+  /** Motivo próprio de uma restrição de teste, declarado como o módulo dono o declara. */
+  @TestConfiguration(proxyBeanMethods = false)
+  static class AgreementReason {
+
+    @Bean
+    OwnReason agreementRefused() {
+      return OwnReason.of(OwnRule.class, "test_agreement_refused");
+    }
+  }
 
   private final HttpClient client = HttpClient.newHttpClient();
 
@@ -155,6 +179,118 @@ class BeanValidationContextTest {
     assertThat(fields(refused(response))).containsExactly("label:required");
   }
 
+  // Nome, motivo e ordem do contrato
+
+  @Test
+  void renamedFieldsComeBackWithTheNameOfTheJson() throws Exception {
+    String body =
+        """
+        {"display_name": "", "code": "abc", "amount": 1, "address": {"postal_code": " "},
+         "items": [{"unit_name": "a", "label": "abc"}, {"unit_name": "", "label": "abc"}]}
+        """;
+
+    assertThat(fields(refused(post(CONTACTS, body, Map.of()))))
+        .containsExactly(
+            "display_name:required", "address.postal_code:required", "items[1].unit_name:required");
+  }
+
+  /** O corpo traz os campos na ordem inversa da declaração; a resposta segue a declaração. */
+  @Test
+  void refusalsFollowTheOrderOfTheSchemaAndNotTheOrderOfTheBody() throws Exception {
+    String body =
+        """
+        {"agreement": "x", "balance": 123.45,
+         "items": [{"label": "ab", "unit_name": ""}, {"label": "abc", "unit_name": " "}],
+         "amount": 0, "address": {"postal_code": ""}, "code": "ABCDE", "display_name": " "}
+        """;
+
+    assertThat(fields(refused(post(CONTACTS, body, Map.of()))))
+        .containsExactly(
+            "display_name:required",
+            "code:too_long",
+            "address.postal_code:required",
+            "amount:out_of_range",
+            "items[0].unit_name:required",
+            "items[0].label:too_short",
+            "items[1].unit_name:required",
+            "balance:invalid_format",
+            "agreement:test_agreement_refused");
+  }
+
+  /** Restrição fora da tabela: o motivo comum de formato, sem o nome dela na resposta. */
+  @Test
+  void constraintOutsideTheTableIsAnInvalidFormat() throws Exception {
+    HttpResponse<String> response =
+        post(CONTACTS, "{\"display_name\": \"a\", \"amount\": 1, \"balance\": 123.45}", Map.of());
+
+    assertThat(fields(refused(response))).containsExactly("balance:invalid_format");
+    assertThat(response.body()).doesNotContainIgnoringCase("digits").doesNotContain("123.45");
+  }
+
+  @Test
+  void emptyTextIsRequiredAndShortTextIsTooShort() throws Exception {
+    String body =
+        """
+        {"display_name": "a", "amount": 1,
+         "items": [{"unit_name": "a", "label": ""}, {"unit_name": "a", "label": "ab"}]}
+        """;
+
+    assertThat(fields(refused(post(CONTACTS, body, Map.of()))))
+        .containsExactly("items[0].label:required", "items[1].label:too_short");
+  }
+
+  @Test
+  void theFirstTwentyOfTheSchemaStayWhenThereAreMore() throws Exception {
+    JsonNode error = refused(post(WIDE, wideBody(25), Map.of())).get("error");
+
+    assertThat(items(error)).containsExactlyElementsOf(wide(25, 20));
+    assertThat(error.get("fields_truncated").asBoolean()).isTrue();
+  }
+
+  @Test
+  void parametersComeBeforeTheBodyInTheOrderOfTheirDeclaration() throws Exception {
+    JsonNode error =
+        refused(post(WIDE_BETWEEN + "?after=long&until=long", wideBody(3), Map.of())).get("error");
+
+    assertThat(items(error))
+        .containsExactly(
+            "until:too_long", "after:too_long", "w25:required", "w24:required", "w23:required");
+    assertThat(error.has("fields_truncated")).isFalse();
+  }
+
+  @Test
+  void theCutCountsTheParametersAndTheBodyTogether() throws Exception {
+    JsonNode error =
+        refused(post(WIDE_BETWEEN + "?after=long&until=long", wideBody(19), Map.of())).get("error");
+
+    List<String> expected = new ArrayList<>(List.of("until:too_long", "after:too_long"));
+    expected.addAll(wide(25, 18));
+    assertThat(items(error)).containsExactlyElementsOf(expected);
+    assertThat(error.get("fields_truncated").asBoolean()).isTrue();
+  }
+
+  /** A leitura estrita recusa antes da validação, e as duas listas não se misturam. */
+  @Test
+  void unknownFieldIsRefusedAloneBeforeTheFieldRules() throws Exception {
+    JsonNode body = refused(post("{\"label\": \"\", \"other\": 1}", Map.of()));
+
+    assertThat(fields(body)).containsExactly("other:unknown_field");
+  }
+
+  /** Itens de {@code count} campos a partir do {@code w<first>}, na ordem da declaração. */
+  private static List<String> wide(int first, int count) {
+    return IntStream.range(0, count)
+        .mapToObj(index -> "w%02d:required".formatted(first - index))
+        .toList();
+  }
+
+  /** Corpo com os {@code invalid} primeiros campos em branco e os outros válidos. */
+  private static String wideBody(int invalid) {
+    return IntStream.rangeClosed(1, 25)
+        .mapToObj(number -> "\"w%02d\": \"%s\"".formatted(number, number > 25 - invalid ? "" : "x"))
+        .collect(Collectors.joining(", ", "{", "}"));
+  }
+
   private JsonNode refused(HttpResponse<String> response) throws IOException {
     assertThat(response.statusCode()).as(response.body()).isEqualTo(422);
     assertThat(BeanValidationTestController.CALLS).hasValue(0);
@@ -169,7 +305,11 @@ class BeanValidationContextTest {
   }
 
   private static List<String> fields(JsonNode body) {
-    return body.get("error")
+    return items(body.get("error"));
+  }
+
+  private static List<String> items(JsonNode error) {
+    return error
         .get("fields")
         .valueStream()
         .map(field -> field.get("field").asString() + ":" + field.get("reason").asString())

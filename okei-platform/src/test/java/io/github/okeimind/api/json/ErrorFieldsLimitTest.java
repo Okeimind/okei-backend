@@ -20,6 +20,7 @@ import java.lang.management.MemoryType;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.function.IntFunction;
 import org.junit.jupiter.api.BeforeEach;
@@ -199,17 +200,31 @@ class ErrorFieldsLimitTest {
     assertThat(error.get("fields_truncated").asBoolean()).isTrue();
   }
 
+  /** Os 5.000 erros se dividem por 25 parâmetros, porque sai um item por parâmetro. */
   @Test
   void handlerMethodValidationWithFiveThousandErrorsIsCut() throws Exception {
-    Method method = Endpoint.class.getDeclaredMethod("list", int.class);
+    Method method =
+        Arrays.stream(Endpoint.class.getDeclaredMethods())
+            .filter(candidate -> candidate.getName().equals("list"))
+            .findFirst()
+            .orElseThrow();
+    int parameters = method.getParameterCount();
     List<ParameterValidationResult> results = new ArrayList<>();
-    List<DefaultMessageSourceResolvable> errors = new ArrayList<>();
-    for (int index = 0; index < 5_000; index++) {
-      errors.add(new DefaultMessageSourceResolvable(new String[] {"Max"}, "max"));
+    for (int parameter = 0; parameter < parameters; parameter++) {
+      List<DefaultMessageSourceResolvable> errors = new ArrayList<>();
+      for (int index = 0; index < 5_000 / parameters; index++) {
+        errors.add(new DefaultMessageSourceResolvable(new String[] {"Max"}, "max"));
+      }
+      results.add(
+          new ParameterValidationResult(
+              new MethodParameter(method, parameter),
+              500,
+              errors,
+              null,
+              null,
+              null,
+              (error, type) -> error));
     }
-    results.add(
-        new ParameterValidationResult(
-            new MethodParameter(method, 0), 500, errors, null, null, null, (e, type) -> e));
 
     JsonNode error =
         handled(
@@ -217,7 +232,8 @@ class ErrorFieldsLimitTest {
                     MethodValidationResult.create(new Endpoint(), method, results)))
             .get("error");
 
-    assertFields(error, index -> "limit:out_of_range");
+    assertThat(parameters).isEqualTo(25);
+    assertFields(error, index -> "p%02d:out_of_range".formatted(index));
     assertThat(error.get("fields_truncated").asBoolean()).isTrue();
   }
 
@@ -345,7 +361,32 @@ class ErrorFieldsLimitTest {
   static final class Endpoint {
     void create(Object draft) {}
 
-    void list(int limit) {}
+    void list(
+        int p00,
+        int p01,
+        int p02,
+        int p03,
+        int p04,
+        int p05,
+        int p06,
+        int p07,
+        int p08,
+        int p09,
+        int p10,
+        int p11,
+        int p12,
+        int p13,
+        int p14,
+        int p15,
+        int p16,
+        int p17,
+        int p18,
+        int p19,
+        int p20,
+        int p21,
+        int p22,
+        int p23,
+        int p24) {}
   }
 
   /**

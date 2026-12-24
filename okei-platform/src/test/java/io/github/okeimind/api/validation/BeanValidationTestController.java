@@ -1,10 +1,16 @@
 package io.github.okeimind.api.validation;
 
+import archfixtures.fieldreasons.api.OwnRule;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import io.github.okeimind.idempotency.Idempotent;
 import io.github.okeimind.idempotency.IdempotentResource;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.Digits;
+import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
+import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -44,6 +50,51 @@ class BeanValidationTestController {
 
   record Item(@NotBlank String name) {}
 
+  /**
+   * Nomes trocados pelo {@code @JsonProperty}, com a declaração fora da ordem alfabética, e uma
+   * lista antes do último campo.
+   */
+  record NewContact(
+      @JsonProperty("display_name") @NotBlank String displayName,
+      @Size(max = 3) @Pattern(regexp = "[a-z]+") String code,
+      @Valid Address address,
+      @Min(1) int amount,
+      List<@Valid Line> items,
+      @Digits(integer = 2, fraction = 1) BigDecimal balance,
+      @OwnRule String agreement) {}
+
+  record Address(@JsonProperty("postal_code") @NotBlank String postalCode) {}
+
+  record Line(@JsonProperty("unit_name") @NotBlank String unitName, @Size(min = 3) String label) {}
+
+  /** Um campo a mais do que o teto de {@code fields} mais quatro, do {@code w25} ao {@code w01}. */
+  record Wide(
+      @NotBlank String w25,
+      @NotBlank String w24,
+      @NotBlank String w23,
+      @NotBlank String w22,
+      @NotBlank String w21,
+      @NotBlank String w20,
+      @NotBlank String w19,
+      @NotBlank String w18,
+      @NotBlank String w17,
+      @NotBlank String w16,
+      @NotBlank String w15,
+      @NotBlank String w14,
+      @NotBlank String w13,
+      @NotBlank String w12,
+      @NotBlank String w11,
+      @NotBlank String w10,
+      @NotBlank String w09,
+      @NotBlank String w08,
+      @NotBlank String w07,
+      @NotBlank String w06,
+      @NotBlank String w05,
+      @NotBlank String w04,
+      @NotBlank String w03,
+      @NotBlank String w02,
+      @NotBlank String w01) {}
+
   record NoteCreated(UUID id, String label) implements IdempotentResource {}
 
   @PostMapping("/notes")
@@ -65,5 +116,34 @@ class BeanValidationTestController {
   ResponseEntity<?> createTagged(
       @Valid @RequestBody NewNote body, @RequestParam("tag") @Size(max = 8) String tag) {
     return create(body);
+  }
+
+  @PostMapping("/contacts")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createContact(@Valid @RequestBody NewContact body) {
+    CALLS.incrementAndGet();
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(new NoteCreated(UUID.randomUUID(), body.displayName()));
+  }
+
+  @PostMapping("/wide")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createWide(@Valid @RequestBody Wide body) {
+    CALLS.incrementAndGet();
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(new NoteCreated(UUID.randomUUID(), body.w01()));
+  }
+
+  /** Dois parâmetros com restrição, declarados depois do corpo e fora da ordem alfabética. */
+  @PostMapping("/wide-between")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createWideBetween(
+      @Valid @RequestBody Wide body,
+      @RequestParam("until") @Size(max = 2) String until,
+      @RequestParam("after") @Size(max = 2) String after) {
+    return createWide(body);
   }
 }

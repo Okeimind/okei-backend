@@ -3,10 +3,12 @@ package io.github.okeimind.api.error;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import archfixtures.fieldreasons.api.OtherRule;
 import archfixtures.fieldreasons.api.OwnRule;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import io.github.okeimind.shared.FieldViolation;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.Validation;
 import jakarta.validation.Validator;
@@ -42,6 +44,11 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.core.MethodParameter;
+import org.springframework.validation.BeanPropertyBindingResult;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.RequestBody;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * Tabela de restrição para motivo do 422 das regras de campo. A lista esperada (restrição, valor e
@@ -181,6 +188,44 @@ class FieldReasonsTest {
     assertThat(withOwn.of(null, null)).isEqualTo("invalid_format");
     assertThat(withOwn.of(new String[] {"Size"}, List.of())).isEqualTo("required");
   }
+
+  // Um item por campo
+
+  /** Um campo por par de violações. */
+  record Doubled(
+      @Size(max = 3) @Pattern(regexp = "[a-z]+") String longAndMalformed,
+      @NotBlank @Size(min = 3) String blankAndShort,
+      @OwnRule @Pattern(regexp = "[a-z]+") String ownAndMalformed,
+      @OwnRule @OtherRule String twoOwn) {}
+
+  @Test
+  void fieldWithTwoViolationsHasOneItemWithTheFirstReasonOfTheContract() throws Exception {
+    List<OwnReason> own =
+        List.of(
+            OwnReason.of(OwnRule.class, "b_refused_by_the_operation"),
+            OwnReason.of(OtherRule.class, "a_refused_by_the_operation"));
+    Doubled body = new Doubled("ABCDE", " ", "A", "x");
+    assertThat(validator.validate(body)).hasSize(8);
+    KeylessFieldValidator keyless = new KeylessFieldValidator();
+    keyless.afterPropertiesSet();
+    BeanPropertyBindingResult errors = new BeanPropertyBindingResult(body, "body");
+    keyless.validate(body, errors);
+    keyless.close();
+    MethodParameter parameter =
+        new MethodParameter(FieldReasonsTest.class.getDeclaredMethod("endpoint", Doubled.class), 0);
+
+    assertThat(
+            new ValidationFields(JsonMapper.builder().build(), own)
+                .of(new MethodArgumentNotValidException(parameter, errors)))
+        .containsExactly(
+            new FieldViolation("longAndMalformed", "too_long"),
+            new FieldViolation("blankAndShort", "required"),
+            new FieldViolation("ownAndMalformed", "invalid_format"),
+            new FieldViolation("twoOwn", "a_refused_by_the_operation"));
+  }
+
+  @SuppressWarnings("unused")
+  private void endpoint(@RequestBody Doubled body) {}
 
   // Varredura das restrições dos controllers
 
