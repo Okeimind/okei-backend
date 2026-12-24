@@ -4,10 +4,17 @@ import static io.github.okeimind.api.security.ApiFixtures.bearer;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.TestRoutesSecurity;
+import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
+import io.github.okeimind.api.internal.ratelimit.BucketCeiling;
+import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
+import io.github.okeimind.api.internal.ratelimit.NewKeyRateCeiling;
+import io.github.okeimind.api.internal.ratelimit.PostgresBucketTable;
 import io.github.okeimind.api.ratelimit.PublicRouteTestController;
 import io.github.okeimind.api.security.RateLimitIT.RemoteAddressFromTheTest;
+import io.github.okeimind.db.CredentialFixtures.Credential;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
@@ -17,11 +24,11 @@ import org.springframework.context.annotation.Import;
 import org.springframework.test.context.TestPropertySource;
 
 /**
- * Teto de linhas novas por minuto nas classes por endereço, com o teto em 5, pelo servidor real e
- * com o banco: quem troca de rede de 64 bits a cada requisição cria no máximo 5 linhas da classe, a
- * chave que já tem linha continua no seu balde, e o lugar volta um minuto depois. Os tempos do
- * limitador ficam em 5 s: no prazo de produção, uma parada da máquina levaria a requisição ao balde
- * local, sem passar pelo teto.
+ * Teto de linhas novas por minuto nas classes por endereço e na do {@code key_id}, com o teto em 5
+ * e em 7, pelo servidor real e com o banco: quem troca de rede de 64 bits a cada requisição cria no
+ * máximo 5 linhas da classe, a chave que já tem linha continua no seu balde, e o lugar volta um
+ * minuto depois. Os tempos do limitador ficam em 5 s: no prazo de produção, uma parada da máquina
+ * levaria a requisição ao balde local, sem passar pelo teto.
  */
 @Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
@@ -29,6 +36,7 @@ import org.springframework.test.context.TestPropertySource;
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute=5",
       "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute=5",
       "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute=5",
+      "okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute=7",
       "okei.api.rate-limit.lock-timeout=5s",
       "okei.api.rate-limit.statement-timeout=5s",
       "okei.api.rate-limit.store-timeout=5s"
@@ -36,6 +44,7 @@ import org.springframework.test.context.TestPropertySource;
 class NewKeyRateCeilingIT extends ApiTestBase {
 
   private static final int CEILING = 5;
+  private static final int KEY_ID_CEILING = 7;
   private static final int SIGN_PER_MINUTE = 30;
   private static final int CODE_PER_MINUTE = 20;
   private static final int FAILURES_PER_MINUTE = 30;
@@ -99,6 +108,84 @@ class NewKeyRateCeilingIT extends ApiTestBase {
 
     assertThat(failure(network(0))).isEqualTo(401);
     assertThat(api(network(199), bearer(f.x1Key))).isEqualTo(200);
+  }
+
+  /** O {@code key_id} inventado acima do teto do minuto gasta do transbordo, sem criar linha. */
+  @Test
+  void inventedKeyIdsCreateNoMoreThanTheCeilingAndShareTheOverflowInTheTable() {
+    Credential victim = f.x1Key;
+    assertThat(api(network(0), AuthFailureThrottleIT.wrongSecret(victim.keyId()))).isEqualTo(401);
+    for (int i = 1; i < KEY_ID_CEILING + FAILURES_PER_MINUTE; i++) {
+      // Vinte falhas por rede: o balde do endereço nunca é quem recusa.
+      assertThat(api(network(i / 20), AuthFailureThrottleIT.invented()))
+          .as("invented %d", i)
+          .isEqualTo(401);
+    }
+    for (int i = 0; i < 10; i++) {
+      assertThat(api(network(2), AuthFailureThrottleIT.invented())).isEqualTo(429);
+    }
+    // As 7 do key_id, a do transbordo e as das três redes.
+    assertThat(db.rateLimitBucketKeys()).hasSize(KEY_ID_CEILING + 1 + 3);
+
+    // Quem já tem linha segue no seu balde, e a credencial correta passa.
+    assertThat(api(network(2), AuthFailureThrottleIT.wrongSecret(victim.keyId()))).isEqualTo(401);
+    assertThat(api(network(2), bearer(victim))).isEqualTo(200);
+
+    clock.advance(WINDOW);
+    int before = db.rateLimitBucketKeys().size();
+    for (int i = 0; i < KEY_ID_CEILING * 2; i++) {
+      assertThat(api(network(0), AuthFailureThrottleIT.invented())).isEqualTo(401);
+    }
+    assertThat(db.rateLimitBucketKeys()).hasSize(before + KEY_ID_CEILING);
+  }
+
+  /**
+   * Duas instâncias sobre a mesma tabela, que contaram as linhas no mesmo instante: o excesso sobre
+   * o teto da tabela chega a um teto por minuto, e a contagem seguinte fecha a entrada.
+   */
+  @Test
+  void twoInstancesWithAStaleCountPassTheTableCeilingByOneMinuteCeiling() {
+    int tableCeiling = 20;
+    byte[] prefix = {1, 2, 3, 4};
+    PostgresBucketTable table = new PostgresBucketTable(dataSource, prefix);
+    BucketStateRepository store =
+        BucketStateRepository.postgres(dataSource, clock, Duration.ofSeconds(5));
+    for (int i = 0; i < tableCeiling - CEILING; i++) {
+      store.tryConsume(key(prefix, i), 1, 30, 30);
+    }
+    BucketAdmission one = instance(table, tableCeiling);
+    BucketAdmission other = instance(table, tableCeiling);
+
+    assertThat(one.admits(key(prefix, 100))).isTrue();
+    assertThat(other.admits(key(prefix, 200))).isTrue();
+    store.tryConsume(key(prefix, 100), 1, 30, 30);
+    store.tryConsume(key(prefix, 200), 1, 30, 30);
+    clock.advance(Duration.ofMillis(999));
+    for (int i = 1; i < 50; i++) {
+      if (one.admits(key(prefix, 100 + i))) {
+        store.tryConsume(key(prefix, 100 + i), 1, 30, 30);
+      }
+      if (other.admits(key(prefix, 200 + i))) {
+        store.tryConsume(key(prefix, 200 + i), 1, 30, 30);
+      }
+    }
+    assertThat(table.countUpTo(1_000)).isEqualTo(tableCeiling + CEILING);
+
+    clock.advance(Duration.ofMillis(1));
+    assertThat(one.admits(key(prefix, 160))).isFalse();
+    assertThat(other.admits(key(prefix, 260))).isFalse();
+  }
+
+  private BucketAdmission instance(PostgresBucketTable table, int tableCeiling) {
+    BucketCeiling rows = new BucketCeiling(table, tableCeiling, clock);
+    return new NewKeyRateCeiling(table::contains, CEILING, clock, rows::reserve);
+  }
+
+  private static byte[] key(byte[] prefix, int i) {
+    byte[] key = Arrays.copyOf(prefix, 32);
+    key[30] = (byte) (i >> 8);
+    key[31] = (byte) i;
+    return key;
   }
 
   @Test

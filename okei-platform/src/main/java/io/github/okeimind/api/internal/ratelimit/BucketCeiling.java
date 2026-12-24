@@ -14,7 +14,7 @@ import org.jspecify.annotations.Nullable;
  * <p>Contar a classe a cada chave nova faria do teto um custo que o atacante paga barato. A conta
  * vem do banco no máximo uma vez a cada {@link #RECOUNT}, e entre duas contagens cada linha que
  * esta instância cria soma uma. As linhas que outra instância criou depois da contagem só aparecem
- * na seguinte.
+ * na seguinte, e também as desta instância que ainda estavam em voo na hora da contagem.
  */
 public final class BucketCeiling implements BucketAdmission {
 
@@ -45,7 +45,11 @@ public final class BucketCeiling implements BucketAdmission {
     return table.contains(key) || reserve();
   }
 
-  private synchronized boolean reserve() {
+  /**
+   * Reserva o lugar de uma linha nova, para quem já sabe que a chave não tem linha; {@code false}
+   * no teto.
+   */
+  public synchronized boolean reserve() {
     Instant now = clock.instant();
     Instant last = countedAt;
     if (last == null || !now.isBefore(last.plus(RECOUNT))) {

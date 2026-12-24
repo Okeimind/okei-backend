@@ -150,8 +150,11 @@ public class RateLimitConfiguration {
         limiters.of(
             BucketClass.AUTH_FAILURE_KEY_ID,
             perKeyId.localMaxKeys(),
-            store.ceiling(
-                keys.classPrefix(BucketClass.AUTH_FAILURE_KEY_ID), perKeyId.maxBuckets(), clock),
+            store.ceilings(
+                keys.classPrefix(BucketClass.AUTH_FAILURE_KEY_ID),
+                perKeyId.maxBuckets(),
+                perKeyId.maxNewBucketsPerMinute(),
+                clock),
             keys.overflow(BucketClass.AUTH_FAILURE_KEY_ID, keyIdPolicy)),
         keyIdPolicy);
   }

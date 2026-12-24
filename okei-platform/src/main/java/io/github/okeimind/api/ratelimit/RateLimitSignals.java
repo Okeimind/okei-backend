@@ -35,11 +35,14 @@ final class RateLimitSignals {
   enum DecisionResult {
     /** O grupo de espera da chave estava cheio: 429 sem SQL. */
     QUEUE_FULL("queue_full"),
-    /** A tabela estava no teto de baldes da classe, e a chave gastou do transbordo na tabela. */
+    /**
+     * A tabela estava no teto de baldes de {@code key_id}, ou a instância já tinha criado as linhas
+     * do minuto dessa classe: a chave nova gastou do balde de transbordo na tabela.
+     */
     TABLE_FULL("table_full"),
     /**
-     * O mapa local estava no teto, ou a instância já tinha criado as linhas do minuto: a chave nova
-     * seguiu sem limite ou gastou do balde de transbordo da instância.
+     * O mapa local estava no teto, ou a instância já tinha criado as linhas do minuto de uma classe
+     * por endereço: a chave nova seguiu sem limite ou gastou do balde de transbordo da instância.
      */
     LOCAL_FULL("local_full");
 

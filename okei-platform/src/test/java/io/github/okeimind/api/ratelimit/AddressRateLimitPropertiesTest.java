@@ -59,7 +59,7 @@ class AddressRateLimitPropertiesTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"public-routes.sign", "auth-failures.per-ip"})
+  @ValueSource(strings = {"public-routes.sign", "auth-failures.per-ip", "auth-failures.per-key-id"})
   void classWithoutRoomForANewBucketIsRefused(String group) {
     String property = "okei.ratelimit." + group + ".max-new-buckets-per-minute";
 
@@ -75,7 +75,7 @@ class AddressRateLimitPropertiesTest {
     AddressRateLimitProperties.AuthFailures failures = bound(Map.of()).authFailures();
 
     assertThat(failures.perIp()).isEqualTo(new IpFailures(30, 100_000, 1_000));
-    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(30, 100_000, 100_000));
+    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(30, 100_000, 100_000, 1_000));
   }
 
   @Test
@@ -88,11 +88,12 @@ class AddressRateLimitPropertiesTest {
                     "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute", "16",
                     "okei.ratelimit.auth-failures.per-key-id.per-minute", "13",
                     "okei.ratelimit.auth-failures.per-key-id.local-max-keys", "14",
-                    "okei.ratelimit.auth-failures.per-key-id.max-buckets", "15"))
+                    "okei.ratelimit.auth-failures.per-key-id.max-buckets", "15",
+                    "okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute", "17"))
             .authFailures();
 
     assertThat(failures.perIp()).isEqualTo(new IpFailures(11, 12, 16));
-    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(13, 14, 15));
+    assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(13, 14, 15, 17));
   }
 
   /** Os padrões, com as faixas e o prefixo dados. */

@@ -85,11 +85,19 @@ record AddressRateLimitProperties(
    * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
    * @param maxBuckets teto de baldes da classe na tabela; acima dele, o {@code key_id} novo gasta
    *     do balde de transbordo
+   * @param maxNewBucketsPerMinute linhas novas da classe que a instância cria por minuto; acima
+   *     disso, o {@code key_id} novo gasta do mesmo balde de transbordo
    */
   record KeyIdFailures(
       @DefaultValue("30") long perMinute,
       @DefaultValue("100000") int localMaxKeys,
-      @DefaultValue("100000") int maxBuckets) {}
+      @DefaultValue("100000") int maxBuckets,
+      @DefaultValue("1000") int maxNewBucketsPerMinute) {
+
+    KeyIdFailures {
+      atLeastOneNewBucket(maxNewBucketsPerMinute, "auth-failures.per-key-id");
+    }
+  }
 
   /** Teto padrão do mapa de baldes locais de uma classe, o mesmo do {@link RouteLimit}. */
   static final int DEFAULT_LOCAL_MAX_KEYS = 100_000;

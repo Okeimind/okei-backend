@@ -12,8 +12,9 @@ import org.jspecify.annotations.Nullable;
  * falhar, com a comparação do segredo já feita; a credencial correta nunca passa por aqui e por
  * isso nunca é recusada por estes baldes.
  *
- * <p>Os baldes de {@code key_id} têm teto na tabela, porque quem chama inventa a chave: acima dele,
- * as chaves novas dividem um balde de transbordo. O {@link #toString()} não mostra nada.
+ * <p>Os baldes de {@code key_id} têm teto na tabela e de linhas novas por minuto, porque quem chama
+ * inventa a chave: acima de um deles, as chaves novas dividem um balde de transbordo. O {@link
+ * #toString()} não mostra nada.
  */
 public final class AuthFailureLimiter {
 

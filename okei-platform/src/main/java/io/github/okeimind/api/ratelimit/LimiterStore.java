@@ -44,11 +44,17 @@ final class LimiterStore implements AutoCloseable {
     return coalescer;
   }
 
-  /** Teto de {@code maxBuckets} linhas para a classe cujas chaves começam por {@code prefix}. */
-  BucketAdmission ceiling(byte[] prefix, int maxBuckets, Clock clock) {
-    return rows == null
-        ? BucketAdmission.ANY
-        : new BucketCeiling(new PostgresBucketTable(rows, prefix), maxBuckets, clock);
+  /**
+   * Os dois tetos da classe cujas chaves começam por {@code prefix}: {@code maxBuckets} linhas na
+   * tabela e {@code maxPerMinute} linhas novas por minuto, criadas por esta instância.
+   */
+  BucketAdmission ceilings(byte[] prefix, int maxBuckets, int maxPerMinute, Clock clock) {
+    if (rows == null) {
+      return BucketAdmission.ANY;
+    }
+    PostgresBucketTable table = new PostgresBucketTable(rows, prefix);
+    BucketCeiling ceiling = new BucketCeiling(table, maxBuckets, clock);
+    return new NewKeyRateCeiling(table::contains, maxPerMinute, clock, ceiling::reserve);
   }
 
   /** Teto de {@code maxPerMinute} linhas novas por minuto, criadas por esta instância. */

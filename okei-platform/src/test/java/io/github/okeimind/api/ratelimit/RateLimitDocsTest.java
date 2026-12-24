@@ -46,7 +46,10 @@ class RateLimitDocsTest {
   void keyIdCeilingIsDeclaredApproximateAcrossInstances() {
     assertThat(section("### Teto de baldes por `key_id`"))
         .contains("(100.000)")
-        .contains("Com várias, o teto é aproximado");
+        .contains("Com várias instâncias, o teto é aproximado")
+        .contains("`okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute` (1.000)")
+        .contains("até 1.000 linhas por instância além da que conta")
+        .contains("`okei.api.rate-limit.pool-size` menos 1");
   }
 
   @Test

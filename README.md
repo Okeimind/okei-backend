@@ -165,6 +165,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
 | `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela; acima dele, um balde de transbordo |
+| `okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; acima disso, o mesmo balde de transbordo |
 | `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 | Teste | O que confere |
@@ -181,12 +182,12 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
 | `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
 | `BucketCeilingTest` | Teto de baldes de `key_id` na tabela, com contagem uma vez por segundo e saída das linhas vencidas. |
-| `NewKeyRateCeilingTest` | Teto de linhas novas por minuto e por classe de endereço, com janela de 60 segundos. |
+| `NewKeyRateCeilingTest` | Teto de linhas novas por minuto e por classe, com janela de 60 segundos. |
 | `AuthFailureLimiterTest` | Baldes das falhas por endereço e por `key_id`, com a maior espera e o transbordo. |
 | `ApiKeyAuthenticationFilterTest` | 429 no lugar do 401 depois da autenticação; credencial correta sem consulta aos baldes das falhas. |
 | `AuthFailureThrottleIT` | Falhas de autenticação limitadas por endereço e por `key_id`, com a mesma resposta para o que existe e o que não existe. |
 | `AuthFailureCeilingIT` | `key_id` inventados não passam do teto da tabela. |
-| `NewKeyRateCeilingIT` | Muitas redes de IPv6 não passam do teto de linhas novas, e quem já tem linha fica no seu balde. |
+| `NewKeyRateCeilingIT` | Muitas redes de IPv6 e muitos `key_id` inventados não passam do teto de linhas novas, e quem já tem linha fica no seu balde. |
 | `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
