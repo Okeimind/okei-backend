@@ -61,6 +61,13 @@ class AnchorDocsTest {
     return end < 0 ? document.substring(start) : document.substring(start, end);
   }
 
+  private static String subsection(String document, String heading) {
+    int start = document.indexOf("\n### " + heading + "\n");
+    assertThat(start).as("subsection " + heading).isNotNegative();
+    int end = document.indexOf("\n##", start + 5);
+    return end < 0 ? document.substring(start) : document.substring(start, end);
+  }
+
   @Test
   void jobPerEnvironmentWithTheTwoBootstrapFunctions() {
     assertThat(section(guide, "Job por ambiente"))
@@ -98,6 +105,47 @@ class AnchorDocsTest {
             "`DestructionVerifier`",
             "`KeyMaintenanceSchedules`")
         .contains("parar o `worker` ou trocar o artefato", "lacuna e alerta, sem ser impedido");
+  }
+
+  /** Uma linha por propriedade, com o piso e o teto, e o que a recusa não cobre. */
+  @Test
+  void limitsOfTheSecuritySchedules() {
+    String limits = subsection(guide, "Limites dos agendamentos de segurança");
+    assertThat(limits.lines().filter(line -> line.startsWith("| `okei.")))
+        .satisfiesExactly(
+            line -> assertThat(line).contains("`okei.audit.anchor.interval` | 10 s | 1 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.lock-at-most-for` | acima do prazo da rodada")
+                    .endsWith("| 15 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.conference-interval` | 1 h | 1 dia |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.anchor.conference-lock-at-most-for`")
+                    .endsWith("| 2 h |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.verify.gap-limit`")
+                    .endsWith("| 1 h 15 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.audit.verify.max-stamp-delay`")
+                    .endsWith("| 5 min |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.keystore.rewrite.cron`")
+                    .endsWith("| 1 h entre dois disparos |"),
+            line ->
+                assertThat(line)
+                    .contains("`okei.privacy.destruction-verifier.cron`")
+                    .endsWith("| 1 dia entre dois disparos |"));
+    assertThat(limits)
+        .contains("fora do modo local", "sem o valor configurado", "conta em milissegundos")
+        .contains("No modo local os valores são livres, e só o `worker` tem essa recusa")
+        .contains("Ela cobre a configuração", "O controle parado por outra causa")
+        .contains("`okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite");
   }
 
   @Test

@@ -12,7 +12,7 @@ Fora do modo local, o `worker` não sobe sem as duas portas. Sem a `TimestampPor
 
 ### Recusa de subida do worker
 
-A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfiguration`, que a `OkeiApplication` importa. Ela não está entre as configurações automáticas, e por isso `spring.autoconfigure.exclude` não a desliga. Roda no perfil `worker`, depois de criados todos os beans e antes de qualquer tarefa agendada, e olha a presença de cada bean, sem depender do motivo da falta. Fora do modo local, confere nesta ordem:
+A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfiguration`, que a `OkeiApplication` importa. Ela não está entre as configurações automáticas, e por isso `spring.autoconfigure.exclude` não a desliga. Fora do modo local, ela primeiro confere os limites dos agendamentos (seção seguinte), antes de criar qualquer bean da aplicação. O resto roda no perfil `worker`, depois de criados todos os beans e antes de qualquer tarefa agendada, e olha a presença de cada bean, sem depender do motivo da falta. Fora do modo local, confere nesta ordem:
 
 1. a `WormPort`;
 2. a `TimestampPort`;
@@ -22,6 +22,27 @@ A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfigura
 A mensagem nomeia o que falta, sem valor. Os beans do item 4 precisam do banco principal e do laço de tarefas recorrentes: sem o `DataSource` ou com `okei.jobs.enabled=false`, o `worker` fora do modo local também não sobe.
 
 Quem controla a implantação do `worker` ainda para a âncora de outros jeitos, como parar o `worker` ou trocar o artefato. Isso aparece como lacuna e alerta, sem ser impedido (seção "Riscos aceitos").
+
+### Limites dos agendamentos de segurança
+
+Um intervalo de anos, uma trava longa ou um `cron` desligado parariam um controle periódico sem nenhum aviso. Por isso o `worker` fora do modo local não sobe com uma destas propriedades fora do limite (`SecurityScheduleLimits`). Os limites são inclusivos:
+
+| Propriedade | Piso | Teto |
+|---|---|---|
+| `okei.audit.anchor.interval` | 10 s | 1 min |
+| `okei.audit.anchor.lock-at-most-for` | acima do prazo da rodada (seção "Periodicidade") | 15 min |
+| `okei.audit.anchor.conference-interval` | 1 h | 1 dia |
+| `okei.audit.anchor.conference-lock-at-most-for` | maior que zero | 2 h |
+| `okei.audit.verify.gap-limit` | maior que zero | 1 h 15 min |
+| `okei.audit.verify.max-stamp-delay` | a resolução do `genTime` mais a diferença de relógio (`docs/dev/audit-verify.md`) | 5 min |
+| `okei.keystore.rewrite.cron` | nenhum | 1 h entre dois disparos |
+| `okei.privacy.destruction-verifier.cron` | nenhum | 1 dia entre dois disparos |
+
+A mensagem nomeia a propriedade e o limite, sem o valor configurado. Nenhum valor é corrigido: zero, negativo, vazio, texto que não é duração e `cron` inválido também recusam a subida. Um número sem unidade conta em milissegundos, então `okei.audit.anchor.interval=60` são 60 ms e fica abaixo do piso.
+
+O `cron` é percorrido pelos disparos dos 7 dias seguintes à subida, em UTC, até o primeiro depois da janela. A expressão `-`, que desliga o agendamento, a que nunca dispara e a que deixa passar mais que o teto entre dois disparos são recusadas. Uma expressão que só abre um intervalo maior depois dessa janela, como a que pula os dias 29 a 31, sobe quando a janela não alcança esses dias; a falta de execução aparece depois, pela idade da última.
+
+No modo local os valores são livres, e só o `worker` tem essa recusa. Ela cobre a configuração. O controle parado por outra causa, como o processo fora do ar, a trava esquecida, a TSA ou a WORM sem resposta, não é recusado: aparece pela idade da última execução. A fila de jobs não entra na tabela. `okei.jobs.enabled=false` é recusado porque tira os beans da âncora, e `okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite.
 
 ### Leitura da trilha
 

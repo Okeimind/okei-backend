@@ -183,6 +183,17 @@ As rodadas são de 15 em 15 minutos (`okei.keystore.rewrite.cron`, padrão `0 */
 
 Conta como sucesso só a reescrita que trocou o arquivo da partição (o `relfilenode` mudou), não copiou tupla morta e deixou as colunas secretas sem estatística. Uma transação aberta antes da destruição, que ainda enxerga a tupla morta, faz a reescrita copiá-la; o `VERBOSE` informa "dead row versions cannot be removed yet", a partição sai como `DEAD_ROWS_KEPT`, conta como reescrita incompleta e é tentada de novo, e o relógio das 24 h dela não reinicia. A estimativa de tupla morta do catálogo (`n_dead_tup`) não decide nada: toda partição vencida é reescrita. O autovacuum também segura a partição enquanto roda (por exemplo logo depois de muitas inserções): com o `lock_timeout` de 500 ms, menor que o `deadlock_timeout` de 1 s que faria o servidor cancelar o autovacuum, a reescrita dessa partição perde a trava e é tentada de novo no intervalo. Sem `MAINTAIN` numa partição, o `VACUUM` só avisa e pula; a reescrita vê o arquivo igual e conta `NOT_REWRITTEN`. Para nenhuma sessão do runtime segurar o horizonte de limpeza, o `ks_app` tem `idle_in_transaction_session_timeout` de 60 s e `statement_timeout` de 30 s (V5); slots de replicação e sessões de administração ficam com o alerta de horizonte da operação. O `MAINTAIN` também deixa o `ks_maintainer` fazer `LOCK TABLE`, `CLUSTER` e `REINDEX` nas partições: com essa credencial dá para prender uma partição, o que é indisponibilidade, não acesso a chave.
 
+### Limites dos agendamentos
+
+Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), inválido, que nunca dispara ou que deixa passar mais que o teto entre dois disparos, medidos em UTC nos 7 dias seguintes à subida:
+
+| Propriedade | Padrão | Maior intervalo entre disparos |
+|---|---|---|
+| `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |
+| `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |
+
+A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local os dois são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução. A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`. `okei.keystore.rewrite.retry-interval` não tem limite: com um valor longo, a partição que falhou só volta a ser tentada depois dele, e o que avisa é o `keystore_rewrite_overdue`.
+
 ### Estado da rodada
 
 O estado de cada partição fica na tabela `signer_key_rewrite` do keystore, uma linha por resto: `last_success_at`, `last_attempt_at`, `consecutive_failures` e `last_error_code` (código fixo: `lock_timeout`, `dead_rows_kept`, `secret_statistics`, `not_rewritten` ou `failed`, nunca a mensagem do servidor). Como o `VACUUM FULL` não roda em transação, o estado é gravado numa transação própria logo depois de cada partição. Se o `worker` cai no meio da rodada, a execução seguinte, no mesmo dia, reescreve só as partições que faltam; uma queda entre a reescrita e a gravação faz a partição ser reescrita de novo, o que é inofensivo. Se o servidor derruba a sessão do `VACUUM FULL`, a partição fica intacta (mesmo arquivo e mesmas linhas) e a nova tentativa conclui. Partição que o catálogo lista sem linha na tabela é tratada como nunca reescrita. O `ks_maintainer` lê a tabela e atualiza só as quatro colunas de estado; não insere, não apaga e não muda o resto. O `ks_app` não tem acesso.

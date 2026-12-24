@@ -1,0 +1,277 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.okeimind.shared.MutableClock;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.support.DefaultListableBeanFactory;
+import org.springframework.boot.context.properties.source.ConfigurationPropertySources;
+import org.springframework.core.env.Environment;
+import org.springframework.core.env.StandardEnvironment;
+import org.springframework.core.env.SystemEnvironmentPropertySource;
+import org.springframework.mock.env.MockEnvironment;
+
+/**
+ * Os pisos e os tetos dos agendamentos de segurança, um caso por propriedade e por limite, com a
+ * tabela fixa aqui, sem ler a do código. Fora do modo local, o valor um passo além do limite é
+ * recusado com o nome da propriedade e o limite na mensagem, sem o valor; o limite exato passa. No
+ * modo local, tudo passa.
+ */
+class SecurityScheduleLimitsTest {
+
+  private static final String INTERVAL = "okei.audit.anchor.interval";
+  private static final String LOCK = "okei.audit.anchor.lock-at-most-for";
+  private static final String CONFERENCE = "okei.audit.anchor.conference-interval";
+  private static final String CONFERENCE_LOCK = "okei.audit.anchor.conference-lock-at-most-for";
+  private static final String GAP = "okei.audit.verify.gap-limit";
+  private static final String STAMP_DELAY = "okei.audit.verify.max-stamp-delay";
+  private static final String REWRITE = "okei.keystore.rewrite.cron";
+  private static final String VERIFIER = "okei.privacy.destruction-verifier.cron";
+
+  /** Um domingo, fora de virada de hora, dia ou mês. */
+  private final MutableClock clock =
+      new MutableClock(Instant.parse("2026-12-13T10:07:03.123456Z"), ZoneOffset.UTC);
+
+  private void start(Environment environment) {
+    DefaultListableBeanFactory beans = new DefaultListableBeanFactory();
+    beans.registerSingleton("clock", clock);
+    new WorkerStartupCheck(beans, environment).postProcessBeanFactory(beans);
+  }
+
+  private static MockEnvironment production(String property, String value) {
+    return new MockEnvironment()
+        .withProperty("okei.environment", "production")
+        .withProperty(property, value);
+  }
+
+  private void assertRefused(String property, String value, String... limits) {
+    assertThatThrownBy(() -> start(production(property, value)))
+        .as(property + "=" + value)
+        .isExactlyInstanceOf(IllegalStateException.class)
+        .hasNoCause()
+        .hasMessageStartingWith("Refusing to start: " + property + " must be ")
+        .satisfies(refusal ->
+            List.of(limits).forEach(limit -> assertThat(refusal).hasMessageContaining(limit)));
+  }
+
+  private void assertStarts(String property, String value) {
+    assertThatCode(() -> start(production(property, value)))
+        .as(property + "=" + value)
+        .doesNotThrowAnyException();
+  }
+
+  // Durações
+
+  /** Propriedade, limite exato, um milissegundo além dele e o limite como sai na mensagem. */
+  static Stream<Arguments> durationLimits() {
+    return Stream.of(
+        Arguments.of(INTERVAL, "10s", "9999ms", "between PT10S and PT1M"),
+        Arguments.of(INTERVAL, "1m", "60001ms", "between PT10S and PT1M"),
+        Arguments.of(LOCK, "15m", "900001ms", "at most PT15M"),
+        Arguments.of(CONFERENCE, "1h", "3599999ms", "between PT1H and PT24H"),
+        Arguments.of(CONFERENCE, "1d", "86400001ms", "between PT1H and PT24H"),
+        Arguments.of(CONFERENCE_LOCK, "2h", "7200001ms", "at most PT2H"),
+        Arguments.of(GAP, "75m", "4500001ms", "at most PT1H15M"),
+        Arguments.of(STAMP_DELAY, "5m", "300001ms", "at most PT5M"));
+  }
+
+  @ParameterizedTest(name = "{0}: {1} sobe, {2} não")
+  @MethodSource("durationLimits")
+  void theExactLimitStartsAndOneStepBeyondIsRefused(
+      String property, String exact, String beyond, String limit) {
+    assertStarts(property, exact);
+    assertRefused(property, beyond, limit);
+    assertThatThrownBy(() -> start(production(property, beyond)))
+        .hasMessageNotContaining(beyond)
+        .hasMessageNotContaining(beyond.replace("ms", ""));
+  }
+
+  /**
+   * Zero, negativo, enorme, sem unidade (que conta em milissegundos), maior que o tipo, ilegível e
+   * vazio: nenhum vira o padrão nem o limite mais próximo.
+   */
+  @ParameterizedTest(name = "{0}")
+  @ValueSource(strings = {INTERVAL, LOCK, CONFERENCE, CONFERENCE_LOCK, GAP, STAMP_DELAY})
+  void noOddValueIsAcceptedOrCorrected(String property) {
+    for (String value :
+        new String[] {
+          "0",
+          "0s",
+          "PT0S",
+          "-1",
+          "-1m",
+          "PT-1M",
+          "P3650D",
+          "3650d",
+          "P999999999999D",
+          "99999999999999999999",
+          "9999999999999999d",
+          "forever",
+          "1 minute",
+          "",
+          "   ",
+          "-"
+        }) {
+      assertRefused(property, value);
+    }
+    assertThatThrownBy(() -> start(production(property, "P3650D")))
+        .hasMessageNotContaining("P3650D")
+        .hasMessageNotContaining("3650");
+  }
+
+  @Test
+  void aNumberWithoutAUnitCountsAsMillisecondsAndTheMessageSaysSo() {
+    assertRefused(INTERVAL, "60", "a number without a unit counts as milliseconds");
+    assertRefused(CONFERENCE, "24");
+    assertStarts(INTERVAL, "60000");
+  }
+
+  @Test
+  void absentPropertiesStartWithTheDefaultsAndEveryProblemIsNamed() {
+    assertThatCode(
+            () -> start(new MockEnvironment().withProperty("okei.environment", "production")))
+        .doesNotThrowAnyException();
+
+    MockEnvironment two = production(INTERVAL, "2m").withProperty(REWRITE, "-");
+    assertThatThrownBy(() -> start(two))
+        .hasMessageContaining(INTERVAL + " must be ")
+        .hasMessageContaining(REWRITE + " must be ")
+        .hasMessageNotContaining(CONFERENCE);
+  }
+
+  /** A mesma propriedade escrita como variável de ambiente ou em outra grafia também é lida. */
+  @ParameterizedTest
+  @CsvSource({
+    "OKEI_AUDIT_ANCHOR_CONFERENCE_INTERVAL," + CONFERENCE,
+    "OKEI_AUDIT_ANCHOR_CONFERENCEINTERVAL," + CONFERENCE,
+    "OKEI_AUDIT_VERIFY_GAPLIMIT," + GAP,
+    "OKEI_PRIVACY_DESTRUCTIONVERIFIER_CRON," + VERIFIER
+  })
+  void theValueIsReadFromTheEnvironmentVariableToo(String variable, String property) {
+    StandardEnvironment environment = new StandardEnvironment();
+    environment
+        .getPropertySources()
+        .replace(
+            StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+            new SystemEnvironmentPropertySource(
+                StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
+                Map.of("OKEI_ENVIRONMENT", "production", variable, "P3650D")));
+    ConfigurationPropertySources.attach(environment);
+
+    assertThatThrownBy(() -> start(environment)).hasMessageContaining(property + " must be ");
+  }
+
+  // Cron
+
+  /** Propriedade, expressões que sobem e expressões recusadas. */
+  static Stream<Arguments> crons() {
+    String[] off = {
+      "-", "", "   ", "every hour", "0 0 0 30 2 *", "0 0 0 1 * *", "@monthly", "@yearly"
+    };
+    return Stream.of(
+        Arguments.of(
+            REWRITE,
+            "PT1H",
+            new String[] {"0 */15 * * * *", "0 0 * * * *", "@hourly", "* * * * * *"},
+            Stream.concat(Stream.of(off), Stream.of("0 0 */2 * * *", "0 0 8-18 * * *", "@daily"))
+                .toArray(String[]::new)),
+        Arguments.of(
+            VERIFIER,
+            "PT24H",
+            new String[] {"0 30 3 * * *", "0 0 0 * * *", "@daily", "0 0 */2 * * *", "@hourly"},
+            Stream.concat(
+                    Stream.of(off), Stream.of("0 0 3 * * MON-SAT", "0 0 3 */2 * *", "@weekly"))
+                .toArray(String[]::new)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("crons")
+  void theCronIsMeasuredByTheLargestGapBetweenTwoRuns(
+      String property, String largestGap, String[] accepted, String[] refused) {
+    for (String expression : accepted) {
+      assertStarts(property, expression);
+    }
+    for (String expression : refused) {
+      assertRefused(property, expression, "at most " + largestGap, "next 7 days");
+      if (expression.strip().length() > 1) {
+        assertThatThrownBy(() -> start(production(property, expression)))
+            .hasMessageNotContaining(expression);
+      }
+    }
+  }
+
+  /**
+   * A expressão mensal é recusada em qualquer dia do mês, inclusive na véspera e na hora do
+   * disparo, quando o próximo está perto.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "2026-12-31T23:59:59.500Z",
+        "2027-01-01T00:00:00Z",
+        "2027-01-01T00:00:00.000001Z",
+        "2026-12-31T00:30:00Z",
+        "2027-01-15T12:00:00Z"
+      })
+  void aMonthlyCronIsRefusedOnAnyDay(String now) {
+    clock.set(Instant.parse(now));
+    assertRefused(REWRITE, "0 0 0 1 * *");
+    assertRefused(VERIFIER, "0 0 0 1 * *");
+    assertStarts(REWRITE, "0 0 * * * *");
+    assertStarts(VERIFIER, "0 30 3 * * *");
+  }
+
+  /**
+   * O que a janela de 7 dias não vê: a expressão que pula os dias 29 a 31 sobe no meio do mês e é
+   * recusada quando a janela alcança o intervalo.
+   */
+  @Test
+  void aGapBeyondTheSevenDayWindowIsNotSeenAtStartup() {
+    assertStarts(VERIFIER, "0 0 3 1-28 * *");
+    clock.set(Instant.parse("2026-12-26T10:00:00Z"));
+    assertRefused(VERIFIER, "0 0 3 1-28 * *");
+  }
+
+  // Modo local
+
+  @Test
+  void inTheLocalModeEveryValueIsFree() {
+    MockEnvironment local = new MockEnvironment();
+    local.setActiveProfiles("worker", "test");
+    local.setProperty("okei.environment", "test");
+    for (String property :
+        new String[] {INTERVAL, LOCK, CONFERENCE, CONFERENCE_LOCK, GAP, STAMP_DELAY}) {
+      local.setProperty(property, "P3650D");
+    }
+    local.setProperty(REWRITE, "-");
+    local.setProperty(VERIFIER, "-");
+
+    assertThatCode(() -> start(local)).doesNotThrowAnyException();
+
+    local.setProperty("okei.environment", "production");
+    assertThatThrownBy(() -> start(local))
+        .hasMessageContaining(INTERVAL)
+        .hasMessageContaining(VERIFIER);
+  }
+
+  /** Sem {@code cron} configurado, o relógio nem é pedido: ele não nasce antes da hora. */
+  @Test
+  void theClockIsAskedForOnlyWithACron() {
+    DefaultListableBeanFactory withoutClock = new DefaultListableBeanFactory();
+    WorkerStartupCheck check = new WorkerStartupCheck(withoutClock, production(INTERVAL, "30s"));
+
+    assertThatCode(() -> check.postProcessBeanFactory(withoutClock)).doesNotThrowAnyException();
+  }
+}

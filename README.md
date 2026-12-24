@@ -377,7 +377,7 @@ As migrações do Flyway ficam em `okei-platform/src/main/resources/db/migration
 
 Na aplicação, o contexto é aberto pelo `TenantContext` do módulo `tenancy`, sempre com escopo `org` ou `account` declarado e dentro de transação. Os repositórios que implementam `TenantScoped` passam por um interceptor que recusa a chamada sem escopo declarado e sem o contexto aberto na transação física corrente, antes de qualquer SQL. O guia descreve as regras de reabertura, de `REQUIRES_NEW` e de threads.
 
-Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e os perfis `api`, `seal` e `validator` sobem sem banco. O `worker` fora do modo local não sobe sem ele, porque a âncora e a destruição de chaves não nasceriam (`docs/dev/anchor.md`). O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
+Os perfis de papel ainda não têm configuração de banco: o `application.yml` desliga o DataSource e o Flyway, e os perfis `api`, `seal` e `validator` sobem sem banco. O `worker` fora do modo local não sobe sem ele, porque a âncora e a destruição de chaves não nasceriam (`docs/dev/anchor.md`). Fora do modo local ele também recusa um intervalo, uma trava ou um `cron` dos controles periódicos de segurança acima do teto ou abaixo do piso; a tabela está no mesmo guia. O perfil `local` liga os dois e aplica as migrações no PostgreSQL do `compose.yaml`.
 
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
