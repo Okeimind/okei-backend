@@ -79,6 +79,8 @@ public final class AnchorRig implements AutoCloseable {
                 Duration.ofMinutes(5),
                 Duration.ofSeconds(5),
                 Duration.ofSeconds(10),
+                32,
+                128,
                 DataSize.ofKilobytes(256),
                 Duration.ofMinutes(10),
                 endpoint(productionTsa, pki.anchorOf(pki.production)),

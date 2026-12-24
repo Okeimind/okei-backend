@@ -253,7 +253,8 @@ public final class OutboundLogScan {
     }
     Duration total = Duration.ofSeconds(1);
     try (OutboundHttp http =
-        clients.open(OutboundUse.TSA, new OutboundLimits(total, total, total, 64 * 1024))) {
+        clients.open(
+            OutboundUse.TSA, new OutboundLimits(total, total, total, 64 * 1024, 32, 128))) {
       OutboundReply reply = http.exchange(post);
       outcomes.add("status " + reply.status());
       exceptionTexts.add(reply.toString());

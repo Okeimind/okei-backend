@@ -49,7 +49,12 @@ class OutboundHttpIT {
     return clients.open(
         OutboundUse.TSA,
         new OutboundLimits(
-            Duration.ofSeconds(10), Duration.ofSeconds(3), Duration.ofSeconds(10), maxBody));
+            Duration.ofSeconds(10),
+            Duration.ofSeconds(3),
+            Duration.ofSeconds(10),
+            maxBody,
+            32,
+            128));
   }
 
   // Prazo total
@@ -447,6 +452,8 @@ class OutboundHttpIT {
           new OutboundProperties(
               Duration.ofSeconds(10),
               Duration.ofSeconds(3),
+              32,
+              128,
               DataSize.ofKilobytes(64),
               DataSize.ofKilobytes(16),
               100,

@@ -94,7 +94,9 @@ final class OutboundChild {
                   Duration.ofSeconds(10),
                   Duration.ofSeconds(3),
                   Duration.ofSeconds(10),
-                  (int) DataSize.ofKilobytes(256).toBytes()))) {
+                  (int) DataSize.ofKilobytes(256).toBytes(),
+                  32,
+                  128))) {
         body = http.exchange(Attempts.post(url)).body();
       }
       return "status=%d,%d connections=%d raw=%s"

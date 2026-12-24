@@ -137,8 +137,17 @@ class OutboundDocsTest {
   @Test
   void eachUseHasItsOwnResources() {
     assertThat(section(guide, "Uma instância por uso"))
-        .contains("| Consultas de DNS simultâneas | 32 | 32 |")
-        .contains("| Conexões abertas | 128, até 64 por nome | 128, até 64 por nome |")
+        .contains(
+            "| Consultas de DNS simultâneas | `okei.outbound.max-lookups` | `okei.tsa.max-lookups` |")
+        .contains(
+            "| Conexões abertas | `okei.outbound.max-connections` | `okei.tsa.max-connections` |")
+        .contains(
+            "| `okei.outbound.attempt-timeout` | `10s` | `10s` |",
+            "| `okei.outbound.connect-timeout` | `3s` | `10s` |",
+            "| `okei.tsa.connect-timeout` | `5s` | `10s` |",
+            "| `okei.tsa.read-timeout` | `10s` | `30s` |",
+            "| `okei.outbound.max-lookups` e `okei.tsa.max-lookups` | `32` | `64` |",
+            "`okei.tsa.max-connections` | `128` | `256` |")
         .contains("| Portas | `okei.outbound.ports` | As das URLs configuradas da TSA |")
         .contains("não abre a mesma porta para integrador", "`readConfigured`", "`onPortsOf`");
     assertThat(tsa).contains("numa instância só dela").doesNotContain("numa porta de");

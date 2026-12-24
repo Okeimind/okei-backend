@@ -63,8 +63,10 @@ A porta recusa a chamada quando há transação ativa na thread, antes de abrir 
 | Propriedade | Padrão | Uso |
 |---|---|---|
 | `okei.tsa.max-skew` | `5m` | Desvio aceito entre o `genTime` e o relógio da aplicação, nos dois sentidos |
-| `okei.tsa.connect-timeout` | `5s` | Prazo para abrir a conexão com cada endereço |
-| `okei.tsa.read-timeout` | `10s` | Prazo sem receber byte. A troca inteira, do DNS ao fim da resposta, tem o prazo dos dois somados, mesmo que a TSA mande um byte de cada vez |
+| `okei.tsa.connect-timeout` | `5s` | Prazo para abrir a conexão com cada endereço, até `10s` fora do modo local |
+| `okei.tsa.read-timeout` | `10s` | Prazo sem receber byte. A troca inteira, do DNS ao fim da resposta, tem o prazo dos dois somados, mesmo que a TSA mande um byte de cada vez. Até `30s` fora do modo local |
+| `okei.tsa.max-lookups` | `32` | Consultas de DNS simultâneas |
+| `okei.tsa.max-connections` | `128` | Conexões abertas; cada TSA usa no máximo a metade |
 | `okei.tsa.max-response-size` | `256KB` | Acima disso a leitura é cortada, sem ler o resto, e a falha é `response_too_large` |
 | `okei.tsa.max-retry-after` | `10m` | Teto do `Retry-After` repassado na exceção |
 | `okei.tsa.<ambiente>.url` | | Endereço da TSA do ambiente (`production` ou `sandbox`) |

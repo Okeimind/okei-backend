@@ -52,7 +52,9 @@ final class TsaHttpClient implements AutoCloseable {
                 properties.connectTimeout().plus(properties.readTimeout()),
                 properties.connectTimeout(),
                 properties.readTimeout(),
-                (int) properties.maxResponseSize().toBytes()));
+                (int) properties.maxResponseSize().toBytes(),
+                properties.maxLookups(),
+                properties.maxConnections()));
     return new TsaHttpClient(http, properties.maxRetryAfter(), clock);
   }
 

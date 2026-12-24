@@ -83,10 +83,13 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
    *
    * @param outbound guarda e regras da saída; dizem também se a aplicação está no modo local
    * @throws IllegalStateException se a configuração não vale; fora do modo local, também sem nenhum
-   *     ambiente configurado
+   *     ambiente configurado ou com um prazo ou um recurso acima do teto
    */
   public static TsaTimestampAdapter create(
       TsaProperties properties, Clock clock, MeterRegistry registry, OutboundClients outbound) {
+    if (!outbound.rules().localMode()) {
+      properties.requireCeilings();
+    }
     Map<TimestampEnvironment, TsaEndpoint> endpoints = new EnumMap<>(TimestampEnvironment.class);
     put(
         endpoints,

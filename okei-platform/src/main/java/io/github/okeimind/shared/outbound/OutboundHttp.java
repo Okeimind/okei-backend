@@ -79,12 +79,6 @@ public final class OutboundHttp implements AutoCloseable {
 
   private static final Logger LOG = LoggerFactory.getLogger(OutboundHttp.class);
 
-  /** Conexões por destino, neste cliente; o total é o dobro. */
-  private static final int MAX_CONNECTIONS = 64;
-
-  /** Consultas de DNS simultâneas, neste cliente; as que excedem esperam no próprio prazo. */
-  private static final int MAX_LOOKUPS = 32;
-
   /** A tentativa em curso na thread, lida pelo resolvedor. Sem ela, nenhuma conexão abre. */
   private static final ScopedValue<Attempt> ATTEMPT = ScopedValue.newInstance();
 
@@ -123,8 +117,8 @@ public final class OutboundHttp implements AutoCloseable {
     // assim volta no prazo mesmo com o DNS travado.
     this.lookups =
         new ThreadPoolExecutor(
-            MAX_LOOKUPS,
-            MAX_LOOKUPS,
+            limits.maxLookups(),
+            limits.maxLookups(),
             10,
             TimeUnit.SECONDS,
             new LinkedBlockingQueue<>(),
@@ -166,8 +160,8 @@ public final class OutboundHttp implements AutoCloseable {
                         .setConnectTimeout(Timeout.of(limits.connect()))
                         .setSocketTimeout(Timeout.of(limits.read()))
                         .build())
-                .setMaxConnPerRoute(MAX_CONNECTIONS)
-                .setMaxConnTotal(MAX_CONNECTIONS * 2)
+                .setMaxConnPerRoute(limits.maxConnections() / 2)
+                .setMaxConnTotal(limits.maxConnections())
                 .build())
         .setDefaultRequestConfig(
             RequestConfig.custom()

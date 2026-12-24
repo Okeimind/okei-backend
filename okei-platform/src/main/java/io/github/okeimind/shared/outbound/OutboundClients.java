@@ -143,7 +143,9 @@ public final class OutboundClients {
             properties.attemptTimeout(),
             properties.connectTimeout(),
             properties.attemptTimeout(),
-            (int) properties.maxResponseSize().toBytes()));
+            (int) properties.maxResponseSize().toBytes(),
+            properties.maxLookups(),
+            properties.maxConnections()));
   }
 
   /** Cliente com prazos e teto de corpo próprios. Quem abre fecha. */

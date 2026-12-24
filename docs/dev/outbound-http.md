@@ -84,6 +84,8 @@ O cliente ignora os proxies das propriedades da JVM, não guarda cookie, não re
 |---|---|---|
 | `okei.outbound.attempt-timeout` | `10s` | Prazo total da tentativa: DNS, conexão, TLS, envio e leitura |
 | `okei.outbound.connect-timeout` | `3s` | Prazo de conexão com cada endereço, dentro do total |
+| `okei.outbound.max-lookups` | `32` | Consultas de DNS simultâneas dos webhooks |
+| `okei.outbound.max-connections` | `128` | Conexões abertas dos webhooks; cada nome usa no máximo a metade |
 | `okei.outbound.max-response-size` | `64KB` | Quanto do corpo é lido |
 | `okei.outbound.max-header-size` | `16KB` | Soma dos nomes e valores dos cabeçalhos da resposta |
 | `okei.outbound.max-headers` | `100` | Quantidade de cabeçalhos da resposta |
@@ -101,12 +103,23 @@ A política de endereços, a leitura da URL e os tetos de cabeçalho são os mes
 
 | Recurso, por instância | Webhooks | TSA |
 |---|---|---|
-| Consultas de DNS simultâneas | 32 | 32 |
-| Conexões abertas | 128, até 64 por nome | 128, até 64 por nome |
+| Consultas de DNS simultâneas | `okei.outbound.max-lookups` | `okei.tsa.max-lookups` |
+| Conexões abertas | `okei.outbound.max-connections` | `okei.tsa.max-connections` |
 | Prazos e teto do corpo | `okei.outbound.*` | `okei.tsa.*`, em `docs/dev/tsa.md` |
 | Portas | `okei.outbound.ports` | As das URLs configuradas da TSA |
 
 Um integrador que prende as consultas de DNS ou responde em gotas esgota só a instância dos webhooks. Dentro dela, a entrega que não consegue vaga falha: com `timeout`, se faltou consulta de DNS, ou com `connect`, se faltou conexão. A consulta presa continua ocupando a vaga depois do fim da tentativa, porque a consulta do sistema não se interrompe.
+
+Fora do modo local, a aplicação não sobe com um valor acima do teto, e a mensagem traz a propriedade e o teto:
+
+| Propriedade | Padrão | Teto |
+|---|---|---|
+| `okei.outbound.attempt-timeout` | `10s` | `10s` |
+| `okei.outbound.connect-timeout` | `3s` | `10s` |
+| `okei.tsa.connect-timeout` | `5s` | `10s` |
+| `okei.tsa.read-timeout` | `10s` | `30s` |
+| `okei.outbound.max-lookups` e `okei.tsa.max-lookups` | `32` | `64` |
+| `okei.outbound.max-connections` e `okei.tsa.max-connections` | `128` | `256` |
 
 A URL da TSA é lida com `readConfigured`, em qualquer porta válida, e o cliente dela sai de `onPortsOf`. Abrir a porta de uma TSA não abre a mesma porta para integrador. Um uso novo cria a própria instância com `OutboundClients.open`.
 

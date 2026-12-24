@@ -23,6 +23,8 @@ final class PortBuilder {
   private Duration maxSkew = Duration.ofMinutes(5);
   private Duration connectTimeout = Duration.ofSeconds(5);
   private Duration readTimeout = Duration.ofSeconds(10);
+  private int lookups = 32;
+  private int connections = 128;
   private DataSize maxResponseSize = DataSize.ofKilobytes(256);
   private Duration maxRetryAfter = Duration.ofMinutes(10);
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -69,6 +71,12 @@ final class PortBuilder {
     return this;
   }
 
+  PortBuilder capacity(int maxLookups, int maxConnections) {
+    lookups = maxLookups;
+    connections = maxConnections;
+    return this;
+  }
+
   PortBuilder connectTimeout(Duration value) {
     connectTimeout = value;
     return this;
@@ -111,7 +119,15 @@ final class PortBuilder {
 
   TsaProperties properties() {
     return new TsaProperties(
-        maxSkew, connectTimeout, readTimeout, maxResponseSize, maxRetryAfter, production, sandbox);
+        maxSkew,
+        connectTimeout,
+        readTimeout,
+        lookups,
+        connections,
+        maxResponseSize,
+        maxRetryAfter,
+        production,
+        sandbox);
   }
 
   TsaTimestampAdapter build() {

@@ -37,6 +37,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.context.properties.bind.Binder;
+import org.springframework.boot.context.properties.source.MapConfigurationPropertySource;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.util.unit.DataSize;
 
@@ -94,10 +96,62 @@ class TimestampConfigTest {
           assertThat(properties.maxSkew()).isEqualTo(Duration.ofMinutes(5));
           assertThat(properties.connectTimeout()).isEqualTo(Duration.ofSeconds(5));
           assertThat(properties.readTimeout()).isEqualTo(Duration.ofSeconds(10));
+          assertThat(properties.maxLookups()).isEqualTo(32);
+          assertThat(properties.maxConnections()).isEqualTo(128);
           assertThat(properties.maxResponseSize()).isEqualTo(DataSize.ofKilobytes(256));
           assertThat(context.getBean(TsaTimestampAdapter.class).configuredEnvironments())
               .containsExactly(PRODUCTION);
         });
+  }
+
+  // Tetos dos prazos e dos recursos
+
+  /** O teto exato vale; um passo acima, só no modo local. */
+  @ParameterizedTest
+  @CsvSource({
+    "connect-timeout, 10s, 10001ms, 10s",
+    "read-timeout, 30s, 30001ms, 30s",
+    "max-lookups, 64, 65, 64",
+    "max-connections, 256, 257, 256"
+  })
+  void valueAboveTheCeilingIsRefusedOutsideTheLocalMode(
+      String name, String ceiling, String above, String text) {
+    String property = "okei.tsa." + name;
+    create(property, ceiling, false).close();
+    create(property, above, true).close();
+    assertThatThrownBy(() -> create(property, above, false))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessage(
+            "Refusing to start: "
+                + property
+                + " must be at most "
+                + text
+                + " outside the local mode");
+  }
+
+  @ParameterizedTest
+  @CsvSource({"max-lookups, 0", "max-connections, 1"})
+  void clientWithoutRoomForACallIsRefused(String name, String value) {
+    assertThatThrownBy(() -> create("okei.tsa." + name, value, true))
+        .rootCause()
+        .hasMessageStartingWith("okei.tsa." + name + " must be");
+  }
+
+  private static TsaTimestampAdapter create(String property, String value, boolean localOrTest) {
+    TsaProperties properties =
+        new Binder(
+                new MapConfigurationPropertySource(
+                    Map.of(
+                        property,
+                        value,
+                        "okei.tsa.production.url",
+                        "https://tsa.example.com/tsa",
+                        "okei.tsa.production.trust-anchors",
+                        anchor)))
+            .bind("okei.tsa", TsaProperties.class)
+            .get();
+    return TsaTimestampAdapter.create(
+        properties, CLOCK, new SimpleMeterRegistry(), outbound(localOrTest));
   }
 
   // Guarda de URL fora dos ambientes local e de teste
@@ -214,6 +268,8 @@ class TimestampConfigTest {
             Duration.ofMinutes(5),
             Duration.ofSeconds(5),
             Duration.ofSeconds(10),
+            32,
+            128,
             DataSize.ofKilobytes(256),
             Duration.ofMinutes(10),
             endpoint,

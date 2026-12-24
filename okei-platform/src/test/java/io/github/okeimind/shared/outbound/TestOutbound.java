@@ -51,6 +51,8 @@ public final class TestOutbound {
   private Set<Integer> ports = Set.of(443);
   private Duration attempt = Duration.ofSeconds(10);
   private Duration connect = Duration.ofSeconds(3);
+  private int lookups = 32;
+  private int connections = 128;
   private DataSize maxBody = DataSize.ofKilobytes(64);
 
   private TestOutbound() {}
@@ -120,6 +122,12 @@ public final class TestOutbound {
     return this;
   }
 
+  public TestOutbound capacity(int maxLookups, int maxConnections) {
+    lookups = maxLookups;
+    connections = maxConnections;
+    return this;
+  }
+
   public TestOutbound maxBody(DataSize value) {
     maxBody = value;
     return this;
@@ -128,14 +136,24 @@ public final class TestOutbound {
   public OutboundClients build() {
     OutboundProperties properties =
         new OutboundProperties(
-            attempt, connect, maxBody, DataSize.ofKilobytes(16), 100, 2048, ports, loopback);
+            attempt,
+            connect,
+            lookups,
+            connections,
+            maxBody,
+            DataSize.ofKilobytes(16),
+            100,
+            2048,
+            ports,
+            loopback);
     Predicate<InetAddress> addresses = policy;
     if (addresses == null) {
       addresses = loopback ? AddressPolicy.publicOrLoopback() : AddressPolicy.publicOnly();
     }
     return new OutboundClients(
         properties,
-        properties.rules(localMode),
+        // Sem os tetos da subida, para o teste dar folga ao prazo; eles são do OutboundConfigTest.
+        new OutboundRules(ports, 2048, localMode, loopback),
         lookup,
         hosts,
         addresses,

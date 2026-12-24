@@ -63,6 +63,8 @@ class OutboundConfigTest {
     OutboundProperties defaults = bind(Map.of());
     assertThat(defaults.attemptTimeout()).isEqualTo(Duration.ofSeconds(10));
     assertThat(defaults.connectTimeout()).isEqualTo(Duration.ofSeconds(3));
+    assertThat(defaults.maxLookups()).isEqualTo(32);
+    assertThat(defaults.maxConnections()).isEqualTo(128);
     assertThat(defaults.maxResponseSize()).isEqualTo(DataSize.ofBytes(65536));
     assertThat(defaults.maxHeaderSize()).isEqualTo(DataSize.ofBytes(16384));
     assertThat(defaults.maxHeaders()).isEqualTo(100);
@@ -76,6 +78,8 @@ class OutboundConfigTest {
     "attempt-timeout, 0s",
     "attempt-timeout, -1s",
     "connect-timeout, 0s",
+    "max-lookups, 0",
+    "max-connections, 1",
     "max-response-size, 0B",
     "max-response-size, 3GB",
     "max-header-size, 0B",
@@ -85,6 +89,40 @@ class OutboundConfigTest {
     assertThatThrownBy(() -> bind(Map.of("okei.outbound." + name, value)))
         .rootCause()
         .hasMessageContaining("okei.outbound." + name);
+  }
+
+  /** O teto exato sobe; um passo acima não, em nenhum papel com saída. */
+  @ParameterizedTest
+  @CsvSource({
+    "attempt-timeout, 10s, 10001ms, 10s",
+    "connect-timeout, 10s, 10001ms, 10s",
+    "max-lookups, 64, 65, 64",
+    "max-connections, 256, 257, 256"
+  })
+  void valueAboveTheCeilingRefusesTheStartOutsideTheLocalMode(
+      String name, String ceiling, String above, String text) {
+    String property = "okei.outbound." + name;
+    for (String profile : List.of("worker", "seal")) {
+      runner("production", profile)
+          .withPropertyValues(property + "=" + ceiling)
+          .run(context -> assertThat(context).hasNotFailed());
+      runner("production", profile)
+          .withPropertyValues(property + "=" + above)
+          .run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(rootOf(context.getStartupFailure()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage(
+                    "Refusing to start: "
+                        + property
+                        + " must be at most "
+                        + text
+                        + " outside the local mode");
+          });
+    }
+    runner("test", "worker", "test")
+        .withPropertyValues(property + "=" + above)
+        .run(context -> assertThat(context).hasNotFailed());
   }
 
   @ParameterizedTest
