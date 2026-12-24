@@ -213,6 +213,16 @@ Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou cl
 
 Sem anotação de ligação, só passam `PageRequest`, `HttpServletRequest` e `HttpServletResponse`; o tipo novo resolvido por argumento próprio entra na lista fixa do teste.
 
+Nenhum tipo lido do corpo de uma operação da `/v1` (o DTO, os tipos dos campos dele e as superclasses) usa estas anotações do Jackson, e o `StrictBodyAnnotationsRuleTest` recusa o build com elas:
+
+| Anotação | Por que é recusada |
+|---|---|
+| `@JsonTypeInfo`, `@JsonSubTypes` | Em corpo polimórfico, o campo desconhecido sai como `[].campo`, sem o nome do campo de fora |
+| `@JsonIgnoreType`, `@JsonIgnoreProperties` na classe | O 422 mostra o nome Java do campo, e não o do JSON |
+| `@JsonUnwrapped` | A leitura estrita não a aceita: os campos de dentro são recusados com `unknown_field` |
+
+A mudança que precisar de um corpo assim corrige antes o caminho do campo no 422 e só depois tira da regra a anotação que usar.
+
 O corpo (`@RequestBody` ou `BinaryBody`) é o último parâmetro ligado à requisição: o Spring lê os argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro ausente. Depois dele só podem vir `HttpServletRequest` e `HttpServletResponse`. O `PageRequest` vem antes, porque recusa cursor, filtro e `limit` inválidos.
 
 O método `@ModelAttribute` sem rota, num controller ou num `@ControllerAdvice`, roda antes da rota e também não recebe `InputStream`, `Reader`, `HttpEntity` nem `RequestEntity`, em caminho nenhum.
@@ -252,6 +262,7 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 | `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio, a restrição fora da tabela e um item por campo; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
 | `ValidationGuideTest` | Este guia cita os motivos, o `@JsonProperty` e a ordem do esquema, e não volta a derivar o motivo do nome da restrição. |
 | `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO, o multipart, o objeto sem anotação e o parâmetro declarado depois do corpo; a leitura do corpo da requisição fora da lista fechada de classes; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `StrictBodyAnnotationsRuleTest` | As anotações do Jackson recusadas nos tipos lidos do corpo, uma isca por anotação em `archfixtures.strictbody`; os corpos de produção e os dos controllers de teste passam. |
 | `RequestBodyRoutesTest` | As regras do corpo sobre as rotas registradas no papel `api`, com iscas; a lista de operações binárias contra as rotas nos dois sentidos, a mesma lista no filtro e a recusa na subida. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
 
@@ -265,7 +276,7 @@ Só método de controller atende uma rota, porque as regras do corpo, da idempot
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,StrictBodyAnnotationsRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.
