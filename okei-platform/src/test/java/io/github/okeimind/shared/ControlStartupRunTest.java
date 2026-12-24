@@ -1,13 +1,25 @@
 package io.github.okeimind.shared;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
+import java.sql.SQLException;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.locks.LockSupport;
+import javax.sql.DataSource;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 
 /** O tempo que falta para a primeira rodada, com o decorrido já medido pelo banco. */
 class ControlStartupRunTest {
@@ -39,5 +51,94 @@ class ControlStartupRunTest {
             ControlStartupRun.remaining(
                 Optional.of(new ControlRuns.Conclusion(ANY, elapsed)), Duration.ofDays(1)))
         .isEqualTo(expected);
+  }
+
+  /** Uma rodada que já começou, e que a interrupção não termina na hora. */
+  private static final class SlowRound implements ControlStartupRun.Round {
+
+    private final CountDownLatch started = new CountDownLatch(1);
+    private final AtomicBoolean interrupted = new AtomicBoolean();
+    private final AtomicBoolean finished = new AtomicBoolean();
+    private final Duration afterTheInterruption;
+
+    SlowRound(Duration afterTheInterruption) {
+      this.afterTheInterruption = afterTheInterruption;
+    }
+
+    @Override
+    public void run(String environment, @Nullable Instant known) {
+      started.countDown();
+      try {
+        Thread.sleep(Duration.ofMinutes(2));
+      } catch (InterruptedException e) {
+        interrupted.set(true);
+        long end = System.nanoTime() + afterTheInterruption.toNanos();
+        while (System.nanoTime() < end) {
+          LockSupport.parkNanos(end - System.nanoTime());
+        }
+      }
+      finished.set(true);
+    }
+  }
+
+  private static ControlStartupRun running(SlowRound round) throws Exception {
+    DataSource down = mock(DataSource.class);
+    when(down.getConnection()).thenThrow(new SQLException("down", "08001"));
+    ControlStartupRun startup =
+        new ControlStartupRun(
+            new ControlRuns(down, Clock.systemUTC()),
+            ControlRuns.Control.DESTRUCTION_VERIFIER,
+            List.of(ControlRuns.ALL),
+            () -> Duration.ofDays(1),
+            round);
+    startup.onApplicationEvent(mock(ApplicationReadyEvent.class));
+    assertThat(round.started.await(30, TimeUnit.SECONDS)).isTrue();
+    return startup;
+  }
+
+  @Test
+  void destroyingInterruptsTheRunAndWaitsForItsEnd() throws Exception {
+    SlowRound round = new SlowRound(Duration.ofSeconds(1));
+    ControlStartupRun startup = running(round);
+    assertThat(startup.isRunning()).isTrue();
+
+    startup.destroy();
+
+    assertThat(round.interrupted).isTrue();
+    assertThat(round.finished).isTrue();
+    assertThat(startup.isRunning()).isFalse();
+  }
+
+  /** O prazo conta da parada: dois controles que não respondem não somam os prazos deles. */
+  @Test
+  void runsThatIgnoreTheInterruptionHoldTheShutdownForOneTermOnly() throws Exception {
+    ControlStartupRun first = running(new SlowRound(Duration.ofSeconds(40)));
+    ControlStartupRun second = running(new SlowRound(Duration.ofSeconds(40)));
+
+    long began = System.nanoTime();
+    first.stop();
+    second.stop();
+    assertThat(Duration.ofNanos(System.nanoTime() - began)).isLessThan(Duration.ofSeconds(5));
+    first.destroy();
+    second.destroy();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - began))
+        .isBetween(ControlStartupRun.SHUTDOWN_WAIT, Duration.ofSeconds(15));
+  }
+
+  @Test
+  void aStoppedControlDoesNotStart() {
+    ControlStartupRun startup =
+        new ControlStartupRun(
+            new ControlRuns(mock(DataSource.class), Clock.systemUTC()),
+            ControlRuns.Control.DESTRUCTION_VERIFIER,
+            List.of(ControlRuns.ALL),
+            () -> Duration.ofDays(1),
+            (environment, known) -> {});
+    startup.destroy();
+
+    startup.onApplicationEvent(mock(ApplicationReadyEvent.class));
+
+    assertThat(startup.isRunning()).isFalse();
   }
 }

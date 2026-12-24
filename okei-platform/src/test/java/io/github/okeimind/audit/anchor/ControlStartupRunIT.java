@@ -5,6 +5,7 @@ import static io.github.okeimind.audit.anchor.AnchorRig.SANDBOX;
 import static io.github.okeimind.shared.ControlRuns.ALL;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.ControlRunFixture;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
@@ -243,6 +244,53 @@ class ControlStartupRunIT {
       assertThat(conclusions(DESTRUCTION_VERIFIER, ALL)).isEqualTo(1);
     } finally {
       held.release();
+    }
+  }
+
+  /**
+   * Parada normal com as duas rodadas no meio: cada uma é interrompida, solta a trava com o banco
+   * ainda aberto e não conclui. A WORM demora um segundo para devolver a chamada interrompida, mais
+   * que o fechamento do pool: a trava solta só é possível se o pool espera. A subida seguinte roda
+   * os dois controles na hora.
+   */
+  @Test
+  void stoppingInTheMiddleOfARunReleasesTheLocksAndTheNextStartRuns() throws Exception {
+    HoldingWorm held = HoldingWorm.held();
+    ControlWorker stopping = worker(held);
+    HikariDataSource pool = (HikariDataSource) stopping.context.getBean("dataSource");
+    try {
+      ControlWorker.await(() -> locked("audit-anchor-conference", "destruction-verifier"));
+      assertThat(lockTerm("audit-anchor-conference")).isEqualTo(Duration.ofHours(1));
+      assertThat(lockTerm("destruction-verifier")).isEqualTo(Duration.ofMinutes(30));
+    } finally {
+      stopping.close();
+    }
+    assertThat(pool.isClosed()).as("o pool que solta a trava fechou").isTrue();
+    assertThat(locked("audit-anchor-conference")).as("conferência").isFalse();
+    assertThat(locked("destruction-verifier")).as("verificador").isFalse();
+    assertThat(conclusions(ANCHOR_CONFERENCE, PRODUCTION)).isZero();
+    assertThat(conclusions(DESTRUCTION_VERIFIER, ALL)).isZero();
+
+    try (ControlWorker next = worker(HoldingWorm.open())) {
+      awaitFirstRuns(next);
+      assertThat(conclusions(ANCHOR_CONFERENCE, PRODUCTION)).isEqualTo(1);
+      assertThat(conclusions(ANCHOR_CONFERENCE, SANDBOX)).isEqualTo(1);
+      assertThat(conclusions(DESTRUCTION_VERIFIER, ALL)).isEqualTo(1);
+    }
+  }
+
+  /** O prazo que a rodada em andamento gravou na trava, pela hora do banco. */
+  private static Duration lockTerm(String name) throws Exception {
+    try (var admin = main.admin();
+        var statement =
+            admin.prepareStatement(
+                "SELECT (EXTRACT(EPOCH FROM lock_until - locked_at) * 1000)::bigint"
+                    + " FROM public.shedlock WHERE name = ?")) {
+      statement.setString(1, name);
+      try (var result = statement.executeQuery()) {
+        result.next();
+        return Duration.ofMillis(result.getLong(1));
+      }
     }
   }
 
