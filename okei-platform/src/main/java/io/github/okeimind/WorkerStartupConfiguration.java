@@ -16,9 +16,10 @@ import org.springframework.core.env.Environment;
 @Profile("worker")
 public class WorkerStartupConfiguration {
 
+  /** Estático porque é {@code BeanFactoryPostProcessor} e roda antes dos outros beans. */
   @Bean
   @Lazy(false)
-  WorkerStartupCheck workerStartupCheck(ListableBeanFactory beans, Environment environment) {
+  static WorkerStartupCheck workerStartupCheck(ListableBeanFactory beans, Environment environment) {
     return new WorkerStartupCheck(beans, environment);
   }
 }

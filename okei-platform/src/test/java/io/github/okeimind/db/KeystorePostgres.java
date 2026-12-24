@@ -10,6 +10,8 @@ import java.util.HexFormat;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
+import org.jspecify.annotations.Nullable;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
 
@@ -35,8 +37,19 @@ public final class KeystorePostgres {
   private final PostgreSQLContainer container;
   private final Map<String, String> rolePasswords = new ConcurrentHashMap<>();
 
-  private KeystorePostgres(PostgreSQLContainer container) {
+  private final String migrationUser;
+  private final String migrationPassword;
+
+  /** O administrador sem superusuário que migrou, ou nulo se foi o superusuário do contêiner. */
+  private final @Nullable ManagedAdministrator administrator;
+
+  private KeystorePostgres(
+      PostgreSQLContainer container, @Nullable ManagedAdministrator administrator) {
     this.container = container;
+    this.administrator = administrator;
+    this.migrationUser = administrator == null ? container.getUsername() : administrator.name();
+    this.migrationPassword =
+        administrator == null ? container.getPassword() : administrator.password();
   }
 
   public static PostgreSQLContainer newContainer() {
@@ -51,7 +64,45 @@ public final class KeystorePostgres {
   /** Aplica as migrações de {@code db/keystore} com o administrador e devolve o acesso. */
   public static KeystorePostgres migrate(PostgreSQLContainer container) {
     flyway(container.getJdbcUrl(), container.getUsername(), container.getPassword()).migrate();
-    KeystorePostgres keystore = new KeystorePostgres(container);
+    return configured(new KeystorePostgres(container, null));
+  }
+
+  /**
+   * Como {@link #migrate(PostgreSQLContainer)}, com um administrador sem superusuário, dono do
+   * banco e com os direitos de WAL que ele repassa. {@link #admin()} continua sendo o superusuário.
+   */
+  static KeystorePostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
+      throws SQLException {
+    ManagedAdministrator administrator =
+        ManagedAdministrator.create(container, ManagedAdministrator.KEYSTORE_ATTRIBUTES);
+    administrator.takeOver(DATABASE);
+    administrator.receiveWalRights(DATABASE);
+    administrator.flyway(DATABASE, "classpath:db/keystore").load().migrate();
+    return configured(new KeystorePostgres(container, administrator));
+  }
+
+  /** Papel que aplicou as migrações. */
+  String migrationUser() {
+    return migrationUser;
+  }
+
+  /** Cria outro banco do cluster, pronto para quem migra, e devolve a URL dele. */
+  String createDatabase(String name) throws SQLException {
+    executeAsAdmin("CREATE DATABASE " + name + " OWNER " + migrationUser);
+    if (administrator != null) {
+      administrator.receiveWalRights(name);
+    }
+    return MigratedPostgres.jdbcUrlOf(container, name);
+  }
+
+  /** Flyway do keystore num banco do cluster, com quem migrou o primeiro. */
+  FluentConfiguration flyway(String url) {
+    return Flyway.configure()
+        .dataSource(url, migrationUser, migrationPassword)
+        .locations("classpath:db/keystore");
+  }
+
+  private static KeystorePostgres configured(KeystorePostgres keystore) {
     keystore.executeAsAdmin("ALTER SYSTEM SET max_wal_size = '" + MAX_WAL_SIZE + "'");
     keystore.executeAsAdmin("SELECT pg_reload_conf()");
     return keystore;

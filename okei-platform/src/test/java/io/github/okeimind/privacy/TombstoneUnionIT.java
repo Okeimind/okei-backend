@@ -207,6 +207,7 @@ class TombstoneUnionIT {
         new JdbcSignerKeyTombstoneRepository(main),
         worm,
         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+        CLOCK,
         java.util.List.of());
   }
 

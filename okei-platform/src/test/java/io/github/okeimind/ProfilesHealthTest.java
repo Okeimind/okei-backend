@@ -25,6 +25,7 @@ import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.tenancy.Organizations;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -465,6 +466,31 @@ class ProfilesHealthTest {
       assertThat(context.getBeanNamesForType(TrailSource.class)).isEmpty();
       assertThat(context.getBeanNamesForType(io.github.okeimind.audit.anchor.WormVerifier.class))
           .isEmpty();
+    }
+
+    /**
+     * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     */
+    @Test
+    void securityControlMetersExistOnlyInTheWorker() {
+      List<String> meters =
+          context.getBean(MeterRegistry.class).getMeters().stream()
+              .map(meter -> meter.getId().getName())
+              .toList();
+      List<String> controls =
+          List.of(
+              "okei.anchor.halted",
+              "okei.security.control.clock.anomaly",
+              "okei.keystore.rewrite.overdue.flag",
+              "okei.keystore.wal.cycle.overdue.flag",
+              "okei.privacy.destruction.verifier.findings");
+      if (profile.equals("worker")) {
+        assertThat(meters).containsAll(controls);
+      } else {
+        assertThat(meters).doesNotContainAnyElementsOf(controls);
+      }
+      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
     }
 
     @Test

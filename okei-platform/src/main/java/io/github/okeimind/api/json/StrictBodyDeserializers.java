@@ -22,7 +22,8 @@ import tools.jackson.databind.type.MapType;
  * Envolve os leitores de valor, de objeto, de mapa, de lista e de array da leitura estrita.
  *
  * <ul>
- *   <li>Na entrada de um objeto, passa ao {@link StrictParser} os nomes que o tipo declara.
+ *   <li>Na entrada de um objeto, ou depois do nome do tipo num objeto polimórfico, passa ao {@link
+ *       StrictParser} os nomes que o tipo declara.
  *   <li>Valor de tipo errado fora da raiz vai para o {@link BodyFields} com o motivo {@code
  *       invalid_format}, e a leitura segue com o valor nulo do tipo, para os outros campos também
  *       aparecerem. Só quando o leitor recusou o valor sem consumir nada dele; senão a exceção
@@ -98,7 +99,8 @@ final class StrictBodyDeserializers extends ValueDeserializerModifier {
       BodyFields fields = BodyFields.of(context);
       JsonToken entry = parser.currentToken();
       TokenStreamContext place = parser.streamReadContext();
-      if (entry == JsonToken.START_OBJECT && parser instanceof StrictParser strict) {
+      if ((entry == JsonToken.START_OBJECT || entry == JsonToken.PROPERTY_NAME)
+          && parser instanceof StrictParser strict) {
         Collection<Object> known = getDelegatee().getKnownPropertyNames();
         if (known != null) {
           strict.expect(known);

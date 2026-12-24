@@ -129,6 +129,7 @@ public final class AnchorConference {
         Outcome.CONFERRED,
         through,
         alerts.size());
+    metrics.conferred(environment, clock.instant());
     return new Result(environment, Outcome.CONFERRED, alerts, through);
   }
 

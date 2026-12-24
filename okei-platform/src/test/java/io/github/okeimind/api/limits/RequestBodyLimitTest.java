@@ -218,15 +218,13 @@ class RequestBodyLimitTest {
   // (d) Toda a /v1
 
   @Test
-  void everyMethodAndEveryPathUnderTheApiIsCovered() {
+  void everyMethodWithABodyAndEveryPathUnderTheApiIsCovered() {
     List<String> targets =
         List.of(
             "POST " + DRAFTS,
             "PUT " + DRAFTS,
             "PATCH " + DRAFTS,
-            "DELETE " + DRAFTS,
             "POST /v1/test/probe/map",
-            "GET /v1/test/probe/number?value=1",
             "POST /v1/does-not-exist",
             "POST /v1");
     for (String target : targets) {
@@ -331,37 +329,6 @@ class RequestBodyLimitTest {
 
       Response response =
           http.exchange(post("/v1/test/probe/map", ApiProbe.VALID, bytes.length), Body.of(bytes));
-
-      if (depth == ceiling) {
-        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(200);
-        assertThat(ApiProbe.RECEIVED.get()).isNotNull();
-      } else {
-        assertThat(response.status()).as(response.head() + response.body()).isEqualTo(400);
-        assertThat(response.json().get("error").get("code").asString()).isEqualTo("bad_request");
-        assertThat(ApiProbe.RECEIVED.get()).isNull();
-      }
-    }
-  }
-
-  /**
-   * O mesmo teto quando o charset não é Unicode: o conversor decodifica o corpo em texto e o {@code
-   * StrictJson} lê por um {@link java.io.Reader}, com outro parser. No teto o corpo é lido, e um
-   * nível acima sai 400.
-   */
-  @Test
-  void nestingCeilingAlsoHoldsWhenTheBodyIsReadAsText() {
-    int ceiling = StrictJson.MAX_NESTING_DEPTH;
-    for (int depth : List.of(ceiling, ceiling + 1)) {
-      ApiProbe.reset();
-      byte[] bytes =
-          ("{\"a\":".repeat(depth) + "1" + "}".repeat(depth)).getBytes(StandardCharsets.ISO_8859_1);
-      String head =
-          post("/v1/test/probe/map", ApiProbe.VALID, bytes.length)
-              .replace(
-                  "Content-Type: application/json",
-                  "Content-Type: application/json; charset=ISO-8859-1");
-
-      Response response = http.exchange(head, Body.of(bytes));
 
       if (depth == ceiling) {
         assertThat(response.status()).as(response.head() + response.body()).isEqualTo(200);

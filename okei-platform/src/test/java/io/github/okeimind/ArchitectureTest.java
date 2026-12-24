@@ -70,6 +70,9 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.web.HttpRequestHandler;
+import org.springframework.web.servlet.function.HandlerFunction;
+import org.springframework.web.servlet.function.RouterFunction;
 
 /**
  * Regras de fronteira entre os módulos do okei-platform.
@@ -102,6 +105,14 @@ class ArchitectureTest {
           "usage",
           "api",
           "ops");
+
+  /** Tipos do Spring que atendem uma requisição sem ser método de controller. */
+  private static final List<Class<?>> ROUTES_OUTSIDE_CONTROLLERS =
+      List.of(
+          RouterFunction.class,
+          HandlerFunction.class,
+          HttpRequestHandler.class,
+          org.springframework.web.servlet.mvc.Controller.class);
 
   /**
    * Tipos de acesso a banco: a classe que usa um tipo atribuível a um deles é um repositório (DAO).
@@ -901,6 +912,37 @@ class ArchitectureTest {
    * org.springframework.security} no nome, para a isca poder imitá-lo antes de ele chegar ao
    * classpath.
    */
+  /**
+   * Toda rota é de método de controller. As regras do corpo, da idempotência, do escopo e do
+   * primeiro segmento partem dele, e uma rota funcional ou um tratador ligado pelo nome do bean
+   * escaparia de todas.
+   */
+  static ArchRule routesComeOnlyFromControllers(String root) {
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not implement nor provide a route outside the controllers") {
+              @Override
+              public void check(JavaClass type, ConditionEvents events) {
+                for (Class<?> route : ROUTES_OUTSIDE_CONTROLLERS) {
+                  if (type.isAssignableTo(route)) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            type, type.getName() + " implements " + route.getName()));
+                  }
+                  type.getMethods().stream()
+                      .filter(method -> method.getRawReturnType().isAssignableTo(route))
+                      .forEach(method ->
+                          events.add(
+                              SimpleConditionEvent.violated(
+                                  method, method.getFullName() + " returns " + route.getName())));
+                }
+              }
+            });
+  }
+
   static ArchRule iamDependsOnNeitherTheWebNorSpringSecurity(String root) {
     return noClasses()
         .that()
@@ -2596,6 +2638,32 @@ class ArchitectureTest {
             base + "iam.internal.DefaultGeneratorKeyIds",
             base + "iam.internal.UuidV7KeyIds"),
         List.of(base + "iam.internal.SecureKeyIds", base + "envelopes.EnvelopeSampler"));
+  }
+
+  @Test
+  void routesOfProductionComeOnlyFromControllers() {
+    routesComeOnlyFromControllers(ROOT).check(production);
+  }
+
+  @Test
+  void routeOutsideTheControllersIsRejected() {
+    String base = FIXTURES + ".functionalroute.";
+    String function = "org.springframework.web.servlet.function.";
+    assertThat(
+            routesComeOnlyFromControllers(FIXTURES + ".functionalroute")
+                .evaluate(fixtures("functionalroute"))
+                .getFailureReport()
+                .getDetails())
+        .containsExactlyInAnyOrder(
+            base + "FunctionalRoutes.functionalRoute() returns " + function + "RouterFunction",
+            base + "OtherFunctionalRoutes.pageRoute() returns " + function + "RouterFunction",
+            base + "OwnRouterFunction implements " + function + "RouterFunction",
+            base + "OwnHandlerFunction implements " + function + "HandlerFunction",
+            base + "OwnHttpRequestHandler implements org.springframework.web.HttpRequestHandler",
+            base + "OwnServletController implements org.springframework.web.servlet.mvc.Controller",
+            base
+                + "LambdaHandler.lambdaHandler() returns"
+                + " org.springframework.web.HttpRequestHandler");
   }
 
   @Test
