@@ -166,6 +166,7 @@ class AnchorDocsTest {
     assertThat(halt)
         .contains("`audit_anchor_halt`", "`audit_anchor_halt_ack`", "operador", "runbook")
         .contains("outra instância", "reinício", "não para o outro", "parada nova")
+        .contains("duas paradas pendentes", "reconhece todas as paradas pendentes")
         .contains(
             "`checkpoint_differs`",
             "`checkpoints_missing`",

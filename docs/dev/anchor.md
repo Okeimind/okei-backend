@@ -118,6 +118,8 @@ VALUES ('production', '<id da parada>', '<id do operador>', now());
 
 Nenhum papel de runtime tem `INSERT` nessa tabela; o `app_worker` só a lê. Depois do reconhecimento, a rodada seguinte relê a WORM e o banco; se a divergência continuar, grava uma parada nova na mesma rodada. A parada de um ambiente não para o outro.
 
+Podem existir duas paradas pendentes da mesma divergência, com o mesmo motivo e o mesmo id, quando o job e a conferência diária a encontram ao mesmo tempo. O operador reconhece todas as paradas pendentes do ambiente: enquanto restar uma, o job não grava.
+
 ## Tabelas e papéis
 
 | Tabela | `app_worker` | Outros papéis de runtime |
