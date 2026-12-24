@@ -359,12 +359,13 @@ Jobs do `ci.yml`:
 
 | Job | O que faz |
 |---|---|
-| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT` e com o contrato da API comparado com a branch de destino (pull request) ou com o commit anterior (push), confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `contract-baseline` | Aparece como `Referência do contrato`. Escolhe, com `scripts/contract-baseline.sh`, o commit com que o `build` compara o contrato: a branch de destino no pull request e, no push, o último commit da `main` que o CI comparou e deixou verde (`docs/dev/api.md`). É o único job com token, que só lê e só vai no push. Limite de 5 minutos. |
+| `build` | Depois do `contract-baseline`, roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT` e com o contrato da API comparado com o do commit que o `contract-baseline` escolheu, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
 | `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Confere com o mesmo script que a classe rodou. Limite de 30 minutos. |
 | `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
 | `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
 
-Os três primeiros usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
+O `build`, o `outbox-stress` e o `jdk21-rejected` usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
 
 ### Quando a `main` está verde
 
@@ -381,7 +382,7 @@ A `main` recebe push direto depois do `verify` local, então o resultado do CI s
 | 2 | Sem resultado: execução em andamento, ou execução ou job ausente. |
 | 3 | Erro de consulta: sem login, commit inexistente, resposta que não dá para ler ou que é de outro commit. |
 
-Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `result` sai com 2.
+Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `contract-baseline` sai com 2.
 
 ## Hooks de pre-commit e commit-msg
 

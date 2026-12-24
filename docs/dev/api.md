@@ -128,7 +128,11 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 
 ## Mudança no contrato e changelog
 
-O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. O CI passa a branch de destino no pull request e o commit anterior no push para a `main`.
+O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. No pull request, o CI passa a branch de destino.
+
+No push para a `main`, a referência é o último commit que o CI comparou e deixou verde. O `scripts/contract-baseline.sh` anda pelos primeiros pais do commit enviado e para no primeiro cuja execução do `ci.yml`, a do push na `main`, terminou em `success` com os jobs `Build, licenças e segredos` e `Referência do contrato` também em `success`. Commit vermelho, cancelado, pulado por `[skip ci]` ou com a execução em andamento não serve, e a busca segue para trás. Assim, a quebra de um push que reprovou continua aparecendo no seguinte.
+
+A busca não passa do commit fixado em `CONTRACT_COMPARED_SINCE`, no `ci.yml`, de onde saiu a mudança que ligou a comparação. Antes dele nada foi comparado; sem nenhum verde depois, ele é a referência. Se a API do GitHub falha ou responde pela metade, o job reprova e basta rodá-lo de novo. O merge na `main` precisa manter esse commit entre os primeiros pais: se ele sair dali, o job reprova.
 
 Para mudar o contrato:
 

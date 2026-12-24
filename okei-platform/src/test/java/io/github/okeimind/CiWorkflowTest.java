@@ -27,15 +27,11 @@ import org.junit.jupiter.params.provider.ValueSource;
 /** Confere os workflows do GitHub Actions em .github/workflows. */
 class CiWorkflowTest {
 
-  /**
-   * A referência do contrato da API: a branch de destino no pull request e, no push, o commit
-   * anterior, ou a {@code main} quando ele vem só com zeros.
-   */
+  private static final String TOKEN_ON_PUSH =
+      "${{ github.event_name == 'push' && github.token || '' }}";
+
   private static final String CONTRACT_BASELINE =
-      " '-Dokei.contract.baseline-ref=${{ github.event_name == 'pull_request'"
-          + " && format('origin/{0}', github.base_ref)"
-          + " || github.event.before != '0000000000000000000000000000000000000000'"
-          + " && github.event.before || 'origin/main' }}'";
+      " '-Dokei.contract.baseline-ref=${{ needs.contract-baseline.outputs.commit }}'";
 
   /** O comando que a máquina local e o README usam, com todas as classes. */
   static final String LOCAL_COMMAND = "./mvnw -B -Plicense-check verify";
@@ -84,7 +80,13 @@ class CiWorkflowTest {
     assertThat(triggers(workflow)).isEqualTo(Map.of("push", onlyMain, "pull_request", onlyMain));
     assertThat(map(workflow.get("permissions"))).isEqualTo(Map.of("contents", "read"));
     for (String name : map(workflow.get("jobs")).keySet()) {
-      assertThat(job(workflow, name)).as(name).doesNotContainKeys("permissions", "secrets");
+      assertThat(job(workflow, name)).as(name).doesNotContainKey("secrets");
+      if (name.equals("contract-baseline")) {
+        assertThat(map(job(workflow, name).get("permissions")))
+            .isEqualTo(Map.of("contents", "read", "actions", "read"));
+      } else {
+        assertThat(job(workflow, name)).as(name).doesNotContainKey("permissions");
+      }
     }
   }
 
@@ -118,11 +120,16 @@ class CiWorkflowTest {
     }
   }
 
-  /** O ci.yml roda código de pull request: nenhum segredo nem token passa por ele. */
+  /**
+   * O ci.yml roda código de pull request: nenhum segredo passa por ele, e o token, que só lê, vai a
+   * um passo só e só no push.
+   */
   @Test
-  void ciUsesNoSecretNorToken() throws IOException {
-    assertThat(Files.readString(WorkflowFiles.ROOT.resolve(".github/workflows/ci.yml")))
-        .doesNotContain("secrets", "github.token", "GITHUB_TOKEN");
+  void ciUsesNoSecretAndTheTokenOnlyToChooseTheContractBaselineOnPush() throws IOException {
+    String text = Files.readString(WorkflowFiles.ROOT.resolve(".github/workflows/ci.yml"));
+
+    assertThat(text).doesNotContain("secrets", "GITHUB_TOKEN").containsOnlyOnce(TOKEN_ON_PUSH);
+    assertThat(text.replace(TOKEN_ON_PUSH, "")).doesNotContain("github.token");
   }
 
   @Test
@@ -174,7 +181,7 @@ class CiWorkflowTest {
     TreeSet<String> others = new TreeSet<>(map(ci.get("jobs")).keySet());
     others.remove("result");
 
-    assertThat(others).contains("build", "outbox-stress", "jdk21-rejected");
+    assertThat(others).contains("contract-baseline", "build", "outbox-stress", "jdk21-rejected");
     assertThat((List<?>) job(ci, "result").get("needs"))
         .map(String::valueOf)
         .hasSameElementsAs(others);
@@ -208,21 +215,24 @@ class CiWorkflowTest {
   @ParameterizedTest
   @CsvSource(
       value = {
-        "success, success, success, 0",
-        "failure, success, success, 1",
-        "success, failure, success, 1",
-        "success, cancelled, success, 1",
-        "success, skipped, success, 1",
-        "success, success, skipped, 1",
-        "success, '', success, 1",
-        "success, success, '', 1",
-        "success, neutral, success, 1"
+        "success, success, success, success, 0",
+        "success, failure, success, success, 1",
+        "success, success, failure, success, 1",
+        "success, success, cancelled, success, 1",
+        "success, success, skipped, success, 1",
+        "success, success, success, skipped, 1",
+        "success, success, '', success, 1",
+        "success, success, success, '', 1",
+        "success, success, neutral, success, 1",
+        "failure, success, success, success, 1",
+        "skipped, success, success, success, 1"
       })
-  void resultStepAcceptsOnlySuccess(String build, String stress, String jdk21, int exitCode)
-      throws Exception {
+  void resultStepAcceptsOnlySuccess(
+      String baseline, String build, String stress, String jdk21, int exitCode) throws Exception {
     Map<Object, Object> ci = load("ci.yml");
     String results =
         results(ci)
+            .replace("${{ needs.contract-baseline.result }}", baseline)
             .replace("${{ needs.build.result }}", build)
             .replace("${{ needs.outbox-stress.result }}", stress)
             .replace("${{ needs.jdk21-rejected.result }}", jdk21);
@@ -250,15 +260,40 @@ class CiWorkflowTest {
         .containsEntry("cancel-in-progress", "${{ github.event_name == 'pull_request' }}");
   }
 
-  /** A referência vem do histórico inteiro, e a forma da propriedade é a que o teste lê. */
+  /** O build só compara; quem escolhe o commit é o job do script, com o histórico inteiro. */
   @Test
-  void buildComparesTheContractWithTheTargetBranchOrTheCommitBeforeThePush() throws IOException {
+  void buildComparesTheContractWithTheCommitTheBaselineJobChose() throws IOException {
     Map<Object, Object> ci = load("ci.yml");
+    Map<String, Object> baseline = job(ci, "contract-baseline");
 
-    assertThat(runs(ci, "build")).filteredOn(run -> run.contains(CONTRACT_BASELINE)).hasSize(1);
-    assertThat(stepsUsing(ci, "build", "actions/checkout"))
-        .singleElement()
-        .satisfies(step -> assertThat(map(step.get("with"))).containsEntry("fetch-depth", 0));
+    assertThat(job(ci, "build")).containsEntry("needs", "contract-baseline");
+    assertThat(map(baseline.get("outputs")))
+        .isEqualTo(Map.of("commit", "${{ steps.baseline.outputs.commit }}"));
+    assertThat(baseline).doesNotContainKey("needs");
+    for (String job : List.of("contract-baseline", "build")) {
+      assertThat(stepsUsing(ci, job, "actions/checkout"))
+          .singleElement()
+          .satisfies(step -> assertThat(map(step.get("with"))).containsEntry("fetch-depth", 0));
+    }
+    assertThat(steps(ci, "contract-baseline")).hasSize(2);
+    Map<String, Object> script = steps(ci, "contract-baseline").getLast();
+    assertThat(script)
+        .containsEntry("id", "baseline")
+        .containsEntry("run", "./scripts/contract-baseline.sh >> \"$GITHUB_OUTPUT\"");
+    assertThat(map(script.get("env")))
+        .isEqualTo(
+            Map.of(
+                "GH_TOKEN",
+                TOKEN_ON_PUSH,
+                "CONTRACT_COMPARED_SINCE",
+                "4979c976037fd69647efeeb52d1faeee95d50128"));
+  }
+
+  /** O commit anterior ao push pode ter reprovado, ou nem ter sido comparado. */
+  @Test
+  void theCommitBeforeThePushIsNeverTheReference() throws IOException {
+    assertThat(Files.readString(WorkflowFiles.ROOT.resolve(".github/workflows/ci.yml")))
+        .doesNotContain("event.before");
   }
 
   @Test
