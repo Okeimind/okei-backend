@@ -158,6 +158,29 @@ class OutboundResolverTest {
         .hasValue(Reason.BLOCKED_ADDRESS);
   }
 
+  /** Trocar a lista de portas mantém a lista de nomes e a política de endereços. */
+  @Test
+  void clientsOnOtherPortsKeepTheHostRuleAndTheAddressPolicy() {
+    AtomicInteger lookups = new AtomicInteger();
+    OutboundClients restricted =
+        TestOutbound.outsideLocalMode()
+            .lookup(host -> {
+              lookups.incrementAndGet();
+              return List.of(host.equals(HOST) ? PUBLIC_IPV4 : INTERNAL);
+            })
+            .build()
+            .restrictedTo(host -> !host.equals("other.example.com"));
+    OutboundUrl allowed = restricted.readConfigured("https://" + HOST + ":8443/");
+    OutboundClients onItsPort = restricted.onPortsOf(List.of(allowed));
+
+    assertThat(onItsPort.check(restricted.readConfigured("https://other.example.com:8443/")))
+        .hasValue(Reason.BLOCKED_ADDRESS);
+    assertThat(lookups).hasValue(0);
+    assertThat(onItsPort.check(allowed)).isEmpty();
+    assertThat(onItsPort.check(restricted.readConfigured("https://internal.example.com:8443/")))
+        .hasValue(Reason.BLOCKED_ADDRESS);
+  }
+
   /** O endereço conferido é o usado: a segunda consulta, que daria o interno, não acontece. */
   @Test
   void theConnectionUsesTheCheckedAnswerWithoutAnotherLookup() {

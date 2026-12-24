@@ -8,4 +8,12 @@ public final class ListedClient {
   public Object open() {
     return S3Client.builder().build();
   }
+
+  /** Classe interna de uma exceção: também passa. */
+  public static final class Nested {
+
+    public Object open() {
+      return S3Client.builder().build();
+    }
+  }
 }

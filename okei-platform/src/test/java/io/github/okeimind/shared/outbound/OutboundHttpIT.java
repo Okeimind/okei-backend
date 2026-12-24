@@ -34,6 +34,13 @@ class OutboundHttpIT {
 
   private static final InetAddress STAND_IN = TestOutbound.address("127.0.0.1");
   private static final Duration SHORT = Duration.ofSeconds(1);
+
+  /** Bem maior que o prazo total: se um entrar na conta do outro, a tentativa passa do limite. */
+  private static final Duration LONG_CONNECT = Duration.ofSeconds(20);
+
+  /** Folga para a máquina carregada, abaixo de {@link #LONG_CONNECT}. */
+  private static final Duration LIMIT = Duration.ofSeconds(10);
+
   private static final Duration HANG = Duration.ofSeconds(30);
   private static final int CEILING = 64 * 1024;
 
@@ -85,7 +92,8 @@ class OutboundHttpIT {
           return true;
         };
     try (HookServer server = HookServer.https(script)) {
-      OutboundClients clients = outbound(server.port()).attempt(SHORT).build();
+      OutboundClients clients =
+          outbound(server.port()).attempt(SHORT).connect(LONG_CONNECT).build();
       try (OutboundHttp http = clients.webhook()) {
         Attempts.assertFails(http, Attempts.hook(clients, server.port()), Reason.TIMEOUT);
       }
@@ -123,6 +131,7 @@ class OutboundHttpIT {
       OutboundClients clients =
           outbound(server.port())
               .attempt(SHORT)
+              .connect(LONG_CONNECT)
               .lookup(host -> {
                 awaitUninterruptibly(release);
                 return List.of(STAND_IN);
@@ -130,7 +139,7 @@ class OutboundHttpIT {
               .build();
       try (OutboundHttp http = clients.webhook()) {
         assertTimeoutPreemptively(
-            HANG,
+            LIMIT,
             () ->
                 Attempts.assertFails(http, Attempts.hook(clients, server.port()), Reason.TIMEOUT));
       } finally {
@@ -152,7 +161,10 @@ class OutboundHttpIT {
     }
   }
 
-  /** Muitos endereços sem resposta: os prazos de conexão somados passariam muito do prazo total. */
+  /**
+   * O maior número de endereços aceito, todos sem resposta. O prazo total corta a conexão em curso,
+   * e nenhuma outra abre: só a segunda já passaria do limite.
+   */
   @Test
   void manyUnreachableAddressesShareTheTotalDeadline() throws IOException {
     try (ServerSocket full = new ServerSocket(0, 1, STAND_IN)) {
@@ -161,12 +173,12 @@ class OutboundHttpIT {
         OutboundClients clients =
             outbound(full.getLocalPort())
                 .attempt(SHORT)
-                .connect(Duration.ofMillis(500))
-                .lookup(host -> Collections.nCopies(16, STAND_IN))
+                .connect(LONG_CONNECT)
+                .lookup(host -> Collections.nCopies(OutboundGuard.MAX_ADDRESSES, STAND_IN))
                 .build();
         try (OutboundHttp http = clients.webhook()) {
           assertTimeoutPreemptively(
-              HANG,
+              LIMIT,
               () ->
                   Attempts.assertFails(
                       http, Attempts.hook(clients, full.getLocalPort()), Reason.TIMEOUT));
@@ -396,8 +408,9 @@ class OutboundHttpIT {
 
   @Test
   void closedClientFailsAsAnyOtherAttempt() {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
     try (HookServer server = HookServer.https(HookServer.keepingAlive())) {
-      OutboundClients clients = outbound(server.port()).build();
+      OutboundClients clients = outbound(server.port()).registry(registry).build();
       OutboundUrl url = Attempts.hook(clients, server.port());
       OutboundHttp http = clients.webhook();
       assertThat(http.send(Attempts.post(url))).isEqualTo(200);
@@ -409,6 +422,13 @@ class OutboundHttpIT {
                   .reason())
           .isEqualTo(Reason.CONNECT);
       assertThat(server.requests).hasSize(1);
+      assertThat(
+              registry
+                  .get("okei.outbound.failures")
+                  .tags("client", "webhook", "reason", "connect")
+                  .counter()
+                  .count())
+          .isEqualTo(2);
     }
   }
 

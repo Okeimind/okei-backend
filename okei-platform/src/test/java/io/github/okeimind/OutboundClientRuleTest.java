@@ -346,10 +346,12 @@ class OutboundClientRuleTest {
             assertThat(message).contains("<" + base + "webhooks.OtherClients$" + bait + "> uses ");
           }
           assertThat(message)
+              .contains("<" + base + "storage.ListedClientCopy> uses ")
               .doesNotContain("SingleClient")
               .doesNotContain("SingleClientUser")
               .doesNotContain("OfflineDss")
-              .doesNotContain("ListedClient");
+              .doesNotContain("ListedClient>")
+              .doesNotContain("ListedClient$");
         });
   }
 }
