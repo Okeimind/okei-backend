@@ -16,9 +16,11 @@ import io.github.okeimind.audit.anchor.StoredCheckpoint;
 import io.github.okeimind.audit.internal.KeyDestroyedEventHook;
 import io.github.okeimind.audit.verify.AnchorGap;
 import io.github.okeimind.audit.verify.CheckpointFinding;
+import io.github.okeimind.audit.verify.CheckpointHeader;
 import io.github.okeimind.audit.verify.EventStatus;
 import io.github.okeimind.audit.verify.Finding;
 import io.github.okeimind.audit.verify.Reason;
+import io.github.okeimind.audit.verify.TrailSource;
 import io.github.okeimind.audit.verify.TrailSource.Event;
 import io.github.okeimind.audit.verify.VerificationReport;
 import io.github.okeimind.audit.verify.VerificationReport.Limitation;
@@ -482,6 +484,43 @@ class AuditProofIT {
               Reason.CHECKPOINT_HASH_MISMATCH,
               Reason.PREV_CHECKPOINT_MISMATCH);
       assertThat(rig.verifyWithWorm(other(target)).passed()).as("o outro ambiente").isTrue();
+    }
+
+    /**
+     * Só o ambiente do cabeçalho muda: o {@code checkpoint_hash} gravado é o do mesmo cabeçalho com
+     * o outro ambiente. O carimbo, o anterior e as folhas continuam certos, e o banco reprova só
+     * pelo hash. Sem o ambiente no cabeçalho, os dois hashes são iguais e nada reprova.
+     */
+    @ParameterizedTest(name = "na linha de {0}")
+    @ValueSource(strings = {PRODUCTION, SANDBOX})
+    void hashOfTheSameHeaderInTheOtherEnvironmentFailsOnTheHashAlone(String target)
+        throws SQLException {
+      TrailSource.Checkpoint last = rig.db.checkpoints(target).getLast();
+      assertThat(headerOf(target, last).hash())
+          .as("controle: no próprio ambiente, o cabeçalho dá o hash gravado")
+          .isEqualTo(last.checkpointHash());
+      rig.db.attack(admin ->
+          VerifyDatabase.exec(
+              admin,
+              "UPDATE public.audit_checkpoint SET checkpoint_hash = ?"
+                  + " WHERE environment = ? AND id = ?",
+              headerOf(other(target), last).hash(),
+              target,
+              last.id()));
+
+      assertThat(reasons(rig.db.verify(target)))
+          .isEqualTo(Map.of(2L, List.of(Reason.CHECKPOINT_HASH_MISMATCH)));
+      assertThat(rig.verifyWithWorm(other(target)).passed()).as("o outro ambiente").isTrue();
+    }
+
+    private static CheckpointHeader headerOf(String environment, TrailSource.Checkpoint row) {
+      return new CheckpointHeader(
+          environment,
+          row.id(),
+          row.createdAt(),
+          row.leafCount(),
+          row.merkleRoot(),
+          row.prevCheckpointHash());
     }
 
     /**

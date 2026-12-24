@@ -147,8 +147,7 @@ class ProofCoverageTest {
         "audit.anchor.AnchorHaltIT#haltHoldsForAnotherInstanceAndAfterARestart");
     control(
         "ambiente no cabeçalho do checkpoint",
-        "audit.verify.CheckpointVerifierIT"
-            + "#sandboxCheckpointRowWithTheEnvironmentSwappedFailsOnTheHashAndTheStamp",
+        CROSSED + "hashOfTheSameHeaderInTheOtherEnvironmentFailsOnTheHashAlone",
         CROSSED + "rowAndObjectOfTheOtherEnvironmentFailOnTheHashThePreviousAndTheStamp");
     control(
         "comparação com a WORM nos dois sentidos",
