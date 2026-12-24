@@ -7,6 +7,8 @@ import archfixtures.registeredbody.api.BinaryBodyController;
 import archfixtures.registeredbody.api.BodyDtoController;
 import archfixtures.registeredbody.api.BodyServletController;
 import archfixtures.registeredbody.api.BodyStreamController;
+import archfixtures.registeredbody.api.InheritedReadController;
+import archfixtures.registeredbody.api.NestedTypesController;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.limits.BinaryUpload;
@@ -16,9 +18,11 @@ import io.github.okeimind.api.limits.RequestBodyLimitFilter;
 import io.github.okeimind.shared.TestEnvironments;
 import java.lang.reflect.Method;
 import java.lang.reflect.Parameter;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Deque;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -103,14 +107,23 @@ class RequestBodyRoutesTest {
     return found;
   }
 
-  /** A classe do método registrado, as superclasses dela e as classes declaradas dentro delas. */
+  /**
+   * A classe do método registrado, as superclasses dela e as classes declaradas dentro delas. As do
+   * JDK ficam de fora, e cada classe entra uma vez: um enum aninhado leva a {@code Enum}, e uma
+   * classe aninhada pode estender a que a contém.
+   */
   private static Set<Class<?>> classesOf(Class<?> controller) {
     Set<Class<?>> classes = new LinkedHashSet<>();
-    for (Class<?> type = controller;
-        type != null && type != Object.class;
-        type = type.getSuperclass()) {
-      classes.add(type);
-      Arrays.stream(type.getDeclaredClasses()).forEach(nested -> classes.addAll(classesOf(nested)));
+    Deque<Class<?>> pending = new ArrayDeque<>(List.of(controller));
+    while (!pending.isEmpty()) {
+      Class<?> type = pending.pop();
+      if (type.getName().startsWith("java.") || !classes.add(type)) {
+        continue;
+      }
+      if (type.getSuperclass() != null) {
+        pending.push(type.getSuperclass());
+      }
+      pending.addAll(List.of(type.getDeclaredClasses()));
     }
     return classes;
   }
@@ -142,7 +155,13 @@ class RequestBodyRoutesTest {
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
   @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
   @ApiRole
-  @Import({BodyStreamController.class, BodyServletController.class, BodyDtoController.class})
+  @Import({
+    BodyStreamController.class,
+    BodyServletController.class,
+    NestedTypesController.class,
+    InheritedReadController.class,
+    BodyDtoController.class
+  })
   class RegisteredBaits {
 
     @Autowired private ApplicationContext baits;
@@ -163,6 +182,14 @@ class RequestBodyRoutesTest {
                   + " annotation, an implicit @ModelAttribute",
               route
                   + "servlet: archfixtures.registeredbody.api.BodyServletController.servlet("
+                  + "jakarta.servlet.http.HttpServletRequest) reads the body with getInputStream"
+                  + " of the request",
+              route
+                  + "nested-types: archfixtures.registeredbody.api.NestedTypesController$Narrow.read("
+                  + "jakarta.servlet.http.HttpServletRequest) reads the body with getInputStream"
+                  + " of the request",
+              route
+                  + "inherited: archfixtures.registeredbody.support.BodyReadingBase.firstByte("
                   + "jakarta.servlet.http.HttpServletRequest) reads the body with getInputStream"
                   + " of the request");
     }
