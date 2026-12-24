@@ -64,10 +64,21 @@ class RateLimitDocsTest {
   }
 
   @Test
-  void keyIdLimitIsDeclaredApproximateAcrossInstances() {
+  void keyIdLimitIsDeclaredApproximateInTheDegradedMode() {
     assertThat(section("## Falhas de autenticação"))
-        .contains("O limite do `key_id` é aproximado entre instâncias")
-        .contains("K × 30 com K instâncias");
+        .contains("O limite do `key_id` é aproximado no modo degradado")
+        .contains("(K + 1) × 30");
+  }
+
+  /** O limite com o banco lento, para mais e para menos. */
+  @Test
+  void degradedModeDeclaresItsLimitAndTheExtraRefusal() {
+    assertThat(section("### Limite do modo degradado"))
+        .contains("(K + 1) × capacidade")
+        .contains("200 aprovações com uma instância e 300 com duas")
+        .contains("recusa a mais é aceita")
+        .contains("`Retry-After`");
+    assertThat(guide).doesNotContain("a capacidade vezes o número de instâncias");
   }
 
   @Test

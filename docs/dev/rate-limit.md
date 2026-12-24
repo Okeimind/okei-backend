@@ -64,7 +64,7 @@ Toda falha de autenticação na `/v1/**` consome uma ficha de dois baldes: o do 
 
 - O balde do endereço contém quem testa muitas chaves; o do `key_id`, quem testa a mesma chave a partir de muitos endereços.
 - Toda falha conta nos dois, também no segundo quando o primeiro já esgotou.
-- O limite do `key_id` é aproximado entre instâncias: numa rajada de falhas simultâneas, ele pode chegar a K × 30 com K instâncias (60 com duas), porque cada uma pode decidir pelo próprio balde local.
+- O limite do `key_id` é aproximado no modo degradado: com K instâncias decidindo pelo balde local, ele pode chegar a (K + 1) × 30, ou 90 com duas (abaixo, em "Limite do modo degradado").
 - A requisição sem uma chave no formato (cabeçalho ausente, malformado ou de outro esquema) não tem `key_id` e só conta no balde do endereço.
 - O `key_id` que existe e o que não existe têm a mesma resposta, no 401 e no 429, salvo o request id.
 - O 429 sai depois da comparação do segredo, que roda sempre, com o `key_id` que existe e com o que não existe (`docs/dev/credenciais-de-api.md`).
@@ -169,7 +169,7 @@ Cada consulta termina numa classe:
 | `unavailable` | Erro de conexão, tabela ou privilégio ausente, `statement_timeout`, outro erro de SQL ou o prazo de 200 ms vencido com o comando em voo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
 | `saturated` | Sem vaga no executor dentro do prazo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
 
-O balde local da instância (`api.internal.ratelimit.LocalBuckets`) usa a mesma política e o mesmo relógio injetado. Ele nasce com o último saldo que a instância viu dessa chave no balde global, ou cheio se ela não viu nenhum, e fica em memória até encher de novo (10 s no padrão, a partir do vazio). O 429 dele é válido, com `Retry-After`, e os cabeçalhos saem dele. O saldo visto de uma chave saudável também ocupa lugar no mapa.
+O balde local da instância (`api.internal.ratelimit.LocalBuckets`) usa a mesma política e o mesmo relógio injetado. Ele nasce com o último saldo que a instância viu dessa chave no balde global, ou cheio se ela não viu nenhum, e fica em memória até encher de novo (10 s no padrão, a partir do vazio). O 429 dele sai com `Retry-After`, e os cabeçalhos são os dele. O saldo visto de uma chave saudável também ocupa lugar no mapa.
 
 Cada classe de balde (`BucketClass`) tem o seu mapa, com o seu teto de chaves: encher o mapa de uma classe não muda a decisão das outras. As chaves que já encheram saem antes de uma chave nova entrar, por uma fila de vencimentos. Com o teto ocupado por baldes que ainda não encheram, a chave nova tem um de dois destinos, conforme a classe:
 
@@ -195,7 +195,17 @@ A métrica `okei.ratelimit.decision` leva `bucket` (o rótulo da classe) e `resu
 
 A métrica `okei.ratelimit.store_failure` leva `bucket` (o rótulo da classe) e `result` (`contended`, `unavailable` ou `saturated`), sem identificador. A linha de log `ratelimit_store_unavailable bucket=<classe> result=<resultado>` sai para `unavailable` e `saturated`, sem exceção, identificador nem endereço, porque a mensagem de um erro do banco pode trazer o valor da chave. A `contended` fica só na métrica: quem a provoca é a rajada, e uma linha por requisição faria do log um amplificador. O alerta sobre o sinal fica com a operação.
 
-No modo degradado, o pior caso por credencial é a capacidade vezes o número de instâncias, enquanto a degradação durar. A razão de não falhar fechado continua: o estado fica no mesmo PostgreSQL do negócio, e nenhum segredo depende do limitador para resistir a força bruta. O limitador protege capacidade e custo.
+### Limite do modo degradado
+
+Quando o balde local decide, a conta deixa de ser uma só. Numa janela sem reposição, uma chave tem no máximo **(K + 1) × capacidade** aprovações, com K o número de instâncias que decidiram pelo balde local na janela. Cada balde local aprova até o último saldo que viu do global, no máximo a capacidade, e as fichas gastas nele não chegam ao banco. Quando o banco volta, o global ainda aprova a capacidade dele. Com a rajada de 100, são até 200 aprovações com uma instância e 300 com duas. Se a janela dura o bastante para repor fichas, o limite é (K + 1) × (capacidade + taxa × duração). Com o mapa local no teto, valem os destinos da tabela acima.
+
+O erro também vai para o outro lado. Um saldo visto que ficou velho pode ser menor que o do global, e o balde local recusa uma requisição que o banco aprovaria. Essa recusa a mais é aceita. O 429 dela sai com o `Retry-After` do balde que decidiu.
+
+Com o banco dentro do prazo, nada disso vale: a mesma credencial tem no máximo a capacidade, com qualquer número de instâncias, e nenhuma recusa a mais.
+
+A razão de não falhar fechado continua: o estado fica no mesmo PostgreSQL do negócio, e nenhum segredo depende do limitador para resistir a força bruta. O limitador protege capacidade e custo.
+
+### Na subida e no fim do prazo
 
 Na montagem, o repositório roda uma vez em memória o comando de consumo do Bucket4j, para a carga das classes acontecer na subida e não pesar na primeira consulta.
 
@@ -292,8 +302,8 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `ApiRoleRegistrationTest` | Nos quatro papéis: a cadeia da `/v1/**`, o filtro de chave, o limitador, o teto de corpo, a conta-alvo, a paginação e as rotas da `/v1` só no `api`; nos outros, 404 no modelo de erro, também para um `POST` acima de 256 KiB, e nenhuma chave de HMAC. |
 | `RateLimitIT` | Pela cadeia real, com o relógio simulado: 100 passam e a 101ª recebe 429; uma ficha em 100 ms; cheio em 10 s; consumo em 4xx, 5xx e transação desfeita; 404 de conta-alvo, 403 de conta desativada e 422 de `account_id` consomem e levam os cabeçalhos; com o balde esgotado, 429 sem consultar a conta-alvo; o 429 não consome; isolamento entre credenciais e ambientes; troca de endereço e de `X-Forwarded-For` sem efeito; sem privilégio na tabela, o balde local decide. |
 | `RateLimitStoreIT` | Linha só com o resumo de 32 bytes, o estado e o vencimento pelo relógio; os outros papéis não leem a tabela; linha travada e tabela ausente decididas pelo balde local, com o último saldo visto; 50 requisições simultâneas com uma conexão no pool do negócio terminam no prazo de produção. |
-| `RateLimitConcurrencyIT` | Com o prazo de produção, pool do negócio 10 e Tomcat com 200 threads: 200 simultâneas da mesma credencial dão no máximo 100 aprovadas, em três rodadas, com o relógio adiantado entre elas; depois de uma pausa do banco, a rodada aprova até a rajada e nunca zero; com a linha travada, o balde local decide, nenhuma conexão do limitador espera além do `lock_timeout` com a margem, nenhuma conexão do negócio espera a linha e o executor fica em 4 threads; a vítima de outra credencial é decidida pelo balde global, sem atraso; tabela renomeada e privilégio retirado decididos pelo balde local, com o sinal; a 101ª do grupo recebe 429 na hora; cinco travas com um `ok` entre elas gastam a rajada local uma vez só; com o teto local de 5 chaves ocupado por credenciais já cheias, a sexta tem o seu balde. |
+| `RateLimitConcurrencyIT` | Com o prazo de produção e o banco atrasado pelo teste, uma credencial tem no máximo (K + 1) × 100 aprovadas, com uma e com duas instâncias, sem 500 e com `Retry-After` em todo 429; depois de uma pausa do banco, a rodada aprova até a rajada e nunca zero; tabela renomeada e privilégio retirado decididos pelo balde local, com o sinal; com o teto local de 5 chaves ocupado por credenciais já cheias, a sexta tem o seu balde. Com prazo folgado, 200 simultâneas dão exatamente 100 aprovadas, numa instância e divididas entre duas; com a linha travada, o balde local decide, nenhuma conexão do limitador passa do `lock_timeout` com folga, nenhuma conexão do negócio espera a linha e o executor fica em 4 threads; a vítima de outra credencial é decidida pelo balde global; a 101ª do grupo recebe 429 na hora; cinco travas com um `ok` entre elas gastam a rajada local uma vez só. |
 | `RateLimitIdempotencyIT` | O `POST` com `Idempotency-Key` limitado não chama o serviço, não grava registro, não pega trava, não abre contexto de tenant e não manda comando ao pool do negócio. |
 | `RateLimitLogScanIT` | Em 200, 401, 404, 422, 429 (da credencial, das falhas e da rota pública), 500 e com o armazenamento fora do ar, nenhuma linha de log nem resposta traz a credencial, o segredo, o canário, o `key_id` inventado, o endereço do cliente ou a chave do balde; métricas só com os rótulos do balde e do resultado. |
 
-Os testes com banco sobem com o prazo de produção, 200 ms. O teste que precisa de outro prazo declara o valor e o motivo na própria classe: o grupo cheio da `RateLimitConcurrencyIT` sobe com `lock_timeout` e prazo de 5 s, para o teste segurar o comando da chave enquanto o grupo enche.
+O teste que confere o saldo exato roda com prazo folgado, porque com o de produção (200 ms) a máquina cheia leva a decisão ao balde local. Cada classe declara o valor e o motivo. Com o prazo de produção, os testes conferem só o que vale com qualquer carga.

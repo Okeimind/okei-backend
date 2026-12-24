@@ -202,7 +202,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
 | `RateLimitStoreIT` | Conteúdo da tabela, acesso dos papéis, linha travada e tabela ausente pelo balde local, 50 requisições com uma conexão no pool do negócio. |
-| `RateLimitConcurrencyIT` | 200 simultâneas da mesma credencial dão no máximo 100 aprovadas; linha travada, vítima, armazenamento fora e grupo cheio, no prazo de produção. |
+| `RateLimitConcurrencyIT` | Com o banco são, 200 simultâneas da mesma credencial dão exatamente 100 aprovadas, numa instância ou em duas; com ele atrasado, no máximo (K + 1) × 100 com K instâncias; linha travada, vítima, armazenamento fora e grupo cheio. |
 | `RateLimitIdempotencyIT` | O `POST` limitado não grava idempotência nem abre transação de negócio. |
 | `RateLimitLogScanIT` | Credencial, segredo, `key_id`, endereço e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
 
