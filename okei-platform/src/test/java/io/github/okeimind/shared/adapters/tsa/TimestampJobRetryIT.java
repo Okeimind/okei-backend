@@ -6,13 +6,15 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.db.TenantFixtures;
+import io.github.okeimind.ops.EphemeralValue;
 import io.github.okeimind.ops.Job;
-import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.JobPayload;
 import io.github.okeimind.ops.JobQueue;
 import io.github.okeimind.ops.JobTenant;
 import io.github.okeimind.ops.PermanentJobFailureException;
+import io.github.okeimind.ops.PhasedJobHandler;
 import io.github.okeimind.ops.internal.jobs.JdbcJobQueue;
+import io.github.okeimind.ops.internal.jobs.JobProperties;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.privacy.KeystoreTestSupport;
@@ -38,6 +40,12 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -48,9 +56,6 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.TransactionDefinition;
-import org.springframework.transaction.support.TransactionTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -62,8 +67,8 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * Um carimbo inválido leva o job a {@code failed} na primeira tentativa, com a classe do erro e sem
  * o texto da resposta.
  *
- * <p>O tratador chama a porta fora da transação do job ({@code NOT_SUPPORTED}): a porta recusa a
- * chamada com transação ativa.
+ * <p>O tratador roda em três fases e chama a porta na segunda, sem transação e sem conexão do pool:
+ * o worker tem uma conexão só, e outra thread a usa enquanto a TSA não responde.
  */
 @Testcontainers
 class TimestampJobRetryIT {
@@ -116,6 +121,7 @@ class TimestampJobRetryIT {
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=app_worker",
                 "--spring.datasource.password=" + database.passwordOf("app_worker"),
+                "--spring.datasource.hikari.maximum-pool-size=1",
                 "--okei.environment=test",
                 "--okei.outbound.allow-loopback=true",
                 "--okei.jobs.enabled=false",
@@ -201,7 +207,67 @@ class TimestampJobRetryIT {
     assertThat(runner.runOnce(TYPE)).isZero();
   }
 
+  /** A espera pela TSA não segura a única conexão do worker nem deixa transação aberta. */
+  @Test
+  void anotherThreadUsesTheOnlyConnectionWhileTheTsaDoesNotAnswer() throws Exception {
+    CountDownLatch asked = new CountDownLatch(1);
+    CountDownLatch answer = new CountDownLatch(1);
+    SpyTsa.Behavior valid = TimestampAttackIT.valid(fixtures.production);
+    spy.behavior((exchange, request) -> {
+      asked.countDown();
+      answer.await(30, TimeUnit.SECONDS);
+      valid.respond(exchange, request);
+    });
+    UUID id = enqueue();
+    ExecutorService executor = Executors.newFixedThreadPool(2);
+    try {
+      Future<Integer> work = executor.submit(() -> runner.runOnce(TYPE));
+      assertThat(asked.await(30, TimeUnit.SECONDS)).isTrue();
+
+      DataSource pool = worker.getBean(DataSource.class);
+      Future<Boolean> borrowed =
+          executor.submit(() -> {
+            try (Connection connection = pool.getConnection()) {
+              return connection.isValid(1);
+            }
+          });
+      // Abaixo do prazo de resposta da TSA (10 s): a conexão não pode ter vindo do fim da chamada.
+      assertThat(borrowed.get(5, TimeUnit.SECONDS)).isTrue();
+      assertThat(openWorkerTransactions()).isZero();
+      assertThat(work.isDone()).isFalse();
+
+      answer.countDown();
+      assertThat(work.get(30, TimeUnit.SECONDS)).isEqualTo(1);
+    } finally {
+      answer.countDown();
+      executor.shutdownNow();
+    }
+    assertThat(row(id).status()).isEqualTo("done");
+  }
+
+  @Test
+  void leaseIsLongerThanTheTsaDeadlinesPlusTheLastPhase() {
+    TsaProperties tsa = worker.getBean(TsaProperties.class);
+    PhasedJobHandler<?, ?> handler = worker.getBean(PhasedJobHandler.class);
+
+    assertThat(handler.callDeadline()).isEqualTo(tsa.connectTimeout().plus(tsa.readTimeout()));
+    assertThat(worker.getBean(JobProperties.class).lease())
+        .isGreaterThan(handler.callDeadline().plus(handler.applyDeadline()));
+  }
+
   // Apoio
+
+  private static int openWorkerTransactions() throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT count(*) FROM pg_catalog.pg_stat_activity"
+                    + " WHERE usename = 'app_worker' AND xact_start IS NOT NULL");
+        ResultSet result = statement.executeQuery()) {
+      result.next();
+      return result.getInt(1);
+    }
+  }
 
   private static UUID enqueue() {
     return apiTenants.call(
@@ -254,32 +320,59 @@ class TimestampJobRetryIT {
     }
 
     @Bean
-    JobHandler timestampHandler(TimestampPort port, PlatformTransactionManager transactions) {
-      TransactionTemplate outsideTransaction = new TransactionTemplate(transactions);
-      outsideTransaction.setPropagationBehavior(TransactionDefinition.PROPAGATION_NOT_SUPPORTED);
-      return new JobHandler() {
-        @Override
-        public String type() {
-          return TYPE;
-        }
+    PhasedJobHandler<byte[], TimestampResult> timestampHandler(
+        TimestampPort port, TsaProperties tsa) {
+      return new TimestampHandler(port, tsa);
+    }
+  }
 
-        @Override
-        public void handle(Job job) {
-          byte[] digest = TimestampAttackIT.digest("job " + job.id());
-          try {
-            TimestampResult result =
-                outsideTransaction.execute(
-                    status -> port.timestamp(TimestampEnvironment.PRODUCTION, "SHA-256", digest));
-            OUTCOMES.add(result);
-          } catch (TimestampException e) {
-            OUTCOMES.add(e);
-            if (!e.retryable()) {
-              throw new PermanentJobFailureException(e);
-            }
-            throw e;
-          }
+  /** O resumo sai da primeira fase, o carimbo é pedido na segunda e o resultado sai na terceira. */
+  private static final class TimestampHandler implements PhasedJobHandler<byte[], TimestampResult> {
+
+    private final TimestampPort port;
+    private final TsaProperties tsa;
+
+    TimestampHandler(TimestampPort port, TsaProperties tsa) {
+      this.port = port;
+      this.tsa = tsa;
+    }
+
+    @Override
+    public String type() {
+      return TYPE;
+    }
+
+    @Override
+    public EphemeralValue<byte[]> prepare(Job job) {
+      return EphemeralValue.of(TimestampAttackIT.digest("job " + job.id()));
+    }
+
+    @Override
+    public TimestampResult call(Job job, EphemeralValue<byte[]> digest) {
+      try {
+        return port.timestamp(TimestampEnvironment.PRODUCTION, "SHA-256", digest.get());
+      } catch (TimestampException e) {
+        OUTCOMES.add(e);
+        if (!e.retryable()) {
+          throw new PermanentJobFailureException(e);
         }
-      };
+        throw e;
+      }
+    }
+
+    @Override
+    public void apply(Job job, EphemeralValue<byte[]> digest, TimestampResult result) {
+      OUTCOMES.add(result);
+    }
+
+    @Override
+    public Duration callDeadline() {
+      return tsa.connectTimeout().plus(tsa.readTimeout());
+    }
+
+    @Override
+    public Duration applyDeadline() {
+      return Duration.ofSeconds(5);
     }
   }
 }

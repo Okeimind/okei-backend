@@ -46,6 +46,37 @@ class KeystoreDocsTest {
         .doesNotContain("`SELECT`, `INSERT` e `DELETE` em `signer_key`");
   }
 
+  /** Uma linha por propriedade, com o padrão e os limites, e o que a recusa não cobre. */
+  @Test
+  void guideDescribesTheLimitsOfTheSchedules() throws Exception {
+    assertThat(guide())
+        .contains(
+            "| `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |",
+            "| `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |",
+            "| `okei.keystore.rewrite.retry-interval` | 15 min | 1 min | 1 h |",
+            "| `okei.keystore.rewrite.lock-timeout` | 500 ms | 1 ms | 5 s |",
+            "Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`)",
+            "No modo local as quatro são livres",
+            "nos 366 dias seguintes à subida",
+            "no futuro, gravado com o relógio adiantado, conta como prazo vencido",
+            "A recusa cobre a configuração e não o controle parado por outra causa");
+  }
+
+  /** Os instantes de conclusão, o que cada um diz e o valor depois da subida. */
+  @Test
+  void guideDescribesTheLastSuccessOfEachControl() throws Exception {
+    assertThat(guide())
+        .contains(
+            "| `okei.keystore.rewrite.last.success` |",
+            "| `okei.keystore.rewrite.round.last.success` |",
+            "| `okei.keystore.wal.cycle.last.success` |",
+            "`okei.privacy.destruction.verifier.last.success`",
+            "security_control_stale",
+            "mostra o instante da partição mais antiga",
+            "A série não existe enquanto nenhum ciclo concluiu")
+        .doesNotContain("(0 se nunca concluiu)");
+  }
+
   @Test
   void guideDescribesThePartitionsTheRewriteByPartitionAndItsCeiling() throws Exception {
     assertThat(guide())

@@ -24,11 +24,12 @@ final class UnitRig {
   final VersionAppendingWorm worm = new VersionAppendingWorm();
   final FakeTimestamps timestamps;
   final SimpleMeterRegistry registry = new SimpleMeterRegistry();
-  final AnchorMetrics metrics = new AnchorMetrics(registry);
+  final AnchorMetrics metrics;
 
   UnitRig(Instant start) {
     clock = new MutableClock(start, ZoneOffset.UTC);
     timestamps = new FakeTimestamps(clock);
+    metrics = new AnchorMetrics(registry, clock);
   }
 
   Checkpointer checkpointer() {

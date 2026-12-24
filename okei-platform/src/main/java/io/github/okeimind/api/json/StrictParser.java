@@ -9,6 +9,7 @@ import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.SerializableString;
+import tools.jackson.core.TokenStreamContext;
 import tools.jackson.core.sym.PropertyNameMatcher;
 import tools.jackson.core.util.JsonParserDelegate;
 
@@ -19,7 +20,8 @@ import tools.jackson.core.util.JsonParserDelegate;
  * para no primeiro campo além do teto, em vez de guardar o resto do objeto para depois.
  *
  * <p>Os nomes declarados de um objeto chegam pelo {@link #expect}, chamado pelo leitor do objeto na
- * entrada. Objeto sem nomes declarados (mapa) só tem a conferência de nome repetido.
+ * entrada. Objeto sem nomes declarados (mapa) só tem a conferência de nome repetido, e as chaves
+ * dele não entram no caminho de nenhum campo.
  */
 final class StrictParser extends JsonParserDelegate {
 
@@ -31,14 +33,28 @@ final class StrictParser extends JsonParserDelegate {
     this.fields = fields;
   }
 
-  /** Nomes que o objeto em que o parser acabou de entrar declara. */
+  /**
+   * Nomes que o objeto em que o parser está declara. Os nomes já lidos antes da chamada, como o do
+   * tipo num objeto polimórfico, não são conferidos.
+   */
   void expect(Collection<Object> known) {
     Frame frame = objects.peek();
-    if (frame != null && frame.known == null && frame.names.isEmpty()) {
+    if (frame == null) {
+      return;
+    }
+    frame.declared = true;
+    if (frame.known == null && frame.names.isEmpty()) {
       Set<String> names = new HashSet<>();
       known.forEach(name -> names.add(String.valueOf(name)));
       frame.known = names;
     }
+  }
+
+  /**
+   * O tipo do objeto declara os nomes dos campos, e eles não são chaves escolhidas pelo cliente.
+   */
+  boolean declaresNamesOf(TokenStreamContext object) {
+    return objects.stream().anyMatch(frame -> frame.context == object && frame.declared);
   }
 
   @Override
@@ -46,7 +62,7 @@ final class StrictParser extends JsonParserDelegate {
     while (true) {
       JsonToken token = delegate.nextToken();
       if (token == JsonToken.START_OBJECT) {
-        objects.push(new Frame(FieldPaths.objectPath(delegate)));
+        objects.push(new Frame(delegate.streamReadContext()));
       } else if (token == JsonToken.END_OBJECT) {
         objects.poll();
       } else if (token == JsonToken.PROPERTY_NAME && refused(delegate.currentName())) {
@@ -72,7 +88,7 @@ final class StrictParser extends JsonParserDelegate {
     if (reason == null) {
       return false;
     }
-    fields.add(this, frame.path.isEmpty() ? name : frame.path + "." + name, reason);
+    fields.add(this, FieldPaths.namePath(this), reason);
     return true;
   }
 
@@ -113,14 +129,15 @@ final class StrictParser extends JsonParserDelegate {
     return this;
   }
 
-  /** Objeto em leitura: caminho, nomes já lidos e nomes declarados pelo tipo. */
+  /** Objeto em leitura: contexto, nomes já lidos e nomes declarados pelo tipo. */
   private static final class Frame {
-    private final String path;
+    private final TokenStreamContext context;
     private final Set<String> names = new HashSet<>();
     private @Nullable Set<String> known;
+    private boolean declared;
 
-    private Frame(String path) {
-      this.path = path;
+    private Frame(TokenStreamContext context) {
+      this.context = context;
     }
   }
 }

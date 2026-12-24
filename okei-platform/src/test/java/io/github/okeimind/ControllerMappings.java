@@ -43,6 +43,11 @@ final class ControllerMappings {
    * método. Os métodos da classe e os do método se somam, como no Spring MVC.
    */
   static boolean acceptsPost(JavaClass controller, JavaMethod method) {
+    Set<String> methods = methods(controller, method);
+    return methods.isEmpty() || methods.contains("POST");
+  }
+
+  private static Set<String> methods(JavaClass controller, JavaMethod method) {
     Set<String> methods = new LinkedHashSet<>();
     Mapping type = mapping(controller.reflect());
     if (type != null) {
@@ -52,28 +57,61 @@ final class ControllerMappings {
     if (handler != null) {
       methods.addAll(handler.methods());
     }
-    return methods.isEmpty() || methods.contains("POST");
+    return methods;
   }
 
   /** Algum caminho da classe somado a algum do método fica em {@code /v1} ou abaixo. */
   static boolean underV1(JavaClass controller, JavaMethod method) {
+    return paths(controller, method).stream().anyMatch(ControllerMappings::isUnderV1);
+  }
+
+  /** Cada caminho da classe somado a cada um do método, com as barras normalizadas. */
+  static List<String> paths(JavaClass controller, JavaMethod method) {
     Mapping type = mapping(controller.reflect());
     Mapping handler = mapping(method.reflect());
     List<String> classPaths = type == null ? List.of("") : type.paths();
     List<String> methodPaths = handler == null ? List.of("") : handler.paths();
-    for (String classPath : classPaths) {
-      for (String methodPath : methodPaths) {
-        if (isUnderV1(classPath + "/" + methodPath)) {
-          return true;
-        }
-      }
-    }
-    return false;
+    return classPaths.stream()
+        .flatMap(classPath -> methodPaths.stream().map(path -> normalized(classPath + "/" + path)))
+        .toList();
+  }
+
+  /** Cada método e caminho da rota, como {@code POST /v1/x}; {@code *} para todo método. */
+  static List<String> routes(JavaClass controller, JavaMethod method) {
+    Set<String> methods = methods(controller, method);
+    return paths(controller, method).stream()
+        .flatMap(
+            path -> (methods.isEmpty() ? Set.of("*") : methods).stream().map(m -> m + " " + path))
+        .toList();
+  }
+
+  /**
+   * O primeiro segmento do caminho é texto fixo, sem variável, curinga nem expressão regular. Só
+   * assim a comparação do {@link #isUnderV1} é exata: {@code /{segment}/x} e {@code /*&#47;x}
+   * atendem {@code /v1/x} e não começam por {@code /v1}.
+   */
+  static boolean startsWithALiteral(String path) {
+    return firstSegment(path).chars().noneMatch(character -> "{}*?".indexOf(character) >= 0);
+  }
+
+  /** O primeiro segmento vem de uma propriedade, que só a subida da aplicação resolve. */
+  static boolean startsWithAPlaceholder(String path) {
+    return firstSegment(path).contains("${");
+  }
+
+  private static String firstSegment(String path) {
+    String normalized = normalized(path);
+    int end = normalized.indexOf('/', 1);
+    return end < 0 ? normalized.substring(1) : normalized.substring(1, end);
+  }
+
+  private static String normalized(String path) {
+    return ("/" + path).replaceAll("/+", "/");
   }
 
   /** Caminho em {@code /v1} ou abaixo, com as barras normalizadas. */
   static boolean isUnderV1(String path) {
-    String normalized = ("/" + path).replaceAll("/+", "/");
+    String normalized = normalized(path);
     return normalized.equals("/v1") || normalized.equals("/v1/") || normalized.startsWith("/v1/");
   }
 

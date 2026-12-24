@@ -84,6 +84,28 @@ class AnchorAlertsIT {
         .hasSize(2);
   }
 
+  /** Depois de gravar e conferir nos dois ambientes, os instantes só têm o rótulo do ambiente. */
+  @Test
+  void lastSuccessGaugesCarryOnlyTheEnvironmentTag() throws SQLException {
+    for (String environment : List.of(PRODUCTION, SANDBOX)) {
+      rig.envelopeWithEvents(environment, 1);
+      rig.checkpointer().run(environment);
+      rig.conference().run(environment);
+    }
+
+    List<Meter> meters =
+        rig.registry.getMeters().stream()
+            .filter(meter -> meter.getId().getName().endsWith(".last.success"))
+            .toList();
+    assertThat(meters)
+        .extracting(meter -> meter.getId().getName() + meter.getId().getTags())
+        .containsExactlyInAnyOrder(
+            "okei.anchor.checkpoint.last.success[tag(environment=production)]",
+            "okei.anchor.checkpoint.last.success[tag(environment=sandbox)]",
+            "okei.anchor.conference.last.success[tag(environment=production)]",
+            "okei.anchor.conference.last.success[tag(environment=sandbox)]");
+  }
+
   @Test
   void restorationAndDivergenceGoToTheMetricAndTheLogWithoutObjectTokenScopeOrKey()
       throws SQLException {
