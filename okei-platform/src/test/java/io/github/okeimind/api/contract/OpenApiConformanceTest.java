@@ -169,7 +169,12 @@ class OpenApiConformanceTest {
         .contains(
             "nesta ordem: `required`, `too_short`, `too_long`, `out_of_range`, `invalid_format`.")
         .contains("na ordem dos campos no esquema da operação")
-        .contains("a resposta traz só o primeiro parâmetro nessa situação");
+        .contains(
+            "Um parâmetro ausente ou fora do tipo declarado é recusado antes de o corpo ser"
+                + " conferido. Entre os parâmetros que a operação liga um a um (caminho, consulta e"
+                + " cabeçalho), a resposta traz só o primeiro nessa situação. Os parâmetros de"
+                + " paginação e de filtro de uma listagem são conferidos juntos, e a resposta traz"
+                + " todos os que falharam, na ordem em que a operação os declara.");
     assertThat(unknownReasons(text)).isEmpty();
     assertThat(unknownReasons(text + " O motivo `not_blank` ou `size`."))
         .containsExactly("not_blank", "size");
