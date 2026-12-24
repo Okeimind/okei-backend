@@ -1792,8 +1792,6 @@ class ArchitectureTest {
         .areDeclaredInClassesThat()
         .resideInAPackage(root + "..")
         .should()
-        .beAnnotatedWith(TransactionalEventListener.class)
-        .orShould()
         .beMetaAnnotatedWith(TransactionalEventListener.class);
   }
 
