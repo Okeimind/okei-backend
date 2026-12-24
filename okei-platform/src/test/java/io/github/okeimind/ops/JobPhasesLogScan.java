@@ -61,6 +61,9 @@ final class JobPhasesLogScan {
   private final JobStore store = mock(JobStore.class);
   private String failingPhase = "";
 
+  /** Estado gravado do job da execução corrente. */
+  private String jobStatus = "running";
+
   static JobPhasesLogScan run() {
     JobPhasesLogScan scan = new JobPhasesLogScan();
     try (CapturedLogs captured = CapturedLogs.start()) {
@@ -77,7 +80,10 @@ final class JobPhasesLogScan {
 
   private void exercise() {
     when(store.reschedule(any(), any(), any()))
-        .thenAnswer(invocation -> recordedErrors.add(invocation.getArgument(2)));
+        .thenAnswer(invocation -> {
+          recordedErrors.add(invocation.getArgument(2));
+          return !failingPhase.startsWith("commit of apply");
+        });
     execute(1, true, "");
     execute(1, true, "prepare");
     execute(1, true, "call");
@@ -86,10 +92,12 @@ final class JobPhasesLogScan {
     execute(1, false, "");
     execute(1, true, "commit of prepare");
     execute(1, true, "commit of apply");
-    try {
-      execute(1, true, "commit of prepare with an error");
-    } catch (Error e) {
-      escapedErrors.add(KeyMaterialLogScan.textOf(e));
+    for (String phase : List.of("commit of prepare", "commit of apply")) {
+      try {
+        execute(1, true, phase + " with an error");
+      } catch (Error e) {
+        escapedErrors.add(KeyMaterialLogScan.textOf(e));
+      }
     }
   }
 
@@ -107,8 +115,15 @@ final class JobPhasesLogScan {
             UUID.randomUUID());
     when(store.claim(eq(TYPE), anyInt(), any())).thenReturn(List.of(claimed));
     when(store.find(id))
-        .thenReturn(Optional.of(new StoredJob(TYPE, JobPayload.empty(), "running", attempt, 8)));
-    when(store.complete(any(), any())).thenReturn(leaseHolds);
+        .thenAnswer(invocation ->
+            Optional.of(new StoredJob(TYPE, JobPayload.empty(), jobStatus, attempt, 8)));
+    when(store.complete(any(), any()))
+        .thenAnswer(invocation -> {
+          jobStatus = phaseThatFails.startsWith("commit of apply") ? "done" : "running";
+          return leaseHolds;
+        });
+    // Depois do when: refazer a simulação de complete chama a resposta anterior.
+    jobStatus = "running";
     new JobRunner(
             store,
             new CrossedExceptions(),

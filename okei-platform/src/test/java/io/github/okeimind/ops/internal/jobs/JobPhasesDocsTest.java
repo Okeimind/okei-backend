@@ -168,7 +168,9 @@ class JobPhasesDocsTest {
         .contains("passa pelo `JobRunner`, que registra só a classe da exceção")
         .contains("a mensagem e as causas não vão para o log, para o `last_error`")
         .contains("| Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada")
-        .contains("continua assim", "O `Error` sai do laço só com a classe e a pilha");
+        .contains("continua assim", "O `Error` sai do laço só com a classe e a pilha")
+        .contains("`is done, and something failed after its commit`")
+        .contains("Ela não pede para repetir o job");
   }
 
   /** O que a regra da sincronização não vê fica escrito, forma por forma. */
@@ -176,7 +178,25 @@ class JobPhasesDocsTest {
   void guideListsTheRegistrationsTheBuildRuleDoesNotSee() {
     assertThat(section(guide, "Sincronização de transação em tratador"))
         .contains("a regra não vê", "por reflexão", "dentro de uma biblioteca")
-        .contains("`@TransactionalEventListener`", "`Runnable`");
+        .contains("- o método com `@EventListener` que registra a sincronização")
+        .contains("- o tratador de uma transação só, chamado pela interface `JobHandler`")
+        .contains("`Runnable`");
+  }
+
+  @Test
+  void transactionalEventListenerIsRefusedInAnyClass() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("recusa `@TransactionalEventListener` em qualquer classe de produção")
+        .contains("vai para o log com a mensagem e a causa");
+  }
+
+  /** O que o job da primeira fase guarda depois da falha, e a entrada que perdeu o uso. */
+  @Test
+  void guideSaysWhatStaysAfterTheFirstCommitAndWhatTheListRefuses() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("sem chamada. O que `prepare` gravou fica |")
+        .contains("Na fase 1, o job fica com o lease.")
+        .contains("A entrada que deixou de registrar é recusada.");
   }
 
   @Test

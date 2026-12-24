@@ -170,11 +170,7 @@ public class JobRunner {
       recordFailure(claimed, e.getCause());
     } catch (PhaseFailedException e) {
       if (e.failure instanceof Error error) {
-        LOG.error(
-            "job {} of type {} ended with {} and keeps its lease",
-            claimed.id(),
-            claimed.type(),
-            error.getClass().getName());
+        logError(claimed, error.getClass().getName());
         throw new PhaseError(error);
       }
       recordFailure(claimed, e.failure);
@@ -215,7 +211,7 @@ public class JobRunner {
   /** Lê o job e recusa o que já foi reivindicado por outro worker ou já terminou. */
   private StoredJob ownedJob(ClaimedJob claimed) {
     StoredJob stored = store.find(claimed.id()).orElseThrow(LeaseLostException::new);
-    if (!"running".equals(stored.status()) || stored.attempts() != claimed.attempt()) {
+    if (!isRunning(stored) || stored.attempts() != claimed.attempt()) {
       throw new LeaseLostException();
     }
     return stored;
@@ -329,6 +325,59 @@ public class JobRunner {
     }
   }
 
+  /**
+   * O {@link Error} pode ter subido depois do {@code COMMIT} que concluiu o job: o estado gravado
+   * decide o que o log diz. A leitura que falha não esconde o {@link Error} original.
+   */
+  private void logError(ClaimedJob claimed, String error) {
+    StoredJob stored;
+    try {
+      stored = tenants.call(claimed.scope(), status -> store.find(claimed.id()).orElse(null));
+    } catch (RuntimeException | Error e) {
+      LOG.error(
+          "job {} of type {} ended with {}, and its state could not be read: {}",
+          claimed.id(),
+          claimed.type(),
+          error,
+          e.getClass().getName());
+      return;
+    }
+    if (stored != null && stored.attempts() == claimed.attempt() && isRunning(stored)) {
+      LOG.error(
+          "job {} of type {} ended with {} and keeps its lease",
+          claimed.id(),
+          claimed.type(),
+          error);
+    } else {
+      logNotRecorded(claimed, stored, error);
+    }
+  }
+
+  /** A falha que a fila não gravou: o job já tinha terminado, ou já é de outra reivindicação. */
+  private static void logNotRecorded(ClaimedJob claimed, @Nullable StoredJob stored, String error) {
+    if (stored != null && stored.attempts() == claimed.attempt() && isDone(stored)) {
+      LOG.error(
+          "job {} of type {} is done, and something failed after its commit: {}",
+          claimed.id(),
+          claimed.type(),
+          error);
+    } else {
+      LOG.warn(
+          "job {} of type {} lost its lease before its failure was recorded: {}",
+          claimed.id(),
+          claimed.type(),
+          error);
+    }
+  }
+
+  private static boolean isRunning(StoredJob stored) {
+    return "running".equals(stored.status());
+  }
+
+  private static boolean isDone(StoredJob stored) {
+    return "done".equals(stored.status());
+  }
+
   private void recordFailure(ClaimedJob claimed, Throwable failure) {
     boolean permanent = failure instanceof PermanentJobFailureException;
     Throwable recorded = permanent && failure.getCause() != null ? failure.getCause() : failure;
@@ -341,8 +390,14 @@ public class JobRunner {
             if (stored == null) {
               return;
             }
-            if (permanent || claimed.attempt() >= stored.maxAttempts()) {
-              store.fail(claimed, clock.instant(), error);
+            boolean last = permanent || claimed.attempt() >= stored.maxAttempts();
+            boolean accepted =
+                last
+                    ? store.fail(claimed, clock.instant(), error)
+                    : store.reschedule(claimed, backoff.after(claimed.attempt()), error);
+            if (!accepted) {
+              logNotRecorded(claimed, stored, error);
+            } else if (last) {
               LOG.warn(
                   "job {} of type {} failed after {} attempts: {}",
                   claimed.id(),
@@ -350,7 +405,6 @@ public class JobRunner {
                   claimed.attempt(),
                   error);
             } else {
-              store.reschedule(claimed, backoff.after(claimed.attempt()), error);
               LOG.info(
                   "job {} of type {} failed on attempt {}: {}",
                   claimed.id(),

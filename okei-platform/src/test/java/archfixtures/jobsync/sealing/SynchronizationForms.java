@@ -3,6 +3,8 @@ package archfixtures.jobsync.sealing;
 import archfixtures.jobsync.ops.PhasedJobHandler;
 import archfixtures.jobsync.ops.TypedJobHandler;
 import archfixtures.jobsync.sealing.internal.RecordingSteps;
+import archfixtures.jobsync.tenancy.internal.ListedGateway;
+import archfixtures.jobsync.tenancy.internal.OpenedScopesReport;
 import archfixtures.jobsyncsupport.LibraryRegistrar;
 import archfixtures.jobsyncsupport.LibrarySynchronization;
 import java.util.function.Consumer;
@@ -101,6 +103,34 @@ public final class SynchronizationForms {
     public void apply() {
       Supplier<TransactionSynchronization> created = LibrarySynchronization::new;
       LibraryRegistrar.accept(created.get());
+    }
+  }
+
+  /** Alcança uma classe que só tem o começo do nome de uma entrada da lista. */
+  public static class NamedLikeAnEntry implements PhasedJobHandler {
+    private final OpenedScopesReport report;
+
+    public NamedLikeAnEntry(OpenedScopesReport report) {
+      this.report = report;
+    }
+
+    @Override
+    public void apply() {
+      report.write();
+    }
+  }
+
+  /** Alcança quem registra através de uma classe que o teste põe na lista. */
+  public static class BehindAnEntry implements PhasedJobHandler {
+    private final ListedGateway gateway;
+
+    public BehindAnEntry(ListedGateway gateway) {
+      this.gateway = gateway;
+    }
+
+    @Override
+    public void apply() {
+      gateway.open();
     }
   }
 
