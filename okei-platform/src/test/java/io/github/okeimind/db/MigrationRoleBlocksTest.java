@@ -60,6 +60,10 @@ class MigrationRoleBlocksTest {
   private static final Pattern SILENT_REMOVAL =
       Pattern.compile("(?i)\\b(NOBYPASSRLS|NOCREATEROLE|NOCREATEDB|NOLOGIN)\\b");
 
+  /** MEMBER aceita a filiação sem herança, que não dá o privilégio que a migração confere. */
+  private static final Pattern MEMBER_WITHOUT_INHERITANCE =
+      Pattern.compile("(?i)\\bpg_has_role\\s*\\([^)]*'\\s*MEMBER\\s*'\\s*\\)");
+
   /** Linha da tabela de papéis de um bloco: nome, login, BYPASSRLS e filiações esperadas. */
   private static final Pattern ROLE_ROW =
       Pattern.compile(
@@ -200,6 +204,18 @@ class MigrationRoleBlocksTest {
     assertThat(removals).isEmpty();
     assertThat(silentRemovals(MigrationFiles.bait("roleblocks/extra_attribute_removed.sql")))
         .containsExactly("NOBYPASSRLS");
+  }
+
+  @Test
+  void membershipIsCheckedByUsageAndNotByMember() throws IOException {
+    assertThat(MigrationFiles.statements())
+        .allSatisfy((file, sql) ->
+            assertThat(MEMBER_WITHOUT_INHERITANCE.matcher(sql).find()).as(file).isFalse());
+    assertThat(
+            MEMBER_WITHOUT_INHERITANCE
+                .matcher(MigrationFiles.bait("roleblocks/member_without_inheritance.sql"))
+                .find())
+        .isTrue();
   }
 
   @Test

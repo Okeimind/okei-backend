@@ -1222,18 +1222,19 @@ class KeystoreMigrationIT {
     String administrator = keystore.migrationUser();
     String expected = "ks_migrator <- " + administrator + " set=true inherit=true admin=false";
     try (Connection admin = keystore.admin()) {
-      assertThat(RoleCatalog.membersOf(admin, administrator, "ks_migrator"))
-          .containsExactly(expected);
+      assertThat(RoleCatalog.membersOf(admin, administrator, "ks_")).containsExactly(expected);
       assertThat(RoleCatalog.creatorsInPublicSchema(admin, "ks_")).containsExactly("ks_migrator");
 
       admin.setAutoCommit(false);
       try (Statement statement = admin.createStatement()) {
         statement.execute("CREATE ROLE bait_member");
-        statement.execute("GRANT ks_migrator TO bait_member WITH SET FALSE, INHERIT FALSE");
+        statement.execute("GRANT ks_migrator, ks_app TO bait_member WITH SET FALSE, INHERIT FALSE");
 
-        assertThat(RoleCatalog.membersOf(admin, administrator, "ks_migrator"))
+        assertThat(RoleCatalog.membersOf(admin, administrator, "ks_"))
             .containsExactly(
-                "ks_migrator <- bait_member set=false inherit=false admin=false", expected);
+                "ks_app <- bait_member set=false inherit=false admin=false",
+                "ks_migrator <- bait_member set=false inherit=false admin=false",
+                expected);
       } finally {
         admin.rollback();
       }

@@ -1703,9 +1703,7 @@ class RlsCatalogIT {
   void onlyTheMigratingAdministratorIsAMemberOfTheOwnerRoles() throws SQLException {
     String administrator = database.migrationUser();
     try (Connection admin = database.admin()) {
-      assertThat(
-              RoleCatalog.membersOf(
-                  admin, administrator, "app_migrator", "app_bootstrap", "app_queue"))
+      assertThat(RoleCatalog.membersOf(admin, administrator, "app_"))
           .containsExactly(
               "app_bootstrap <- " + administrator + " set=true inherit=true admin=false",
               "app_migrator <- " + administrator + " set=true inherit=true admin=false",
@@ -1714,12 +1712,13 @@ class RlsCatalogIT {
       admin.setAutoCommit(false);
       try (Statement statement = admin.createStatement()) {
         statement.execute("CREATE ROLE bait_member");
-        statement.execute("GRANT app_queue TO bait_member WITH SET FALSE, INHERIT FALSE");
+        statement.execute("GRANT app_queue, app_api TO bait_member WITH SET FALSE, INHERIT FALSE");
 
-        assertThat(RoleCatalog.membersOf(admin, administrator, "app_queue"))
+        assertThat(RoleCatalog.membersOf(admin, administrator, "app_"))
+            .filteredOn(member -> !member.contains("<- " + administrator))
             .containsExactly(
-                "app_queue <- bait_member set=false inherit=false admin=false",
-                "app_queue <- " + administrator + " set=true inherit=true admin=false");
+                "app_api <- bait_member set=false inherit=false admin=false",
+                "app_queue <- bait_member set=false inherit=false admin=false");
       } finally {
         admin.rollback();
       }

@@ -162,23 +162,51 @@ class MigrationChecksumTest {
   /** Iscas com a linha do checksum já na lista: ela não basta para usar uma versão pulada. */
   @Test
   void checkPointsToAVersionBelowTheLastPublishedOne() throws IOException {
+    assertBaitsAreRefused(MigrationFiles.contents(), published());
+  }
+
+  /** A próxima migração de cada cadeia, com a linha dela, passa e não estraga as iscas. */
+  @Test
+  void theNextMigrationOfEachChainOnlyNeedsItsLineInTheList() throws IOException {
     Map<String, byte[]> files = MigrationFiles.contents();
     Map<String, String> published = published();
-    for (String bait :
-        List.of(
-            "migration/V17__bait.sql",
-            "migration/V22__repeated.sql",
-            "migration/V23__next.sql",
-            "keystore/V11__bait.sql")) {
-      files.put(bait, new byte[0]);
-      published.put(bait, sha256(new byte[0]));
+    for (String chain : MigrationFiles.CHAINS) {
+      publish(chain + "/V" + (lastVersion(files, chain) + 1) + "__coming.sql", files, published);
     }
 
     assertThat(differences(files, published)).isEmpty();
+    assertThat(versionsOutOfOrder(files.keySet())).isEmpty();
+    assertBaitsAreRefused(files, published);
+  }
+
+  private static void assertBaitsAreRefused(
+      Map<String, byte[]> files, Map<String, String> published) {
+    int last = lastVersion(files, "migration");
+    int skipped = lastVersion(files, "keystore") + 1;
+    publish("migration/V17__bait.sql", files, published);
+    publish("migration/V" + last + "__zz_repeated.sql", files, published);
+    publish("migration/V" + (last + 1) + "__next.sql", files, published);
+    publish("keystore/V" + (skipped + 1) + "__bait.sql", files, published);
+
+    assertThat(differences(files, published)).isEmpty();
     assertThat(versionsOutOfOrder(files.keySet()))
-        .containsExactly(
+        .containsExactlyInAnyOrder(
             "V17 is not above the last published version: migration/V17__bait.sql",
-            "V22 repeated: migration/V22__repeated.sql",
-            "V10 skipped without being in the list: keystore");
+            "V" + last + " repeated: migration/V" + last + "__zz_repeated.sql",
+            "V" + skipped + " skipped without being in the list: keystore");
+  }
+
+  private static void publish(
+      String file, Map<String, byte[]> files, Map<String, String> published) {
+    files.put(file, new byte[0]);
+    published.put(file, sha256(new byte[0]));
+  }
+
+  private static int lastVersion(Map<String, byte[]> files, String chain) {
+    return files.keySet().stream()
+        .filter(file -> file.startsWith(chain + "/"))
+        .mapToInt(MigrationFiles::version)
+        .max()
+        .orElseThrow();
   }
 }

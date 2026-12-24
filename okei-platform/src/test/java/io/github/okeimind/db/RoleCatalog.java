@@ -69,12 +69,12 @@ final class RoleCatalog {
   }
 
   /**
-   * Quem é membro de cada papel, com as opções da concessão. Fica de fora só a concessão que o
-   * PostgreSQL faz sozinho a quem cria um papel sem ser superusuário: do superusuário de
-   * inicialização para {@code migrationUser}, com {@code ADMIN} e sem {@code SET} nem {@code
-   * INHERIT}.
+   * Quem é membro de cada papel com o prefixo, com as opções da concessão. Fica de fora só a
+   * concessão que o PostgreSQL faz sozinho a quem cria um papel sem ser superusuário: do
+   * superusuário de inicialização para {@code migrationUser}, com {@code ADMIN} e sem {@code SET}
+   * nem {@code INHERIT}.
    */
-  static List<String> membersOf(Connection connection, String migrationUser, String... roles)
+  static List<String> membersOf(Connection connection, String migrationUser, String prefix)
       throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
@@ -84,12 +84,12 @@ final class RoleCatalog {
               FROM pg_catalog.pg_auth_members m
               JOIN pg_catalog.pg_roles granted ON granted.oid = m.roleid
               JOIN pg_catalog.pg_roles member ON member.oid = m.member
-             WHERE granted.rolname = ANY (?)
+             WHERE starts_with(granted.rolname, ?)
                AND NOT (m.grantor = 10 AND member.rolname = ? AND m.admin_option
                         AND NOT m.set_option AND NOT m.inherit_option)
              ORDER BY 1
             """)) {
-      statement.setArray(1, connection.createArrayOf("text", roles));
+      statement.setString(1, prefix);
       statement.setString(2, migrationUser);
       return strings(statement);
     }
