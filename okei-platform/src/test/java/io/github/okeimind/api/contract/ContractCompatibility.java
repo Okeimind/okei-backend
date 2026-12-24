@@ -11,6 +11,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.function.BiPredicate;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.JsonNodeFactory;
 import tools.jackson.databind.node.MissingNode;
 
 /**
@@ -64,7 +65,7 @@ final class ContractCompatibility {
 
   private final ResolvedContract before;
   private final ResolvedContract after;
-  private final Set<Break> breaks = new LinkedHashSet<>();
+  private Set<Break> breaks = new LinkedHashSet<>();
 
   /** A operação em comparação: como ela aparece na mensagem e os nomes dela nos dois lados. */
   private String operation = "";
@@ -165,7 +166,11 @@ final class ContractCompatibility {
             report(place.at(key), "went back to planned");
           }
         }
-        default -> unknown(TEXT, key, oldValue, newValue, place);
+        default -> {
+          if (!key.startsWith("x-") || !oldValue.isMissingNode()) {
+            unknown(TEXT, key, oldValue, newValue, place);
+          }
+        }
       }
     }
     for (String key : keys(old.pathItem(), now.pathItem())) {
@@ -175,11 +180,23 @@ final class ContractCompatibility {
     }
     JsonNode oldSecurity = old.node().path("security");
     JsonNode newSecurity = now.node().path("security");
-    if (!(oldSecurity.isMissingNode() ? before.root().path("security") : oldSecurity)
-        .equals(newSecurity.isMissingNode() ? after.root().path("security") : newSecurity)) {
+    Set<JsonNode> accepted =
+        alternatives(newSecurity.isMissingNode() ? after.root().path("security") : newSecurity);
+    if (!accepted.containsAll(
+        alternatives(oldSecurity.isMissingNode() ? before.root().path("security") : oldSecurity))) {
       report(place.at("security"), "changed");
     }
     parameters(old, now, place);
+  }
+
+  /** As formas de autenticar, cada uma suficiente. A lista vazia é a operação sem autenticação. */
+  private static Set<JsonNode> alternatives(JsonNode security) {
+    Set<JsonNode> alternatives = new LinkedHashSet<>();
+    security.forEach(alternatives::add);
+    if (alternatives.isEmpty()) {
+      alternatives.add(JsonNodeFactory.instance.objectNode());
+    }
+    return alternatives;
   }
 
   private void scopes(JsonNode old, JsonNode now, Place place) {
@@ -338,6 +355,20 @@ final class ContractCompatibility {
       report(place, "changed, and no rule covers it");
       return;
     }
+    FlatSchema flatOld = FlatSchema.of(old);
+    FlatSchema flatNew = FlatSchema.of(now);
+    compareFlat(side, flatOld.schema(), flatNew.schema(), merged(place, flatOld, flatNew));
+  }
+
+  /** Os componentes juntados pelo {@code allOf} também dão nome à mudança. */
+  private Place merged(Place place, FlatSchema old, FlatSchema now) {
+    Set<String> names = new LinkedHashSet<>(place.components());
+    old.members().forEach(member -> before.component(member).ifPresent(names::add));
+    now.members().forEach(member -> after.component(member).ifPresent(names::add));
+    return new Place(names, place.path());
+  }
+
+  private void compareFlat(Side side, JsonNode old, JsonNode now, Place place) {
     types(side, texts(old.path("type")), texts(now.path("type")), place);
     values(side, old, now, place);
     required(side, old, now, place);
@@ -381,6 +412,10 @@ final class ContractCompatibility {
       case "additionalProperties", "unevaluatedProperties" ->
           openProperties(side, key, old, now, place);
       case "allOf", "anyOf", "oneOf" -> {
+        if (side == Side.REQUEST && !key.equals("allOf") && old.isArray() && now.isArray()) {
+          alternatives(key, old, now, place.at(" " + key));
+          return;
+        }
         if (old.size() != now.size()) {
           report(place.at(" " + key), "changed its members");
           return;
@@ -390,6 +425,46 @@ final class ContractCompatibility {
         }
       }
       default -> unknown(union(TEXT, SCHEMA_TEXT), key, old, now, place.at(" "));
+    }
+  }
+
+  /**
+   * As alternativas do pedido: a ordem não conta, e uma a mais passa. No {@code oneOf}, o valor que
+   * casa com duas é recusado; por isso a alternativa nova precisa ser distinta de todas as outras.
+   */
+  private void alternatives(String key, JsonNode old, JsonNode now, Place place) {
+    List<JsonNode> left = new ArrayList<>();
+    now.forEach(left::add);
+    List<JsonNode> changed = new ArrayList<>();
+    for (JsonNode member : old) {
+      if (!left.remove(member)) {
+        changed.add(member);
+      }
+    }
+    for (JsonNode member : changed) {
+      JsonNode current =
+          left.stream().filter(candidate -> accepts(member, candidate)).findFirst().orElse(null);
+      if (current == null) {
+        report(place, "no longer accepts one of its members");
+      } else {
+        left.remove(current);
+      }
+    }
+    if (key.equals("oneOf")
+        && left.stream().anyMatch(added -> !FlatSchema.distinctFromTheOthers(added, now))) {
+      report(place, "has a new member that may match the same value as another");
+    }
+  }
+
+  /** Compara à parte, para achar o par de um membro sem registrar as tentativas. */
+  private boolean accepts(JsonNode old, JsonNode now) {
+    Set<Break> found = breaks;
+    breaks = new LinkedHashSet<>();
+    try {
+      schema(Side.REQUEST, old, now, new Place(Set.of(), ""));
+      return breaks.isEmpty();
+    } finally {
+      breaks = found;
     }
   }
 

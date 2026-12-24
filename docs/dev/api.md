@@ -158,6 +158,10 @@ O teste olha a mudança do lado de quem já integra. No pedido, o contrato só p
 | Parâmetro removido ou renomeado; valor retirado de enum; restrição mais estreita; `default` alterado | Restrição mais larga no pedido |
 | Status de sucesso alterado; cabeçalho de resposta removido; resposta de erro removida | Resposta de erro nova |
 | Escopo a mais em `x-scopes` | Escopo a menos |
+| Forma de autenticar retirada, ou credencial pedida em operação pública | Forma de autenticar a mais |
+| Alternativa retirada do `oneOf` ou do `anyOf` do pedido; no `oneOf`, a nova que pode casar com o mesmo valor que outra, porque ele seria recusado | Alternativas em outra ordem; alternativa a mais |
+| Campo perdido ao passar para dentro de um `allOf` | Os mesmos campos dentro ou fora do `allOf` |
+| Extensão `x-` da operação alterada ou retirada | Extensão `x-` nova na operação, menos `x-target-account` |
 | Código removido do catálogo de erros, ou com outro status | Código novo |
 
 A operação `planned` conta como as outras, porque o integrador já desenvolve contra ela. Uma diferença que nenhuma regra conhece também reprova; a regra que falta entra no `ContractCompatibility`, com um caso na tabela do teste.

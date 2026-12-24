@@ -66,7 +66,7 @@ class ContractCompatibilityTest {
   }
 
   static Stream<Case> incompatibleChanges() {
-    return Stream.of(operations(), responses(), requests(), restrictions(), rest())
+    return Stream.of(operations(), responses(), requests(), restrictions(), rest(), equivalences())
         .flatMap(cases -> cases);
   }
 
@@ -342,6 +342,162 @@ class ContractCompatibilityTest {
                     .put("description", "Cursor inválido.")));
   }
 
+  /** Mudanças de forma que não tiram nada de quem integra, cada uma com a parecida que tira. */
+  private static Stream<Case> equivalences() {
+    String order = CREATE + "/properties/signing_order";
+    String create = "POST /v1/envelopes (createEnvelope): ";
+    String envelope = "GET /v1/envelopes/{id} (getEnvelope): Envelope";
+    Consumer<OpenApiContract> textOrInteger = members(order, "oneOf", "string", "integer");
+    return Stream.of(
+        new Case(
+            "extensão nova na operação",
+            c -> node(c, GET_EVENT).put("x-beta", true),
+            c -> node(c, GET_EVENT).put("x-beta", false),
+            "GET /v1/events/{id} (getEvent): x-beta changed, and no rule covers it",
+            c -> node(c, GET_EVENT).put("x-internal", true)),
+        new Case(
+            "forma a mais de autenticar",
+            c -> {},
+            c -> node(c, GET_EVENT).putArray("security").addObject().putArray("other"),
+            "GET /v1/events/{id} (getEvent): security changed",
+            c -> {
+              ArrayNode security = node(c, GET_EVENT).putArray("security");
+              security.addObject();
+              security.addObject().putArray("bearer");
+            }),
+        new Case(
+            "operação pública que passa a pedir credencial",
+            c -> node(c, GET_EVENT).putArray("security"),
+            c -> node(c, GET_EVENT).putArray("security").addObject().putArray("bearer"),
+            "GET /v1/events/{id} (getEvent): security changed",
+            c -> node(c, GET_EVENT).putArray("security").addObject()),
+        new Case(
+            "oneOf do pedido em outra ordem",
+            textOrInteger,
+            members(order, "oneOf", "integer", "boolean"),
+            create + "EnvelopeCreate.signing_order oneOf no longer accepts one of its members",
+            members(order, "oneOf", "integer", "string")),
+        new Case(
+            "oneOf do pedido com alternativa a mais",
+            textOrInteger,
+            members(order, "oneOf", "string", "integer", "number"),
+            create
+                + "EnvelopeCreate.signing_order oneOf has a new member that may match the same value"
+                + " as another",
+            members(order, "oneOf", "boolean", "string", "integer")),
+        new Case(
+            "oneOf do pedido que perde alternativa",
+            textOrInteger,
+            members(order, "oneOf", "string"),
+            create + "EnvelopeCreate.signing_order oneOf no longer accepts one of its members",
+            c -> {
+              ObjectNode text = (ObjectNode) array(c, order + "/oneOf").remove(0);
+              array(c, order + "/oneOf").add(text.put("description", "Texto."));
+            }),
+        new Case(
+            "alternativa do pedido que muda de lugar e estreita",
+            textOrInteger,
+            c -> {
+              ObjectNode text = (ObjectNode) array(c, order + "/oneOf").remove(0);
+              array(c, order + "/oneOf").add(text.put("maxLength", 9));
+            },
+            create + "EnvelopeCreate.signing_order oneOf no longer accepts one of its members",
+            members(order, "oneOf", "integer", "string")),
+        new Case(
+            "objetos do oneOf separados por um valor fixo",
+            c -> kinds(c, order, "a", "b"),
+            c -> kinds(c, order, "a", "b", "a"),
+            create
+                + "EnvelopeCreate.signing_order oneOf has a new member that may match the same value"
+                + " as another",
+            c -> kinds(c, order, "c", "b", "a")),
+        new Case(
+            "anyOf do pedido, em que duas alternativas podem casar",
+            members(order, "anyOf", "string", "integer"),
+            members(order, "anyOf", "string"),
+            create + "EnvelopeCreate.signing_order anyOf no longer accepts one of its members",
+            members(order, "anyOf", "number", "integer", "string")),
+        new Case(
+            "oneOf da resposta com alternativa a mais",
+            members(ENVELOPE + "/properties/signing_order", "oneOf", "string", "integer"),
+            members(ENVELOPE + "/properties/signing_order", "oneOf", "string", "integer", "null"),
+            envelope + ".signing_order oneOf changed its members",
+            c -> node(c, ENVELOPE + "/properties").putObject("subject").put("type", "string")),
+        incompatible(
+            "campos da resposta dentro de allOf",
+            c -> {
+              node(c, ENVELOPE + "/properties").remove("signing_order");
+              wrap(c);
+            },
+            envelope + ".signing_order removed from the response",
+            ContractCompatibilityTest::wrap),
+        incompatible(
+            "obrigatório da resposta que se perde no allOf",
+            c -> {
+              removeText(array(c, ENVELOPE + "/required"), "status");
+              wrap(c);
+            },
+            envelope + ".status is no longer required in the response",
+            c -> {
+              wrap(c);
+              array(c, ENVELOPE + "/allOf").addObject().putArray("required").add("signing_order");
+            }),
+        incompatible(
+            "allOf com um trecho que contradiz o outro",
+            c -> {
+              wrap(c);
+              ObjectNode extra = array(c, ENVELOPE + "/allOf").addObject();
+              extra.putObject("properties").putObject("status").put("type", "integer");
+            },
+            envelope + ".id removed from the response",
+            c -> {
+              wrap(c);
+              ObjectNode extra = array(c, ENVELOPE + "/allOf").addObject();
+              extra.putObject("properties").putObject("subject").put("type", "string");
+            }),
+        incompatible(
+            "allOf com um trecho que fecha o objeto para os campos do outro",
+            c -> {
+              wrap(c);
+              ObjectNode extra = array(c, ENVELOPE + "/allOf").addObject();
+              extra.put("additionalProperties", false);
+            },
+            envelope + ".id removed from the response",
+            c -> {
+              wrap(c);
+              node(c, ENVELOPE).put("unevaluatedProperties", false);
+            }));
+  }
+
+  /** Troca o esquema por alternativas de um tipo cada. */
+  private static Consumer<OpenApiContract> members(String at, String key, String... types) {
+    return contract -> {
+      node(contract, at).removeAll();
+      ArrayNode members = node(contract, at).putArray(key);
+      for (String type : types) {
+        members.addObject().put("type", type);
+      }
+    };
+  }
+
+  /** Troca o esquema por um {@code oneOf} de objetos, cada um com o {@code kind} fixo. */
+  private static void kinds(OpenApiContract contract, String at, String... kinds) {
+    node(contract, at).removeAll();
+    ArrayNode members = node(contract, at).putArray("oneOf");
+    for (String kind : kinds) {
+      ObjectNode member = members.addObject().put("type", "object");
+      member.putArray("required").add("kind");
+      member.putObject("properties").putObject("kind").put("type", "string").put("const", kind);
+    }
+  }
+
+  /** Passa o conteúdo de {@code Envelope} para dentro de um {@code allOf}. */
+  private static void wrap(OpenApiContract contract) {
+    ObjectNode schemas = node(contract, "/components/schemas");
+    ObjectNode content = (ObjectNode) schemas.remove("Envelope");
+    schemas.putObject("Envelope").putArray("allOf").add(content);
+  }
+
   @ParameterizedTest(name = "{0}")
   @MethodSource("incompatibleChanges")
   void incompatibleChangeIsFoundAndTheControlPasses(Case row) {
@@ -428,9 +584,9 @@ class ContractCompatibilityTest {
             c -> node(c, ENVELOPE + "/properties/status").put("contentEncoding", "base64"),
             "Envelope.status contentEncoding changed, and no rule covers it"),
         compatible(
-            "extensão desconhecida na operação",
-            c -> node(c, GET_EVENT).put("x-beta", true),
-            "x-beta changed, and no rule covers it"),
+            "conta-alvo nova, que tem regra própria",
+            c -> node(c, GET_EVENT).put("x-target-account", "other"),
+            "x-target-account added or changed"),
         compatible(
             "operationId trocado",
             c -> node(c, GET_EVENT).put("operationId", "readEvent"),
@@ -507,6 +663,30 @@ class ContractCompatibilityTest {
             "GET /v1/envelopes/{id} (getEnvelope)",
             "POST /v1/envelopes/{id}/cancel (cancelEnvelope)");
     assertThat(breaks).allSatisfy(found -> assertThat(found.names()).contains("Envelope"));
+  }
+
+  /** O trecho trazido por referência para dentro do {@code allOf} dá nome à mudança. */
+  @Test
+  void aComponentInsideAllOfIsNamed() {
+    OpenApiContract given =
+        changed(
+            CONTRACT,
+            c -> {
+              node(c, "/components/schemas").set("Base", node(c, ENVELOPE).deepCopy());
+              node(c, ENVELOPE).removeAll();
+              node(c, ENVELOPE)
+                  .putArray("allOf")
+                  .addObject()
+                  .put("$ref", "#/components/schemas/Base");
+            });
+    OpenApiContract after =
+        changed(given, c -> node(c, SCHEMAS + "Base/properties").remove("signing_order"));
+
+    assertThat(breaks(CONTRACT, given)).isEmpty();
+    assertThat(
+            ContractCompatibility.breaks(new ResolvedContract(given), new ResolvedContract(after)))
+        .hasSize(3)
+        .allSatisfy(found -> assertThat(found.names()).contains("Envelope", "Base"));
   }
 
   /** O esquema de erro aparece em várias respostas da mesma operação e conta uma vez. */
