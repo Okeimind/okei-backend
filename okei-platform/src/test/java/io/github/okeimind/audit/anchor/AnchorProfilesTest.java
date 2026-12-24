@@ -59,6 +59,29 @@ class AnchorProfilesTest {
   }
 
   /**
+   * As métricas da âncora só existem no {@code worker}, e nem nele há instante de conclusão antes
+   * da primeira: nenhum papel o publica em zero. A série que nasce com a conclusão é provada com o
+   * banco, em {@link SecurityControlGaugesIT}.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "api", "seal", "validator"})
+  void noRoleStartsWithALastSuccessGaugeAtZero(String profile) {
+    io.micrometer.core.instrument.simple.SimpleMeterRegistry registry =
+        new io.micrometer.core.instrument.simple.SimpleMeterRegistry();
+    AnchorScheduleTest.runner()
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile))
+        .withBean(io.micrometer.core.instrument.MeterRegistry.class, () -> registry)
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(registry.find("okei.anchor.halted").gauges())
+              .as("controle: as métricas da âncora estão neste registro só no worker")
+              .hasSize(profile.equals("worker") ? 2 : 0);
+          assertThat(registry.getMeters())
+              .noneMatch(meter -> meter.getId().getName().endsWith(".last.success"));
+        });
+  }
+
+  /**
    * Com a WORM do provedor configurada, o job do {@code worker} usa o adaptador dela; nos outros
    * perfis não há job, e o {@code validator} não tem nem a porta.
    */

@@ -259,6 +259,33 @@ public final class AnchorLogScan {
       repeated.clock.advance(Duration.ofDays(1));
     }
 
+    repeated.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
+
+    // Banco fora do ar na leitura do último checkpoint, na subida
+    javax.sql.DataSource database = org.mockito.Mockito.mock(javax.sql.DataSource.class);
+    try {
+      org.mockito.Mockito.when(database.getConnection())
+          .thenThrow(new java.sql.SQLException("refused for " + canaries.get("secret key")));
+    } catch (java.sql.SQLException e) {
+      throw new IllegalStateException(e);
+    }
+    new Checkpointer(
+            new JdbcAnchorStore(database),
+            repeated.worm,
+            repeated.timestamps,
+            repeated.clock,
+            repeated.metrics,
+            Checkpointer.Hooks.NONE)
+        .publishLastCheckpoints();
+
+    // Relógio adiantado numa gravação e corrigido depois: anomalia de relógio na rodada seguinte
+    UnitRig skewed = new UnitRig(start);
+    skewed.store.heads("production", List.of(UnitRig.head("a", 1)));
+    job(skewed, skewed.checkpointer());
+    skewed.clock.advance(Duration.ofDays(-30));
+    job(skewed, skewed.checkpointer());
+    skewed.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
+
     provider(start);
 
     // Subida do worker recusada: sem WormPort, com o bucket configurado com um canário, e com o

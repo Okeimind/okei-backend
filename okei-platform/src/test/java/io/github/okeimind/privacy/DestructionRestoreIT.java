@@ -261,6 +261,7 @@ class DestructionRestoreIT {
         new JdbcSignerKeyTombstoneRepository(main),
         fixture.worm(),
         new SimpleMeterRegistry(),
+        CLOCK,
         List.of());
   }
 
