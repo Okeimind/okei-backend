@@ -9,6 +9,8 @@ import archfixtures.registeredbody.api.BodyServletController;
 import archfixtures.registeredbody.api.BodyStreamController;
 import archfixtures.registeredbody.api.InheritedReadController;
 import archfixtures.registeredbody.api.NestedTypesController;
+import archfixtures.unseenbody.api.PreloadedStreamController;
+import archfixtures.unseenbody.api.PreloadingAdvice;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.limits.BinaryUpload;
@@ -30,6 +32,7 @@ import java.util.Set;
 import java.util.TreeMap;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -42,6 +45,7 @@ import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.NestedTestConfiguration;
 import org.springframework.test.context.NestedTestConfiguration.EnclosingConfiguration;
 import org.springframework.util.unit.DataSize;
+import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.method.HandlerMethod;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfo;
 import org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMapping;
@@ -99,12 +103,20 @@ class RequestBodyRoutesTest {
                 .ifPresent(text ->
                     found.add(route + ": " + method.getName() + " reads parameter " + text));
           }
+          ValidRequestBodyRuleTest.modelMethodProblems(handler.getBeanType())
+              .forEach(text -> found.add(route + ": " + text));
           new ClassFileImporter()
               .importClasses(classesOf(handler.getBeanType())).stream()
                   .flatMap(type -> ValidRequestBodyRuleTest.bodyReads(type).stream())
                   .distinct()
                   .forEach(text -> found.add(route + ": " + text));
         });
+    context
+        .getBeansWithAnnotation(ControllerAdvice.class)
+        .values()
+        .forEach(advice ->
+            found.addAll(
+                ValidRequestBodyRuleTest.modelMethodProblems(AopUtils.getTargetClass(advice))));
     return found;
   }
 
@@ -161,6 +173,8 @@ class RequestBodyRoutesTest {
     BodyServletController.class,
     NestedTypesController.class,
     InheritedReadController.class,
+    PreloadedStreamController.class,
+    PreloadingAdvice.class,
     BodyDtoController.class
   })
   class RegisteredBaits {
@@ -189,6 +203,14 @@ class RequestBodyRoutesTest {
                   + "nested-types: archfixtures.registeredbody.api.NestedTypesController$Narrow.read("
                   + "jakarta.servlet.http.HttpServletRequest) reads the body with getInputStream"
                   + " of the request",
+              "POST /v1/test/unseen/preloaded-stream:"
+                  + " archfixtures.unseenbody.api.PreloadedStreamController.load runs before the"
+                  + " handler and reads parameter 0 as InputStream, which reads the body by hand",
+              "archfixtures.unseenbody.api.PreloadingAdvice.loadReader runs before the handler and"
+                  + " reads parameter 0 as Reader, which reads the body by hand",
+              "archfixtures.unseenbody.api.PreloadingAdvice.loadEntity runs before the handler and"
+                  + " reads parameter 0 as HttpEntity, which the Spring MVC does not validate; use"
+                  + " @Valid @RequestBody",
               route
                   + "inherited: archfixtures.registeredbody.support.BodyReadingBase.firstByte("
                   + "jakarta.servlet.http.HttpServletRequest) reads the body with getInputStream"

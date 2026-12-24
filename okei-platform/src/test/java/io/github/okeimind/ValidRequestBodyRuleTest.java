@@ -46,9 +46,12 @@ import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpInputMessage;
 import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.converter.HttpMessageConverter;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
+import org.springframework.util.ReflectionUtils;
 import org.springframework.util.unit.DataSize;
 import org.springframework.validation.annotation.Validated;
+import org.springframework.web.bind.annotation.ControllerAdvice;
 import org.springframework.web.bind.annotation.CookieValue;
 import org.springframework.web.bind.annotation.MatrixVariable;
 import org.springframework.web.bind.annotation.ModelAttribute;
@@ -60,6 +63,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.SessionAttribute;
 import org.springframework.web.multipart.MultipartFile;
+import org.springframework.web.multipart.MultipartResolver;
+import org.springframework.web.servlet.function.ServerRequest;
+import org.springframework.web.util.ContentCachingRequestWrapper;
 
 /**
  * Regra de build: todo corpo lido por método de controller passa pela Bean Validation do grupo
@@ -84,9 +90,14 @@ import org.springframework.web.multipart.MultipartFile;
  * argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro
  * ausente, ao contrário do que o contrato diz. Depois dele só vêm os {@link #AFTER_BODY_TYPES}.
  *
- * <p>Só as classes de {@link #BODY_READER_CLASSES} leem o corpo da requisição. A regra vale para
- * toda classe de produção, para o controller não passar a requisição a uma classe de apoio que leia
- * o corpo por ele.
+ * <p>O método {@code @ModelAttribute} de um controller, ou de um {@code @ControllerAdvice}, roda
+ * antes da rota e recebe os mesmos argumentos. Ele também não recebe o corpo, em caminho nenhum.
+ *
+ * <p>Só as classes de {@link #BODY_READER_CLASSES} leem o corpo da requisição, pela API do Servlet
+ * ou por uma classe do Spring que o lê. A regra vale para toda classe de produção, para o
+ * controller não passar a requisição a uma classe de apoio que leia o corpo por ele. As formas que
+ * estas duas regras não veem, como os parâmetros de um formulário, são fechadas em execução, pelo
+ * tipo do corpo, no {@link RequestBodyLimitFilter}.
  */
 class ValidRequestBodyRuleTest {
 
@@ -180,7 +191,13 @@ class ValidRequestBodyRuleTest {
     return classes()
         .that()
         .resideInAPackage(root + "..")
-        .and(DescribedPredicate.describe("are controllers", ControllerMappings::isController))
+        .and(
+            DescribedPredicate.describe(
+                "are controllers",
+                type ->
+                    ControllerMappings.isController(type)
+                        || type.isAnnotatedWith(ControllerAdvice.class)
+                        || type.isMetaAnnotatedWith(ControllerAdvice.class)))
         .should(
             new ArchCondition<JavaClass>(DESCRIPTION) {
               @Override
@@ -198,8 +215,32 @@ class ValidRequestBodyRuleTest {
                         .ifPresent(text -> events.add(SimpleConditionEvent.violated(method, text)));
                   }
                 }
+                modelMethodProblems(controller.reflect())
+                    .forEach(text -> events.add(SimpleConditionEvent.violated(controller, text)));
               }
             });
+  }
+
+  /** Métodos {@code @ModelAttribute} da classe, sem rota, que recebem o corpo da requisição. */
+  static List<String> modelMethodProblems(Class<?> type) {
+    return Arrays.stream(ReflectionUtils.getAllDeclaredMethods(type))
+        .filter(method ->
+            AnnotatedElementUtils.hasAnnotation(method, ModelAttribute.class)
+                && ControllerMappings.mapping(method) == null)
+        .flatMap(method ->
+            Arrays.stream(method.getParameters())
+                .flatMap(parameter ->
+                    asStream(parameter).or(() -> asEntity(parameter)).stream()
+                        .map(text ->
+                            method.getDeclaringClass().getName()
+                                + "."
+                                + method.getName()
+                                + " runs before the handler and reads parameter "
+                                + indexOf(parameter)
+                                + " "
+                                + text)))
+        .sorted()
+        .toList();
   }
 
   static ArchRule onlyListedClassesReadTheRequestBody(String root, Set<String> readers) {
@@ -221,27 +262,40 @@ class ValidRequestBodyRuleTest {
   /** Chamadas e referências de método da classe que leem o corpo da requisição. */
   static List<String> bodyReads(JavaClass type) {
     return Stream.<JavaCodeUnitAccess<?>>concat(
-            type.getMethodCallsFromSelf().stream(), type.getMethodReferencesFromSelf().stream())
-        .filter(ValidRequestBodyRuleTest::readsTheBody)
-        .map(access ->
-            access.getOrigin().getFullName()
-                + " reads the body with "
-                + access.getTarget().getName()
-                + " of the request")
+            type.getCodeUnitCallsFromSelf().stream(), type.getCodeUnitReferencesFromSelf().stream())
+        .flatMap(access ->
+            bodyReader(access).stream()
+                .map(reader -> access.getOrigin().getFullName() + " reads the body with " + reader))
         .distinct()
         .sorted()
         .toList();
   }
 
-  /** Leitura pela API do Servlet ou pela mensagem do Spring; a resposta de um cliente HTTP não. */
-  private static boolean readsTheBody(JavaCodeUnitAccess<?> access) {
+  /**
+   * O que lê o corpo na chamada: a API do Servlet, a mensagem do Spring ou uma classe dele que
+   * embrulha a requisição. A resposta de um cliente HTTP não é corpo de requisição.
+   */
+  private static Optional<String> bodyReader(JavaCodeUnitAccess<?> access) {
     JavaClass owner = access.getTargetOwner();
     String name = access.getTarget().getName();
-    return owner.isAssignableTo(ServletRequest.class)
-        ? BODY_READERS.contains(name)
-        : name.equals("getBody")
-            && owner.isAssignableTo(HttpInputMessage.class)
-            && !owner.isAssignableTo(ClientHttpResponse.class);
+    if (owner.isAssignableTo(ContentCachingRequestWrapper.class)) {
+      return Optional.of("ContentCachingRequestWrapper");
+    }
+    if (owner.isAssignableTo(ServletRequest.class)) {
+      return BODY_READERS.contains(name) ? Optional.of(name + " of the request") : Optional.empty();
+    }
+    if (name.equals("getBody")
+        && owner.isAssignableTo(HttpInputMessage.class)
+        && !owner.isAssignableTo(ClientHttpResponse.class)) {
+      return Optional.of("getBody of the request");
+    }
+    return Stream.of(
+            Map.entry(HttpMessageConverter.class, "read"),
+            Map.entry(ServerRequest.class, "create"),
+            Map.entry(MultipartResolver.class, "resolveMultipart"))
+        .filter(reader -> owner.isAssignableTo(reader.getKey()) && name.equals(reader.getValue()))
+        .map(reader -> reader.getKey().getSimpleName() + "." + reader.getValue())
+        .findFirst();
   }
 
   /**
@@ -255,9 +309,8 @@ class ValidRequestBodyRuleTest {
       Parameter parameter, boolean handler, boolean v1, boolean listed) {
     String position = indexOf(parameter) + " ";
     Class<?> type = parameter.getType();
-    if (v1 && (InputStream.class.isAssignableFrom(type) || Reader.class.isAssignableFrom(type))) {
-      return Optional.of(
-          position + "as " + type.getSimpleName() + ", which reads the body by hand");
+    if (v1 && asStream(parameter).isPresent()) {
+      return asStream(parameter).map(text -> position + text);
     }
     if (handler && BinaryBody.class.isAssignableFrom(type)) {
       return listed
@@ -267,12 +320,8 @@ class ValidRequestBodyRuleTest {
     if (v1 && isFile(parameter.getParameterizedType())) {
       return Optional.of(position + "as a multipart file; use BinaryBody");
     }
-    if (handler && HttpEntity.class.isAssignableFrom(parameter.getType())) {
-      return Optional.of(
-          position
-              + "as "
-              + parameter.getType().getSimpleName()
-              + ", which the Spring MVC does not validate; use @Valid @RequestBody");
+    if (handler && asEntity(parameter).isPresent()) {
+      return asEntity(parameter).map(text -> position + text);
     }
     for (Class<? extends Annotation> binding : BODY_BINDINGS) {
       if (parameter.getAnnotation(binding) == null) {
@@ -292,6 +341,23 @@ class ValidRequestBodyRuleTest {
         ? problemUnderV1(parameter)
             .or(() -> problemAfterTheBody(parameter))
             .map(text -> position + text)
+        : Optional.empty();
+  }
+
+  private static Optional<String> asStream(Parameter parameter) {
+    Class<?> type = parameter.getType();
+    return InputStream.class.isAssignableFrom(type) || Reader.class.isAssignableFrom(type)
+        ? Optional.of("as " + type.getSimpleName() + ", which reads the body by hand")
+        : Optional.empty();
+  }
+
+  private static Optional<String> asEntity(Parameter parameter) {
+    Class<?> type = parameter.getType();
+    return HttpEntity.class.isAssignableFrom(type)
+        ? Optional.of(
+            "as "
+                + type.getSimpleName()
+                + ", which the Spring MVC does not validate; use @Valid @RequestBody")
         : Optional.empty();
   }
 
@@ -324,6 +390,11 @@ class ValidRequestBodyRuleTest {
     }
     if (parameter.getAnnotation(RequestPart.class) != null) {
       return Optional.of("with @RequestPart, a multipart body");
+    }
+    if (AnnotatedElementUtils.isAnnotated(parameter, RequestParam.class)
+        && Map.class.isAssignableFrom(type)) {
+      return Optional.of(
+          "with @RequestParam of " + type.getSimpleName() + ", which accepts unknown names");
     }
     if (RESOLVED_TYPES.contains(type)
         || VALUE_BINDINGS.stream()
@@ -586,6 +657,50 @@ class ValidRequestBodyRuleTest {
                     FIXTURES + ".support.BodyText.of" + request + "getReader of the request",
                     FIXTURES + ".support.BodyText.first" + request + "getBody of the request")
                 .doesNotContain("RawBodyController", "ForwardingController"));
+  }
+
+  /** As formas de receber o corpo sem um parâmetro de corpo no método da rota. */
+  @Test
+  void bodyTakenWithoutABodyParameterIsRejected() {
+    String root = "archfixtures.unseenbody";
+    String base = root + ".api.";
+    String controller = base + "UnseenBodyController.";
+    String advice = base + "PreloadingAdvice.";
+    String before = " runs before the handler and reads parameter 0 as ";
+    String unvalidated = ", which the Spring MVC does not validate; use @Valid @RequestBody";
+    String request = "(jakarta.servlet.http.HttpServletRequest) reads the body with ";
+    JavaClasses fixtures = new ClassFileImporter().importPackages(root);
+
+    assertThat(
+            requestBodiesAreValidated(root, BAIT_UPLOADS)
+                .evaluate(fixtures)
+                .getFailureReport()
+                .getDetails())
+        .containsExactlyInAnyOrder(
+            base
+                + "PreloadedStreamController.load"
+                + before
+                + "InputStream, which reads the body by hand",
+            base + "PreloadedEntityController.load" + before + "RequestEntity" + unvalidated,
+            advice + "loadReader" + before + "Reader, which reads the body by hand",
+            advice + "loadEntity" + before + "HttpEntity" + unvalidated,
+            controller
+                + "formMap(org.springframework.util.MultiValueMap) reads parameter 0 with"
+                + " @RequestParam of MultiValueMap, which accepts unknown names",
+            controller
+                + "formPlainMap(java.util.Map) reads parameter 0 with @RequestParam of Map, which"
+                + " accepts unknown names");
+    assertThat(
+            onlyListedClassesReadTheRequestBody(root, Set.of())
+                .evaluate(fixtures)
+                .getFailureReport()
+                .getDetails())
+        .containsExactlyInAnyOrder(
+            advice + "loadRequest" + request + "getInputStream of the request",
+            controller + "converter" + request + "HttpMessageConverter.read",
+            controller + "serverRequest" + request + "ServerRequest.create",
+            controller + "caching" + request + "ContentCachingRequestWrapper",
+            controller + "multipart" + request + "MultipartResolver.resolveMultipart");
   }
 
   /**

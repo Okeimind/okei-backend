@@ -207,13 +207,16 @@ Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou cl
 - DTO cujo criador do Jackson recebe o corpo inteiro, e não os campos: `@JsonCreator(mode = DELEGATING)` ou um criador de um argumento que o Jackson trata assim. O corpo da `/v1` é sempre um objeto JSON com campos declarados;
 - multipart: `@RequestPart`, com ou sem `@Valid`, e `MultipartFile` ou `Part`, sozinho ou em lista, com anotação ou sem. O arquivo entra pelo `BinaryBody`;
 - `@ModelAttribute`, também o implícito, que é o objeto sem anotação nenhuma: a ligação por parâmetros ignora o parâmetro desconhecido, e o filtro não documentado tem de responder 400. A listagem recebe um `PageRequest`;
+- `@RequestParam` de `Map` ou `MultiValueMap`, que aceita parâmetro não documentado;
 - `BinaryBody` em rota fora da lista de operações binárias. O tipo existe sem comportamento, e a lista de produção está vazia.
 
 Sem anotação de ligação, só passam `PageRequest`, `HttpServletRequest` e `HttpServletResponse`; o tipo novo resolvido por argumento próprio entra na lista fixa do teste.
 
 O corpo (`@RequestBody` ou `BinaryBody`) é o último parâmetro ligado à requisição: o Spring lê os argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro ausente. Depois dele só podem vir `HttpServletRequest` e `HttpServletResponse`. O `PageRequest` vem antes, porque recusa cursor, filtro e `limit` inválidos.
 
-Só o `RequestBodyLimitFilter`, o `BufferedBodyRequest`, o `RequestBodyCapture` e o `StrictJsonHttpMessageConverter` leem o corpo da requisição, por `getInputStream`, `getReader`, `getPart`, `getParts` ou pelo `getBody` da mensagem do Spring. A lista é fechada e vale para toda classe de produção, para o controller não entregar a requisição a uma classe de apoio que leia o corpo. O `RequestBodyRoutesTest` cobra as mesmas regras das rotas que a aplicação registrou no papel `api`.
+O método `@ModelAttribute` sem rota, num controller ou num `@ControllerAdvice`, roda antes da rota e também não recebe `InputStream`, `Reader`, `HttpEntity` nem `RequestEntity`, em caminho nenhum.
+
+Só o `RequestBodyLimitFilter`, o `BufferedBodyRequest`, o `RequestBodyCapture` e o `StrictJsonHttpMessageConverter` leem o corpo da requisição, por `getInputStream`, `getReader`, `getPart`, `getParts`, pelo `getBody` da mensagem do Spring ou por uma classe dele que embrulha a requisição (`HttpMessageConverter.read`, `ServerRequest.create`, `ContentCachingRequestWrapper`, `MultipartResolver.resolveMultipart`). A lista é fechada e vale para toda classe de produção, para o controller não entregar a requisição a uma classe de apoio que leia o corpo. O `RequestBodyRoutesTest` cobra as mesmas regras das rotas que a aplicação registrou no papel `api`. O que nenhuma das duas vê, como um `getParameter` sobre um formulário, é fechado em execução pelo tipo do corpo.
 
 O `@Valid` do parâmetro valida o objeto do corpo e desce só onde há outro `@Valid`: um record aninhado precisa de `@Valid` no componente (`@Valid Address address`), e o elemento de lista ou de mapa, no tipo do elemento (`List<@Valid Item> items`). Sem isso, as restrições de dentro do aninhado são ignoradas sem aviso.
 
