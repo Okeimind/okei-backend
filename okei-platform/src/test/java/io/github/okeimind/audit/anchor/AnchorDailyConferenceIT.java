@@ -518,6 +518,66 @@ class AnchorDailyConferenceIT {
     assertThat(result.conferredThrough()).isEqualTo(1);
   }
 
+  /**
+   * A WORM responde a listagem e falha só na leitura do objeto do 6, que tem o carimbo trocado: a
+   * conferência termina sem a WORM e a marca não anda. Com a WORM de volta, a mesma instância
+   * alerta no 6 e a marca para no 5.
+   */
+  @Test
+  void failureReadingTheObjectOfOneIdKeepsTheMarkBeforeIt() throws SQLException {
+    SwitchableWorm failing = new SwitchableWorm(worm);
+    rig.worm = failing;
+    checkpointsThrough(4);
+    AnchorConference conference = rig.conference();
+    assertThat(conference.run(PRODUCTION).conferredThrough()).isEqualTo(4);
+    checkpointsThrough(7);
+    restampRow(6);
+    failing.failObjectReadOf = CheckpointWorm.key(PRODUCTION, 6);
+
+    AnchorConference.Result down = conference.run(PRODUCTION);
+
+    assertThat(down.outcome()).isEqualTo(Outcome.WORM_UNAVAILABLE);
+    assertThat(down.conferredThrough()).isEqualTo(4);
+    assertThat(rig.halts(PRODUCTION)).isEmpty();
+
+    failing.healKeys();
+    AnchorConference.Result back = conference.run(PRODUCTION);
+    assertThat(back.outcome()).isEqualTo(Outcome.CONFERRED);
+    assertThat(back.alerts())
+        .containsExactly(
+            new Alert(AnchorAlert.DIVERGENCE, 6, HaltReason.CHECKPOINT_DIFFERS.value()));
+    assertThat(back.conferredThrough()).isEqualTo(5);
+  }
+
+  /**
+   * O mesmo com a consulta de retenção: a da listagem das chaves responde, e a do 6, na comparação,
+   * falha. Com a WORM de volta, a retenção curta do 6 aparece.
+   */
+  @Test
+  void failureReadingTheRetentionOfOneIdKeepsTheMark() throws SQLException {
+    SwitchableWorm failing = new SwitchableWorm(worm);
+    rig.worm = failing;
+    checkpointsThrough(4);
+    AnchorConference conference = rig.conference();
+    assertThat(conference.run(PRODUCTION).conferredThrough()).isEqualTo(4);
+    checkpointsThrough(7);
+    String sixth = CheckpointWorm.key(PRODUCTION, 6);
+    worm.retention(
+        sixth, "1", new WormRetention(WormLockMode.COMPLIANCE, rig.db.clock.instant().plus(DAY)));
+    failing.failRetentionOf(sixth, 1);
+
+    AnchorConference.Result down = conference.run(PRODUCTION);
+
+    assertThat(down.outcome()).isEqualTo(Outcome.WORM_UNAVAILABLE);
+    assertThat(down.conferredThrough()).isEqualTo(4);
+
+    failing.healKeys();
+    AnchorConference.Result back = conference.run(PRODUCTION);
+    assertThat(back.alerts())
+        .containsExactly(new Alert(AnchorAlert.DIVERGENCE, 6, AnchorConference.NOT_COMPLIANT));
+    assertThat(back.conferredThrough()).isEqualTo(7);
+  }
+
   @Test
   void theScheduleIsDailyByDefault() {
     assertThat(Duration.parse(AnchorProperties.DEFAULT_CONFERENCE_INTERVAL)).isEqualTo(DAY);
