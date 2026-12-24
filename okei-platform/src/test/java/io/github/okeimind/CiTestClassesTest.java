@@ -235,6 +235,29 @@ class CiTestClassesTest {
     }
   }
 
+  /**
+   * A execução simulada do JUnit pula todos os casos com o build verde. Ligada neste módulo, ela
+   * pula também este teste; nesse caso quem acusa é o scripts/check-it-reports.sh.
+   */
+  @Test
+  void noModuleTurnsOnTheDryRunOfJunit() throws Exception {
+    List<Path> files = new ArrayList<>(List.of(ROOT.resolve("pom.xml")));
+    for (String module : modules(parse(ROOT.resolve("pom.xml")))) {
+      files.add(ROOT.resolve(module).resolve("pom.xml"));
+      Path sources = ROOT.resolve(module).resolve("src");
+      if (Files.isDirectory(sources)) {
+        try (Stream<Path> found = Files.walk(sources)) {
+          found.filter(path -> path.endsWith("junit-platform.properties")).forEach(files::add);
+        }
+      }
+    }
+
+    for (Path file : files) {
+      assertThat(Files.readString(file)).as(file.toString()).doesNotContainIgnoringCase("dryRun");
+    }
+    assertThat(build + stress).doesNotContainIgnoringCase("dryRun");
+  }
+
   @Test
   void aNewClassEntersTheBuildWithoutChangingTheWorkflow() {
     assertThat(problems(with("SomethingNewIT", "SomethingNewTest"), build, stress)).isEmpty();
