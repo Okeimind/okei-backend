@@ -133,6 +133,17 @@ class JobPhasesDocsTest {
         .contains("nenhuma transação aberta em `call` envolve a chamada externa");
   }
 
+  /** A proibição, os dois tratadores citados pelo nome e a exceção única, cada um seguro. */
+  @Test
+  void callOpensNoTransactionAlsoInTheOtpAndInTheSealHandlers() {
+    assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
+        .contains("Fora desse caso, `call` não abre transação")
+        .contains("vale também para o tratador do OTP e para o do selo")
+        .contains("a `KeyDestruction`, na destruição de chave, é a única exceção");
+    assertThat(section(guide, "Testes"))
+        .contains("Todo tratador novo de três fases tem", "o teste do pool");
+  }
+
   @Test
   void guideNamesNoProviderAndNoInternalIdentifier() {
     assertThat(INTERNAL_ID.matcher(guide).find()).isFalse();

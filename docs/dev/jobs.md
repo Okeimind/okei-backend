@@ -105,7 +105,7 @@ Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
 
 Em execução, o `JobRunner` também não recusa a transação que o tratador abre dentro de `call`: a conexão dela fica emprestada até ela terminar. A destruição de chave é o caso que precisa disso. A `KeyDestruction` (`docs/dev/keystore.md`), chamada na fase 2, grava a lápide do banco principal numa transação própria, entre a gravação na WORM e a do keystore. A transação é curta e não envolve nenhuma das duas, e uma recusa pararia a destruição com a lápide só na WORM.
 
-Fora desse caso, `call` não abre transação. Quem revisa confere que nenhuma transação aberta em `call` envolve a chamada externa.
+Fora desse caso, `call` não abre transação. A proibição vale também para o tratador do OTP e para o do selo: a `KeyDestruction`, na destruição de chave, é a única exceção. Quem revisa confere que nenhuma transação aberta em `call` envolve a chamada externa.
 
 ## Exemplo
 
