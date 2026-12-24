@@ -71,13 +71,14 @@ import org.springframework.web.multipart.MultipartFile;
  * todo controller, em qualquer caminho.
  *
  * <p>Sob a {@code /v1}, o corpo só entra por {@code @RequestBody} de um DTO, lido pelo leitor
- * estrito. Ficam de fora {@code InputStream}, {@code Reader}, {@code @RequestBody} de texto, bytes,
- * mapa, lista, {@code JsonNode} ou {@code Object}, o multipart ({@code @RequestPart}, {@code
- * MultipartFile} e {@code Part}), porque o arquivo entra pelo {@link BinaryBody}, e
- * {@code @ModelAttribute}, que ignora parâmetro desconhecido. O parâmetro sem anotação de ligação é
- * um {@code @ModelAttribute} implícito, a não ser que o tipo esteja em {@link #RESOLVED_TYPES}. O
- * {@link BinaryBody} só entra em rota da lista de operações binárias. O {@link
- * RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
+ * estrito, que recebe um objeto JSON e o lê campo a campo. O DTO cujo criador do Jackson recebe o
+ * corpo inteiro é recusado ({@link JsonBodyTypes}). Ficam de fora {@code InputStream}, {@code
+ * Reader}, {@code @RequestBody} de texto, bytes, mapa, lista, {@code JsonNode} ou {@code Object}, o
+ * multipart ({@code @RequestPart}, {@code MultipartFile} e {@code Part}), porque o arquivo entra
+ * pelo {@link BinaryBody}, e {@code @ModelAttribute}, que ignora parâmetro desconhecido. O
+ * parâmetro sem anotação de ligação é um {@code @ModelAttribute} implícito, a não ser que o tipo
+ * esteja em {@link #RESOLVED_TYPES}. O {@link BinaryBody} só entra em rota da lista de operações
+ * binárias. O {@link RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
  *
  * <p>Também sob a {@code /v1}, o corpo é o último parâmetro ligado à requisição. O Spring MVC lê os
  * argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro
@@ -311,9 +312,13 @@ class ValidRequestBodyRuleTest {
       return Optional.of("with @ModelAttribute, which ignores unknown parameters");
     }
     if (parameter.getAnnotation(RequestBody.class) != null) {
-      return isDto(type)
+      String body = "with @RequestBody of " + type.getSimpleName();
+      if (!isDto(type)) {
+        return Optional.of(body + ", which is not a DTO");
+      }
+      return JsonBodyTypes.readsOnlyFields(type)
           ? Optional.empty()
-          : Optional.of("with @RequestBody of " + type.getSimpleName() + ", which is not a DTO");
+          : Optional.of(body + ", whose creator takes the whole body");
     }
     if (parameter.getAnnotation(RequestPart.class) != null) {
       return Optional.of("with @RequestPart, a multipart body");
@@ -403,6 +408,7 @@ class ValidRequestBodyRuleTest {
     String raw = base + "RawBodyController.";
     String multipart = base + "MultipartController.";
     String ordered = base + "BodyOrderController.";
+    String whole = base + "WholeBodyController.";
     String draft = base + "DraftController$Draft";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
 
@@ -412,7 +418,7 @@ class ValidRequestBodyRuleTest {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (32 times)")
+              .contains("should " + DESCRIPTION + "' was violated (35 times)")
               .contains(
                   base
                       + "DraftController.rename("
@@ -522,6 +528,23 @@ class ValidRequestBodyRuleTest {
                   ordered
                       + "afterBinary(io.github.okeimind.api.BinaryBody, java.lang.String) reads"
                       + " parameter 1 after the body;")
+              .contains(
+                  whole
+                      + "text("
+                      + base
+                      + "WholeBodyController$Text) reads parameter 0 with @RequestBody of Text,"
+                      + " whose creator takes the whole body",
+                  whole
+                      + "tree("
+                      + base
+                      + "WholeBodyController$Tree) reads parameter 0 with @RequestBody of Tree,"
+                      + " whose creator takes the whole body",
+                  whole
+                      + "inferred("
+                      + base
+                      + "WholeBodyController$Inferred) reads parameter 0 with @RequestBody of"
+                      + " Inferred, whose creator takes the whole body")
+              .doesNotContain(whole + "named(")
               .doesNotContain(ordered + "bodyLast(")
               .doesNotContain(raw + "listedUpload(")
               .doesNotContain(raw + "page(")

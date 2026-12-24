@@ -190,6 +190,7 @@ Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou cl
 
 - parâmetro `InputStream` ou `Reader`;
 - `@RequestBody` de `String`, `byte[]`, `Map`, lista, `JsonNode`, `Object` ou outro tipo que não é DTO;
+- DTO cujo criador do Jackson recebe o corpo inteiro, e não os campos: `@JsonCreator(mode = DELEGATING)` ou um criador de um argumento que o Jackson trata assim. O corpo da `/v1` é sempre um objeto JSON com campos declarados;
 - multipart: `@RequestPart`, com ou sem `@Valid`, e `MultipartFile` ou `Part`, sozinho ou em lista, com anotação ou sem. O arquivo entra pelo `BinaryBody`;
 - `@ModelAttribute`, também o implícito, que é o objeto sem anotação nenhuma: a ligação por parâmetros ignora o parâmetro desconhecido, e o filtro não documentado tem de responder 400. A listagem recebe um `PageRequest`;
 - `BinaryBody` em rota fora da lista de operações binárias. O tipo existe sem comportamento, e a lista de produção está vazia.
