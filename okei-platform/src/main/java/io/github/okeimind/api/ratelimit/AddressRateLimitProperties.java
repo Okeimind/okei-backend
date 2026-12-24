@@ -1,6 +1,7 @@
 package io.github.okeimind.api.ratelimit;
 
 import io.github.okeimind.shared.PublicRouteClass;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.List;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
@@ -105,8 +106,9 @@ record AddressRateLimitProperties(
   /** Teto padrão de linhas novas por minuto de uma classe, o mesmo do {@link RouteLimit}. */
   static final int DEFAULT_MAX_NEW_BUCKETS_PER_MINUTE = 1_000;
 
-  ClientIpResolver clientIpResolver() {
-    return new ClientIpResolver(trustedProxies.stream().map(IpRange::parse).toList(), ipv6Prefix);
+  ClientIpResolver clientIpResolver(MeterRegistry registry) {
+    return new ClientIpResolver(
+        trustedProxies.stream().map(IpRange::parse).toList(), ipv6Prefix, registry);
   }
 
   PerMinutePolicy policyOf(PublicRouteClass routeClass) {

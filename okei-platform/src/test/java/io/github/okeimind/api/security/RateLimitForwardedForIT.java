@@ -112,6 +112,33 @@ class RateLimitForwardedForIT extends ApiTestBase {
     assertThat(sign(PROXY, null).statusCode()).isEqualTo(200);
   }
 
+  /** Com o balde esgotado, o que o cliente escreve à esquerda não o leva ao balde do proxy. */
+  @Test
+  void anythingToTheLeftOfAnExhaustedClientStaysInItsBucket() {
+    String client = "203.0.113.70";
+    for (int i = 0; i < PER_MINUTE; i++) {
+      assertThat(sign(PROXY, client).statusCode()).isEqualTo(200);
+    }
+    for (String left :
+        List.of(
+            "garbage",
+            "unknown",
+            "",
+            "203.0.113.1:80",
+            "fe80::1%eth0",
+            "[2001:db8::1]",
+            "198.51.100.1, ".repeat(10) + "198.51.100.2")) {
+      assertThat(sign(PROXY, left + ", " + client).statusCode()).as(left).isEqualTo(429);
+    }
+    assertThat(sign(PROXY, client + ":51234").statusCode()).isEqualTo(429);
+    assertThat(db.rateLimitBucketKeys()).hasSize(1);
+
+    // O proxy que escreve a porta não junta os clientes dele num balde só.
+    assertThat(sign(PROXY, "198.51.100.77:51234").statusCode()).isEqualTo(200);
+    assertThat(sign(PROXY, "[2001:db8:1:2::1]:51234").statusCode()).isEqualTo(200);
+    assertThat(db.rateLimitBucketKeys()).hasSize(3);
+  }
+
   @Test
   void addressesOfTheSameSixtyFourBitNetworkShareTheBucket() {
     Set<Integer> statuses = new HashSet<>();

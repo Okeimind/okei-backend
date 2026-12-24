@@ -176,7 +176,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | Teste | O que confere |
 |---|---|
 | `RateLimitPolicyTest` | Padrão, piso de 60 e limites da rajada; fonte-isca com valor inválido vira o padrão e conta. |
-| `ClientIpResolverTest` | Endereço do cliente pela conexão ou pelo `X-Forwarded-For` de um proxy confiável; cabeçalho malformado, IPv4 mapeado e prefixo de IPv6. |
+| `ClientIpResolverTest` | Endereço do cliente pela conexão ou pelo `X-Forwarded-For` de um proxy confiável, lido da direita; porta, colchetes, entrada ilegível, IPv4 mapeado e prefixo de IPv6. |
 | `AddressRateLimitPropertiesTest` | Valores padrão e propriedades de `okei.ratelimit`. |
 | `PublicRouteLimitFilterTest` | Valor por minuto de cada classe de rota pública, `Retry-After`, e o que não consome: estático, isenta, sem rota. |
 | `PublicRouteRateLimitRuleTest` | Rota da página de assinatura ou do validador sem a classe de limite recusa o build. |

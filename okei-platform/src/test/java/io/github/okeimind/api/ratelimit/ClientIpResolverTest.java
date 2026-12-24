@@ -3,6 +3,8 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.InetAddress;
 import java.util.List;
 import java.util.Map;
@@ -14,8 +16,8 @@ import org.springframework.mock.web.MockHttpServletRequest;
 
 /**
  * Endereço do cliente: o da conexão, com qualquer cabeçalho, a não ser que a conexão venha de um
- * proxy confiável; então, a entrada mais à direita de {@code X-Forwarded-For} fora da lista. O
- * cabeçalho malformado ou longo vale como ausente. Só há endereços reservados para documentação.
+ * proxy confiável; então, a entrada mais à direita de {@code X-Forwarded-For} fora da lista, e nada
+ * à esquerda dela conta. Só há endereços reservados para documentação.
  */
 class ClientIpResolverTest {
 
@@ -23,6 +25,8 @@ class ClientIpResolverTest {
   private static final String PROXY = "192.0.2.200";
   private static final String CLIENT = "203.0.113.7";
   private static final List<String> PROXIES = List.of("192.0.2.128/25", "2001:db8:ffff::/48");
+
+  private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
   @ParameterizedTest
   @ValueSource(
@@ -40,6 +44,16 @@ class ClientIpResolverTest {
 
     assertAddress(resolver(PROXIES).resolve(request), DIRECT);
     assertAddress(resolver(List.of()).resolve(request), DIRECT);
+  }
+
+  /** De fora da lista, o cabeçalho ilegível nem é lido, e o contador não sobe. */
+  @Test
+  void unreadableHeaderOfAConnectionOutsideTheListDoesNotCount() {
+    MockHttpServletRequest request = from(DIRECT);
+    request.addHeader(ClientIpResolver.FORWARDED_FOR, "unknown");
+
+    assertAddress(resolver(PROXIES).resolve(request), DIRECT);
+    assertThat(invalid()).isZero();
   }
 
   /** Do proxy confiável, só o {@code X-Forwarded-For} é lido. */
@@ -77,7 +91,48 @@ class ClientIpResolverTest {
         "198.51.100.9");
   }
 
-  /** A entrada malformada descarta o cabeçalho inteiro, em qualquer posição. */
+  /** Nada à esquerda do cliente é lido nem conta: é ele quem escreve ali. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "",
+        "garbage",
+        "unknown",
+        "203.0.113.1:80",
+        "fe80::1%eth0",
+        "[2001:db8::1]",
+        "198.51.100.9, 192.0.2.201",
+        "a,b,c,d,e,f,g,h,i,j,k,l",
+        ",,,"
+      })
+  void nothingToTheLeftOfTheClientIsRead(String left) {
+    for (String client : List.of(CLIENT, CLIENT + ", 192.0.2.201")) {
+      assertAddress(resolver(PROXIES).resolve(forwarded(left + ", " + client)), CLIENT);
+      assertAddress(resolver(PROXIES).resolve(forwarded(left, client)), CLIENT);
+    }
+    assertThat(invalid()).isZero();
+  }
+
+  /** A entrada do cliente quem escreve é o proxy, e alguns acrescentam a porta. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "203.0.113.7:443 | 203.0.113.7",
+        "203.0.113.7:0 | 203.0.113.7",
+        "203.0.113.7:65535, 192.0.2.201:8080 | 203.0.113.7",
+        "[2001:db8:1::5] | 2001:db8:1::5",
+        "[2001:db8:1::5]:443 | 2001:db8:1::5",
+        "2001:db8:1::5 | 2001:db8:1::5",
+        "[2001:db8:1::5]:443, [2001:db8:ffff::9]:443 | 2001:db8:1::5",
+        "[::ffff:203.0.113.7]:443 | 203.0.113.7"
+      })
+  void clientEntryIsAcceptedWithPortAndBrackets(String header, String expected) {
+    assertAddress(resolver(PROXIES).resolve(forwarded("198.51.100.9, " + header)), expected);
+    assertThat(invalid()).isZero();
+  }
+
+  /** A entrada do cliente ilegível é erro do proxy: vale o endereço dele, e o contador sobe. */
   @ParameterizedTest
   @ValueSource(
       strings = {
@@ -85,19 +140,28 @@ class ClientIpResolverTest {
         " ",
         ",",
         "203.0.113.7,",
-        ", 203.0.113.7",
         "203.0.113.7,, 192.0.2.201",
         "unknown",
-        "unknown, 203.0.113.7",
         "203.0.113.7, unknown",
-        "203.0.113.7:443",
-        "[2001:db8:1::5]",
-        "[2001:db8:1::5]:443",
+        "203.0.113.7, unknown, 192.0.2.201",
         "fe80::1%eth0",
+        "[fe80::1%eth0]:443",
         "2001:db8:1::5%1",
         "203.0.113",
         "203.0.113.007",
         "203.0.113.256",
+        "203.0.113.7:",
+        "203.0.113.7:65536",
+        "203.0.113.7:http",
+        "203.0.113.7:443:1",
+        "[203.0.113.7]",
+        "[203.0.113.7]:443",
+        "[2001:db8:1::5",
+        "2001:db8:1::5]",
+        "[2001:db8:1::5]443",
+        "[2001:db8:1::5]:",
+        "[]:443",
+        ":443",
         "0xCB007107",
         "3405803783",
         "example.com",
@@ -107,25 +171,31 @@ class ClientIpResolverTest {
         "\"203.0.113.7\"",
         "203.0.113.7;for=198.51.100.9"
       })
-  void malformedHeaderFallsBackToTheConnection(String header) {
+  void unreadableClientEntryIsTheConnectionAndCounts(String header) {
     assertAddress(resolver(PROXIES).resolve(forwarded(header)), PROXY);
-    assertAddress(resolver(PROXIES).resolve(forwarded("198.51.100.9", header)), PROXY);
+    assertThat(invalid()).isEqualTo(1);
+    assertAddress(resolver(PROXIES).resolve(forwarded(CLIENT, header)), PROXY);
+    assertThat(invalid()).isEqualTo(2);
   }
 
   @Test
-  void upToTenEntriesAreReadAndTheEleventhDiscardsTheHeader() {
-    String nine = "198.51.100.9, ".repeat(9);
+  void upToTenTrustedProxiesAreSkippedAndTheEleventhDiscardsTheHeader() {
+    String ten = ", 192.0.2.201".repeat(10);
 
-    assertAddress(resolver(PROXIES).resolve(forwarded(nine + CLIENT)), CLIENT);
-    assertAddress(resolver(PROXIES).resolve(forwarded("198.51.100.9, " + nine + CLIENT)), PROXY);
+    assertAddress(resolver(PROXIES).resolve(forwarded(CLIENT + ten)), CLIENT);
+    assertAddress(resolver(PROXIES).resolve(forwarded(ten.substring(2))), PROXY);
+    assertThat(invalid()).isZero();
+
+    assertAddress(resolver(PROXIES).resolve(forwarded(CLIENT + ten + ", 192.0.2.202")), PROXY);
     assertAddress(
-        resolver(PROXIES).resolve(forwarded("198.51.100.9, " + nine.replaceAll(", $", ""), CLIENT)),
-        PROXY);
+        resolver(PROXIES).resolve(forwarded(CLIENT + ", 192.0.2.202", ten.substring(2))), PROXY);
+    assertThat(invalid()).isEqualTo(2);
   }
 
   @Test
   void missingHeaderFromATrustedProxyIsTheConnection() {
     assertAddress(resolver(PROXIES).resolve(from(PROXY)), PROXY);
+    assertThat(invalid()).isZero();
   }
 
   @Test
@@ -150,7 +220,8 @@ class ClientIpResolverTest {
   /** Sem configuração, 64 bits: a mesma rede é um balde só, e a vizinha é outro. */
   @Test
   void ipv6CountsByTheDefaultPrefixOfSixtyFourBits() {
-    ClientIpResolver resolver = AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver();
+    ClientIpResolver resolver =
+        AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(new SimpleMeterRegistry());
 
     assertThat(bucket(resolver, "2001:db8:1:2::1"))
         .isEqualTo(bucket(resolver, "2001:db8:1:2:ffff:ffff:ffff:ffff"))
@@ -165,7 +236,8 @@ class ClientIpResolverTest {
 
     MockHttpServletRequest loopback = from("127.0.0.1");
     loopback.addHeader(ClientIpResolver.FORWARDED_FOR, CLIENT);
-    assertAddress(defaults.clientIpResolver().resolve(loopback), "127.0.0.1");
+    assertAddress(
+        defaults.clientIpResolver(new SimpleMeterRegistry()).resolve(loopback), "127.0.0.1");
   }
 
   @Test
@@ -183,7 +255,8 @@ class ClientIpResolverTest {
   @Test
   void ipv6CountsByTheConfiguredPrefix() {
     ClientIpResolver resolver =
-        AddressRateLimitPropertiesTest.with(List.of(), 56).clientIpResolver();
+        AddressRateLimitPropertiesTest.with(List.of(), 56)
+            .clientIpResolver(new SimpleMeterRegistry());
 
     assertThat(bucket(resolver, "2001:db8:1:200::1"))
         .isEqualTo(bucket(resolver, "2001:db8:1:2ff::1"))
@@ -236,12 +309,19 @@ class ClientIpResolverTest {
     assertThat(resolver(PROXIES).toString()).doesNotContain("192.0.2");
   }
 
+  /** O contador das entradas ilegíveis, sem rótulo. */
+  private double invalid() {
+    Counter counter = registry.get("okei.ratelimit.invalid_forwarded_for").counter();
+    assertThat(counter.getId().getTags()).isEmpty();
+    return counter.count();
+  }
+
   private static String bucket(ClientIpResolver resolver, String connection) {
     return resolver.resolve(from(connection)).bucketText();
   }
 
-  private static ClientIpResolver resolver(List<String> proxies) {
-    return AddressRateLimitPropertiesTest.with(proxies, 64).clientIpResolver();
+  private ClientIpResolver resolver(List<String> proxies) {
+    return AddressRateLimitPropertiesTest.with(proxies, 64).clientIpResolver(registry);
   }
 
   private static MockHttpServletRequest from(String connection) {

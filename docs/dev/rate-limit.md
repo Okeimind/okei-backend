@@ -20,10 +20,11 @@ O limitador é consultado dentro da autenticação, pelo `CredentialCheckpoint` 
 
 O `ClientIpResolver` dá o endereço que vale para os baldes por endereço. É o da conexão. Nenhum cabeçalho o muda, a não ser que a conexão venha de um proxy confiável, uma das faixas de `okei.ratelimit.trusted-proxies` (CIDRs, vazia por padrão).
 
-Vindo de um proxy confiável, vale a entrada mais à direita de `X-Forwarded-For` que não esteja na lista. As da direita foram escritas pelos proxies; as da esquerda chegaram com a requisição, e quem chama escreve nelas o que quiser. Se todas estiverem na lista, vale o endereço da conexão.
+Vindo de um proxy confiável, o `X-Forwarded-For` é lido da direita para a esquerda. As entradas que são proxies da lista são puladas, e a primeira fora dela é o cliente. Nada à esquerda dessa entrada é lido nem conta, porque quem chama escreve ali o que quiser. Se todas estiverem na lista, vale o endereço da conexão.
 
-- O cabeçalho repetido é lido em ordem, como um só.
-- Uma entrada que não seja um endereço puro descarta o cabeçalho inteiro, em qualquer posição: vazia, `unknown`, com porta, com colchetes, com zona de IPv6 ou IPv4 fora dos quatro números decimais. Mais de 10 entradas também. Vale então o endereço da conexão.
+- O cabeçalho repetido é lido como um só, também a partir do fim.
+- A entrada do cliente vale em IPv4 e em IPv6, com porta (`203.0.113.7:443`, `[2001:db8::7]:443`) e, no IPv6, com colchetes. A porta não muda o balde.
+- Se a entrada do cliente não for legível (vazia, `unknown`, com zona de IPv6 ou IPv4 fora dos quatro números decimais), a requisição vai ao balde do endereço da conexão, o do proxy, e o contador `okei.ratelimit.invalid_forwarded_for`, sem rótulo, sobe. O mesmo vale com mais de 10 proxies da lista pulados. Quem escreve essa entrada é o proxy, e não o cliente: contador acima de zero é configuração errada do proxy, e enquanto ela durar os clientes dele dividem um balde.
 - `Forwarded`, `X-Real-IP`, `True-Client-IP`, `CF-Connecting-IP` e `X-Client-IP` nunca são lidos, nem de um proxy confiável.
 - `::ffff:a.b.c.d` é o IPv4 `a.b.c.d`.
 - O IPv4 conta inteiro. O IPv6 conta pelos primeiros `okei.ratelimit.ipv6-prefix` bits (64 por padrão), porque quem recebe um bloco troca de endereço à vontade dentro dele.
@@ -255,11 +256,11 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | Teste | O que confere |
 |---|---|
 | `RateLimitPolicyTest` | Padrão de 600 por minuto e rajada de 100; recusa abaixo de 60, rajada menor que 1 e maior que o limite; a fonte-isca que devolve 10 vira o padrão e conta, sem rótulo. |
-| `ClientIpResolverTest` | O endereço da conexão com qualquer cabeçalho; de um proxy confiável, a entrada mais à direita fora da lista; cabeçalho repetido, malformado e com mais de 10 entradas; IPv4 mapeado, IPv4 inteiro, prefixo de IPv6 padrão e configurado; faixa malformada recusada sem o valor. |
+| `ClientIpResolverTest` | O endereço da conexão com qualquer cabeçalho; de um proxy confiável, a entrada mais à direita fora da lista, com porta e com colchetes; nada à esquerda dela conta; a entrada do cliente ilegível e mais de 10 proxies pulados valem a conexão e contam na métrica; cabeçalho repetido; IPv4 mapeado, IPv4 inteiro, prefixo de IPv6 padrão e configurado; faixa malformada recusada sem o valor. |
 | `AddressRateLimitPropertiesTest` | Valores padrão de cada classe de rota pública e as propriedades que os mudam; teto de linhas novas menor que 1 recusado. |
 | `PublicRouteLimitFilterTest` | Sobre as rotas do Spring MVC: o valor por minuto e o `Retry-After` de cada classe, um balde por classe e por endereço, o envio de arquivo; recurso estático, rota isenta, sem declaração, inexistente e com método errado não consomem. |
 | `PublicRouteRateLimitRuleTest` | Rota pública sem a classe, isenta sem motivo ou com as duas anotações recusa o build. |
-| `RateLimitForwardedForIT` | Pelo servidor real: 1.000 requisições com `X-Forwarded-For` forjado ficam num balde só; o do proxy confiável escolhe a entrada mais à direita; 200 endereços da mesma rede de 64 bits dividem o balde; o recurso estático não consome; a chave gravada não traz o endereço. |
+| `RateLimitForwardedForIT` | Pelo servidor real: 1.000 requisições com `X-Forwarded-For` forjado ficam num balde só; o do proxy confiável escolhe a entrada mais à direita; o cliente esgotado que escreve qualquer coisa à esquerda continua no seu balde; 200 endereços da mesma rede de 64 bits dividem o balde; o recurso estático não consome; a chave gravada não traz o endereço. |
 | `RemoteAddressConfigTest` | Nenhuma válvula nem filtro de cabeçalho de proxy no servidor, também na plataforma em que o Spring Boot os ligaria. |
 | `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, em toda classe e em toda origem do 429, e a chave do balde separada por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |

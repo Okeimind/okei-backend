@@ -3,6 +3,7 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -156,7 +157,7 @@ class AuthFailureLimiterTest {
     PerMinutePolicy keyIdPolicy = new PerMinutePolicy(perKeyId);
     return new AuthFailureLimiter(
         limiters.keys,
-        AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(),
+        AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(new SimpleMeterRegistry()),
         limiters.limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
         new PerMinutePolicy(perIp),
         limiters.limiters.of(

@@ -10,6 +10,7 @@ import io.github.okeimind.api.contract.OpenApiContract;
 import io.github.okeimind.api.contract.TooManyRequestsContract;
 import io.github.okeimind.api.contract.TooManyRequestsContract.Origin;
 import io.github.okeimind.shared.PublicRouteClass;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -59,7 +60,7 @@ class PublicRouteLimitFilterTest {
     PublicRouteRateLimiter limiter =
         new PublicRouteRateLimiter(
             limiters.keys,
-            properties.clientIpResolver(),
+            properties.clientIpResolver(new SimpleMeterRegistry()),
             properties::policyOf,
             each -> limiters.limiters.of(BucketClass.of(each), properties.localMaxKeysOf(each)));
     routes =

@@ -51,8 +51,9 @@ public class RateLimitConfiguration {
 
   /** Faixa malformada em {@code okei.ratelimit.trusted-proxies} recusa a subida aqui. */
   @Bean
-  ClientIpResolver clientIpResolver(AddressRateLimitProperties properties) {
-    return properties.clientIpResolver();
+  ClientIpResolver clientIpResolver(
+      AddressRateLimitProperties properties, ObjectProvider<MeterRegistry> registry) {
+    return properties.clientIpResolver(registry.getIfAvailable(SimpleMeterRegistry::new));
   }
 
   @Bean

@@ -317,7 +317,8 @@ class RateLimitStoreFailureTest {
     AuthFailureLimiter failures =
         new AuthFailureLimiter(
             keys,
-            AddressRateLimitPropertiesTest.bound(Map.of()).clientIpResolver(),
+            AddressRateLimitPropertiesTest.bound(Map.of())
+                .clientIpResolver(new SimpleMeterRegistry()),
             limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
             policy,
             limiters.of(BucketClass.AUTH_FAILURE_KEY_ID, 1_000),
