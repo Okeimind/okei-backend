@@ -116,14 +116,29 @@ Sem ela, os perfis `worker` e `seal` no modo local não sobem com a TSA do Compo
 
 ## Regra de build
 
-O `OutboundClientRuleTest` recusa, fora do `shared.outbound`, a classe de produção que cria cliente HTTP (HttpClient 4 e 5, `java.net.http`, OkHttp, os clientes do Spring e os carregadores do DSS), que usa `URLConnection`, `URL.openConnection`, `URL.openStream`, `Socket`, `SocketChannel` ou `SSLSocketFactory`, ou que cria um cliente do SDK de storage. A classe que chega a uma dessas por outras classes também é recusada.
+O `OutboundClientRuleTest` recusa a classe de produção que, fora do `shared.outbound`, usa um dos itens desta lista, e também a que chega a uma dessas por outras classes do projeto:
+
+- **HttpClient 4 e 5**: os pacotes `org.apache.http`, `org.apache.hc.client5.http.impl`, `org.apache.hc.client5.http.fluent` e `org.apache.hc.core5.http.impl`;
+- **JDK**: `java.net.http`, `URLConnection`, `Socket`, `SocketChannel`, `AsynchronousSocketChannel` e `SocketFactory`, com as subclasses, e os métodos `openConnection`, `openStream` e `getContent` de `URL`;
+- **Spring**: `RestClient`, `RestTemplate`, `WebClient`, as interfaces de serviço HTTP, as fábricas de `org.springframework.http.client` e o `UrlResource`;
+- **OkHttp**: o pacote `okhttp3`;
+- **DSS**: os carregadores de `eu.europa.esig.dss.service.http`, o `NativeHTTPDataLoader` e os construtores que criam um carregador sozinhos: `CommonCertificateVerifier()`, `DefaultAIASource()`, `OnlineOCSPSource()`, `OnlineCRLSource()`, `OnlineTSPSource()` e `OnlineTSPSource(url)`;
+- **SDK do storage**: `builder`, `crtBuilder`, `crtCreate` e os métodos `create...` dos clientes.
+
+O DSS sem rede própria passa: as mesmas fontes com o `DataLoader` recebido no construtor, e o verificador com o literal `true`, `new CommonCertificateVerifier(true)`, que não cria a fonte de AIA. Com `false`, com uma variável ou por referência de construtor, o verificador é recusado.
 
 Duas classes ficam na lista de exceções do teste, porque falam com um endpoint fixo de configuração, nunca com uma URL de integrador:
 
 - `files.adapters.s3.S3StorageAdapter`, o adaptador S3 do storage;
 - `shared.adapters.worm.S3WormClients`, os clientes da WORM.
 
-Código novo que precise de HTTP usa o `OutboundHttp`. Reflexão e bean obtido por interface de biblioteca não aparecem para a regra e ficam com a revisão de código.
+Código novo que precise de HTTP usa o `OutboundHttp`. A regra só vê o que está na lista acima. Ficam com a revisão de código:
+
+- reflexão, e o bean ou o construtor de cliente recebido por uma interface de biblioteca;
+- o que uma biblioteca abre por dentro, como o `DefaultDocumentAnalyzer` do DSS, que cria um `NativeHTTPDataLoader` quando não recebe um `SignaturePolicyProvider`;
+- as classes de conexão do HttpClient fora dos pacotes citados, como `DefaultClientTlsStrategy` e `PlainConnectionSocketFactory`, e o `SelectorProvider`;
+- a leitura de um endereço por outra API: `DefaultResourceLoader`, `URLClassLoader`, `ImageIO.read(URL)`, XML, XSLT e JNDI;
+- UDP, `ServerSocket` e processo externo, que não são cliente HTTP.
 
 ## Log e métrica
 

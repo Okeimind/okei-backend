@@ -149,7 +149,18 @@ class OutboundDocsTest {
         .contains(
             "`files.adapters.s3.S3StorageAdapter`",
             "`shared.adapters.worm.S3WormClients`",
-            "endpoint fixo de configuração");
+            "endpoint fixo de configuração")
+        .contains(
+            "`NativeHTTPDataLoader`",
+            "`CommonCertificateVerifier()`",
+            "`DefaultAIASource()`",
+            "`OnlineOCSPSource()`",
+            "`OnlineCRLSource()`",
+            "`OnlineTSPSource(url)`",
+            "`UrlResource`",
+            "`crtBuilder`")
+        .contains("`new CommonCertificateVerifier(true)`", "`DataLoader` recebido")
+        .contains("`DefaultResourceLoader`", "`DefaultDocumentAnalyzer`", "reflexão");
   }
 
   @Test
