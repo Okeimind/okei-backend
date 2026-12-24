@@ -4,17 +4,23 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.devtools.SealCertificateCase;
+import io.github.okeimind.devtools.SealCertificateCases;
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.security.cert.X509Certificate;
+import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /**
@@ -68,7 +74,11 @@ class SealSignerStartupTest {
         "okei.signer.pfx-package-file",
         "local.pkg",
         PfxPackage.build(
-            SealEnvironment.SANDBOX, rig.material.pkcs12(), rig.material.password(), kms));
+            SealEnvironment.SANDBOX,
+            rig.material.pkcs12(),
+            rig.material.password(),
+            kms,
+            Clock.systemUTC()));
     rig.properties.put("okei.signer.kms.adapter", "local");
     rig.properties.put("okei.signer.log.adapter", "local");
     rig.properties.put(
@@ -276,6 +286,72 @@ class SealSignerStartupTest {
     rig.properties.put("okei.signer.bind-address", "0.0.0.0");
     try (SealSigner signer = rig.open()) {
       assertThat(signer.address().getAddress().isAnyLocalAddress()).isTrue();
+    }
+  }
+
+  // Certificado de selo
+
+  static List<SealCertificateCase> sealCertificates() {
+    return SealCertificateCases.at(SignerRig.NOW);
+  }
+
+  /** A subida confere a tabela inteira nos dois ambientes, com a âncora de cada caso na lista. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("sealCertificates")
+  void onlyAnAcceptedSealCertificateStarts(SealCertificateCase item) {
+    for (SealEnvironment environment : SealEnvironment.values()) {
+      SignerRig started = new SignerRig(environment, temp, SignerRig.issued(item));
+      boolean production = environment == SealEnvironment.PRODUCTION;
+      // Fora da produção, quem recusa um certificado vencido abaixo da âncora é a cadeia.
+      boolean valid = item.chain().subList(0, 2).stream().allMatch(SealSignerStartupTest::isValid);
+      if (production ? item.acceptedInProduction() : item.acceptedOutsideProduction() && valid) {
+        assertThatCode(() -> started.open().close())
+            .as(environment.id())
+            .doesNotThrowAnyException();
+      } else {
+        assertThatThrownBy(started::open)
+            .as(environment.id())
+            .isInstanceOf(StartupRefusedException.class)
+            .hasNoCause();
+      }
+    }
+  }
+
+  private static boolean isValid(X509Certificate certificate) {
+    java.util.Date now = java.util.Date.from(SignerRig.NOW);
+    return !now.before(certificate.getNotBefore()) && !now.after(certificate.getNotAfter());
+  }
+
+  /** Só a instância de produção fora da integração exige que o selo não seja AC. */
+  @ParameterizedTest
+  @CsvSource({
+    "production, PRODUCTION, none, false",
+    "staging, PRODUCTION, none, false",
+    "integration, PRODUCTION, okei-integration, true",
+    "integration, SANDBOX, okei-integration, true",
+    "production, SANDBOX, okei-sandbox, true"
+  })
+  void theFullProfileIsRequiredOnlyInProduction(
+      String environment, SealEnvironment tenant, String origin, boolean accepted) {
+    TestCa.Marker marker = origin.equals("none") ? TestCa.Marker.NONE : TestCa.Marker.of(origin);
+    TestCa ca = TestCa.root("Raiz", marker);
+    SignerRig deployed =
+        new SignerRig(tenant, temp, ca.issue(TestCa.Leaf.seal(marker).asAuthority()));
+    deployed.properties.put("okei.environment", environment);
+    deployed.properties.remove("okei.signer.profiles");
+    deployed.certificates(
+        SignerRig.anchorsProperty(
+            tenant == SealEnvironment.PRODUCTION
+                ? SealEnvironment.SANDBOX
+                : SealEnvironment.PRODUCTION),
+        TestCa.root("Outra raiz", TestCa.Marker.NONE).certificate());
+
+    if (accepted) {
+      assertThatCode(() -> deployed.open().close()).doesNotThrowAnyException();
+    } else {
+      assertRefused(
+          deployed::open,
+          "the seal certificate was refused: it must not be a certificate authority");
     }
   }
 

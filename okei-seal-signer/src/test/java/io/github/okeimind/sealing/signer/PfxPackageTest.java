@@ -4,11 +4,16 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
+import io.github.okeimind.devtools.SealCertificateCase;
+import io.github.okeimind.devtools.SealCertificateCases;
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -20,6 +25,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /** Formato do pacote do PFX: o que abre, o que não abre e o que a recusa deixa ver. */
 class PfxPackageTest {
+
+  private static final Clock CLOCK = Clock.fixed(SignerRig.NOW, ZoneOffset.UTC);
 
   private static SealMaterial material;
 
@@ -91,7 +98,11 @@ class PfxPackageTest {
     byte[] first = material.kms().clearDataKey;
     byte[] again =
         PfxPackage.build(
-            SealEnvironment.PRODUCTION, material.pkcs12(), material.password(), material.kms());
+            SealEnvironment.PRODUCTION,
+            material.pkcs12(),
+            material.password(),
+            material.kms(),
+            CLOCK);
 
     assertThat(material.kms().clearDataKey).isNotEqualTo(first);
     assertThat(again).isNotEqualTo(material.content());
@@ -187,7 +198,8 @@ class PfxPackageTest {
                 SealEnvironment.PRODUCTION,
                 material.pkcs12(),
                 TestCa.newPassword(),
-                material.kms()));
+                material.kms(),
+                CLOCK));
 
     assertThat(wrongPassword).isInstanceOf(IllegalArgumentException.class).hasNoCause();
   }
@@ -200,11 +212,42 @@ class PfxPackageTest {
 
     assertThat(
             catchThrowable(() ->
-                PfxPackage.build(SealEnvironment.PRODUCTION, mismatched, password, material.kms())))
+                PfxPackage.build(
+                    SealEnvironment.PRODUCTION, mismatched, password, material.kms(), CLOCK)))
         .isInstanceOf(IllegalArgumentException.class)
         .hasNoCause();
     assertThat(catchThrowable(() -> SealKey.fromPkcs12(mismatched, 0, mismatched.length, password)))
         .hasMessage("the certificate does not belong to the key");
+  }
+
+  static List<SealCertificateCase> sealCertificates() {
+    return SealCertificateCases.at(SignerRig.NOW);
+  }
+
+  /** A mesma tabela da subida: um certificado recusado nem vira pacote. */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("sealCertificates")
+  void onlyAnAcceptedSealCertificateIsPackaged(SealCertificateCase item) {
+    char[] password = TestCa.newPassword();
+    byte[] pkcs12 = SignerRig.issued(item).pkcs12(password);
+
+    for (SealEnvironment environment : SealEnvironment.values()) {
+      Throwable refusal =
+          catchThrowable(
+              () -> PfxPackage.build(environment, pkcs12, password, material.kms(), CLOCK));
+      boolean accepted =
+          environment == SealEnvironment.PRODUCTION
+              ? item.acceptedInProduction()
+              : item.acceptedOutsideProduction();
+      if (accepted) {
+        assertThat(refusal).as(environment.id()).isNull();
+      } else {
+        assertThat(refusal)
+            .as(environment.id())
+            .isInstanceOf(IllegalArgumentException.class)
+            .hasNoCause();
+      }
+    }
   }
 
   @Test
@@ -212,7 +255,11 @@ class PfxPackageTest {
     char[] password = ("sênha-€-" + new String(TestCa.newPassword())).toCharArray();
     byte[] content =
         PfxPackage.build(
-            SealEnvironment.SANDBOX, material.issued().pkcs12(password), password, material.kms());
+            SealEnvironment.SANDBOX,
+            material.issued().pkcs12(password),
+            password,
+            material.kms(),
+            CLOCK);
 
     assertThatCode(() -> open(content, SealEnvironment.SANDBOX, material.issued().serial()))
         .doesNotThrowAnyException();

@@ -94,12 +94,13 @@ final class AnchorPolicy {
   /**
    * Confere a cadeia do certificado de selo no instante dado, sem revogação.
    *
-   * @throws StartupRefusedException se ela não chega a uma âncora da lista ou se a marca não é a do
-   *     ambiente
+   * @throws StartupRefusedException se ela não chega a uma âncora da lista, se a marca não é a do
+   *     ambiente ou se o certificado descumpre {@link SealCertificateRequirements}
    */
   void requireAccepted(List<X509Certificate> chain, Instant at) {
+    List<X509Certificate> path = belowAnchor(chain);
     X509Certificate anchor =
-        reachedAnchor(chain, at)
+        reachedAnchor(path, at)
             .orElseThrow(() ->
                 new StartupRefusedException(
                     "the seal certificate chain does not reach a trust anchor in "
@@ -116,6 +117,12 @@ final class AnchorPolicy {
       throw new StartupRefusedException(
           "the seal certificate chain comes from a CA that this environment does not accept");
     }
+    boolean production =
+        environment == SealEnvironment.PRODUCTION && deployment != Deployment.INTEGRATION;
+    SealCertificateRequirements.unmet(path, Optional.of(anchor), production, at)
+        .ifPresent(requirement -> {
+          throw new StartupRefusedException(requirement.message());
+        });
   }
 
   /** Vazio quando nenhum certificado da cadeia pode ter a marca. */
@@ -130,8 +137,8 @@ final class AnchorPolicy {
     };
   }
 
-  private Optional<X509Certificate> reachedAnchor(List<X509Certificate> chain, Instant at) {
-    // A âncora não entra no caminho que o validador confere.
+  /** A âncora não entra no caminho que o validador confere. */
+  private List<X509Certificate> belowAnchor(List<X509Certificate> chain) {
     List<X509Certificate> path = new ArrayList<>();
     for (X509Certificate certificate : chain) {
       if (anchors.contains(certificate)) {
@@ -139,6 +146,10 @@ final class AnchorPolicy {
       }
       path.add(certificate);
     }
+    return path;
+  }
+
+  private Optional<X509Certificate> reachedAnchor(List<X509Certificate> path, Instant at) {
     if (path.isEmpty()) {
       return Optional.empty();
     }

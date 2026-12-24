@@ -96,7 +96,8 @@ final class TestCa {
       Instant notAfter,
       Marker marker,
       int keyBits,
-      String signature) {
+      String signature,
+      boolean authority) {
 
     static Leaf channel(String commonName, String... uris) {
       return new Leaf(
@@ -107,27 +108,33 @@ final class TestCa {
           NOT_AFTER,
           Marker.NONE,
           2048,
-          SHA256);
+          SHA256,
+          false);
     }
 
     static Leaf seal(Marker marker) {
-      return new Leaf("Selo TESTE", List.of(), NOT_AFTER, marker, 2048, SHA256);
+      return new Leaf("Selo TESTE", List.of(), NOT_AFTER, marker, 2048, SHA256, false);
     }
 
     Leaf withNames(GeneralName... others) {
-      return new Leaf(commonName, List.of(others), notAfter, marker, keyBits, signature);
+      return new Leaf(commonName, List.of(others), notAfter, marker, keyBits, signature, authority);
     }
 
     Leaf expiringAt(Instant instant) {
-      return new Leaf(commonName, names, instant, marker, keyBits, signature);
+      return new Leaf(commonName, names, instant, marker, keyBits, signature, authority);
     }
 
     Leaf withKeyBits(int bits) {
-      return new Leaf(commonName, names, notAfter, marker, bits, signature);
+      return new Leaf(commonName, names, notAfter, marker, bits, signature, authority);
     }
 
     Leaf signedWith(String algorithm) {
-      return new Leaf(commonName, names, notAfter, marker, keyBits, algorithm);
+      return new Leaf(commonName, names, notAfter, marker, keyBits, algorithm, authority);
+    }
+
+    /** AC com os usos de um certificado de selo. */
+    Leaf asAuthority() {
+      return new Leaf(commonName, names, notAfter, marker, keyBits, signature, true);
     }
   }
 
@@ -148,13 +155,23 @@ final class TestCa {
     X500Name self = name(commonName);
     return new TestCa(
         keys,
-        List.of(build(commonName, keys, self, keys, notBefore, notAfter, marker, null, SHA256)));
+        List.of(
+            build(commonName, keys, self, keys, notBefore, notAfter, marker, null, SHA256, true)));
   }
 
   /** Outro certificado autoassinado para a mesma chave, como numa renovação da AC. */
   X509Certificate reissued(String commonName) {
     return build(
-        commonName, keys, name(commonName), keys, NOT_BEFORE, NOT_AFTER, Marker.NONE, null, SHA256);
+        commonName,
+        keys,
+        name(commonName),
+        keys,
+        NOT_BEFORE,
+        NOT_AFTER,
+        Marker.NONE,
+        null,
+        SHA256,
+        true);
   }
 
   TestCa intermediate(String commonName, Marker marker) {
@@ -162,7 +179,17 @@ final class TestCa {
     return new TestCa(
         own,
         prepend(
-            build(commonName, own, issuer(), keys, NOT_BEFORE, NOT_AFTER, marker, null, SHA256)));
+            build(
+                commonName,
+                own,
+                issuer(),
+                keys,
+                NOT_BEFORE,
+                NOT_AFTER,
+                marker,
+                null,
+                SHA256,
+                true)));
   }
 
   Issued issue(Leaf leaf) {
@@ -179,7 +206,8 @@ final class TestCa {
                 leaf.notAfter(),
                 leaf.marker(),
                 leaf.names(),
-                leaf.signature())));
+                leaf.signature(),
+                leaf.authority())));
   }
 
   X509Certificate certificate() {
@@ -215,7 +243,8 @@ final class TestCa {
       Instant notAfter,
       Marker marker,
       List<GeneralName> names,
-      String signature) {
+      String signature,
+      boolean authority) {
     try {
       X509v3CertificateBuilder builder =
           new JcaX509v3CertificateBuilder(
@@ -226,7 +255,7 @@ final class TestCa {
               name(commonName),
               subject.getPublic());
       boolean ca = names == null;
-      builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(ca));
+      builder.addExtension(Extension.basicConstraints, true, new BasicConstraints(authority));
       builder.addExtension(
           Extension.keyUsage,
           true,

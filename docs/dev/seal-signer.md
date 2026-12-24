@@ -143,6 +143,20 @@ A subida também é recusada quando a lista do ambiente está vazia ou quando as
 
 Quais âncoras valem em produção é uma decisão externa ao código. O repositório não traz nenhuma, nem certificado ou PKCS#12: os testes geram os deles a cada execução.
 
+O certificado de selo também precisa cumprir estes requisitos, na montagem do pacote e na subida:
+
+| Requisito | Instância `production` | `sandbox` e `integration` |
+|---|---|---|
+| Chave RSA de pelo menos 2048 bits | Sim | Sim |
+| Nenhum certificado abaixo da âncora assinado com SHA-1 | Sim | Sim |
+| `keyUsage` presente, com `digitalSignature` | Sim | Sim |
+| O certificado de selo não é uma AC | Sim | Não |
+| Âncora e certificados dentro da validade | Sim | Só os certificados abaixo da âncora, e só na subida |
+
+A lista segue o perfil de selo eletrônico do DOC-ICP-04, versão 8.3, Anexo I, item 2. O `nonRepudiation` é permitido e não é exigido. A montagem do pacote não conhece a âncora do ambiente e usa a raiz que estiver no PKCS#12.
+
+Os certificados aceitos e recusados estão numa tabela só, em `SealCertificateCases`, no `okei-devtools`. Quem mais precisar conferir o certificado de selo usa a mesma tabela no teste.
+
 A validade do certificado de selo é conferida na subida. Um processo que já está no ar não a confere de novo.
 
 ## Configuração

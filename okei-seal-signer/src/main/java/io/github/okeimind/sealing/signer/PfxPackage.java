@@ -7,7 +7,11 @@ import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.security.GeneralSecurityException;
 import java.security.SecureRandom;
+import java.security.cert.X509Certificate;
+import java.time.Clock;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
 import javax.crypto.Cipher;
 import javax.crypto.spec.GCMParameterSpec;
 
@@ -44,18 +48,52 @@ public final class PfxPackage {
    * Monta o pacote de um PKCS#12. O serial da AAD é o do certificado que está nele. Quem chama
    * continua dono dos arrays recebidos e os zera.
    *
+   * <p>Um certificado que a subida recusaria não chega a virar pacote. Aqui não se sabe qual é a
+   * âncora, e a raiz autoassinada no fim da cadeia faz esse papel. A lista de âncoras do ambiente
+   * só é conferida na subida.
+   *
+   * @param clock relógio em que a validade é vista
    * @throws IllegalArgumentException se o PKCS#12 não abre com a senha ou não serve para o selo;
    *     sem a causa e sem os valores
    */
   public static byte[] build(
-      SealEnvironment environment, byte[] pkcs12, char[] password, DataKeyWrapper wrapper) {
-    SealKey key;
+      SealEnvironment environment,
+      byte[] pkcs12,
+      char[] password,
+      DataKeyWrapper wrapper,
+      Clock clock) {
+    SealKey key = read(pkcs12, password);
+    List<X509Certificate> chain = key.chain();
+    X509Certificate last = chain.getLast();
+    boolean rooted =
+        chain.size() > 1 && last.getSubjectX500Principal().equals(last.getIssuerX500Principal());
+    SealCertificateRequirements.unmet(
+            rooted ? chain.subList(0, chain.size() - 1) : chain,
+            rooted ? Optional.of(last) : Optional.empty(),
+            environment == SealEnvironment.PRODUCTION,
+            clock.instant())
+        .ifPresent(requirement -> {
+          throw new IllegalArgumentException(requirement.message());
+        });
+    return assemble(environment, key.certificate().serial(), pkcs12, password, wrapper);
+  }
+
+  private static SealKey read(byte[] pkcs12, char[] password) {
     try {
-      key = SealKey.fromPkcs12(pkcs12, 0, pkcs12.length, password);
+      return SealKey.fromPkcs12(pkcs12, 0, pkcs12.length, password);
     } catch (GeneralSecurityException e) {
       throw new IllegalArgumentException("the PKCS#12 does not hold one usable RSA seal key");
     }
-    byte[] aad = additionalData(environment, key.certificate().serial());
+  }
+
+  /** A montagem sem a conferência do certificado, para o teste da subida. */
+  static byte[] assemble(
+      SealEnvironment environment,
+      String serial,
+      byte[] pkcs12,
+      char[] password,
+      DataKeyWrapper wrapper) {
+    byte[] aad = additionalData(environment, serial);
     byte[] dataKeyBytes = new byte[DataKey.LENGTH];
     RANDOM.nextBytes(dataKeyBytes);
     byte[] plaintext = join(pkcs12, password);

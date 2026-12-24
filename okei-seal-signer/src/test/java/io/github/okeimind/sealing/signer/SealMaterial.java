@@ -18,7 +18,11 @@ record SealMaterial(
     byte[] pkcs12 = issued.pkcs12(password);
     TestKms kms = new TestKms();
     return new SealMaterial(
-        issued, pkcs12, password, kms, PfxPackage.build(environment, pkcs12, password, kms));
+        issued,
+        pkcs12,
+        password,
+        kms,
+        PfxPackage.assemble(environment, issued.serial(), pkcs12, password, kms));
   }
 
   X509Certificate certificate() {

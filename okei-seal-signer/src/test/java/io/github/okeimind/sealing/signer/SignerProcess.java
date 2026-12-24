@@ -38,8 +38,9 @@ final class SignerProcess implements AutoCloseable {
     Path masterKey = newMasterKey("a");
     LocalPfxKeyAdapter kms = LocalPfxKeyAdapter.fromFile(masterKey);
     byte[] content =
-        PfxPackage.build(
+        PfxPackage.assemble(
             SealEnvironment.PRODUCTION,
+            rig.material.issued().serial(),
             rig.material.pkcs12(),
             rig.material.password(),
             (key, context) -> {

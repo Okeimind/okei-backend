@@ -99,7 +99,10 @@ class SealSignerDocsTest {
         .contains("| `local`, `test` | `okei-devtools` | `okei-devtools` |")
         .contains("| `integration` | `okei-integration` | `okei-integration` |")
         .contains("| Outro | Nenhum certificado com a extensão | `okei-sandbox` |")
-        .contains("decisão externa");
+        .contains("decisão externa")
+        .contains("Chave RSA de pelo menos 2048 bits", "SHA-1", "`digitalSignature`")
+        .contains("DOC-ICP-04, versão 8.3", "`nonRepudiation` é permitido e não é exigido")
+        .contains("`SealCertificateCases`");
   }
 
   @Test

@@ -1,5 +1,6 @@
 package io.github.okeimind.sealing.signer;
 
+import io.github.okeimind.devtools.SealCertificateCase;
 import io.github.okeimind.sealing.protocol.SealAlgorithm;
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import io.github.okeimind.sealing.protocol.SignRequest;
@@ -13,6 +14,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.GeneralSecurityException;
+import java.security.KeyPair;
 import java.security.KeyStore;
 import java.security.MessageDigest;
 import java.security.cert.X509Certificate;
@@ -102,6 +104,13 @@ final class SignerRig implements AutoCloseable {
   /** Selo emitido por raiz e intermediária marcadas como as do okei-devtools. */
   static TestCa.Issued devtoolsSeal() {
     return DEVTOOLS_SEAL;
+  }
+
+  /** Um caso da tabela do okei-devtools na forma que o rig usa. */
+  static TestCa.Issued issued(SealCertificateCase item) {
+    return new TestCa.Issued(
+        new KeyPair(item.seal().certificate().getPublicKey(), item.seal().privateKey()),
+        item.chain());
   }
 
   private static TestCa.Issued server(SealEnvironment environment) {
