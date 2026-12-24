@@ -14,7 +14,17 @@ public final class Ceilings {
   /** Conexões abertas de um cliente. */
   public static final int MAX_CONNECTIONS = 256;
 
+  /** Teto de qualquer prazo, também no modo local: a soma de dois ainda cabe em nanossegundos. */
+  private static final Duration MAX_TIMEOUT = Duration.ofDays(1);
+
   private Ceilings() {}
+
+  /** Recusa, em qualquer modo, o prazo que o cliente não consegue contar. */
+  public static void requireCountable(String property, Duration value) {
+    if (value.compareTo(MAX_TIMEOUT) > 0) {
+      throw new IllegalArgumentException(property + " must be at most 1 day");
+    }
+  }
 
   public static void require(String property, Duration value, Duration ceiling) {
     if (value.compareTo(ceiling) > 0) {

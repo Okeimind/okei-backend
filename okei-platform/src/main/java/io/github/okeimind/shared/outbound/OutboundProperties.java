@@ -44,6 +44,8 @@ public record OutboundProperties(
     ports = Set.copyOf(ports);
     requirePositive(attemptTimeout, "okei.outbound.attempt-timeout");
     requirePositive(connectTimeout, "okei.outbound.connect-timeout");
+    Ceilings.requireCountable("okei.outbound.attempt-timeout", attemptTimeout);
+    Ceilings.requireCountable("okei.outbound.connect-timeout", connectTimeout);
     if (maxLookups < 1) {
       throw new IllegalArgumentException("okei.outbound.max-lookups must be positive");
     }
@@ -73,7 +75,7 @@ public record OutboundProperties(
   }
 
   private static void requirePositive(@Nullable Duration value, String name) {
-    if (value == null || value.toMillis() < 1) {
+    if (value == null || value.compareTo(Duration.ofMillis(1)) < 0) {
       throw new IllegalArgumentException(name + " must be at least 1 ms");
     }
   }

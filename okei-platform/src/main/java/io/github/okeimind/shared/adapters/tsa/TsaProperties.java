@@ -46,6 +46,8 @@ public record TsaProperties(
     requirePositive(connectTimeout, "okei.tsa.connect-timeout");
     requirePositive(readTimeout, "okei.tsa.read-timeout");
     requirePositive(maxRetryAfter, "okei.tsa.max-retry-after");
+    Ceilings.requireCountable("okei.tsa.connect-timeout", connectTimeout);
+    Ceilings.requireCountable("okei.tsa.read-timeout", readTimeout);
     if (maxLookups < 1) {
       throw new IllegalArgumentException("okei.tsa.max-lookups must be positive");
     }

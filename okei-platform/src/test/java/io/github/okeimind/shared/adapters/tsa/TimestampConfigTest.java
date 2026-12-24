@@ -137,6 +137,19 @@ class TimestampConfigTest {
         .hasMessageStartingWith("okei.tsa." + name + " must be");
   }
 
+  @ParameterizedTest
+  @ValueSource(strings = {"connect-timeout", "read-timeout"})
+  void timeoutTooLongToCountIsRefusedAlsoInTheLocalMode(String name) {
+    String property = "okei.tsa." + name;
+    create(property, "1d", true).close();
+    for (String value : List.of("86400001ms", "110000d", "PT2562047788015215H")) {
+      assertThatThrownBy(() -> create(property, value, true))
+          .rootCause()
+          .isInstanceOf(IllegalArgumentException.class)
+          .hasMessage(property + " must be at most 1 day");
+    }
+  }
+
   private static TsaTimestampAdapter create(String property, String value, boolean localOrTest) {
     TsaProperties properties =
         new Binder(

@@ -121,6 +121,8 @@ Fora do modo local, a aplicação não sobe com um valor acima do teto, e a mens
 | `okei.outbound.max-lookups` e `okei.tsa.max-lookups` | `32` | `64` |
 | `okei.outbound.max-connections` e `okei.tsa.max-connections` | `128` | `256` |
 
+No modo local esses tetos não valem, mas nenhum dos quatro prazos passa de 1 dia: acima disso, a aplicação também não sobe.
+
 A URL da TSA é lida com `readConfigured`, em qualquer porta válida, e o cliente dela sai de `onPortsOf`. Abrir a porta de uma TSA não abre a mesma porta para integrador. Um uso novo cria a própria instância com `OutboundClients.open`.
 
 ## Papéis

@@ -77,7 +77,9 @@ class OutboundConfigTest {
   @CsvSource({
     "attempt-timeout, 0s",
     "attempt-timeout, -1s",
+    "attempt-timeout, 999us",
     "connect-timeout, 0s",
+    "connect-timeout, 999us",
     "max-lookups, 0",
     "max-connections, 1",
     "max-response-size, 0B",
@@ -89,6 +91,35 @@ class OutboundConfigTest {
     assertThatThrownBy(() -> bind(Map.of("okei.outbound." + name, value)))
         .rootCause()
         .hasMessageContaining("okei.outbound." + name);
+  }
+
+  @Test
+  void timeoutOfOneMillisecondIsAccepted() {
+    OutboundProperties shortest =
+        bind(
+            Map.of("okei.outbound.attempt-timeout", "1ms", "okei.outbound.connect-timeout", "1ms"));
+    assertThat(shortest.attemptTimeout()).isEqualTo(Duration.ofMillis(1));
+    assertThat(shortest.connectTimeout()).isEqualTo(Duration.ofMillis(1));
+  }
+
+  /** Um prazo que não cabe em nanossegundos subiria e falharia em cada envio. */
+  @ParameterizedTest
+  @ValueSource(strings = {"attempt-timeout", "connect-timeout"})
+  void timeoutTooLongToCountRefusesTheStartAlsoInTheLocalMode(String name) {
+    String property = "okei.outbound." + name;
+    runner("test", "worker", "test")
+        .withPropertyValues(property + "=1d")
+        .run(context -> assertThat(context).hasNotFailed());
+    for (String value : List.of("86400001ms", "110000d", "PT2562047788015215H")) {
+      runner("test", "worker", "test")
+          .withPropertyValues(property + "=" + value)
+          .run(context -> {
+            assertThat(context).hasFailed();
+            assertThat(rootOf(context.getStartupFailure()))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessage(property + " must be at most 1 day");
+          });
+    }
   }
 
   /** O teto exato sobe; um passo acima não, em nenhum papel com saída. */

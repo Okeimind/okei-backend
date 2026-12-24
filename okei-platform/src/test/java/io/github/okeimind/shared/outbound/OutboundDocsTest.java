@@ -147,7 +147,8 @@ class OutboundDocsTest {
             "| `okei.tsa.connect-timeout` | `5s` | `10s` |",
             "| `okei.tsa.read-timeout` | `10s` | `30s` |",
             "| `okei.outbound.max-lookups` e `okei.tsa.max-lookups` | `32` | `64` |",
-            "`okei.tsa.max-connections` | `128` | `256` |")
+            "`okei.tsa.max-connections` | `128` | `256` |",
+            "nenhum dos quatro prazos passa de 1 dia")
         .contains("| Portas | `okei.outbound.ports` | As das URLs configuradas da TSA |")
         .contains("não abre a mesma porta para integrador", "`readConfigured`", "`onPortsOf`");
     assertThat(tsa).contains("numa instância só dela").doesNotContain("numa porta de");
