@@ -63,6 +63,7 @@ public class EntityController {
     return "";
   }
 
+  /** Isca: o multipart é recusado sob a {@code /v1} também com {@code @Valid}. */
   @PostMapping("/valid-part")
   public String validPart(@Valid @RequestPart("meta") Draft draft) {
     return "";

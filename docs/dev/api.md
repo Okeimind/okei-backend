@@ -190,6 +190,7 @@ Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou cl
 
 - parâmetro `InputStream` ou `Reader`;
 - `@RequestBody` de `String`, `byte[]`, `Map`, lista, `JsonNode`, `Object` ou outro tipo que não é DTO;
+- multipart: `@RequestPart`, com ou sem `@Valid`, e `MultipartFile` ou `Part`, sozinho ou em lista, com anotação ou sem. O arquivo entra pelo `BinaryBody`;
 - `@ModelAttribute`, também o implícito, que é o objeto sem anotação nenhuma: a ligação por parâmetros ignora o parâmetro desconhecido, e o filtro não documentado tem de responder 400. A listagem recebe um `PageRequest`;
 - `BinaryBody` em rota fora da lista de operações binárias. O tipo existe sem comportamento, e a lista de produção está vazia.
 
@@ -225,7 +226,7 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 | `FieldPathsTest` | Nome do campo pelo validador da aplicação: o do JSON, com `@JsonProperty` ou regra de nomes, aninhado e em lista; chave de mapa fora, índice de lista dentro, erro de um `Validator` do Spring sem violação e o teto de 64 nos dois casos; controle com o adaptador padrão do Spring, que falha com a chave na mensagem. |
 | `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio, a restrição fora da tabela e um item por campo; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
 | `ValidationGuideTest` | Este guia cita os motivos, o `@JsonProperty` e a ordem do esquema, e não volta a derivar o motivo do nome da restrição. |
-| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO e o objeto sem anotação; a leitura do corpo pela requisição; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO, o multipart e o objeto sem anotação; a leitura do corpo pela requisição; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
 | `RequestBodyRoutesTest` | As regras do corpo sobre as rotas registradas no papel `api`, com iscas; a lista de operações binárias contra as rotas nos dois sentidos, a mesma lista no filtro e a recusa na subida. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
 

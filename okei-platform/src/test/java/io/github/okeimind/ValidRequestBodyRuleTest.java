@@ -23,6 +23,7 @@ import io.github.okeimind.api.paging.PageRequest;
 import jakarta.servlet.ServletRequest;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import jakarta.servlet.http.Part;
 import jakarta.validation.Valid;
 import jakarta.validation.groups.Default;
 import java.io.InputStream;
@@ -30,6 +31,9 @@ import java.io.Reader;
 import java.lang.annotation.Annotation;
 import java.lang.reflect.Modifier;
 import java.lang.reflect.Parameter;
+import java.lang.reflect.ParameterizedType;
+import java.lang.reflect.Type;
+import java.lang.reflect.WildcardType;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -53,6 +57,7 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RequestPart;
 import org.springframework.web.bind.annotation.SessionAttribute;
+import org.springframework.web.multipart.MultipartFile;
 
 /**
  * Regra de build: todo corpo lido por método de controller passa pela Bean Validation do grupo
@@ -65,10 +70,12 @@ import org.springframework.web.bind.annotation.SessionAttribute;
  *
  * <p>Sob a {@code /v1}, o corpo só entra por {@code @RequestBody} de um DTO, lido pelo leitor
  * estrito. Ficam de fora {@code InputStream}, {@code Reader}, {@code @RequestBody} de texto, bytes,
- * mapa, lista, {@code JsonNode} ou {@code Object} e {@code @ModelAttribute}, que ignora parâmetro
- * desconhecido. O parâmetro sem anotação de ligação é um {@code @ModelAttribute} implícito, a não
- * ser que o tipo esteja em {@link #RESOLVED_TYPES}. O {@link BinaryBody} só entra em rota da lista
- * de operações binárias. O {@link RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
+ * mapa, lista, {@code JsonNode} ou {@code Object}, o multipart ({@code @RequestPart}, {@code
+ * MultipartFile} e {@code Part}), porque o arquivo entra pelo {@link BinaryBody}, e
+ * {@code @ModelAttribute}, que ignora parâmetro desconhecido. O parâmetro sem anotação de ligação é
+ * um {@code @ModelAttribute} implícito, a não ser que o tipo esteja em {@link #RESOLVED_TYPES}. O
+ * {@link BinaryBody} só entra em rota da lista de operações binárias. O {@link
+ * RequestBodyRoutesTest} cobra o mesmo das rotas registradas.
  *
  * <p>Nenhum controller, em qualquer caminho, lê o corpo pelo {@code HttpServletRequest}.
  */
@@ -222,6 +229,9 @@ class ValidRequestBodyRuleTest {
           ? Optional.empty()
           : Optional.of(position + "as BinaryBody in a route outside the list of binary uploads");
     }
+    if (v1 && isFile(parameter.getParameterizedType())) {
+      return Optional.of(position + "as a multipart file; use BinaryBody");
+    }
     if (handler && HttpEntity.class.isAssignableFrom(parameter.getType())) {
       return Optional.of(
           position
@@ -256,8 +266,10 @@ class ValidRequestBodyRuleTest {
           ? Optional.empty()
           : Optional.of("with @RequestBody of " + type.getSimpleName() + ", which is not a DTO");
     }
-    if (parameter.getAnnotation(RequestPart.class) != null
-        || RESOLVED_TYPES.contains(type)
+    if (parameter.getAnnotation(RequestPart.class) != null) {
+      return Optional.of("with @RequestPart, a multipart body");
+    }
+    if (RESOLVED_TYPES.contains(type)
         || VALUE_BINDINGS.stream()
             .anyMatch(binding -> AnnotatedElementUtils.isAnnotated(parameter, binding))) {
       return Optional.empty();
@@ -266,6 +278,21 @@ class ValidRequestBodyRuleTest {
         "of type "
             + type.getSimpleName()
             + " without a binding annotation, an implicit @ModelAttribute");
+  }
+
+  /** Arquivo de multipart, sozinho, em vetor ou como argumento de um tipo genérico. */
+  private static boolean isFile(Type type) {
+    return switch (type) {
+      case Class<?> raw when raw.isArray() -> isFile(raw.getComponentType());
+      case Class<?> raw ->
+          MultipartFile.class.isAssignableFrom(raw) || Part.class.isAssignableFrom(raw);
+      case ParameterizedType generic ->
+          Arrays.stream(generic.getActualTypeArguments())
+              .anyMatch(ValidRequestBodyRuleTest::isFile);
+      case WildcardType wildcard ->
+          Arrays.stream(wildcard.getUpperBounds()).anyMatch(ValidRequestBodyRuleTest::isFile);
+      default -> false;
+    };
   }
 
   /**
@@ -321,6 +348,7 @@ class ValidRequestBodyRuleTest {
     String base = FIXTURES + ".api.";
     String entities = base + "EntityController.";
     String raw = base + "RawBodyController.";
+    String multipart = base + "MultipartController.";
     JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES);
 
     assertThatThrownBy(() -> requestBodiesAreValidated(FIXTURES, BAIT_UPLOADS).check(fixtures))
@@ -329,7 +357,7 @@ class ValidRequestBodyRuleTest {
           String message = error.getMessage();
           assertThat(message)
               .contains("Rule 'classes that reside in a package '" + FIXTURES + "..'")
-              .contains("should " + DESCRIPTION + "' was violated (19 times)")
+              .contains("should " + DESCRIPTION + "' was violated (24 times)")
               .contains(
                   base
                       + "DraftController.rename("
@@ -388,13 +416,27 @@ class ValidRequestBodyRuleTest {
                   raw
                       + "upload(java.lang.String, io.github.okeimind.api.BinaryBody) reads parameter 1 as BinaryBody"
                       + " in a route outside the list of binary uploads")
+              .contains(
+                  entities
+                      + "validPart("
+                      + base
+                      + "DraftController$Draft) reads parameter 0 with @RequestPart, a multipart"
+                      + " body",
+                  multipart
+                      + "file(org.springframework.web.multipart.MultipartFile) reads parameter 0 as"
+                      + " a multipart file; use BinaryBody",
+                  multipart + "files(java.util.List) reads parameter 0 as a multipart file;",
+                  multipart
+                      + "part(jakarta.servlet.http.Part) reads parameter 0 as a multipart file;",
+                  multipart
+                      + "unbound(org.springframework.web.multipart.MultipartFile) reads parameter 0"
+                      + " as a multipart file;")
               .doesNotContain(raw + "listedUpload(")
               .doesNotContain(raw + "page(")
               .doesNotContain(raw + "servlet(")
               .doesNotContain(entities + "groupedWithDefault(")
               .doesNotContain(entities + "extended(")
               .doesNotContain(entities + "composed(")
-              .doesNotContain(entities + "validPart(")
               .doesNotContain(entities + "describe(")
               .doesNotContain(base + "DraftController.create(")
               .doesNotContain(base + "DraftController.replace(")
