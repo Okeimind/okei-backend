@@ -1,6 +1,7 @@
 package io.github.okeimind.ops.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
@@ -10,6 +11,7 @@ import ch.qos.logback.classic.spi.ThrowableProxyUtil;
 import ch.qos.logback.core.AppenderBase;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
+import io.github.okeimind.ops.EphemeralValue;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.jobs.ChallengeHandler.AttemptLimitException;
@@ -139,6 +141,39 @@ class JobPhasesMemoryValueIT {
     assertThat(logged)
         .anyMatch(event ->
             event.contains(enqueued.job().toString()) && event.contains("failed on attempt 1"));
+    assertNowhere(enqueued, values.getFirst(), logged);
+  }
+
+  /** Um {@link Error} com o valor na mensagem sai do laço sem ele, e o job fica com o lease. */
+  @Test
+  void valueInTheMessageOfAnErrorStaysOutOfTheDatabaseTheLogAndTheThrownError() throws Exception {
+    String type = "test.memory-error";
+    Enqueued enqueued = jobs.enqueue(type);
+    List<String> values = new CopyOnWriteArrayList<>();
+    JobRunner runner =
+        PhasedJobs.runner(
+            pool,
+            new ChallengeHandler(type, pool, HMAC_KEY, 5, (job, value) -> Outcome.ACCEPTED) {
+              @Override
+              public void apply(Job job, EphemeralValue<String> value, Outcome result) {
+                values.add(value.get());
+                throw new AssertionError("could not record " + value.get());
+              }
+            });
+    List<String> logged;
+    Throwable thrown;
+
+    try (DebugLogs logs = DebugLogs.start()) {
+      thrown = catchThrowable(() -> runner.runOnce(type));
+      logged = logs.events();
+    }
+
+    assertThat(thrown).isInstanceOf(Error.class).hasNoCause();
+    assertThat(thrown.getMessage()).doesNotContain(values.getFirst());
+    assertThat(logged)
+        .anyMatch(event ->
+            event.contains(enqueued.job().toString()) && event.contains("keeps its lease"));
+    assertThat(jobs.job(enqueued.job()).status()).isEqualTo("running");
     assertNowhere(enqueued, values.getFirst(), logged);
   }
 
@@ -361,7 +396,9 @@ class JobPhasesMemoryValueIT {
     thread.start();
     thread.join(TimeUnit.SECONDS.toMillis(60));
     assertThat(thread.isAlive()).isFalse();
-    assertThat(death.get()).isInstanceOf(SimulatedCrash.class);
+    assertThat(death.get())
+        .isInstanceOf(Error.class)
+        .hasMessageContaining(SimulatedCrash.class.getName());
   }
 
   private static int runInAProcessThatDies(String type, Path directory) throws Exception {

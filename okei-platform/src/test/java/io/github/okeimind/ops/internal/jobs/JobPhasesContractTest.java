@@ -3,6 +3,7 @@ package io.github.okeimind.ops.internal.jobs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -43,6 +44,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.TransactionSystemException;
 import org.springframework.transaction.support.SimpleTransactionStatus;
 import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -214,13 +216,67 @@ class JobPhasesContractTest {
 
     assertThat(tenants.crossed).hasSize(2);
     for (Throwable crossed : tenants.crossed) {
-      StringWriter text = new StringWriter();
-      crossed.printStackTrace(new PrintWriter(text, true));
-      assertThat(text.toString()).isNotBlank().doesNotContain(canary);
+      assertThat(textOf(crossed)).isNotBlank().doesNotContain(canary);
+    }
+  }
+
+  /**
+   * O {@link Error} de uma fase sai do laço sem a mensagem do tratador, e o que atravessa a
+   * transação também não a leva. O job não é reagendado: fica com o lease, como numa queda.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"prepare", "call", "apply"})
+  void errorOfAPhaseLeavesTheLoopWithoutTheMessageOfTheHandler(String phase) {
+    String canary = "canary-" + UUID.randomUUID();
+    claimOnce(1);
+    when(store.complete(any(), any())).thenReturn(true);
+    StepHandler handler = new StepHandler();
+    Throwable failure = new AssertionError("value " + canary, new IllegalStateException(canary));
+    switch (phase) {
+      case "prepare" -> handler.prepareFailure = failure;
+      case "call" -> handler.callFailure = failure;
+      default -> handler.applyFailure = failure;
+    }
+
+    Throwable thrown = catchThrowable(() -> runner(handler).runOnce(TYPE));
+
+    assertThat(thrown)
+        .isInstanceOf(Error.class)
+        .hasMessageContaining(AssertionError.class.getName())
+        .hasNoCause();
+    assertThat(thrown.getStackTrace()).isEqualTo(failure.getStackTrace());
+    assertThat(tenants.crossed).hasSize(phase.equals("call") ? 0 : 1);
+    List<Throwable> visible = new ArrayList<>(tenants.crossed);
+    visible.add(thrown);
+    assertThat(visible).allSatisfy(error -> assertThat(textOf(error)).doesNotContain(canary));
+    verify(store, never()).reschedule(any(), any(), any());
+    verify(store, never()).fail(any(), any(), any());
+    if (!phase.equals("prepare")) {
+      assertDiscarded(handler);
     }
   }
 
   // Valor em memória
+
+  /** O lease perdido e o COMMIT que falha deixam a primeira fase depois de o valor nascer. */
+  @Test
+  void valueIsDiscardedWhenTheFirstPhaseFailsAfterTheHandler() {
+    StepHandler lost = new StepHandler();
+    claimOnce(1);
+    when(store.find(JOB))
+        .thenReturn(Optional.of(new StoredJob(TYPE, JobPayload.empty(), "running", 1, 8)))
+        .thenReturn(Optional.of(new StoredJob(TYPE, JobPayload.empty(), "running", 2, 8)));
+    runner(lost).runOnce(TYPE);
+
+    StepHandler uncommitted = new StepHandler();
+    claimOnce(1);
+    tenants.commitFailure = new TransactionSystemException("commit failed");
+    runner(uncommitted).runOnce(TYPE);
+
+    assertThat(steps).contains("prepare").doesNotContain("call");
+    assertDiscarded(lost);
+    assertDiscarded(uncommitted);
+  }
 
   @Test
   void ephemeralValueHidesItsContentAndCannotBeSerialized() {
@@ -398,6 +454,12 @@ class JobPhasesContractTest {
         JOB, TYPE, UUID.randomUUID(), UUID.randomUUID(), "production", attempt, UUID.randomUUID());
   }
 
+  private static String textOf(Throwable error) {
+    StringWriter text = new StringWriter();
+    error.printStackTrace(new PrintWriter(text, true));
+    return text.toString();
+  }
+
   private static void assertDiscarded(StepHandler handler) {
     assertThatThrownBy(() -> handler.seen.getFirst().get())
         .isInstanceOf(IllegalStateException.class);
@@ -422,9 +484,9 @@ class JobPhasesContractTest {
 
     private final List<Integer> attempts = new ArrayList<>();
     private final List<EphemeralValue<String>> seen = new ArrayList<>();
-    private @Nullable Exception prepareFailure;
-    private @Nullable Exception callFailure;
-    private @Nullable Exception applyFailure;
+    private @Nullable Throwable prepareFailure;
+    private @Nullable Throwable callFailure;
+    private @Nullable Throwable applyFailure;
     private @Nullable String result = "accepted";
     private Duration call = Duration.ofSeconds(10);
     private Duration apply = Duration.ofSeconds(5);
@@ -453,13 +515,16 @@ class JobPhasesContractTest {
     }
 
     private void step(
-        String name, Job job, EphemeralValue<String> value, @Nullable Exception failure)
+        String name, Job job, EphemeralValue<String> value, @Nullable Throwable failure)
         throws Exception {
       steps.add(name);
       attempts.add(job.attempt());
       seen.add(value);
-      if (failure != null) {
-        throw failure;
+      if (failure instanceof Error error) {
+        throw error;
+      }
+      if (failure instanceof Exception exception) {
+        throw exception;
       }
     }
 
@@ -514,6 +579,7 @@ class JobPhasesContractTest {
     private final List<String> steps;
     private final List<Integer> timeouts = new ArrayList<>();
     private final List<Throwable> crossed = new ArrayList<>();
+    private @Nullable RuntimeException commitFailure;
 
     RecordingTenantContext(List<String> steps) {
       this.steps = steps;
@@ -531,9 +597,14 @@ class JobPhasesContractTest {
       timeouts.add(transaction.getTimeout());
       try {
         T result = work.doInTransaction(new SimpleTransactionStatus());
+        RuntimeException uncommitted = commitFailure;
+        if (uncommitted != null) {
+          commitFailure = null;
+          throw uncommitted;
+        }
         steps.add("commit");
         return result;
-      } catch (RuntimeException e) {
+      } catch (RuntimeException | Error e) {
         crossed.add(e);
         steps.add("rollback");
         throw e;

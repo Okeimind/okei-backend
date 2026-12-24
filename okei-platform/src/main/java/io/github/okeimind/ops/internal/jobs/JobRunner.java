@@ -19,6 +19,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
+import java.util.concurrent.atomic.AtomicReference;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.TransactionDefinition;
@@ -145,6 +147,14 @@ public class JobRunner {
     } catch (HandlerFailedException e) {
       recordFailure(claimed, e.getCause());
     } catch (PhaseFailedException e) {
+      if (e.failure instanceof Error error) {
+        LOG.error(
+            "job {} of type {} ended with {} and keeps its lease",
+            claimed.id(),
+            claimed.type(),
+            error.getClass().getName());
+        throw new PhaseError(error);
+      }
       recordFailure(claimed, e.failure);
     } catch (RuntimeException e) {
       recordFailure(claimed, e);
@@ -190,14 +200,16 @@ public class JobRunner {
   }
 
   private <V, R> void runPhases(PhasedJobHandler<V, R> handler, ClaimedJob claimed) {
-    Optional<Prepared<V>> started =
-        tenants.call(claimed.scope(), status -> prepare(handler, claimed));
-    if (started.isEmpty()) {
-      return;
-    }
-    Job job = started.get().job();
-    EphemeralValue<V> value = started.get().value();
+    // Guardado assim que prepare devolve: o descarte vale também quando a primeira fase falha
+    // depois disso, na segunda conferência do lease ou no COMMIT.
+    var held = new AtomicReference<@Nullable EphemeralValue<V>>();
     try {
+      Job job =
+          tenants.call(claimed.scope(), status -> prepare(handler, claimed, held)).orElse(null);
+      EphemeralValue<V> value = held.get();
+      if (job == null || value == null) {
+        return;
+      }
       R result =
           phase(() -> Objects.requireNonNull(handler.call(job, value), "result of the call"));
       tenants.run(
@@ -215,27 +227,34 @@ public class JobRunner {
             });
           });
     } finally {
-      value.discard();
+      EphemeralValue<V> value = held.get();
+      if (value != null) {
+        value.discard();
+      }
     }
   }
 
-  private <V> Optional<Prepared<V>> prepare(PhasedJobHandler<V, ?> handler, ClaimedJob claimed) {
-    Job job = start(claimed).orElse(null);
-    if (job == null) {
-      return Optional.empty();
+  private <V> Optional<Job> prepare(
+      PhasedJobHandler<V, ?> handler,
+      ClaimedJob claimed,
+      AtomicReference<@Nullable EphemeralValue<V>> held) {
+    Optional<Job> started = start(claimed);
+    if (started.isEmpty()) {
+      return started;
     }
-    EphemeralValue<V> value =
-        phase(() -> Objects.requireNonNull(handler.prepare(job), "value of the first phase"));
+    held.set(
+        phase(() ->
+            Objects.requireNonNull(handler.prepare(started.get()), "value of the first phase")));
     // De novo, depois do tratador: se o lease venceu enquanto ele gravava e outro worker pegou o
     // job, o que esta tentativa gravou não pode ir ao COMMIT por cima da tentativa nova.
     ownedJob(claimed);
-    return Optional.of(new Prepared<>(job, value));
+    return started;
   }
 
   private static <T> T phase(Callable<T> work) {
     try {
       return work.call();
-    } catch (Exception e) {
+    } catch (Throwable e) {
       throw new PhaseFailedException(e);
     }
   }
@@ -339,20 +358,29 @@ public class JobRunner {
     }
   }
 
-  /** O que a primeira fase deixa para as outras, só na memória desta execução. */
-  private record Prepared<V>(Job job, EphemeralValue<V> value) {}
-
   /**
    * Leva a falha de uma fase para fora da transação. A exceção do tratador fica num campo, e não na
    * causa: o gerenciador de transação registra a exceção que atravessa a transação quando o
    * rollback falha, e a mensagem do tratador pode trazer o valor da primeira fase.
    */
   static final class PhaseFailedException extends RuntimeException {
-    private final transient Exception failure;
+    private final transient Throwable failure;
 
-    PhaseFailedException(Exception failure) {
+    PhaseFailedException(Throwable failure) {
       super("job phase failed", null, false, false);
       this.failure = failure;
+    }
+  }
+
+  /**
+   * O {@link Error} de uma fase, já fora da transação, sem a mensagem nem a causa: quem o recebe é
+   * o agendador, que registra a exceção inteira. Fica a classe do original e a pilha dele. O job
+   * segue com o lease, como numa queda.
+   */
+  static final class PhaseError extends Error {
+    PhaseError(Error original) {
+      super("job phase ended with " + original.getClass().getName(), null, false, true);
+      setStackTrace(original.getStackTrace());
     }
   }
 }

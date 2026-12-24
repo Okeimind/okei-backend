@@ -51,7 +51,7 @@ O valor não vai para:
 - log, métrica nem mensagem de exceção;
 - campo do tratador, estático ou não. O bean é um só para todas as execuções, e o valor de uma apareceria na outra.
 
-O `toString()` do `EphemeralValue` não mostra o valor, ele não é serializável, e `get()` falha depois do descarte. A mensagem da exceção que sai de uma fase não vai para o log, para o `last_error` nem para a exceção que atravessa a transação. Isso não cobre o que o tratador escreve por conta própria: quem chama `get()` responde pelo destino do texto, inclusive pelo log do cliente que faz a chamada.
+O `toString()` do `EphemeralValue` não mostra o valor, ele não é serializável, e `get()` falha depois do descarte. A mensagem da exceção que sai de uma fase, inclusive a de um `Error`, não vai para o log, para o `last_error` nem para a exceção que atravessa a transação. Isso não cobre o que o tratador escreve por conta própria: quem chama `get()` responde pelo destino do texto, inclusive pelo log do cliente que faz a chamada.
 
 O descarte solta a referência. O texto continua na memória do processo até o coletor de lixo passar.
 
@@ -80,7 +80,9 @@ No último caso o serviço recebe duas chamadas. Com um código de uso único, o
 | Devolve `null` | O mesmo que lançar exceção |
 | Lança `PermanentJobFailureException` | `failed` na hora, com a classe da causa em `last_error`, sem fase 3 |
 
-A exceção de `prepare` e a de `apply` seguem as mesmas regras.
+A exceção de `prepare` e a de `apply` seguem as mesmas regras, e `prepare` que devolve `null` também é falha técnica.
+
+Um `Error`, em qualquer fase, sai do laço sem a mensagem original, com a classe e a pilha dele. O job não é reagendado: fica com o lease e volta à fila quando ele vence, como numa queda.
 
 ## `NOT_SUPPORTED` em tratador
 
