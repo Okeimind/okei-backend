@@ -14,6 +14,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 /** O scripts/check-it-reports.sh num repositório de mentira com dois módulos. */
@@ -144,6 +145,22 @@ class CiItReportsScriptTest {
     report("okei-one", "AlphaIT$Inner", 1, 0);
 
     assertBuild(0, "4 casos executados");
+  }
+
+  /** Com a falha ignorada no pom, o Maven termina em sucesso e só o relatório conta. */
+  @ParameterizedTest
+  @CsvSource({"failsafe-reports, AlphaIT, errors", "surefire-reports, GammaTest, failures"})
+  void aFailureThatMavenIgnoredFails(String directory, String name, String kind) throws Exception {
+    Path report =
+        Files.createDirectories(repository.resolve("okei-one/target").resolve(directory))
+            .resolve("TEST-a.b." + name + ".xml");
+    report("okei-one", "AlphaIT", 3, 0);
+    String green = Files.readString(reportFile("okei-one", "AlphaIT"));
+    Files.writeString(report, green);
+    assertBuild(0, "3 casos executados");
+
+    Files.writeString(report, green.replace(kind + "=\"0\"", kind + "=\"1\""));
+    assertBuild(1, "relatórios com falha que o Maven ignorou", "TEST-a.b." + name + ".xml");
   }
 
   /** O outro módulo rodou, e isso não esconde o que pulou tudo. */

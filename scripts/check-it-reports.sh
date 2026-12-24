@@ -8,8 +8,9 @@
 # Roda na raiz do repositório, com os módulos okei-* já construídos. Em cada
 # módulo, compara os nomes das classes *IT dos fontes com os relatórios do
 # Failsafe e exige ao menos um caso executado. Classe abstrata e interface não
-# deixam relatório e ficam de fora. Sai com 1 e mostra a diferença se algo não
-# bater.
+# deixam relatório e ficam de fora. Também recusa relatório com falha, do
+# Failsafe ou do Surefire: com a falha de teste ignorada no pom, o Maven termina
+# em sucesso. Sai com 1 e mostra a diferença se algo não bater.
 set -euo pipefail
 export LC_ALL=C
 
@@ -94,6 +95,14 @@ for directory in okei-*/; do
     failed=1
   fi
 done
+
+failures="$(find okei-*/ -path '*/target/*-reports/TEST-*.xml' \
+  -exec grep -lE '<testsuite .* (errors|failures)="[1-9]' {} + | sort | sed 's/^/  /' || true)"
+if [ -n "$failures" ]; then
+  echo "relatórios com falha que o Maven ignorou:"
+  echo "$failures"
+  failed=1
+fi
 
 if [ "$total" -eq 0 ]; then
   echo "nenhuma classe de integração para conferir"
