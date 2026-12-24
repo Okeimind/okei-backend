@@ -317,7 +317,7 @@ Jobs do `ci.yml`:
 
 | Job | O que faz |
 |---|---|
-| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT`, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT`, confere que cada `*IT` deixou o relatório dele e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
 | `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Limite de 30 minutos. |
 | `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
 | `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
