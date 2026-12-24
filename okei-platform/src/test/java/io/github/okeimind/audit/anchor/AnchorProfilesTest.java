@@ -7,6 +7,7 @@ import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
+import io.github.okeimind.shared.ControlStartupRun;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
@@ -19,6 +20,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * O job e a escrita em {@code checkpoints/} existem só no perfil {@code worker}. O pacote da âncora
@@ -57,6 +59,25 @@ class AnchorProfilesTest {
                 .doesNotHaveBean(AnchorConference.class)
                 .doesNotHaveBean(AnchorConferenceJob.class));
   }
+
+  /** A primeira rodada da subida existe onde há tarefas agendadas, e só no {@code worker}. */
+  @ParameterizedTest
+  @ValueSource(strings = {"worker", "api", "seal", "validator"})
+  void theStartupRunOfTheConferenceExistsOnlyInTheWorkerWithScheduling(String profile) {
+    AnchorScheduleTest.runner()
+        .withInitializer(context -> context.getEnvironment().setActiveProfiles(profile))
+        .withUserConfiguration(Scheduling.class)
+        .run(context -> {
+          assertThat(context).hasNotFailed();
+          assertThat(context.getBeansOfType(ControlStartupRun.class))
+              .hasSize(profile.equals("worker") ? 1 : 0);
+        });
+    AnchorScheduleTest.runner()
+        .run(context -> assertThat(context).doesNotHaveBean(ControlStartupRun.class));
+  }
+
+  @EnableScheduling
+  static class Scheduling {}
 
   /**
    * As métricas da âncora só existem no {@code worker}, e nem nele há instante de conclusão antes

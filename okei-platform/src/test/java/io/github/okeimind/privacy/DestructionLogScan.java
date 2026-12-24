@@ -5,11 +5,13 @@ import static org.mockito.Mockito.when;
 
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.privacy.internal.keys.Aead;
+import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.privacy.internal.keys.KeyWrapping;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
 import io.github.okeimind.privacy.internal.keys.KeystoreWalCycle;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
+import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
@@ -33,6 +35,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
+import org.postgresql.ds.PGSimpleDataSource;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -206,9 +209,15 @@ public final class DestructionLogScan {
     repository.replace(
         new StoredSignerKey(
             destroyed, back.accountId(), back.environment(), back.wrapped(), back.kekVersion()));
-    CALLER.info(
-        "verifier {}",
-        new DestructionVerifier(repository, tombstones, worm, registry, clock, List.of()).verify());
+    DestructionVerifier verifier =
+        new DestructionVerifier(repository, tombstones, worm, registry, clock, List.of());
+    CALLER.info("verifier {}", verifier.verify());
+    // Pela tarefa agendada, sem o banco principal para gravar a conclusão
+    PGSimpleDataSource nothing = new PGSimpleDataSource();
+    nothing.setUrl("jdbc:postgresql://127.0.0.1:9/unused");
+    new KeyMaintenanceSchedules(
+            mock(KeystoreRewrite.class), verifier, new ControlRuns(nothing, clock))
+        .verifyDestructions();
     WormPort broken = mock(WormPort.class);
     when(broken.list(org.mockito.ArgumentMatchers.anyString()))
         .thenThrow(new IllegalStateException("worm unavailable"));

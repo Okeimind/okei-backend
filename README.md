@@ -409,6 +409,8 @@ A `V19__outbox_event.sql` cria a tabela `outbox_event`, de tenant, com RLS forç
 
 A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da plataforma, sem tenant e sem RLS, com o nome de exibição sem estatística do planejador, e o papel `app_ops` da ferramenta de operação, sem `BYPASSRLS` e com grant por coluna em `organization`, `api_credential`, `operator` e na trilha. Os papéis de runtime leem só `id` e `status` de `operator`. O cadastro, a identidade e a ferramenta estão em `docs/dev/operador.md`; a matriz do `app_ops`, em `docs/dev/tenant-isolation.md`.
 
+A `V23__control_run.sql` cria a tabela `control_run`, sem tenant, com a última conclusão da conferência diária da âncora, por ambiente, e do verificador de destruição de chave. O instante é da hora do banco, posto por um gatilho que recusa o de quem grava; só o `app_worker` a lê e grava. Na subida, o `worker` tira dela a idade dos dois controles e agenda a primeira rodada pelo tempo que falta. O guia está em `docs/dev/anchor.md`.
+
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
 Os testes com banco abaixo guardam o isolamento:

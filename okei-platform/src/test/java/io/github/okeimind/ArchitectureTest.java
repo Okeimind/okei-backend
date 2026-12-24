@@ -186,6 +186,10 @@ class ArchitectureTest {
               "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
               "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant"),
           Map.entry(
+              "io.github.okeimind.shared.ControlRuns",
+              "tabela sem tenant: última conclusão dos controles periódicos em control_run, só o"
+                  + " controle, o ambiente, o instante do banco e a contagem"),
+          Map.entry(
               "io.github.okeimind.files.internal.StorageLocationRepository",
               "tabela sem tenant: rotas de storage em storage_location"),
           Map.entry(
@@ -2794,6 +2798,13 @@ class ArchitectureTest {
             production.contain(
                 "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
         .isTrue();
+  }
+
+  @Test
+  void controlRunsIsAnExceptionOfRuleThreeWithItsReason() {
+    String name = "io.github.okeimind.shared.ControlRuns";
+    assertThat(NON_TENANT_REPOSITORIES.get(name)).contains("control_run").contains("sem tenant");
+    assertThat(production.contain(name)).isTrue();
   }
 
   @Test
