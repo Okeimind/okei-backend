@@ -114,7 +114,15 @@ class JobPhasesDocsTest {
   void suspendedTransactionIsRefusedInAHandler() {
     assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
         .contains("continua emprestada", "`JobHandlerRuleTest`", "`setPropagationBehavior`")
-        .contains("outra classe", "interface injetada");
+        .contains("outra classe", "interface injetada", "`@AliasFor`");
+  }
+
+  /** O que a regra de build não vê fica escrito, forma por forma. */
+  @Test
+  void guideListsWhatTheBuildRuleDoesNotSee() {
+    assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
+        .contains("a regra não vê", "`Runnable`", "em outra thread", "unbindResource")
+        .contains("reflexão", "não recusa a transação que o tratador abre dentro de `call`");
   }
 
   @Test

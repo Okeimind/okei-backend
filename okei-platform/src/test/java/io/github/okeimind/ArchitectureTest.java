@@ -64,6 +64,7 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.springframework.stereotype.Controller;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -1600,11 +1601,14 @@ class ArchitectureTest {
    * Regra 22: nenhum tratador de job suspende a transação do job. Com {@code NOT_SUPPORTED}, a
    * transação fica parada e a conexão dela continua emprestada durante a chamada externa. A busca
    * parte de cada classe que implementa {@code ops.TypedJobHandler}, segue as classes da raiz em
-   * qualquer número de saltos e desce das interfaces às implementações. Recusa:
+   * qualquer número de saltos e desce de cada tipo alcançado aos subtipos dele. Os tratadores são a
+   * exceção: a busca lê as interfaces e as bases do tratador, sem descer aos outros. Recusa:
    *
    * <ul>
-   *   <li>{@code @Transactional(propagation = NOT_SUPPORTED)} no método ou na classe, direto ou por
-   *       anotação composta;
+   *   <li>anotação de método ou de classe com um atributo {@code NOT_SUPPORTED}, dado no uso ou no
+   *       padrão, nela ou numa anotação que a compõe. Com {@code @AliasFor}, o valor fica na
+   *       anotação composta, e não no {@code @Transactional};
+   *   <li>definição de transação própria, que implementa {@code getPropagationBehavior};
    *   <li>o uso da constante {@code Propagation.NOT_SUPPORTED} em código;
    *   <li>a propagação escolhida por código, por {@code setPropagationBehavior}, {@code
    *       setPropagationBehaviorName} ou pelo construtor de {@code DefaultTransactionDefinition}
@@ -1629,8 +1633,9 @@ class ArchitectureTest {
                 forEachReachedClass(
                     root,
                     origin,
-                    // Das interfaces dos tratadores a busca desceria a todos os outros tratadores.
-                    type -> type.isInterface() && isSubtypeOf(type, handler),
+                    type -> false,
+                    // De uma interface ou base de tratador a busca chegaria aos outros tratadores.
+                    type -> !isSubtypeOf(type, handler),
                     (path, type) -> {
                       for (String suspension : transactionSuspensions(type)) {
                         events.add(SimpleConditionEvent.violated(origin, path + ": " + suspension));
@@ -1648,12 +1653,16 @@ class ArchitectureTest {
   /** Os pontos da classe que suspendem a transação, ou que escolhem a propagação por código. */
   private static List<String> transactionSuspensions(JavaClass type) {
     List<String> found = new ArrayList<>();
-    if (isNotSupported(transactionalOn(type.getAnnotations(), new HashSet<>()))) {
+    if (carriesNotSupported(type.getAnnotations(), new HashSet<>())) {
       found.add("class annotated with NOT_SUPPORTED");
     }
     for (JavaCodeUnit unit : type.getCodeUnits()) {
-      if (isNotSupported(transactionalOn(unit.getAnnotations(), new HashSet<>()))) {
+      if (carriesNotSupported(unit.getAnnotations(), new HashSet<>())) {
         found.add(unit.getFullName() + " annotated with NOT_SUPPORTED");
+      }
+      if (unit.getName().equals("getPropagationBehavior")
+          && type.isAssignableTo(TransactionDefinition.class)) {
+        found.add(unit.getFullName() + " chooses the propagation");
       }
     }
     for (JavaFieldAccess access : type.getFieldAccessesFromSelf()) {
@@ -1683,11 +1692,22 @@ class ArchitectureTest {
     return found;
   }
 
-  private static boolean isNotSupported(Optional<JavaAnnotation<?>> transactional) {
-    return transactional
-        .flatMap(annotation -> annotation.get("propagation"))
-        .map(value -> enumName(value).equals(Propagation.NOT_SUPPORTED.name()))
-        .orElse(false);
+  /** Se a anotação, ou uma que a compõe, tem o valor em algum atributo, dado ou padrão. */
+  private static boolean carriesNotSupported(
+      Set<? extends JavaAnnotation<?>> annotations, Set<String> visited) {
+    for (JavaAnnotation<?> annotation : annotations) {
+      if (annotation.getProperties().values().stream()
+          .anyMatch(value ->
+              value instanceof JavaEnumConstant constant
+                  && constant.name().equals(Propagation.NOT_SUPPORTED.name()))) {
+        return true;
+      }
+      JavaClass type = annotation.getRawType();
+      if (visited.add(type.getName()) && carriesNotSupported(type.getAnnotations(), visited)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /** Chamada ou referência a um método com o nome, num tipo atribuível ao tipo dado. */
@@ -1715,6 +1735,10 @@ class ArchitectureTest {
         root,
         origin,
         stop,
+        type ->
+            type.isInterface()
+                || type.getModifiers()
+                    .contains(com.tngtech.archunit.core.domain.JavaModifier.ABSTRACT),
         (path, current) -> {
           List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
           accesses.addAll(current.getMethodCallsFromSelf());
@@ -1727,11 +1751,15 @@ class ArchitectureTest {
         });
   }
 
-  /** O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. */
+  /**
+   * O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. De um
+   * tipo aceito por {@code descend}, segue também para os subtipos.
+   */
   private static void forEachReachedClass(
       String root,
       JavaClass origin,
       java.util.function.Predicate<JavaClass> stop,
+      java.util.function.Predicate<JavaClass> descend,
       java.util.function.BiConsumer<String, JavaClass> reached) {
     Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
     Deque<JavaClass> queue = new ArrayDeque<>();
@@ -1744,10 +1772,7 @@ class ArchitectureTest {
       for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
         next.add(dependency.getTargetClass().getBaseComponentType());
       }
-      if (current.isInterface()
-          || current
-              .getModifiers()
-              .contains(com.tngtech.archunit.core.domain.JavaModifier.ABSTRACT)) {
+      if (descend.test(current)) {
         next.addAll(current.getAllSubclasses());
       }
       for (JavaClass target : next) {

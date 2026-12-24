@@ -51,6 +51,32 @@ class JobHandlerRuleTest {
     assertThat(violations).contains(violation);
   }
 
+  /** Uma forma por isca: tirar da regra o que cobre uma delas deixa o caso dela vermelho. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "AliasAtUse",
+        "AliasDefault",
+        "InterfaceDefaultMethod",
+        "ConcreteInjected",
+        "OwnDefinition",
+        "NamedPropagation",
+        "ConstantInCode",
+        "SetterReference",
+        "ConstructorReference"
+      })
+  void everyFormOfSuspensionIsRejected(String form) {
+    assertThat(violations).contains("Class <" + BAITS + ".sealing.SuspensionForms$" + form + ">");
+  }
+
+  /** O tratador que suspende é recusado, e o que divide a base com ele passa. */
+  @Test
+  void handlerDoesNotAnswerForAnotherOneWithTheSameBase() {
+    assertThat(violations)
+        .contains("Class <" + BAITS + ".privacy.SuspendedSibling>")
+        .doesNotContain("Class <" + BAITS + ".privacy.SharedHandlerBase$Compliant>");
+  }
+
   @Test
   void phasedHandlerAndSuspensionOutOfReachOfAHandlerAreAccepted() {
     assertThat(violations)

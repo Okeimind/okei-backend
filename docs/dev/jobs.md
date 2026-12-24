@@ -88,11 +88,22 @@ Um `Error`, em qualquer fase, sai do laço sem a mensagem original, com a classe
 
 ## `NOT_SUPPORTED` em tratador
 
-`@Transactional(propagation = NOT_SUPPORTED)` suspende a transação do job, mas a conexão dela continua emprestada durante toda a chamada. O `ArchitectureTest` recusa isso em tratador de job, nos dois modos, e o `JobHandlerRuleTest` prova a regra com iscas. A recusa alcança a anotação no tratador, em outra classe que ele chama, em qualquer número de saltos, e na implementação de uma interface injetada.
+`@Transactional(propagation = NOT_SUPPORTED)` suspende a transação do job, mas a conexão dela continua emprestada durante toda a chamada. O `ArchitectureTest` recusa isso em tratador de job, nos dois modos, e o `JobHandlerRuleTest` prova a regra com iscas.
 
-A propagação escolhida por código também é recusada: `setPropagationBehavior`, `setPropagationBehaviorName` e o construtor de `DefaultTransactionDefinition` que recebe o número. O compilador copia o valor da constante, e a regra não distingue `NOT_SUPPORTED` de outra propagação; por isso recusa todas.
+A recusa alcança a anotação no tratador, na base e nas interfaces dele, em outra classe que ele chama, em qualquer número de saltos, na implementação de uma interface injetada e na subclasse de uma classe injetada. A anotação composta também conta, com o valor fixo, dado por `@AliasFor` no uso ou no padrão do atributo.
 
-A regra olha a classe inteira: se o tratador depende de uma classe em que qualquer método suspende a transação, ele é recusado mesmo sem chamar esse método. Ela não vê a suspensão dentro de uma biblioteca nem a chamada por reflexão.
+A propagação escolhida por código também é recusada: `setPropagationBehavior`, `setPropagationBehaviorName`, o construtor de `DefaultTransactionDefinition` que recebe o número e a implementação própria de `getPropagationBehavior`. O compilador copia o valor da constante, e a regra não distingue `NOT_SUPPORTED` de outra propagação; por isso recusa todas.
+
+A regra olha a classe inteira: se o tratador depende de uma classe em que qualquer método suspende a transação, ele é recusado mesmo sem chamar esse método.
+
+Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
+
+- a implementação de uma interface do JDK ou de biblioteca injetada, como `Runnable`;
+- a chamada feita em outra thread, com o tratador esperando por ela dentro da transação do job;
+- a conexão solta à mão, com `TransactionSynchronizationManager.unbindResource`;
+- a suspensão dentro de uma biblioteca e a chamada por reflexão.
+
+Em execução, o `JobRunner` também não recusa a transação que o tratador abre dentro de `call`: a conexão dela fica emprestada até ela terminar.
 
 ## Exemplo
 
