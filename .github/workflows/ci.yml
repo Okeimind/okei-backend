@@ -74,14 +74,9 @@ jobs:
           ./mvnw -B -Plicense-check verify
           '-Dfailsafe.excludes=**/OutboxConcurrencyIT.java'
 
-      # O Maven termina em sucesso mesmo sem rodar nenhum *IT. Cada classe que cabe a este job
-      # precisa ter deixado o relatório dela.
+      # O Maven termina em sucesso mesmo quando algo pula os *IT.
       - name: Conferir que os testes de integração rodaram
-        run: |
-          expected="$(find okei-*/src/test/java -name '*IT.java' ! -name OutboxConcurrencyIT.java | wc -l)"
-          reports="$(find okei-*/target/failsafe-reports -name 'TEST-*IT.xml' | wc -l)"
-          echo "Classes de integração: $((expected)); relatórios: $((reports))"
-          [ "$reports" -gt 0 ] && [ "$reports" -eq "$expected" ]
+        run: ./scripts/check-it-reports.sh --except OutboxConcurrencyIT
 
       # O invoker não mostra no job o log dos projetos-isca, só o caminho do build.log.
       - name: Publicar o log dos projetos-isca quando falhar

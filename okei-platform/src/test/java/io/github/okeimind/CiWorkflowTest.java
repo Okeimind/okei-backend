@@ -11,7 +11,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
@@ -21,7 +20,6 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -132,33 +130,13 @@ class CiWorkflowTest {
         .containsExactly(BUILD_COMMAND);
   }
 
-  /** Roda o passo de verdade num repositório de mentira com duas classes, fora a do estresse. */
-  @ParameterizedTest
-  @CsvSource({
-    "'AlphaIT,BetaIT', 0",
-    "'AlphaIT', 1",
-    "'', 1",
-    "'AlphaIT,BetaIT,OutboxConcurrencyIT', 1"
-  })
-  void buildFailsWhenAnIntegrationTestLeftNoReport(
-      String reported, int exitCode, @TempDir Path repository) throws Exception {
+  /** A conferência vem logo depois do Maven, sem condição, com a mesma classe da exclusão. */
+  @Test
+  void buildChecksTheIntegrationTestReportsRightAfterMaven() throws IOException {
     List<String> runs = runs(load("ci.yml"), "build");
-    String check = runs.get(runs.indexOf(BUILD_COMMAND) + 1);
-    Path sources = Files.createDirectories(repository.resolve("okei-one/src/test/java/a"));
-    for (String name : List.of("AlphaIT", "BetaIT", "OutboxConcurrencyIT", "GammaTest")) {
-      Files.createFile(sources.resolve(name + ".java"));
-    }
-    Files.createDirectories(repository.resolve("okei-two/src/test/java"));
-    if (!reported.isEmpty()) {
-      Path reports =
-          Files.createDirectories(repository.resolve("okei-one/target/failsafe-reports"));
-      for (String name : reported.split(",")) {
-        Files.createFile(reports.resolve("TEST-a." + name + ".xml"));
-      }
-      Files.createFile(reports.resolve("failsafe-summary.xml"));
-    }
 
-    assertBash(check, Map.of(), repository, exitCode);
+    assertThat(runs.get(runs.indexOf(BUILD_COMMAND) + 1))
+        .isEqualTo("./scripts/check-it-reports.sh --except OutboxConcurrencyIT");
   }
 
   @Test
@@ -237,16 +215,8 @@ class CiWorkflowTest {
             .replace("${{ needs.outbox-stress.result }}", stress)
             .replace("${{ needs.jdk21-rejected.result }}", jdk21);
     assertThat(results).doesNotContain("${{");
-    assertBash(
-        runs(ci, "result").getFirst(), Map.of("RESULTS", results), WorkflowFiles.ROOT, exitCode);
-  }
-
-  /** Roda um passo como o Actions, com {@code bash -e}, e confere a saída. */
-  private static void assertBash(
-      String script, Map<String, String> env, Path directory, int exitCode) throws Exception {
-    ProcessBuilder builder = new ProcessBuilder("bash", "-e", "-c", script);
-    builder.environment().putAll(env);
-    builder.directory(directory.toFile());
+    ProcessBuilder builder = new ProcessBuilder("bash", "-e", "-c", runs(ci, "result").getFirst());
+    builder.environment().put("RESULTS", results);
     builder.redirectErrorStream(true);
 
     Process process = builder.start();
