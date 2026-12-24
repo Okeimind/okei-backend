@@ -122,6 +122,24 @@ class JobHandlerSynchronizationRuleTest {
                 + ">: ");
   }
 
+  /** A entrada cobre a classe e as internas dela, e não outra com o mesmo começo de nome. */
+  @Test
+  void entryDoesNotCoverAClassWithTheSameNamePrefix() {
+    assertThat(violations)
+        .contains("Class <" + FORMS + "NamedLikeAnEntry> via <" + LISTED + "Report>: ");
+  }
+
+  /** A entrada desculpa a classe, e a busca segue pelo que ela alcança. */
+  @Test
+  void registrationBehindAnEntryIsRejected() {
+    String gateway = BAITS + ".tenancy.internal.ListedGateway";
+    String handler = "Class <" + FORMS + "BehindAnEntry> via <" + gateway + ">";
+
+    assertThat(violationsOf(baits, BAITS, Map.of(LISTED, "motivo", gateway, "motivo")))
+        .contains(handler + " via <" + BAITS + ".sealing.internal.AfterCommitRecorder>: ")
+        .doesNotContain(handler + ": ");
+  }
+
   @Test
   void entryThatRegistersNothingIsRejected() {
     String silent = BAITS + ".sealing.internal.RecordingSteps";

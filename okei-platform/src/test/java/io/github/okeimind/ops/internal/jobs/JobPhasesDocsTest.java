@@ -182,6 +182,15 @@ class JobPhasesDocsTest {
         .contains("vai para o log com a mensagem e a causa");
   }
 
+  /** O que o job da primeira fase guarda depois da falha, e a entrada que perdeu o uso. */
+  @Test
+  void guideSaysWhatStaysAfterTheFirstCommitAndWhatTheListRefuses() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("sem chamada. O que `prepare` gravou fica |")
+        .contains("Na fase 1, o job fica com o lease.")
+        .contains("A entrada que deixou de registrar é recusada.");
+  }
+
   @Test
   void guideNamesNoProviderAndNoInternalIdentifier() {
     assertThat(INTERNAL_ID.matcher(guide).find()).isFalse();
