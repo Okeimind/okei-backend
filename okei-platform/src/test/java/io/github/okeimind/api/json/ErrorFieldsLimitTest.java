@@ -195,7 +195,7 @@ class ErrorFieldsLimitTest {
 
     JsonNode error = handled(new MethodArgumentNotValidException(parameter, result)).get("error");
 
-    assertFields(error, index -> "f%d:not_null".formatted(index));
+    assertFields(error, index -> "f%d:required".formatted(index));
     assertThat(error.get("fields_truncated").asBoolean()).isTrue();
   }
 
@@ -217,7 +217,7 @@ class ErrorFieldsLimitTest {
                     MethodValidationResult.create(new Endpoint(), method, results)))
             .get("error");
 
-    assertFields(error, index -> "limit:max");
+    assertFields(error, index -> "limit:out_of_range");
     assertThat(error.get("fields_truncated").asBoolean()).isTrue();
   }
 

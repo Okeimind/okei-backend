@@ -27,7 +27,7 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Bean Validation pela {@code /v1} real: o provedor está no classpath, e o DTO com {@code NotBlank}
  * recebido por {@code @Valid} recusa o corpo inválido com 422 {@code validation_failed}, o motivo
- * em snake_case e o {@code request_id}, sem devolver nenhum valor enviado e sem chamar o método do
+ * do contrato e o {@code request_id}, sem devolver nenhum valor enviado e sem chamar o método do
  * controller. Sem o provedor, a restrição seria ignorada e o corpo inválido passaria.
  */
 @SpringBootTest(
@@ -59,18 +59,18 @@ class BeanValidationContextTest {
   }
 
   @Test
-  void blankFieldIsRefusedWithNotBlankAndTheRequestId() throws Exception {
+  void blankFieldIsRefusedAsRequiredWithTheRequestId() throws Exception {
     HttpResponse<String> response = post("{\"label\": \" \\t \"}", Map.of());
 
     JsonNode body = refused(response);
-    assertThat(fields(body)).containsExactly("label:not_blank");
+    assertThat(fields(body)).containsExactly("label:required");
   }
 
   @Test
-  void missingFieldIsRefusedWithNotBlank() throws Exception {
+  void missingFieldIsRefusedAsRequired() throws Exception {
     HttpResponse<String> response = post("{}", Map.of());
 
-    assertThat(fields(refused(response))).containsExactly("label:not_blank");
+    assertThat(fields(refused(response))).containsExactly("label:required");
   }
 
   @Test
@@ -80,7 +80,7 @@ class BeanValidationContextTest {
         post("{\"label\": \"\", \"note\": \"%s\"}".formatted(canary), Map.of());
 
     JsonNode body = refused(response);
-    assertThat(fields(body)).containsExactlyInAnyOrder("label:not_blank", "note:size");
+    assertThat(fields(body)).containsExactlyInAnyOrder("label:required", "note:too_long");
     assertThat(response.body()).doesNotContain(canary).doesNotContain(canary.substring(0, 12));
     for (JsonNode field : body.get("error").get("fields")) {
       assertThat(field.propertyNames()).containsExactlyInAnyOrder("field", "reason");
@@ -104,7 +104,7 @@ class BeanValidationContextTest {
 
     JsonNode body = refused(response);
     assertThat(fields(body))
-        .containsExactlyInAnyOrder("attrs[]:not_blank", "items[1].name:not_blank");
+        .containsExactlyInAnyOrder("attrs[]:required", "items[1].name:required");
     assertThat(response.body())
         .doesNotContain(secret)
         .doesNotContain(secret.substring(0, 12))
@@ -122,7 +122,7 @@ class BeanValidationContextTest {
     HttpResponse<String> response =
         post("{\"label\": \"ok\", \"attrs\": {\"%s\": \"\"}}".formatted(attribute), Map.of());
 
-    assertThat(fields(refused(response))).containsExactly("attrs[]:not_blank");
+    assertThat(fields(refused(response))).containsExactly("attrs[]:required");
     assertThat(response.body()).doesNotContain(secret);
   }
 
@@ -138,7 +138,7 @@ class BeanValidationContextTest {
             Map.of());
 
     assertThat(fields(refused(response)))
-        .containsExactlyInAnyOrder("label:not_blank", "attrs[]:not_blank", "tag:size");
+        .containsExactlyInAnyOrder("label:required", "attrs[]:required", "tag:too_long");
     assertThat(response.body()).doesNotContain(secret);
   }
 
@@ -152,7 +152,7 @@ class BeanValidationContextTest {
     HttpResponse<String> response =
         post("{\"label\": \"\"}", Map.of("Idempotency-Key", HexFormat.of().formatHex(bytes(8))));
 
-    assertThat(fields(refused(response))).containsExactly("label:not_blank");
+    assertThat(fields(refused(response))).containsExactly("label:required");
   }
 
   private JsonNode refused(HttpResponse<String> response) throws IOException {

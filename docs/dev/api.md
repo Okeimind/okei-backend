@@ -186,14 +186,27 @@ O `@Valid` é obrigatório em todo `@RequestBody`, `@RequestPart` e `@ModelAttri
 
 O `@Valid` do parâmetro valida o objeto do corpo e desce só onde há outro `@Valid`: um record aninhado precisa de `@Valid` no componente (`@Valid Address address`), e o elemento de lista ou de mapa, no tipo do elemento (`List<@Valid Item> items`). Sem isso, as restrições de dentro do aninhado são ignoradas sem aviso.
 
-O corpo que viola uma restrição não chega ao método. A resposta é 422 `validation_failed`, com um item em `fields` por campo inválido, até 20, e o motivo em snake_case derivado do nome da restrição: `@NotBlank` dá `not_blank`, `@Size` dá `size`. O nome do campo é o do componente do record, com o índice de lista (`items[1].name`); a chave de mapa vem do cliente e não volta: o campo sai como `attrs[]`. O `KeylessFieldValidator`, em `api.error`, toma o lugar do `defaultValidator` do Spring Boot e monta o nome assim no `@Valid` do corpo e na validação de método; no nome padrão do Spring, a chave entraria entre colchetes e, com `]` ou `[` no texto, a leitura do valor rejeitado falharia com uma exceção que traz a chave. O nome também passa pelo `FieldNames`, com o teto de 64 caracteres. A resposta traz o `request_id` e não traz o valor enviado nem a mensagem do provedor, e o valor também não vai ao log. A validação roda depois da leitura estrita: campo desconhecido, nome repetido e tipo errado continuam recusados por ela, antes das restrições. Com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes de qualquer acesso ao registro da idempotência.
+O corpo que viola uma restrição não chega ao método. A resposta é 422 `validation_failed`, com um item em `fields` por campo inválido, até 20. O motivo sai de uma tabela fechada, a do `FieldReasons` em `api.error`, e o nome da restrição nunca aparece na resposta nem no log:
+
+| Restrição | `reason` |
+|---|---|
+| `@NotNull`, `@NotBlank`, `@NotEmpty` | `required` |
+| `@Size` abaixo do mínimo | `too_short` |
+| `@Size` acima do máximo | `too_long` |
+| `@Min`, `@Max`, `@DecimalMin`, `@DecimalMax`, `@Positive`, `@PositiveOrZero`, `@Negative`, `@NegativeOrZero`, `@Future`, `@FutureOrPresent`, `@Past`, `@PastOrPresent` | `out_of_range` |
+| `@Pattern`, `@Email` e qualquer restrição fora da tabela | `invalid_format` |
+
+Texto ou lista vazios dão sempre `required`, também com `@Size(min = 1)` ou `@Pattern`; `too_short` fica para o valor não vazio abaixo do mínimo. A regra própria de uma operação tem motivo próprio: o módulo dono declara um bean `OwnReason` (`OwnReason.of(Anotacao.class, "motivo")`, ou `OwnReason.ofCode` para o código de um `Validator` do Spring) e a operação descreve o motivo no contrato. O `FieldReasonsTest` percorre as restrições dos controllers de produção e reprova o build quando uma delas não está na tabela.
+
+O nome do campo é o do componente do record, com o índice de lista (`items[1].name`); a chave de mapa vem do cliente e não volta: o campo sai como `attrs[]`. O `KeylessFieldValidator`, em `api.error`, toma o lugar do `defaultValidator` do Spring Boot e monta o nome assim no `@Valid` do corpo e na validação de método; no nome padrão do Spring, a chave entraria entre colchetes e, com `]` ou `[` no texto, a leitura do valor rejeitado falharia com uma exceção que traz a chave. O nome também passa pelo `FieldNames`, com o teto de 64 caracteres. A resposta traz o `request_id` e não traz o valor enviado nem a mensagem do provedor, e o valor também não vai ao log. A validação roda depois da leitura estrita: campo desconhecido, nome repetido e tipo errado continuam recusados por ela, antes das restrições. Com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes de qualquer acesso ao registro da idempotência.
 
 Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas rotas que as usam.
 
 | Teste | O que confere |
 |---|---|
-| `BeanValidationContextTest` | Pela `/v1` real, campo em branco e ausente com `not_blank`, dois campos inválidos na mesma resposta, nenhum valor enviado na resposta, o `request_id` igual ao `X-Request-Id`, o método do controller sem chamada e o 422 com `Idempotency-Key`; chave de mapa com segredo, número com formato de CPF, mais de 64 caracteres e colchetes, pelo `@Valid` e pela validação de método, sai `attrs[]`, sem a chave. Falha quando o provedor sai do classpath. |
+| `BeanValidationContextTest` | Pela `/v1` real, campo em branco e ausente com `required`, dois campos inválidos na mesma resposta, nenhum valor enviado na resposta, o `request_id` igual ao `X-Request-Id`, o método do controller sem chamada e o 422 com `Idempotency-Key`; chave de mapa com segredo, número com formato de CPF, mais de 64 caracteres e colchetes, pelo `@Valid` e pela validação de método, sai `attrs[]`, sem a chave. Falha quando o provedor sai do classpath. |
 | `FieldPathsTest` | Nome do campo pelo validador da aplicação: chave de mapa fora, índice de lista dentro, erro de um `Validator` do Spring sem violação e o teto de 64; controle com o adaptador padrão do Spring, que falha com a chave na mensagem. |
+| `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio e a restrição fora da tabela; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
 | `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`, com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
 
@@ -201,7 +214,7 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,ValidRequestBodyRuleTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidRequestBodyRuleTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

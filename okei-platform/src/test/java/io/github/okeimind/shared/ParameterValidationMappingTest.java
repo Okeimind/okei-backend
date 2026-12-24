@@ -51,7 +51,7 @@ class ParameterValidationMappingTest {
                 new ErrorDetail(
                     "validation_failed",
                     "Um ou mais campos são inválidos.",
-                    List.of(new FieldViolation("page_size", "max"))),
+                    List.of(new FieldViolation("page_size", "out_of_range"))),
                 "req-param"));
   }
 
@@ -82,7 +82,7 @@ class ParameterValidationMappingTest {
                 new ErrorDetail(
                     "validation_failed",
                     "Um ou mais campos são inválidos.",
-                    List.of(new FieldViolation("count", "positive"))),
+                    List.of(new FieldViolation("count", "out_of_range"))),
                 null));
   }
 

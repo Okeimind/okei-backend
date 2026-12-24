@@ -132,8 +132,8 @@ class FieldPathsTest {
     assertThat(body).isNotNull();
     assertThat(body.error().fields())
         .containsExactly(
-            new FieldViolation("attrs[]", "not_blank"),
-            new FieldViolation("items[2].name", "not_blank"));
+            new FieldViolation("attrs[]", "required"),
+            new FieldViolation("items[2].name", "required"));
   }
 
   @SuppressWarnings("unused")

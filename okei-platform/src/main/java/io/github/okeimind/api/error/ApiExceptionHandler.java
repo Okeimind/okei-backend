@@ -4,10 +4,10 @@ import io.github.okeimind.api.ApiLimits;
 import io.github.okeimind.api.json.BodyFieldsException;
 import io.github.okeimind.api.json.FieldNames;
 import io.github.okeimind.shared.DomainException;
-import io.github.okeimind.shared.ErrorCodes;
 import io.github.okeimind.shared.ErrorResponse;
 import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.validation.ConstraintViolation;
 import java.util.ArrayList;
 import java.util.List;
 import org.apache.tomcat.util.http.InvalidParameterException;
@@ -15,6 +15,7 @@ import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.core.MethodParameter;
@@ -29,6 +30,7 @@ import org.springframework.security.core.AuthenticationException;
 import org.springframework.security.web.firewall.RequestRejectedException;
 import org.springframework.validation.Errors;
 import org.springframework.validation.FieldError;
+import org.springframework.validation.ObjectError;
 import org.springframework.validation.method.ParameterValidationResult;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
@@ -79,18 +81,23 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   private static final Logger LOG = LoggerFactory.getLogger(ApiExceptionHandler.class);
   private static final String BODY_FIELD = "body";
-  private static final String INVALID = "invalid";
 
   private final int maxFields;
+  private final FieldReasons reasons;
 
-  /** Com os tetos padrão. */
+  /** Com os tetos padrão e sem motivo próprio. */
   public ApiExceptionHandler() {
-    this(ApiLimits.defaults());
+    this(ApiLimits.defaults(), List.of());
   }
 
   @Autowired
-  public ApiExceptionHandler(ApiLimits limits) {
+  ApiExceptionHandler(ApiLimits limits, ObjectProvider<OwnReason> ownReasons) {
+    this(limits, ownReasons.stream().toList());
+  }
+
+  private ApiExceptionHandler(ApiLimits limits, List<OwnReason> ownReasons) {
     this.maxFields = limits.maxErrorFields();
+    this.reasons = new FieldReasons(ownReasons);
   }
 
   @ExceptionHandler(DomainException.class)
@@ -173,12 +180,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       } else {
         String name = parameterName(result.getMethodParameter());
         for (MessageSourceResolvable error : result.getResolvableErrors()) {
-          fields.add(new FieldViolation(name, reasonOf(error.getCodes())));
+          fields.add(new FieldViolation(name, reasonOf(result, error)));
         }
       }
     }
     for (MessageSourceResolvable error : exception.getCrossParameterValidationResults()) {
-      fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes())));
+      fields.add(new FieldViolation(BODY_FIELD, reasons.of(error.getCodes(), null)));
     }
     return validationFailed(fields, headers, request);
   }
@@ -190,7 +197,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       HttpStatusCode status,
       WebRequest request) {
     return validationFailed(
-        List.of(new FieldViolation(exception.getParameterName(), "required")), headers, request);
+        List.of(new FieldViolation(exception.getParameterName(), FieldReasons.REQUIRED)),
+        headers,
+        request);
   }
 
   @Override
@@ -220,7 +229,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     if (cause instanceof JacksonException value
         && (value instanceof MismatchedInputException || value instanceof InputCoercionException)
         && !value.getPath().isEmpty()) {
-      return List.of(new FieldViolation(FieldNames.forResponse(pathOf(value)), "invalid_format"));
+      return List.of(
+          new FieldViolation(FieldNames.forResponse(pathOf(value)), FieldReasons.INVALID_FORMAT));
     }
     return List.of();
   }
@@ -252,7 +262,8 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     if (name == null) {
       return super.handleTypeMismatch(exception, headers, status, request);
     }
-    return validationFailed(List.of(new FieldViolation(name, "invalid_format")), headers, request);
+    return validationFailed(
+        List.of(new FieldViolation(name, FieldReasons.INVALID_FORMAT)), headers, request);
   }
 
   @Override
@@ -287,23 +298,31 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
         .body(typed);
   }
 
-  private static List<FieldViolation> fieldsOf(Errors errors) {
+  private List<FieldViolation> fieldsOf(Errors errors) {
     List<FieldViolation> fields = new ArrayList<>();
     for (FieldError error : errors.getFieldErrors()) {
-      fields.add(new FieldViolation(ViolationPaths.of(error), reasonOf(error.getCodes())));
+      fields.add(
+          new FieldViolation(ViolationPaths.of(error), reasonOf(error, error.getRejectedValue())));
     }
-    errors
-        .getGlobalErrors()
-        .forEach(error -> fields.add(new FieldViolation(BODY_FIELD, reasonOf(error.getCodes()))));
+    for (ObjectError error : errors.getGlobalErrors()) {
+      fields.add(new FieldViolation(BODY_FIELD, reasonOf(error, null)));
+    }
     return fields;
   }
 
-  /** O código mais genérico do erro, em snake_case: {@code NotBlank} vira {@code not_blank}. */
-  private static String reasonOf(String @Nullable [] codes) {
-    if (codes == null || codes.length == 0) {
-      return INVALID;
-    }
-    return ErrorCodes.toSnakeCase(codes[codes.length - 1], INVALID);
+  private String reasonOf(ObjectError error, @Nullable Object rejected) {
+    return error.contains(ConstraintViolation.class)
+        ? reasons.of(error.unwrap(ConstraintViolation.class))
+        : reasons.of(error.getCodes(), rejected);
+  }
+
+  /** Motivo do erro de um parâmetro, pela violação que o Spring guardou ou pelo código dele. */
+  @SuppressWarnings("unchecked")
+  private String reasonOf(ParameterValidationResult result, MessageSourceResolvable error) {
+    Object source = result.unwrap(error, (Class<Object>) (Class<?>) ConstraintViolation.class);
+    return source instanceof ConstraintViolation<?> violation
+        ? reasons.of(violation)
+        : reasons.of(error.getCodes(), null);
   }
 
   /** Nome público do parâmetro: o da anotação de binding, quando há, senão o do código. */
