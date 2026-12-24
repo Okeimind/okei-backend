@@ -41,6 +41,12 @@ Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma tran
 
 Os jobs de três fases são reivindicados um por vez, cada um depois do fim do anterior, até `okei.jobs.batch-size` por volta. Assim o lease de um job não corre durante a chamada do job anterior. O laço tem uma thread só na instância, para todos os tipos: enquanto uma chamada demora, os jobs dos outros tipos também esperam.
 
+## A ordem dos tipos
+
+Cada passada do laço percorre os tipos numa ordem fixa, escrita em `JobTypeOrder`: primeiro `notifications.send_otp`, o envio do código de uso único, porque o signatário espera por ele, e depois os outros tipos, em ordem alfabética. A ordem em que os tratadores foram registrados não conta.
+
+A ordem vale entre passadas. O envio que chega com um job longo já em execução espera esse job e o resto do lote dele, porque a instância roda um job por vez. Não há concorrência por tipo.
+
 ## O valor que só existe em memória
 
 `prepare` devolve um `EphemeralValue<V>`, que o `JobRunner` guarda numa variável local, entrega a `call` e a `apply` e descarta quando a execução termina, com sucesso ou com falha. Serve ao segredo gerado para a chamada, como um código de uso único: `prepare` gera o código, grava só o HMAC dele e devolve o código no `EphemeralValue`; `call` o envia.

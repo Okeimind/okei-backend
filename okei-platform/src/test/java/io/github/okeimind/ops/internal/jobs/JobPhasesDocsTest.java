@@ -80,6 +80,14 @@ class JobPhasesDocsTest {
         .contains("uma thread só na instância, para todos os tipos");
   }
 
+  @Test
+  void theOneTimeCodeComesFirstOnlyBetweenPasses() {
+    assertThat(section(guide, "A ordem dos tipos"))
+        .contains("primeiro `notifications.send_otp`", "ordem alfabética", "`JobTypeOrder`")
+        .contains("A ordem vale entre passadas", "espera esse job e o resto do lote dele")
+        .contains("Não há concorrência por tipo");
+  }
+
   /** Sem queda, a ordem de chegada dos dois valores não diz qual deles vale. */
   @Test
   void validValueMayArriveBeforeTheOtherOne() {

@@ -13,11 +13,12 @@ import io.github.okeimind.tenancy.TenantContext;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -30,12 +31,12 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Laço de execução: reivindica um lote por tipo e roda cada job no {@link TenantContext}, com o
- * escopo {@code account} do próprio job, chamando o tratador e concluindo o job na mesma transação.
- * Em falha, desfaz a transação e, numa nova, reagenda o job com backoff ou o deixa em {@code
- * failed} quando as tentativas acabam. Um job cujo tenant não fecha não chega ao tratador e segue o
- * mesmo caminho de falha. Com {@link PermanentJobFailureException}, o job vai a {@code failed} na
- * hora, com a classe da causa.
+ * Laço de execução: percorre os tipos na ordem de {@link JobTypeOrder}, reivindica um lote por tipo
+ * e roda cada job no {@link TenantContext}, com o escopo {@code account} do próprio job, chamando o
+ * tratador e concluindo o job na mesma transação. Em falha, desfaz a transação e, numa nova,
+ * reagenda o job com backoff ou o deixa em {@code failed} quando as tentativas acabam. Um job cujo
+ * tenant não fecha não chega ao tratador e segue o mesmo caminho de falha. Com {@link
+ * PermanentJobFailureException}, o job vai a {@code failed} na hora, com a classe da causa.
  *
  * <p>O tratador {@link PhasedJobHandler} roda em três fases: a transação que prepara, a chamada sem
  * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
@@ -370,7 +371,7 @@ public class JobRunner {
 
   private static Map<String, TypedJobHandler> byType(
       Collection<? extends TypedJobHandler> handlers) {
-    Map<String, TypedJobHandler> byType = new LinkedHashMap<>();
+    Map<String, TypedJobHandler> byType = new TreeMap<>(new JobTypeOrder());
     for (TypedJobHandler handler : handlers) {
       String type = handler.type();
       if (type == null || !JobQueue.TYPE_FORMAT.matcher(type).matches()) {
@@ -384,7 +385,7 @@ public class JobRunner {
         throw new IllegalStateException("two handlers for job type " + type);
       }
     }
-    return Map.copyOf(byType);
+    return Collections.unmodifiableMap(byType);
   }
 
   /** O job já não pertence a este worker: a transação é desfeita sem registrar falha. */
