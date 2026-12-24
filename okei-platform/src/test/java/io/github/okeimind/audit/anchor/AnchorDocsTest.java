@@ -411,7 +411,9 @@ class AnchorDocsTest {
         .contains("sem conclusão gravada", "roda na hora", "espera só o que falta do intervalo")
         .contains("O tempo decorrido é calculado pelo banco", "mesma trava do ShedLock")
         .contains("duas subidas juntas dão uma execução só")
-        .contains("não segura nem derruba a subida", "não é repetida")
+        .contains("não segura nem derruba a subida", "é tentada uma vez só")
+        .contains("espera por até 10 segundos", "é uma queda")
+        .contains("Nada acusa, em execução, a troca do gatilho da `control_run`")
         .contains("Não há propriedade que desligue a rodada da subida");
     assertThat(section(guide, "Tabelas e papéis")).contains("| `control_run` | `SELECT`");
     assertThat(subsection(guide, "Última execução concluída de cada controle"))
@@ -420,6 +422,21 @@ class AnchorDocsTest {
     assertThat(section(keystore, "Verificador de destruição"))
         .contains("`control_run`", "não grava conclusão nem mexe no gauge");
     assertThat(readme).contains("`V23__control_run.sql`");
+  }
+
+  /** Os dois casos de trava presa, o pior tempo de cada um e o corte pelo operador. */
+  @Test
+  void stuckLockAndTheWorstTimeWithoutRunning() {
+    assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
+        .contains("cerca de 48 horas", "Uma subida depois do prazo roda na hora")
+        .contains("Relógio do banco adiantado e depois corrigido", "Não há teto")
+        .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
+        .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")
+        .contains("`okei.audit.anchor.conference-lock-at-most-for`", "e não até agora")
+        .contains("`UPDATE 1`", "`UPDATE 0`", "reinicie o `worker`");
+    assertThat(guide)
+        .contains("O relógio do próprio banco adiantado prende")
+        .doesNotContain("A trava das tarefas agendadas não para com isso");
   }
 
   @Test
