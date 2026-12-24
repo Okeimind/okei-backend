@@ -156,6 +156,27 @@ public final class Checkpointer {
     this.hooks = Objects.requireNonNull(hooks, "hooks");
   }
 
+  /**
+   * Publica, na subida, o instante do último checkpoint de cada ambiente, pelo {@code created_at}
+   * do banco. Um instante no futuro não é publicado, porque deixaria a âncora parada com cara de
+   * recente. Com o banco fora do ar, a série fica ausente até a primeira rodada que o ler.
+   */
+  void publishLastCheckpoints() {
+    try {
+      for (String environment : CheckpointWorm.ENVIRONMENTS) {
+        store
+            .read(environment)
+            .last()
+            .map(last -> last.header().createdAt())
+            .filter(createdAt -> !createdAt.isAfter(clock.instant()))
+            .ifPresent(createdAt -> metrics.checkpointed(environment, createdAt));
+      }
+    } catch (RuntimeException e) {
+      // Só a classe: a mensagem pode trazer detalhe do banco
+      LOG.warn("anchor last checkpoint not read at startup: failure={}", e.getClass().getName());
+    }
+  }
+
   /** Uma rodada do ambiente ({@code production} ou {@code sandbox}). */
   public Round run(String environment) {
     CheckpointWorm.prefix(environment);
@@ -184,6 +205,8 @@ public final class Checkpointer {
     }
     metrics.halted(environment, false);
     Optional<StoredCheckpoint> last = reconciliation.last();
+    // Já conferido com a WORM: pode ser de outra instância, ou regravado depois de uma queda
+    last.ifPresent(stored -> metrics.checkpointed(environment, stored.header().createdAt()));
 
     List<AnchorLeaf> heads = store.advancedHeads(environment);
     Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
@@ -242,6 +265,7 @@ public final class Checkpointer {
     store.insert(environment, written);
     log.steps.add(new Written(written.id()));
     log.written = written;
+    metrics.checkpointed(environment, clock.instant());
     return log.finish(Outcome.WRITTEN, written.id());
   }
 

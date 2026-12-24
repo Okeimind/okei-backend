@@ -19,6 +19,7 @@ import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -33,6 +34,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Base64;
 import java.util.Date;
+import java.util.List;
 import java.util.Set;
 import javax.sql.DataSource;
 import org.bouncycastle.asn1.x500.X500Name;
@@ -405,6 +407,30 @@ class ProfilesHealthTest {
       assertThat(context.getBeanNamesForType(TrailSource.class)).isEmpty();
       assertThat(context.getBeanNamesForType(io.github.okeimind.audit.anchor.WormVerifier.class))
           .isEmpty();
+    }
+
+    /**
+     * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     */
+    @Test
+    void securityControlMetersExistOnlyInTheWorker() {
+      List<String> meters =
+          context.getBean(MeterRegistry.class).getMeters().stream()
+              .map(meter -> meter.getId().getName())
+              .toList();
+      List<String> controls =
+          List.of(
+              "okei.anchor.halted",
+              "okei.keystore.rewrite.overdue.flag",
+              "okei.keystore.wal.cycle.overdue.flag",
+              "okei.privacy.destruction.verifier.findings");
+      if (profile.equals("worker")) {
+        assertThat(meters).containsAll(controls);
+      } else {
+        assertThat(meters).doesNotContainAnyElementsOf(controls);
+      }
+      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
     }
 
     @Test

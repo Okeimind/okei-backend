@@ -441,7 +441,8 @@ class LogPiiScanTest {
 
     assertThat(scan.lines).isNotEmpty();
     assertThat(scan.exceptionTexts).hasSizeGreaterThanOrEqualTo(7);
-    assertThat(scan.meterTexts).isNotEmpty();
+    assertThat(String.join("\n", scan.meterTexts))
+        .contains("okei.privacy.destruction.verifier.last.success");
     assertThat(scan.canaries)
         .containsOnlyKeys(
             "master key",
@@ -464,6 +465,7 @@ class LogPiiScanTest {
     assertThat(found).as("key material found in logs, exceptions or metrics").isEmpty();
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
+        .contains("keystore last successes not read at startup")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
         .contains("signer_key partition kek fails trigger")
@@ -723,11 +725,13 @@ class LogPiiScanTest {
         .as("controle: o corpo de erro do provedor traz os canários")
         .contains(scan.canaries.get("key"), scan.canaries.get("access key"));
     assertThat(output).doesNotContain("<Error>", "AWSAccessKeyId", "Authorization", "X-Amz-");
-    assertThat(scan.metricTags).isNotEmpty();
+    assertThat(String.join("\n", scan.metricTags))
+        .contains("okei.anchor.checkpoint.last.success", "okei.anchor.conference.last.success");
     assertThat(String.join("", scan.controlLines)).contains(scan.canaries.get("token"));
     assertThat(String.join("", scan.lines))
         .contains("outcome=STAMP_UNAVAILABLE")
         .contains("anchor stamp refused")
+        .contains("anchor last checkpoint not read at startup")
         .contains("outcome=WORM_UNAVAILABLE")
         .contains("anchor round failed")
         .contains("reason=restored_leaf_mismatch")

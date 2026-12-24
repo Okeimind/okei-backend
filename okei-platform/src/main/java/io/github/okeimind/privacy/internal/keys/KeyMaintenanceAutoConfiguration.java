@@ -8,6 +8,7 @@ import java.time.Clock;
 import java.time.Duration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.context.annotation.Bean;
@@ -72,6 +73,12 @@ public class KeyMaintenanceAutoConfiguration {
             Duration.class,
             KeystoreRewrite.DEFAULT_RETRY_INTERVAL),
         KeystoreRewrite.DURATION_CEILING);
+  }
+
+  /** Roda antes da primeira tarefa agendada: a idade de cada controle não espera a rodada. */
+  @Bean
+  SmartInitializingSingleton keystoreLastSuccesses(KeystoreRewrite rewrite) {
+    return rewrite::publishLastSuccesses;
   }
 
   @Bean

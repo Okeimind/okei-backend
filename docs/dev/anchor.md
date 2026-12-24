@@ -42,7 +42,7 @@ A mensagem nomeia a propriedade e o limite, sem o valor configurado. Nenhum valo
 
 O `cron` é percorrido pelos disparos dos 7 dias seguintes à subida, em UTC, até o primeiro depois da janela. A expressão `-`, que desliga o agendamento, a que nunca dispara e a que deixa passar mais que o teto entre dois disparos são recusadas. Uma expressão que só abre um intervalo maior depois dessa janela, como a que pula os dias 29 a 31, sobe quando a janela não alcança esses dias; a falta de execução aparece depois, pela idade da última.
 
-No modo local os valores são livres, e só o `worker` tem essa recusa. Ela cobre a configuração. O controle parado por outra causa, como o processo fora do ar, a trava esquecida, a TSA ou a WORM sem resposta, não é recusado: aparece pela idade da última execução. A fila de jobs não entra na tabela. `okei.jobs.enabled=false` é recusado porque tira os beans da âncora, e `okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite.
+No modo local os valores são livres, e só o `worker` tem essa recusa. Ela cobre a configuração. O controle parado por outra causa, como o processo fora do ar, a trava esquecida, a TSA ou a WORM sem resposta, não é recusado: aparece pela idade da última execução concluída (seção "Alertas e métricas"). A fila de jobs não entra na tabela. `okei.jobs.enabled=false` é recusado porque tira os beans da âncora, e `okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite.
 
 ### Leitura da trilha
 
@@ -172,8 +172,37 @@ Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nessas tabelas. O 
 |---|---|---|
 | `okei.anchor.alerts` | contador | `alert` (`anchor_gap`, `anchor_divergence`, `anchor_extra_version`, `anchor_restored_from_worm`) e `environment`, nenhum outro |
 | `okei.anchor.halted` | gauge | `environment`; 1 com parada sem reconhecimento, 0 sem ela |
+| `okei.anchor.checkpoint.last.success` | gauge | `environment`; instante do último checkpoint gravado |
+| `okei.anchor.conference.last.success` | gauge | `environment`; instante da última conferência diária concluída |
 
 O job emite `anchor_divergence`, `anchor_extra_version` e `anchor_restored_from_worm`, como métrica e como uma linha de log `WARN` (`anchor alert: alert=... environment=... checkpoint_id=... reason=...`). A conferência diária emite `anchor_divergence` (com a parada, motivo `checkpoint_differs` ou `database_ahead`; ou sem parada, motivo `worm_not_compliant`), `anchor_extra_version` (motivo `extra_version`) e `anchor_gap` (motivo `none`), na mesma linha de log, e o gauge acompanha a parada que ela grava. O log traz o ambiente, o id do checkpoint e o motivo; nunca o objeto, o carimbo, os escopos, a chave da WORM nem o payload. Cada rodada grava uma linha `anchor round` com o ambiente, o resultado, o id e as durações. A ligação ao canal de alertas segue o padrão do monitoramento.
+
+### Última execução concluída de cada controle
+
+Os alertas acima saem do próprio job, e um job que não roda não emite nada. Por isso cada controle periódico publica o instante da última execução concluída, em segundos desde a época, e quem calcula a idade é o monitoramento, fora do `worker`:
+
+| Controle | Métrica | Rótulo | Quando avança | Depois da subida |
+|---|---|---|---|---|
+| Checkpoint | `okei.anchor.checkpoint.last.success` | `environment` | Na rodada que grava um checkpoint, inclusive o de batimento | O `created_at` do último checkpoint do ambiente no banco |
+| Conferência diária | `okei.anchor.conference.last.success` | `environment` | Na conferência que chega ao fim, com ou sem alerta | Ausente até a primeira conclusão |
+| Reescrita do keystore | `okei.keystore.rewrite.round.last.success` | nenhum | Quando a última partição da rodada do dia é reescrita | O estado gravado no keystore (`docs/dev/keystore.md`) |
+| Ciclo de WAL do keystore | `okei.keystore.wal.cycle.last.success` | nenhum | Na conclusão do ciclo | O `succeeded_at` gravado no keystore |
+| Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação que lê todas as fontes, com ou sem achado | Ausente até a primeira conclusão |
+
+Execução que falha, para, é interrompida ou não tem nada a fazer não mexe no valor. A rodada do checkpoint que termina em `IDLE` também não: com cabeça nova ou com o batimento, um checkpoint sai pelo menos de hora em hora, e é a gravação que se mede. O checkpoint achado no banco e conferido com a WORM, gravado por outra instância ou regravado depois de uma queda, conta com o `created_at` dele. Um `created_at` no futuro não é publicado na subida.
+
+Antes do primeiro instante conhecido a série não existe, e ela nunca vale zero, que seria lido como uma idade de décadas. Com o banco ou o keystore fora do ar na subida, a série aparece na primeira rodada que os ler. Os gauges só existem no `worker`. Com mais de uma instância, cada uma publica o que ela mesma concluiu, e vale o maior valor entre elas. Nenhum traz chave de objeto, `key_ref`, id de checkpoint, carimbo nem escopo.
+
+O alerta sobre essas séries é o `security_control_stale`, com os rótulos `control` e `environment`. Ele é avaliado no monitoramento, fora deste código, e ainda não está configurado. A regra é:
+
+- dispara quando a idade da última conclusão passa do teto do controle mais a margem: 1 h 15 min para o checkpoint, 26 h para a conferência e o verificador, 24 h para a reescrita e o ciclo de WAL;
+- sem conclusão no processo e sem estado gravado, usa no lugar a idade da subida do processo, pelo `process.start.time` que o Micrometer já publica;
+- a ausência por mais de 15 min só conta na série da subida do `worker`, que mostra se ele está vivo. A da conferência e a do verificador faltam depois de toda subida, por até um dia, e isso não é alerta;
+- o reinício em laço, que nunca deixaria a idade da subida crescer, é o `worker_restart_loop`: mais de 3 mudanças do `process.start.time` do `worker` em 1 h.
+
+Há um caso que nem a série nem essa regra mostram. A conferência diária espera o intervalo inteiro antes da primeira execução, contado da subida. Um `worker` reiniciado sempre antes de completar esse intervalo nunca chega a conferir, a série continua ausente e a idade da subida não passa de 26 h. Com implantações diárias, use um `okei.audit.anchor.conference-interval` menor que o tempo entre elas.
+
+O `anchor_gap` e o `keystore_wal_cycle_overdue` continuam como estão: dizem o que aconteceu, e o `security_control_stale` diz que nada está acontecendo.
 
 ## Verificação completa contra a WORM
 

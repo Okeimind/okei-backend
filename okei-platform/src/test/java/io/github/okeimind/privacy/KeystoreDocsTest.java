@@ -58,6 +58,21 @@ class KeystoreDocsTest {
             "A recusa cobre a configuração e não o controle parado por outra causa");
   }
 
+  /** Os instantes de conclusão, o que cada um diz e o valor depois da subida. */
+  @Test
+  void guideDescribesTheLastSuccessOfEachControl() throws Exception {
+    assertThat(guide())
+        .contains(
+            "| `okei.keystore.rewrite.last.success` |",
+            "| `okei.keystore.rewrite.round.last.success` |",
+            "| `okei.keystore.wal.cycle.last.success` |",
+            "`okei.privacy.destruction.verifier.last.success`",
+            "security_control_stale",
+            "mostra o instante da partição mais antiga",
+            "A série não existe enquanto nenhum ciclo concluiu")
+        .doesNotContain("(0 se nunca concluiu)");
+  }
+
   @Test
   void guideDescribesThePartitionsTheRewriteByPartitionAndItsCeiling() throws Exception {
     assertThat(guide())

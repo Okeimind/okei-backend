@@ -169,7 +169,7 @@ O `DestructionVerifier` (`privacy`, sem tenant) cobra:
 | 3 | `key_destruction_incomplete` | Toda lápide do principal tem exatamente um evento `signer.key_destroyed`, e todo evento desse tipo tem a lápide | Não se corrige repetindo a destruição; investigação |
 | 4 | `anchor_extra_version` | Cada chave de `tombstones/` tem uma única versão | Não se corrige; investigação |
 
-O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check` da `audit`, que soma achados sem mudar os outros itens e lê os eventos pela função `list_destroyed_key_events` (`docs/dev/audit.md`). Os achados dele caem no mesmo alerta do item 2, mas repetir a destruição não os corrige: com a lápide já gravada o gancho não é chamado, e um evento sem lápide ganharia um segundo evento. Por isso a cobrança se declara não corrigível, o relatório lista esses `key_ref` em `toInvestigate`, e o log leva uma linha própria do alerta com `correctable=false` e a contagem; a linha com `correctable=true` conta só os achados que a repetição corrige. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result` e uma linha de log por alerta com o nome e a contagem. O `worker` roda o verificador uma vez por dia (`okei.privacy.destruction-verifier.cron`, padrão `0 30 3 * * *` em UTC), com ShedLock; quem chama também o roda ao fim de cada lote do expurgo e no fim do runbook.
+O item 3 (lápide e evento da trilha um para um) entra por uma `DestructionVerifier.Check` da `audit`, que soma achados sem mudar os outros itens e lê os eventos pela função `list_destroyed_key_events` (`docs/dev/audit.md`). Os achados dele caem no mesmo alerta do item 2, mas repetir a destruição não os corrige: com a lápide já gravada o gancho não é chamado, e um evento sem lápide ganharia um segundo evento. Por isso a cobrança se declara não corrigível, o relatório lista esses `key_ref` em `toInvestigate`, e o log leva uma linha própria do alerta com `correctable=false` e a contagem; a linha com `correctable=true` conta só os achados que a repetição corrige. A saída é o relatório, a métrica `okei.privacy.destruction.verifier.findings` com o rótulo `alert` (uma série por alerta, sem `key_ref` em rótulo), o contador `okei.privacy.destruction.verifier.runs` com `result`, o gauge `okei.privacy.destruction.verifier.last.success` com o instante da última verificação que chegou ao fim, com ou sem achado (ausente depois da subida até a primeira), e uma linha de log por alerta com o nome e a contagem. O `worker` roda o verificador uma vez por dia (`okei.privacy.destruction-verifier.cron`, padrão `0 30 3 * * *` em UTC), com ShedLock; quem chama também o roda ao fim de cada lote do expurgo e no fim do runbook.
 
 ## Reescrita diária
 
@@ -192,7 +192,7 @@ Fora do modo local, o `worker` não sobe com um destes `cron` desligado (`-`), i
 | `okei.keystore.rewrite.cron` | `0 */15 * * * *` | 1 h |
 | `okei.privacy.destruction-verifier.cron` | `0 30 3 * * *` | 1 dia |
 
-A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local os dois são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução. A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`. `okei.keystore.rewrite.retry-interval` não tem limite: com um valor longo, a partição que falhou só volta a ser tentada depois dele, e o que avisa é o `keystore_rewrite_overdue`.
+A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local os dois são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora, e o que a janela de 7 dias não vê, estão em `docs/dev/anchor.md`. `okei.keystore.rewrite.retry-interval` não tem limite: com um valor longo, a partição que falhou só volta a ser tentada depois dele, e o que avisa é o `keystore_rewrite_overdue`.
 
 ### Estado da rodada
 
@@ -225,7 +225,8 @@ As métricas da reescrita têm um rótulo só, `partition`, com o resto da parti
 |---|---|
 | `okei.keystore.rewrite.duration` | Duração da reescrita bem-sucedida de cada partição, que é o tempo de `ACCESS EXCLUSIVE` dela; o limiar do histograma é o teto de 5 s |
 | `okei.keystore.rewrite.slow` e o log `keystore_rewrite_slow` | Reescrita de uma partição acima do teto de 5 s |
-| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida de cada partição, em segundos desde a época. O alerta de verdade é sobre ela: agora menos o valor de cada partição acima de 24 h, o que pega também o agendamento que não roda |
+| `okei.keystore.rewrite.last.success` | Instante da última reescrita bem-sucedida de cada partição, em segundos desde a época. A série da partição não existe enquanto ela não tem reescrita gravada |
+| `okei.keystore.rewrite.round.last.success` | Instante em que a rodada do dia terminou, em segundos desde a época, sem rótulo: o da última partição que faltava, pela mesma regra que pede o ciclo de WAL. É o valor do controle no `security_control_stale`, que pega também o agendamento que não roda (`docs/dev/anchor.md`) |
 | `okei.keystore.rewrite.overdue.flag`, `okei.keystore.rewrite.overdue` e o log `keystore_rewrite_overdue` | Sinal da própria rodada, partição a partição: a última reescrita bem-sucedida da partição tem 24 h ou mais (ou a subida da instância, se nunca houve uma). O limite é 24 h exatas por partição, sem margem; o reinício não zera a contagem |
 | `okei.keystore.rewrite.failures` | Reescritas de uma partição que falharam |
 | `okei.keystore.rewrite.incomplete` e `okei.keystore.rewrite.dead.rows.kept` | Reescrita que teve de copiar tupla morta, e quantas; não conta como sucesso |
@@ -235,8 +236,10 @@ As métricas da reescrita têm um rótulo só, `partition`, com o resto da parti
 | `okei.keystore.wal.cycle.overdue.flag`, `okei.keystore.wal.cycle.overdue` e o log `keystore_wal_cycle_overdue` | Ciclo de WAL pendente há 24 h ou mais, contadas de `pending_since` (o fim da rodada), sem margem, como o da reescrita; inclui o segmento retido por slot ou `wal_keep_size`. O flag volta a 0 na conclusão |
 | `okei.keystore.wal.cycle.switches` | Trocas de segmento feitas pelo ciclo |
 | `okei.keystore.wal.cycle.ring` | O K lido no último ciclo |
-| `okei.keystore.wal.cycle.last.success` | Instante da última conclusão do ciclo, em segundos desde a época (0 se nunca concluiu) |
+| `okei.keystore.wal.cycle.last.success` | Instante da última conclusão do ciclo, em segundos desde a época. A série não existe enquanto nenhum ciclo concluiu |
 | `okei.keystore.wal.cycle.failures` | Tentativas do ciclo que não concluíram |
+
+Na subida do `worker`, antes da primeira rodada, os três instantes de conclusão saem do estado gravado no keystore. Se a subida cai no meio de uma rodada do dia, ou com uma partição atrasada, o fim da última rodada inteira não está gravado, e o `okei.keystore.rewrite.round.last.success` mostra o instante da partição mais antiga. Com alguma partição sem nenhuma reescrita gravada, ele não existe. Com o keystore fora do ar na subida, os três aparecem na primeira rodada que o ler.
 
 As métricas do ciclo de WAL não têm rótulo. Nenhuma métrica, log ou mensagem de falha do ciclo traz LSN, nome de segmento ou nome de arquivo do `pg_wal`; a falha sai com o desfecho (`RETAINED`, `NO_SWITCH`, `RING_NOT_PASSED` ou `FAILED`), o número de trocas e o SQLSTATE.
 

@@ -1,8 +1,11 @@
 package io.github.okeimind.audit.anchor;
 
+import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
+import java.time.Instant;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.Map;
@@ -18,7 +21,10 @@ import org.slf4j.LoggerFactory;
  *   <li>{@code okei.anchor.alerts}: contador com os rótulos {@code alert} (os quatro de {@link
  *       AnchorAlert}) e {@code environment}, e nenhum outro;
  *   <li>{@code okei.anchor.halted}: gauge por {@code environment}, 1 com parada sem reconhecimento
- *       e 0 sem ela.
+ *       e 0 sem ela;
+ *   <li>{@code okei.anchor.checkpoint.last.success} e {@code okei.anchor.conference.last.success}:
+ *       gauges por {@code environment} com o instante do último checkpoint gravado e o da última
+ *       conferência concluída, em segundos desde a época. Sem nenhum conhecido, a série não existe.
  * </ul>
  *
  * <p>O log traz o ambiente, o id do checkpoint e o motivo; nunca o objeto, o carimbo, os escopos, a
@@ -28,11 +34,15 @@ public final class AnchorMetrics {
 
   static final String ALERTS = "okei.anchor.alerts";
   static final String HALTED = "okei.anchor.halted";
+  static final String CHECKPOINT_LAST_SUCCESS = "okei.anchor.checkpoint.last.success";
+  static final String CONFERENCE_LAST_SUCCESS = "okei.anchor.conference.last.success";
 
   private static final Logger LOG = LoggerFactory.getLogger(AnchorMetrics.class);
 
   private final Map<String, Map<AnchorAlert, Counter>> counters = new HashMap<>();
   private final Map<String, AtomicInteger> halted = new HashMap<>();
+  private final Map<String, LastSuccessGauge> checkpoints = new HashMap<>();
+  private final Map<String, LastSuccessGauge> conferences = new HashMap<>();
 
   public AnchorMetrics(MeterRegistry registry) {
     for (String environment : CheckpointWorm.ENVIRONMENTS) {
@@ -53,6 +63,21 @@ public final class AnchorMetrics {
           .description("Parada da âncora sem reconhecimento (1) ou sem parada (0)")
           .tag("environment", environment)
           .register(registry);
+      Tags tags = Tags.of("environment", environment);
+      checkpoints.put(
+          environment,
+          new LastSuccessGauge(
+              registry,
+              CHECKPOINT_LAST_SUCCESS,
+              "Instante do último checkpoint gravado, em segundos desde a época",
+              tags));
+      conferences.put(
+          environment,
+          new LastSuccessGauge(
+              registry,
+              CONFERENCE_LAST_SUCCESS,
+              "Instante da última conferência diária concluída, em segundos desde a época",
+              tags));
     }
   }
 
@@ -82,5 +107,15 @@ public final class AnchorMetrics {
   /** Estado da parada do ambiente. */
   void halted(String environment, boolean value) {
     halted.get(environment).set(value ? 1 : 0);
+  }
+
+  /** O ambiente tem um checkpoint gravado neste instante. Um anterior ao conhecido não conta. */
+  void checkpointed(String environment, Instant at) {
+    checkpoints.get(environment).advance(at);
+  }
+
+  /** A conferência do ambiente terminou neste instante. */
+  void conferred(String environment, Instant at) {
+    conferences.get(environment).advance(at);
   }
 }

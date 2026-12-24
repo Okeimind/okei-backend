@@ -1,8 +1,10 @@
 package io.github.okeimind.privacy.internal.keys;
 
+import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -44,8 +46,9 @@ import org.slf4j.LoggerFactory;
  * <p>O estado fica no keystore e sobrevive à queda do {@code worker}: {@code pending_since} é o fim
  * da rodada que pediu o ciclo, gravado na transação do sucesso da última partição pendente, e só
  * volta a nulo na conclusão, que grava {@code succeeded_at}. O alerta {@value #OVERDUE_ALERT} sai
- * quando {@code pending_since} tem 24 h ou mais. As métricas não têm rótulo, e nenhum log, exceção
- * ou métrica traz LSN, nome de segmento nem nome de arquivo do {@code pg_wal}.
+ * quando {@code pending_since} tem 24 h ou mais. {@value #LAST_SUCCESS_METRIC} sai de {@code
+ * succeeded_at} e não existe antes do primeiro ciclo concluído. As métricas não têm rótulo, e
+ * nenhum log, exceção ou métrica traz LSN, nome de segmento nem nome de arquivo do {@code pg_wal}.
  */
 public final class KeystoreWalCycle {
 
@@ -101,7 +104,7 @@ public final class KeystoreWalCycle {
   private final Duration retryInterval;
   private final Counter switchesCounter;
   private final AtomicLong ringGauge = new AtomicLong();
-  private final AtomicLong lastSuccessGauge = new AtomicLong();
+  private final LastSuccessGauge lastSuccessGauge;
   private final AtomicLong overdueGauge = new AtomicLong();
   private volatile @Nullable Instant lastFailure;
   private volatile Optional<Instant> lastKnownPending = Optional.empty();
@@ -119,8 +122,18 @@ public final class KeystoreWalCycle {
     this.retryInterval = retryInterval;
     this.switchesCounter = registry.counter(SWITCHES_METRIC);
     gauge(RING_METRIC, ringGauge);
-    gauge(LAST_SUCCESS_METRIC, lastSuccessGauge);
+    this.lastSuccessGauge =
+        new LastSuccessGauge(
+            registry,
+            LAST_SUCCESS_METRIC,
+            "Instante do último ciclo de WAL do keystore concluído, em segundos desde a época",
+            Tags.empty());
     gauge(OVERDUE_FLAG_METRIC, overdueGauge);
+  }
+
+  /** Publica o instante do último ciclo concluído, lido do keystore, sem fazer ciclo nenhum. */
+  void publishLastSuccess() throws SQLException {
+    state().succeededAt().ifPresent(lastSuccessGauge::set);
   }
 
   /** Faz o ciclo se há pedido pendente e confere o atraso. */
@@ -134,7 +147,7 @@ public final class KeystoreWalCycle {
           .log("keystore WAL cycle state could not be read: SQLSTATE {}", sqlState(e));
       return finish(Outcome.FAILED, 0, 0, lastKnownPending);
     }
-    state.succeededAt().ifPresent(at -> lastSuccessGauge.set(at.getEpochSecond()));
+    state.succeededAt().ifPresent(lastSuccessGauge::set);
     if (state.pendingSince() == null) {
       lastFailure = null;
       return finish(Outcome.NOT_PENDING, 0, 0, Optional.empty());
@@ -148,7 +161,7 @@ public final class KeystoreWalCycle {
     Attempt attempt = cycle(state.pendingSince());
     if (attempt.outcome() == Outcome.COMPLETED) {
       lastFailure = null;
-      lastSuccessGauge.set(attempt.completedAt().getEpochSecond());
+      lastSuccessGauge.set(attempt.completedAt());
       LOG.atInfo()
           .addKeyValue("switches", attempt.switches())
           .addKeyValue("ring", attempt.ring())

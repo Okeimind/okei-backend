@@ -197,6 +197,7 @@ public final class DestructionFixture {
         new JdbcSignerKeyTombstoneRepository(main),
         worm,
         new io.micrometer.core.instrument.simple.SimpleMeterRegistry(),
+        Clock.fixed(java.time.Instant.parse("2026-12-12T23:00:00Z"), java.time.ZoneOffset.UTC),
         checks);
   }
 

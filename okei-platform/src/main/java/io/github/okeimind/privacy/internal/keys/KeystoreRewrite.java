@@ -2,6 +2,7 @@ package io.github.okeimind.privacy.internal.keys;
 
 import io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier.Finding;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRewriteRepository.State;
+import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
@@ -28,6 +29,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.IntStream;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -59,6 +61,11 @@ import org.slf4j.LoggerFactory;
  * com 24 h ou mais, emite o alerta {@value #OVERDUE_ALERT} com o rótulo da partição. Os rótulos das
  * métricas são só {@code partition}, com o resto (0 a 15) ou {@code other}.
  *
+ * <p>{@value #ROUND_LAST_SUCCESS_METRIC}, sem rótulo, é o instante em que a rodada do dia terminou:
+ * o da reescrita da última partição que faltava, pela mesma regra que pede o ciclo de WAL (nenhum
+ * resto sem reescrita bem-sucedida nas últimas 23 h). Com uma partição falhando, ele não avança.
+ * Sem reescrita conhecida, nem ele nem o de cada partição existem.
+ *
  * <p>Depois das partições, a rodada faz o ciclo de WAL ({@link KeystoreWalCycle}) quando a
  * transação do sucesso da última partição pendente do dia o pediu, ou quando um ciclo anterior
  * ficou pendente; ela também confere o atraso dele.
@@ -67,6 +74,7 @@ public final class KeystoreRewrite {
 
   public static final String DURATION_METRIC = "okei.keystore.rewrite.duration";
   public static final String LAST_SUCCESS_METRIC = "okei.keystore.rewrite.last.success";
+  public static final String ROUND_LAST_SUCCESS_METRIC = "okei.keystore.rewrite.round.last.success";
   public static final String FAILURES_METRIC = "okei.keystore.rewrite.failures";
   public static final String OVERDUE_METRIC = "okei.keystore.rewrite.overdue";
   public static final String OVERDUE_FLAG_METRIC = "okei.keystore.rewrite.overdue.flag";
@@ -169,7 +177,8 @@ public final class KeystoreRewrite {
   private final KeystorePartitionVerifier verifier;
   private final @Nullable KeystoreWalCycle walCycle;
   private final Instant started;
-  private final Map<String, AtomicLong> lastSuccessGauges = new ConcurrentHashMap<>();
+  private final LastSuccessGauge roundLastSuccess;
+  private final Map<String, LastSuccessGauge> lastSuccessGauges = new ConcurrentHashMap<>();
   private final Map<String, AtomicLong> overdueGauges = new ConcurrentHashMap<>();
   private volatile Map<Integer, State> lastKnown = Map.of();
 
@@ -218,9 +227,30 @@ public final class KeystoreRewrite {
     this.verifier = new KeystorePartitionVerifier(maintainer, registry, lockTimeout);
     this.started = clock.instant();
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
-      String label = Integer.toString(remainder);
-      lastSuccessGauge(label);
-      overdueGauge(label);
+      overdueGauge(Integer.toString(remainder));
+    }
+    this.roundLastSuccess =
+        new LastSuccessGauge(
+            registry,
+            ROUND_LAST_SUCCESS_METRIC,
+            "Instante do fim da última rodada diária da reescrita, em segundos desde a época",
+            Tags.empty());
+  }
+
+  /**
+   * Publica, na subida, os instantes gravados no keystore: o da rodada do dia, o de cada partição e
+   * o do ciclo de WAL. Com o keystore fora do ar, as séries ficam ausentes até a primeira rodada
+   * que o ler.
+   */
+  public void publishLastSuccesses() {
+    try {
+      publish(states.states());
+      if (walCycle != null) {
+        walCycle.publishLastSuccess();
+      }
+    } catch (SQLException | RuntimeException e) {
+      // Só a classe: a mensagem pode trazer detalhe do banco
+      LOG.warn("keystore last successes not read at startup: {}", e.getClass().getName());
     }
   }
 
@@ -265,6 +295,7 @@ public final class KeystoreRewrite {
       }
     }
     lastKnown = Map.copyOf(known);
+    publish(known);
     Set<String> overdue = overdue(partitions, known);
     return new Round(List.copyOf(results), verified, findings, overdue, walCycle());
   }
@@ -418,6 +449,35 @@ public final class KeystoreRewrite {
   }
 
   /**
+   * Publica o instante de cada partição com reescrita gravada e o da rodada do dia. Com os 16
+   * restos reescritos em menos de 23 h, a rodada terminou no instante do último. Fora disso ela
+   * está em curso ou tem partição atrasada, e o valor não muda; se o processo ainda não conhece
+   * nenhum, porque acabou de subir, publica o instante da partição mais antiga, que não esconde a
+   * idade de nenhuma. Se algum resto nunca teve reescrita bem-sucedida, não publica nada.
+   */
+  private void publish(Map<Integer, State> known) {
+    known.forEach((remainder, state) ->
+        state.lastSuccess().ifPresent(at -> lastSuccessGauge(Integer.toString(remainder)).set(at)));
+    List<Instant> successes =
+        IntStream.range(0, SignerKeyPartition.MODULUS)
+            .mapToObj(known::get)
+            .filter(Objects::nonNull)
+            .flatMap(state -> state.lastSuccess().stream())
+            .sorted()
+            .toList();
+    if (successes.size() < SignerKeyPartition.MODULUS) {
+      return;
+    }
+    Instant oldest = successes.getFirst();
+    Instant newest = successes.getLast();
+    if (Duration.between(oldest, newest).compareTo(MIN_INTERVAL) < 0) {
+      roundLastSuccess.advance(newest);
+    } else {
+      roundLastSuccess.setIfUnknown(oldest);
+    }
+  }
+
+  /**
    * Confere a idade da última reescrita bem-sucedida de cada partição listada e de cada resto com
    * estado, e alerta as que têm 24 h ou mais. Sem reescrita gravada, a referência é a subida da
    * instância.
@@ -432,7 +492,6 @@ public final class KeystoreRewrite {
     Instant now = clock.instant();
     Set<String> overdue = new TreeSet<>();
     reference.forEach((label, last) -> {
-      lastSuccessGauge(label).set(last.equals(started) ? 0 : last.getEpochSecond());
       boolean late = Duration.between(last, now).compareTo(OVERDUE_AFTER) >= 0;
       overdueGauge(label).set(late ? 1 : 0);
       if (late) {
@@ -534,8 +593,15 @@ public final class KeystoreRewrite {
     return Tags.of(PARTITION_TAG, label);
   }
 
-  private AtomicLong lastSuccessGauge(String label) {
-    return lastSuccessGauges.computeIfAbsent(label, key -> gauge(LAST_SUCCESS_METRIC, key));
+  private LastSuccessGauge lastSuccessGauge(String label) {
+    return lastSuccessGauges.computeIfAbsent(
+        label,
+        key ->
+            new LastSuccessGauge(
+                registry,
+                LAST_SUCCESS_METRIC,
+                "Instante da última reescrita da partição, em segundos desde a época",
+                tags(key)));
   }
 
   private AtomicLong overdueGauge(String label) {
