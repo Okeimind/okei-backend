@@ -1967,9 +1967,12 @@ components:
         fração em campo inteiro e número fora da faixa do tipo.
         Nas regras de cada campo, os itens vêm na ordem dos campos no esquema
         da operação, com os elementos de uma lista em ordem crescente de
-        índice. Com parâmetro e corpo inválidos na mesma requisição, vêm
-        primeiro os parâmetros, na ordem em que a operação os declara, e
-        depois o corpo. O corte em 20 vale sobre essa ordem. Os motivos são
+        índice. Um parâmetro ausente ou fora do tipo declarado é recusado
+        antes de o corpo ser conferido, e a resposta traz só o primeiro
+        parâmetro nessa situação. Um parâmetro presente e do tipo certo que
+        falha numa regra sai junto com o corpo: primeiro os parâmetros, na
+        ordem em que a operação os declara, e depois o corpo. O corte em 20
+        vale sobre essa ordem. Os motivos são
         `required` (campo obrigatório ausente, nulo, vazio ou só com
         espaços; texto ou lista vazios são sempre `required`), `too_short` e
         `too_long` (texto ou lista não vazios abaixo do mínimo ou acima do

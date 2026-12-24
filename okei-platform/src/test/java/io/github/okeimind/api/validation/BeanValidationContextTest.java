@@ -277,6 +277,48 @@ class BeanValidationContextTest {
     assertThat(fields(body)).containsExactly("other:unknown_field");
   }
 
+  /**
+   * O Spring recusa o parâmetro ausente ou de tipo errado ao ler os argumentos, antes de validar, e
+   * para no primeiro: ele sai sozinho, sem o outro parâmetro nem os itens do corpo.
+   */
+  @Test
+  void firstMissingOrMistypedParameterIsRefusedAlone() throws Exception {
+    String counted = "/v1/test/validation/counted-before";
+
+    // Ausente, com o corpo inválido.
+    assertThat(fields(refused(post(WIDE_BETWEEN + "?until=ok", wideBody(3), Map.of()))))
+        .containsExactly("after:required");
+    assertThat(fields(refused(post(counted + "?count=1", "{}", Map.of()))))
+        .containsExactly("size:required");
+    // Dois na mesma situação: só o primeiro da declaração.
+    assertThat(fields(refused(post(WIDE_BETWEEN, wideBody(3), Map.of()))))
+        .containsExactly("until:required");
+    assertThat(fields(refused(post(counted, "{}", Map.of())))).containsExactly("count:required");
+    assertThat(fields(refused(post(counted + "?size=x", "{}", Map.of()))))
+        .containsExactly("count:required");
+    assertThat(fields(refused(post(counted + "?count=x", "{}", Map.of()))))
+        .containsExactly("count:invalid_format");
+    assertThat(fields(refused(post(counted + "?size=x&count=x", "{}", Map.of()))))
+        .containsExactly("count:invalid_format");
+    // Ausente junto de outro presente e fora da regra.
+    assertThat(fields(refused(post(WIDE_BETWEEN + "?until=long", wideBody(3), Map.of()))))
+        .containsExactly("after:required");
+  }
+
+  /**
+   * Sem restrição em parâmetro, o corpo é validado ao ser lido: declarado antes, a recusa dele sai
+   * primeiro, também sozinha. Por isso o guia manda declarar os parâmetros antes do corpo.
+   */
+  @Test
+  void bodyDeclaredBeforeAnUnconstrainedParameterIsRefusedFirst() throws Exception {
+    JsonNode body = refused(post("/v1/test/validation/counted-after?count=x", "{}", Map.of()));
+
+    assertThat(fields(body)).noneMatch(item -> item.startsWith("count:")).isNotEmpty();
+    // A leitura estrita do corpo declarado antes também recusa antes de olhar o parâmetro.
+    assertThat(fields(refused(post(WIDE_BETWEEN, "{\"other\": 1}", Map.of()))))
+        .containsExactly("other:unknown_field");
+  }
+
   /** Itens de {@code count} campos a partir do {@code w<first>}, na ordem da declaração. */
   private static List<String> wide(int first, int count) {
     return IntStream.range(0, count)

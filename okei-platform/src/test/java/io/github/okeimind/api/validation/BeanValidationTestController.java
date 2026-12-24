@@ -146,4 +146,24 @@ class BeanValidationTestController {
       @RequestParam("after") @Size(max = 2) String after) {
     return createWide(body);
   }
+
+  /** Parâmetros sem restrição, declarados antes do corpo. */
+  @PostMapping("/counted-before")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createCountedBefore(
+      @RequestParam("count") int count,
+      @RequestParam("size") int size,
+      @Valid @RequestBody NewNote body) {
+    return create(body);
+  }
+
+  /** Parâmetro sem restrição, declarado depois do corpo. */
+  @PostMapping("/counted-after")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createCountedAfter(
+      @Valid @RequestBody NewNote body, @RequestParam("count") int count) {
+    return create(body);
+  }
 }

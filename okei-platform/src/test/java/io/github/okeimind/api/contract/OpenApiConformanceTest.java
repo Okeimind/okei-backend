@@ -168,7 +168,8 @@ class OpenApiConformanceTest {
     assertThat(text)
         .contains(
             "nesta ordem: `required`, `too_short`, `too_long`, `out_of_range`, `invalid_format`.")
-        .contains("na ordem dos campos no esquema da operação");
+        .contains("na ordem dos campos no esquema da operação")
+        .contains("a resposta traz só o primeiro parâmetro nessa situação");
     assertThat(unknownReasons(text)).isEmpty();
     assertThat(unknownReasons(text + " O motivo `not_blank` ou `size`."))
         .containsExactly("not_blank", "size");
