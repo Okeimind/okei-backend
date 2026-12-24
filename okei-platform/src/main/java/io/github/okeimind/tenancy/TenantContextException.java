@@ -23,6 +23,12 @@ public class TenantContextException extends RuntimeException {
     SCOPE_CHANGED("the current transaction already has a different tenant context"),
     /** Escopo incompleto ou inválido, recusado pela aplicação ou pelo banco. */
     INVALID_SCOPE("the tenant scope is incomplete or invalid"),
+    /**
+     * A troca de escopo na mesma transação aceita só outro escopo {@code org} da organização já
+     * aberta.
+     */
+    SWITCH_REFUSED(
+        "the scope switch accepts only another organization-wide scope of the same tenant"),
     /** O banco não abriu o contexto por outro motivo. */
     OPEN_FAILED("the tenant context could not be opened");
 
