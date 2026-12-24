@@ -45,6 +45,14 @@ public non-sealed interface PhasedJobHandler<V, R> extends TypedJobHandler {
   void apply(Job job, EphemeralValue<V> value, R result) throws Exception;
 
   /**
+   * Prazo da transação de {@link #prepare}, de 5 segundos se o tratador não disser outro. A fase é
+   * curta: ela gasta o lease antes de a chamada começar.
+   */
+  default Duration prepareDeadline() {
+    return Duration.ofSeconds(5);
+  }
+
+  /**
    * Prazo máximo de {@link #call}, somados os prazos do cliente que ela usa. Quem o faz valer é o
    * cliente; aqui ele entra na conta do lease.
    */
@@ -52,7 +60,7 @@ public non-sealed interface PhasedJobHandler<V, R> extends TypedJobHandler {
 
   /**
    * Prazo da transação de {@link #apply}. A fila só sobe com {@code okei.jobs.lease} maior que a
-   * soma dele com {@link #callDeadline()}.
+   * soma dos três prazos.
    */
   Duration applyDeadline();
 }

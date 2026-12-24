@@ -20,6 +20,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.LongSupplier;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -53,6 +54,7 @@ public class JobRunner {
   private final Backoff backoff;
   private final int batchSize;
   private final Duration lease;
+  private final LongSupplier nanoTime;
 
   public JobRunner(
       JobStore store,
@@ -62,6 +64,21 @@ public class JobRunner {
       Backoff backoff,
       int batchSize,
       Duration lease) {
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime);
+  }
+
+  /**
+   * @param nanoTime relógio monotônico, em nanossegundos, que mede quanto do lease já passou
+   */
+  JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      LongSupplier nanoTime) {
     this.store = store;
     this.tenants = tenants;
     this.handlers = byType(handlers);
@@ -69,6 +86,7 @@ public class JobRunner {
     this.backoff = backoff;
     this.batchSize = batchSize;
     this.lease = lease;
+    this.nanoTime = nanoTime;
     for (TypedJobHandler handler : this.handlers.values()) {
       if (handler instanceof PhasedJobHandler<?, ?> phased) {
         requireLeaseLongerThanTheDeadlines(phased, lease);
@@ -117,12 +135,14 @@ public class JobRunner {
     }
     int count = 0;
     while (count < batchSize) {
+      // Antes da reivindicação: a medida nunca é menor que o tempo já gasto do lease no banco.
+      long claimedAt = nanoTime.getAsLong();
       var claimed = store.claim(type, 1, lease);
       if (claimed.isEmpty()) {
         break;
       }
       ClaimedJob job = claimed.getFirst();
-      process(job, () -> runPhases(handler, job));
+      process(job, () -> runPhases(handler, job, claimedAt));
       count++;
     }
     return count;
@@ -199,22 +219,32 @@ public class JobRunner {
     return stored;
   }
 
-  private <V, R> void runPhases(PhasedJobHandler<V, R> handler, ClaimedJob claimed) {
+  private <V, R> void runPhases(
+      PhasedJobHandler<V, R> handler, ClaimedJob claimed, long claimedAt) {
     // Guardado assim que prepare devolve: o descarte vale também quando a primeira fase falha
     // depois disso, na segunda conferência do lease ou no COMMIT.
     var held = new AtomicReference<@Nullable EphemeralValue<V>>();
     try {
       Job job =
-          tenants.call(claimed.scope(), status -> prepare(handler, claimed, held)).orElse(null);
+          tenants
+              .call(
+                  claimed.scope(),
+                  transactionWithin(handler.prepareDeadline()),
+                  status -> prepare(handler, claimed, held))
+              .orElse(null);
       EphemeralValue<V> value = held.get();
       if (job == null || value == null) {
         return;
+      }
+      if (nanoTime.getAsLong() - claimedAt >= lease.toNanos()) {
+        // Outro worker já pode ter o job. A chamada sairia fora da reserva.
+        throw new LeaseLostException();
       }
       R result =
           phase(() -> Objects.requireNonNull(handler.call(job, value), "result of the call"));
       tenants.run(
           claimed.scope(),
-          applyTransaction(handler),
+          transactionWithin(handler.applyDeadline()),
           status -> {
             // Concluir primeiro prende a linha do job e confere o token: sem o lease, o tratador
             // não chega a gravar. Se ele falhar, a conclusão é desfeita junto.
@@ -259,9 +289,9 @@ public class JobRunner {
     }
   }
 
-  private static TransactionDefinition applyTransaction(PhasedJobHandler<?, ?> handler) {
+  private static TransactionDefinition transactionWithin(Duration deadline) {
     var definition = new DefaultTransactionDefinition();
-    definition.setTimeout(Math.toIntExact(wholeSeconds(handler.applyDeadline()).toSeconds()));
+    definition.setTimeout(Math.toIntExact(wholeSeconds(deadline).toSeconds()));
     return definition;
   }
 
@@ -272,15 +302,16 @@ public class JobRunner {
 
   private static void requireLeaseLongerThanTheDeadlines(
       PhasedJobHandler<?, ?> handler, Duration lease) {
+    Duration prepare = handler.prepareDeadline();
     Duration call = handler.callDeadline();
     Duration apply = handler.applyDeadline();
-    if (!call.isPositive() || !apply.isPositive()) {
+    if (!prepare.isPositive() || !call.isPositive() || !apply.isPositive()) {
       throw new IllegalStateException(
           "the deadlines of job type " + handler.type() + " must be positive");
     }
-    if (lease.compareTo(call.plus(wholeSeconds(apply))) <= 0) {
+    if (lease.compareTo(wholeSeconds(prepare).plus(call).plus(wholeSeconds(apply))) <= 0) {
       throw new IllegalStateException(
-          "okei.jobs.lease must be longer than the call and apply deadlines of job type "
+          "okei.jobs.lease must be longer than the sum of the deadlines of job type "
               + handler.type());
     }
   }

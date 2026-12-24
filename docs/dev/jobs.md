@@ -19,14 +19,14 @@ O `PhasedJobHandler` só é aceito no perfil `worker`. Em qualquer outro perfil 
 
 | Fase | Método | Transação | Pode | Não pode |
 |---|---|---|---|---|
-| 1 | `prepare(job)` | Transação curta no escopo `account` do job, com `COMMIT` no fim | Gravar o que reconhece a repetição, limitar as tentativas, gerar o valor da chamada | Chamar serviço externo |
+| 1 | `prepare(job)` | Transação curta no escopo `account` do job, com o prazo de `prepareDeadline()` e `COMMIT` no fim | Gravar o que reconhece a repetição, limitar as tentativas, gerar o valor da chamada | Chamar serviço externo |
 | 2 | `call(job, value)` | Nenhuma, e nenhuma conexão do pool emprestada | Chamar o serviço e devolver o resultado | Usar o banco, abrir transação, devolver `null` |
 | 3 | `apply(job, value, result)` | Transação nova no mesmo escopo, com o prazo de `applyDeadline()` | Gravar o resultado | Chamar serviço externo |
 
 O `JobRunner` encadeia as fases:
 
 1. A fase 1 confere o lease antes de chamar `prepare` e de novo depois. Se outro worker pegou o job nesse meio tempo, a transação é desfeita e a chamada não acontece.
-2. A fase 2 começa depois do `COMMIT` da fase 1. A conexão já voltou ao pool, e uma chamada lenta não segura nenhuma.
+2. A fase 2 começa depois do `COMMIT` da fase 1, se o lease ainda vale pelo relógio monotônico do processo, contado de antes da reivindicação. Se já passou, a chamada não acontece e o job fica para quem o reivindicar. A conexão já voltou ao pool, e uma chamada lenta não segura nenhuma.
 3. A fase 3 começa por `complete_job`, com o token de lease. Se o token não confere, `apply` não é chamado e nada é gravado: a tentativa atrasada não sobrescreve a que concluiu nem a que está rodando. Se confere, `apply` grava na mesma transação da conclusão, e a falha dele desfaz as duas coisas.
 
 Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma transação já aberta, porque a fase 1 ficaria sem `COMMIT` próprio.
@@ -35,11 +35,11 @@ Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma tran
 
 ## O lease e a soma dos prazos
 
-`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. `applyDeadline()` é o prazo da transação da fase 3: o banco cancela o comando que passa dele e o job é repetido. O prazo conta em segundos, e a fração sobe.
+`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. `prepareDeadline()`, de 5 segundos se o tratador não disser outro, e `applyDeadline()` são os prazos das transações das fases 1 e 3: o banco cancela o comando que passa do prazo e o job é repetido. Os dois contam em segundos, e a fração sobe.
 
-`okei.jobs.lease` precisa ser maior que a soma dos dois, e a aplicação não sobe se não for. O prazo de `call` quem faz valer é o cliente: o `JobRunner` não interrompe a chamada. A fase 1 também gasta lease e não entra na conta; por isso o lease leva folga e `prepare` é curto.
+`okei.jobs.lease` precisa ser maior que a soma dos três, e a aplicação não sobe se não for. O prazo de `call` quem faz valer é o cliente: o `JobRunner` não interrompe a chamada. A espera por uma conexão do pool também gasta lease e não entra na conta; por isso o lease leva folga.
 
-Os jobs de três fases são reivindicados um por vez, cada um depois do fim do anterior, até `okei.jobs.batch-size` por volta. Assim o lease de um job não corre durante a chamada do job anterior. Dentro da mesma instância, os jobs do tipo rodam em sequência.
+Os jobs de três fases são reivindicados um por vez, cada um depois do fim do anterior, até `okei.jobs.batch-size` por volta. Assim o lease de um job não corre durante a chamada do job anterior. O laço tem uma thread só na instância, para todos os tipos: enquanto uma chamada demora, os jobs dos outros tipos também esperam.
 
 ## O valor que só existe em memória
 
@@ -66,6 +66,8 @@ O job de um worker que morreu fica com o lease. Quando o lease vence, outra exec
 | Depois da entrega e antes da fase 3 | O registro da fase 1, e o serviço já recebeu a chamada | Gera um valor novo, grava por cima e chama de novo |
 
 No último caso o serviço recebe duas chamadas. Com um código de uso único, o destinatário recebe dois valores e só o último vale, porque o HMAC guardado é o do último. O modo não evita a segunda entrega: este é um limite declarado, e o tratador o contém com o limite de tentativas.
+
+A segunda entrega também acontece sem queda, quando o lease vence com a tentativa ainda na chamada e outro worker pega o job. O último valor é o da última tentativa que gravou o HMAC, e a ordem de chegada pode ser outra: o código que vale pode chegar antes do que não vale.
 
 `prepare` só sobrescreve o registro enquanto ele estiver pendente (`UPDATE ... WHERE status = 'pending'`). Se nenhuma linha mudou, alguém já o fechou, e o tratador encerra com `PermanentJobFailureException`.
 

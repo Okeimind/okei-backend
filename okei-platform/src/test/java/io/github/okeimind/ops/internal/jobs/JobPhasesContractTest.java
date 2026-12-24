@@ -36,6 +36,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicLong;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -62,6 +63,7 @@ class JobPhasesContractTest {
   private static final Duration LEASE = Duration.ofMinutes(1);
 
   private final List<String> steps = new ArrayList<>();
+  private final AtomicLong nanos = new AtomicLong(System.nanoTime());
   private final JobStore store = mock(JobStore.class);
   private final RecordingTenantContext tenants = new RecordingTenantContext(steps);
 
@@ -185,15 +187,16 @@ class JobPhasesContractTest {
   }
 
   @Test
-  void lastPhaseRunsWithTheDeadlineOfTheHandlerRoundedUpToTheSecond() {
+  void transactionsRunWithTheDeadlinesOfTheHandlerRoundedUpToTheSecond() {
     claimOnce(1);
     when(store.complete(any(), any())).thenReturn(true);
     StepHandler handler = new StepHandler();
+    handler.prepare = Duration.ofMillis(2001);
     handler.apply = Duration.ofMillis(1500);
 
     runner(handler).runOnce(TYPE);
 
-    assertThat(tenants.timeouts).containsExactly(TransactionDefinition.TIMEOUT_DEFAULT, 2);
+    assertThat(tenants.timeouts).containsExactly(3, 2);
   }
 
   /**
@@ -296,27 +299,67 @@ class JobPhasesContractTest {
   // Lease e reivindicação
 
   @Test
-  void leaseMustBeLongerThanTheCallAndApplyDeadlinesTogether() {
+  void leaseMustBeLongerThanTheThreeDeadlinesTogether() {
     StepHandler handler = new StepHandler();
     handler.call = Duration.ofSeconds(20);
     handler.apply = Duration.ofSeconds(10);
 
-    assertThatThrownBy(() -> runner(handler, Duration.ofSeconds(30)))
+    assertThatThrownBy(() -> runner(handler, Duration.ofSeconds(35)))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("okei.jobs.lease")
         .hasMessageContaining(TYPE);
-    assertThatCode(() -> runner(handler, Duration.ofSeconds(31))).doesNotThrowAnyException();
+    assertThatCode(() -> runner(handler, Duration.ofSeconds(36))).doesNotThrowAnyException();
   }
 
-  /** A fração do prazo da última fase sobe para o segundo, e a conta do lease usa o prazo real. */
+  /** A fração do prazo de uma transação sobe para o segundo, e a conta usa o prazo real. */
   @Test
-  void leaseCountsTheApplyDeadlineRoundedUp() {
-    StepHandler handler = new StepHandler();
-    handler.call = Duration.ofSeconds(20);
-    handler.apply = Duration.ofMillis(9100);
+  void leaseCountsTheTransactionDeadlinesRoundedUp() {
+    StepHandler roundedApply = new StepHandler();
+    roundedApply.apply = Duration.ofMillis(9100);
+    StepHandler roundedPrepare = new StepHandler();
+    roundedPrepare.prepare = Duration.ofMillis(9100);
 
-    assertThatThrownBy(() -> runner(handler, Duration.ofSeconds(30)))
+    assertThatThrownBy(() -> runner(roundedApply, Duration.ofSeconds(25)))
         .isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> runner(roundedPrepare, Duration.ofSeconds(25)))
+        .isInstanceOf(IllegalStateException.class);
+  }
+
+  /**
+   * O lease já passou quando a primeira fase termina, e nenhum outro worker pegou o job ainda. A
+   * chamada não acontece, e o job fica para quem o reivindicar.
+   */
+  @Test
+  void callDoesNotStartAfterTheLeaseHasRunOut() {
+    StepHandler handler = slowPrepare(LEASE);
+    claimOnce(1);
+
+    runner(handler).runOnce(TYPE);
+
+    assertThat(steps).containsExactly("begin", "prepare", "commit");
+    verify(store, never()).complete(any(), any());
+    verify(store, never()).reschedule(any(), any(), any());
+    assertDiscarded(handler);
+  }
+
+  @Test
+  void callStartsWhileTheLeaseHolds() {
+    claimOnce(1);
+    when(store.complete(any(), any())).thenReturn(true);
+
+    runner(slowPrepare(LEASE.minusNanos(1))).runOnce(TYPE);
+
+    assertThat(steps).contains("call", "apply");
+  }
+
+  private StepHandler slowPrepare(Duration elapsed) {
+    return new StepHandler() {
+      @Override
+      public EphemeralValue<String> prepare(Job job) throws Exception {
+        nanos.addAndGet(elapsed.toNanos());
+        return super.prepare(job);
+      }
+    };
   }
 
   @Test
@@ -325,9 +368,12 @@ class JobPhasesContractTest {
     withoutCall.call = Duration.ZERO;
     StepHandler withoutApply = new StepHandler();
     withoutApply.apply = Duration.ZERO;
+    StepHandler withoutPrepare = new StepHandler();
+    withoutPrepare.prepare = Duration.ZERO;
 
     assertThatThrownBy(() -> runner(withoutCall)).isInstanceOf(IllegalStateException.class);
     assertThatThrownBy(() -> runner(withoutApply)).isInstanceOf(IllegalStateException.class);
+    assertThatThrownBy(() -> runner(withoutPrepare)).isInstanceOf(IllegalStateException.class);
   }
 
   /** O lease de um job não corre durante a chamada externa do job anterior do mesmo lote. */
@@ -477,7 +523,8 @@ class JobPhasesContractTest {
         CLOCK,
         new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
         3,
-        lease);
+        lease,
+        nanos::get);
   }
 
   private class StepHandler implements PhasedJobHandler<String, String> {
@@ -488,6 +535,7 @@ class JobPhasesContractTest {
     private @Nullable Throwable callFailure;
     private @Nullable Throwable applyFailure;
     private @Nullable String result = "accepted";
+    private Duration prepare = Duration.ofSeconds(5);
     private Duration call = Duration.ofSeconds(10);
     private Duration apply = Duration.ofSeconds(5);
 
@@ -526,6 +574,11 @@ class JobPhasesContractTest {
       if (failure instanceof Exception exception) {
         throw exception;
       }
+    }
+
+    @Override
+    public Duration prepareDeadline() {
+      return prepare;
     }
 
     @Override

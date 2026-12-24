@@ -314,12 +314,13 @@ class JobPhasesIT {
     assertThat(challenge.recordedBy()).isEqualTo(2);
   }
 
-  /** O prazo da chamada e o da última fase do tratador de teste cabem no lease dos testes. */
+  /** Os três prazos do tratador de teste cabem no lease dos testes. */
   @Test
   void leaseOfTheTestTypeIsLongerThanItsDeadlines() {
     ChallengeHandler handler =
         new ChallengeHandler("test.lease", pool, HMAC_KEY, 5, (job, value) -> Outcome.ACCEPTED);
-    Duration deadlines = handler.callDeadline().plus(handler.applyDeadline());
+    Duration deadlines =
+        handler.prepareDeadline().plus(handler.callDeadline()).plus(handler.applyDeadline());
     assertThat(PhasedJobs.LEASE).isGreaterThan(deadlines);
   }
 
@@ -477,6 +478,52 @@ class JobPhasesIT {
     assertThat(row.status()).isEqualTo("pending");
     assertThat(Class.forName(row.lastError())).isAssignableTo(DataAccessException.class);
     assertThat(jobs.challenge(enqueued.challenge()).recordedBy()).isZero();
+  }
+
+  /** O prepare que passa do prazo é cancelado no banco, desfeito e repetido, sem chamada. */
+  @Test
+  void firstPhaseIsCancelledAtItsDeadline() throws Exception {
+    String type = "test.prepare-deadline";
+    Enqueued enqueued = jobs.enqueue(type);
+    AtomicInteger calls = new AtomicInteger();
+    JobRunner runner =
+        PhasedJobs.runner(
+            pool,
+            new ChallengeHandler(
+                type,
+                pool,
+                HMAC_KEY,
+                5,
+                (job, value) -> {
+                  calls.incrementAndGet();
+                  return Outcome.ACCEPTED;
+                }) {
+              @Override
+              public EphemeralValue<String> prepare(Job job) throws Exception {
+                EphemeralValue<String> value = super.prepare(job);
+                new JdbcTemplate(pool).execute("SELECT pg_sleep(120)");
+                return value;
+              }
+
+              @Override
+              public Duration prepareDeadline() {
+                return Duration.ofSeconds(1);
+              }
+            });
+
+    ExecutorService executor = Executors.newSingleThreadExecutor();
+    try {
+      assertThat(executor.submit(() -> runner.runOnce(type)).get(60, TimeUnit.SECONDS))
+          .isEqualTo(1);
+    } finally {
+      executor.shutdownNow();
+    }
+
+    assertThat(calls).hasValue(0);
+    JobRow row = jobs.job(enqueued.job());
+    assertThat(row.status()).isEqualTo("pending");
+    assertThat(Class.forName(row.lastError())).isAssignableTo(DataAccessException.class);
+    assertThat(jobs.challenge(enqueued.challenge()).hmac()).isNull();
   }
 
   // Lote

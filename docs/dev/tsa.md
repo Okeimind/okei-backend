@@ -58,7 +58,7 @@ A porta não repete pedido. Quem chama decide o retry, normalmente pela fila de 
 
 A porta recusa a chamada quando há transação ativa na thread, antes de abrir conexão, para a espera pela TSA não prender uma conexão do banco. O tratador de job que pede carimbo implementa `PhasedJobHandler` e chama a porta em `call`, a segunda das três fases, que roda sem transação e sem conexão do pool. `prepare` lê e grava o que for do banco antes da chamada, e `apply` grava o carimbo depois dela, com o token de lease conferido. O guia do modo é `docs/dev/jobs.md`.
 
-O `callDeadline()` desse tratador é a soma de `okei.tsa.connect-timeout` e `okei.tsa.read-timeout`, e `okei.jobs.lease` precisa ser maior que ela somada ao prazo da terceira fase; com os valores padrão, 15 segundos de chamada contra 5 minutos de lease.
+O `callDeadline()` desse tratador é a soma de `okei.tsa.connect-timeout` e `okei.tsa.read-timeout`, e `okei.jobs.lease` precisa ser maior que ela somada aos prazos das outras duas fases; com os valores padrão, 15 segundos de chamada contra 5 minutos de lease.
 
 ## Configuração
 

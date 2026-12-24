@@ -68,9 +68,22 @@ class JobPhasesDocsTest {
   @Test
   void leaseIsLongerThanTheSumOfTheDeadlines() {
     assertThat(section(guide, "O lease e a soma dos prazos"))
-        .contains("`callDeadline()`", "`applyDeadline()`", "`okei.jobs.lease`")
-        .contains("maior que a soma dos dois", "a aplicação não sobe")
+        .contains("`prepareDeadline()`", "`callDeadline()`", "`applyDeadline()`")
+        .contains("`okei.jobs.lease`", "maior que a soma dos três", "a aplicação não sobe")
         .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez");
+  }
+
+  @Test
+  void slowCallHoldsTheJobsOfEveryType() {
+    assertThat(section(guide, "O lease e a soma dos prazos"))
+        .contains("uma thread só na instância, para todos os tipos");
+  }
+
+  /** Sem queda, a ordem de chegada dos dois valores não diz qual deles vale. */
+  @Test
+  void validValueMayArriveBeforeTheOtherOne() {
+    assertThat(section(guide, "O que acontece depois de uma queda"))
+        .contains("também acontece sem queda", "pode chegar antes do que não vale");
   }
 
   @Test
