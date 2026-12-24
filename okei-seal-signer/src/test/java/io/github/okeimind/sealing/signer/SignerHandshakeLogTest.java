@@ -20,13 +20,19 @@ class SignerHandshakeLogTest {
   private final LogCapture capture = new LogCapture();
   private final List<Runnable> timers = new ArrayList<>();
   private final List<Duration> intervals = new ArrayList<>();
+  private long now = Long.MAX_VALUE - 1_000;
+  private boolean timerFails;
   private final HandshakeRefusals refusals =
       new HandshakeRefusals(
           new SignerEvents(SealEnvironment.SANDBOX),
           (interval, task) -> {
             intervals.add(interval);
             timers.add(task);
-          });
+            if (timerFails) {
+              throw new OutOfMemoryError("unable to create native thread");
+            }
+          },
+          () -> now);
 
   @AfterEach
   void stop() {
@@ -40,6 +46,7 @@ class SignerHandshakeLogTest {
   }
 
   private void endIntervals() {
+    now += Duration.ofSeconds(60).toNanos();
     List<Runnable> due = List.copyOf(timers);
     timers.clear();
     due.forEach(Runnable::run);
@@ -82,6 +89,45 @@ class SignerHandshakeLogTest {
 
     count(HandshakeRefusal.HANDSHAKE_TIMEOUT, 1);
     assertThat(capture.lines).containsExactly(line(HandshakeRefusal.HANDSHAKE_TIMEOUT, 1));
+  }
+
+  /**
+   * Como o {@code ScheduledThreadPoolExecutor} sem thread: recusa o agendamento e guarda a tarefa.
+   * As linhas continuam uma por intervalo, durante a falta e depois dela.
+   */
+  @Test
+  void aTimerThatFailsDoesNotMultiplyTheLines() {
+    timerFails = true;
+    for (int i = 0; i < 50; i++) {
+      try {
+        refusals.count(HandshakeRefusal.HANDSHAKE_LIMIT);
+      } catch (OutOfMemoryError e) {
+        // O servidor conta e segue.
+      }
+    }
+    timerFails = false;
+    assertThat(capture.lines).containsExactly(line(HandshakeRefusal.HANDSHAKE_LIMIT, 1));
+
+    for (int interval = 0; interval < 3; interval++) {
+      capture.lines.clear();
+      endIntervals();
+      count(HandshakeRefusal.HANDSHAKE_LIMIT, 10);
+      timers.forEach(Runnable::run);
+      assertThat(capture.lines).hasSize(1);
+    }
+  }
+
+  /** Sem temporizador nenhum, a recusa que chega depois do intervalo mostra a contagem. */
+  @Test
+  void theNextRefusalWritesWhatALostTimerDidNot() {
+    count(HandshakeRefusal.TLS_REFUSED, 6);
+    timers.clear();
+    capture.lines.clear();
+    now += Duration.ofSeconds(60).toNanos();
+
+    count(HandshakeRefusal.TLS_REFUSED, 1);
+
+    assertThat(capture.lines).containsExactly(line(HandshakeRefusal.TLS_REFUSED, 6));
   }
 
   @Test

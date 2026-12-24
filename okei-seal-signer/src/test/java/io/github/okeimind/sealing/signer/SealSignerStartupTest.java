@@ -15,6 +15,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -234,6 +235,20 @@ class SealSignerStartupTest {
         OperationalLimits.from(SignerProperties.of(java.util.Map.of()), Deployment.OTHER);
 
     assertThat(limits).isEqualTo(new OperationalLimits(2_000, 5_000, 5_000, 32, 4, 8, 8, 16));
+  }
+
+  /** O primeiro handshake não depende de o sistema dar a thread dos prazos na hora. */
+  @Test
+  void theDeadlineThreadIsBornWithTheServer() {
+    Set<Thread> before = Thread.getAllStackTraces().keySet();
+
+    try (SealSigner signer = rig.open()) {
+      assertThat(signer.port()).isPositive();
+      assertThat(Thread.getAllStackTraces().keySet())
+          .filteredOn(thread -> !before.contains(thread))
+          .extracting(Thread::getName)
+          .contains("seal-signer-deadline");
+    }
   }
 
   // Configuração da instância

@@ -87,9 +87,12 @@ final class SealSignerServer implements AutoCloseable {
         new HandshakeRefusals(
             events,
             (interval, task) ->
-                deadlines.schedule(task, interval.toMillis(), TimeUnit.MILLISECONDS));
+                deadlines.schedule(task, interval.toMillis(), TimeUnit.MILLISECONDS),
+            System::nanoTime);
     this.requests = new Semaphore(limits.maxConnections());
     this.deadlines.setRemoveOnCancelPolicy(true);
+    // Os prazos não podem depender de o sistema dar uma thread no meio de um ataque.
+    this.deadlines.prestartCoreThread();
   }
 
   static SealSignerServer start(
