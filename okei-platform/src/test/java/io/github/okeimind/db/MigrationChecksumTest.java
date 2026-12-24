@@ -7,10 +7,13 @@ import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.TreeSet;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -19,6 +22,10 @@ import org.junit.jupiter.api.Test;
  *
  * <p>Se este teste acusa uma migração alterada, desfaça a edição e escreva outra migração. Quem
  * cria uma migração acrescenta a linha dela no mesmo commit ({@code shasum -a 256} no arquivo).
+ *
+ * <p>A versão nova é maior que a última publicada da cadeia. O Flyway roda sem {@code outOfOrder}:
+ * num banco que já passou dela, uma versão menor faz a migração falhar. Por isso as versões puladas
+ * também ficam numa lista, e nenhuma delas volta a ser usada.
  */
 class MigrationChecksumTest {
 
@@ -53,6 +60,10 @@ class MigrationChecksumTest {
       90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
       """;
 
+  /** Versões puladas abaixo da última publicada, por cadeia. */
+  private static final Map<String, Set<Integer>> SKIPPED =
+      Map.of("migration", Set.of(8, 9, 17, 18, 20), "keystore", Set.of());
+
   private static Map<String, String> published() {
     Map<String, String> published = new TreeMap<>();
     for (String line : PUBLISHED.strip().split("\n")) {
@@ -63,8 +74,8 @@ class MigrationChecksumTest {
   }
 
   /** Arquivo mudado, sumido ou novo sem linha na lista, com a versão no texto. */
-  private static List<String> differences(Map<String, byte[]> files) {
-    Map<String, String> published = published();
+  private static List<String> differences(
+      Map<String, byte[]> files, Map<String, String> published) {
     List<String> differences = new ArrayList<>();
     published.forEach((file, sha256) -> {
       byte[] content = files.get(file);
@@ -81,6 +92,32 @@ class MigrationChecksumTest {
     return differences;
   }
 
+  /** Versão pulada que voltou, repetida, ou pulada sem estar na lista. */
+  private static List<String> versionsOutOfOrder(Set<String> files) {
+    List<String> outOfOrder = new ArrayList<>();
+    for (String chain : MigrationFiles.CHAINS) {
+      Set<Integer> skipped = SKIPPED.getOrDefault(chain, Set.of());
+      Set<Integer> versions = new TreeSet<>();
+      for (String file : files) {
+        if (!file.startsWith(chain + "/")) {
+          continue;
+        }
+        int version = MigrationFiles.version(file);
+        if (!versions.add(version)) {
+          outOfOrder.add("V" + version + " repeated: " + file);
+        } else if (skipped.contains(version)) {
+          outOfOrder.add("V" + version + " is not above the last published version: " + file);
+        }
+      }
+      for (int version = 1; version < Collections.max(versions); version++) {
+        if (!versions.contains(version) && !skipped.contains(version)) {
+          outOfOrder.add("V" + version + " skipped without being in the list: " + chain);
+        }
+      }
+    }
+    return outOfOrder;
+  }
+
   private static String sha256(byte[] content) {
     try {
       return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(content));
@@ -91,7 +128,7 @@ class MigrationChecksumTest {
 
   @Test
   void publishedMigrationsNeverChange() throws IOException {
-    assertThat(differences(MigrationFiles.contents()))
+    assertThat(differences(MigrationFiles.contents(), published()))
         .as("migração publicada não muda; escreva outra (docs/dev/implantacao-das-migracoes.md)")
         .isEmpty();
   }
@@ -108,10 +145,40 @@ class MigrationChecksumTest {
     files.remove("migration/V2__jobs.sql");
     files.put("migration/V900__bait.sql", new byte[0]);
 
-    assertThat(differences(files))
+    assertThat(differences(files, published()))
         .containsExactly(
             "V2 changed: keystore/V2__destroy_signer_key.sql",
             "V2 removed: migration/V2__jobs.sql",
             "V900 without a line: migration/V900__bait.sql");
+  }
+
+  @Test
+  void newVersionsComeAfterTheLastPublishedOne() throws IOException {
+    assertThat(versionsOutOfOrder(MigrationFiles.contents().keySet()))
+        .as("versão nova é maior que a última da cadeia (docs/dev/implantacao-das-migracoes.md)")
+        .isEmpty();
+  }
+
+  /** Iscas com a linha do checksum já na lista: ela não basta para usar uma versão pulada. */
+  @Test
+  void checkPointsToAVersionBelowTheLastPublishedOne() throws IOException {
+    Map<String, byte[]> files = MigrationFiles.contents();
+    Map<String, String> published = published();
+    for (String bait :
+        List.of(
+            "migration/V17__bait.sql",
+            "migration/V22__repeated.sql",
+            "migration/V23__next.sql",
+            "keystore/V11__bait.sql")) {
+      files.put(bait, new byte[0]);
+      published.put(bait, sha256(new byte[0]));
+    }
+
+    assertThat(differences(files, published)).isEmpty();
+    assertThat(versionsOutOfOrder(files.keySet()))
+        .containsExactly(
+            "V17 is not above the last published version: migration/V17__bait.sql",
+            "V22 repeated: migration/V22__repeated.sql",
+            "V10 skipped without being in the list: keystore");
   }
 }
