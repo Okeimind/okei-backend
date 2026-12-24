@@ -157,6 +157,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `okei.api.rate-limit.bucket-key` | | Chave do HMAC do balde, texto com pelo menos 32 bytes em UTF-8; obrigatória no papel `api` fora do modo local, gerada a cada subida no modo local |
 | `okei.api.rate-limit.store-timeout` | `200ms` | Prazo de cada requisição no limitador, contado da chegada; vencido, decide o balde local |
 | `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
+| `okei.api.rate-limit.pool-minimum-idle` | `2` | Conexões que o pool do limitador mantém sem uso, por instância |
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
 | `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale para o endereço do cliente |
@@ -184,7 +185,7 @@ O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o
 | `RemoteAddressConfigTest` | O servidor não troca o endereço da conexão pelo de um cabeçalho. |
 | `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
-| `LimiterDataSourceTest` | O pool do limitador mantém só uma conexão sem uso. |
+| `LimiterDataSourceTest` | O pool do limitador parado abre só o mínimo dele. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
 | `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
 | `BucketCeilingTest` | Teto de baldes de `key_id` na tabela, com contagem uma vez por segundo e saída das linhas vencidas. |

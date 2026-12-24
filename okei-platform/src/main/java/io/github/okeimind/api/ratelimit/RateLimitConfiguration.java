@@ -72,6 +72,7 @@ public class RateLimitConfiguration {
             database.determineUsername(),
             database.determinePassword(),
             properties.poolSize(),
+            properties.poolMinimumIdle(),
             properties.lockTimeout(),
             properties.statementTimeout());
     KeyCoalescer coalescer =

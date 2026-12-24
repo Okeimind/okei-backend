@@ -91,6 +91,23 @@ class RateLimitKeyConfigTest {
   }
 
   @Test
+  void limiterPoolWithoutIdleConnectionsRefusesTheStart() {
+    String cursor = TestCursorKeys.generated();
+    String bucket = TestCursorKeys.generated();
+
+    api(
+            HmacKeys.CURSOR_KEY + "=" + cursor,
+            HmacKeys.BUCKET_KEY + "=" + bucket,
+            "okei.api.rate-limit.pool-minimum-idle=0")
+        .run(context ->
+            assertRefused(
+                context,
+                "okei.api.rate-limit.pool-minimum-idle must be at least 1",
+                cursor,
+                bucket));
+  }
+
+  @Test
   void localModeWithoutBothKeysStartsWithTwoDifferentGeneratedKeys() {
     runner
         .withInitializer(context -> context.getEnvironment().setActiveProfiles("local", "api"))

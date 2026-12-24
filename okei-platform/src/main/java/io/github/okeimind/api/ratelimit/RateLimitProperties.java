@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param storeTimeout prazo de cada requisição no limitador, contado da chegada, com a espera no
  *     grupo da chave incluída; vencido, a requisição é decidida pelo balde local
  * @param poolSize conexões do pool próprio do limitador, e vagas do executor dele
+ * @param poolMinimumIdle conexões que esse pool mantém sem uso, prontas para a rajada depois de um
+ *     tempo parado; num pool menor que isso, o tamanho dele
  * @param lockTimeout {@code lock_timeout} da sessão das conexões do limitador; acima dele, a
  *     disputa pela linha termina em 55P03
  * @param statementTimeout {@code statement_timeout} da sessão das conexões do limitador
@@ -21,6 +23,7 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 public record RateLimitProperties(
     @DefaultValue("200ms") Duration storeTimeout,
     @DefaultValue("4") int poolSize,
+    @DefaultValue("2") int poolMinimumIdle,
     @DefaultValue("100ms") Duration lockTimeout,
     @DefaultValue("150ms") Duration statementTimeout,
     @DefaultValue("100000") int localMaxKeys) {
@@ -31,6 +34,10 @@ public record RateLimitProperties(
     positive(statementTimeout, "statement-timeout");
     if (poolSize < 1) {
       throw new IllegalArgumentException("okei.api.rate-limit.pool-size must be at least 1");
+    }
+    if (poolMinimumIdle < 1) {
+      throw new IllegalArgumentException(
+          "okei.api.rate-limit.pool-minimum-idle must be at least 1");
     }
     if (localMaxKeys < 1) {
       throw new IllegalArgumentException("okei.api.rate-limit.local-max-keys must be at least 1");

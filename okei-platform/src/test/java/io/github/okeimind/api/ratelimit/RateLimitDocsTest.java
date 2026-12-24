@@ -81,16 +81,18 @@ class RateLimitDocsTest {
     for (PropertySource<?> source : List.of(api, common)) {
       assertThat(source.getProperty("spring.datasource.hikari.maximum-pool-size")).isNull();
       assertThat(source.getProperty("okei.api.rate-limit.pool-size")).isNull();
+      assertThat(source.getProperty("okei.api.rate-limit.pool-minimum-idle")).isNull();
     }
     HikariConfig defaults = new HikariConfig();
     defaults.setJdbcUrl("jdbc:postgresql://127.0.0.1:1/none");
     defaults.validate();
     int business = defaults.getMaximumPoolSize();
     assertThat(defaults.getMinimumIdle()).isEqualTo(business);
-    int limiter =
+    RateLimitProperties limits =
         new Binder(new MapConfigurationPropertySource(Map.of()))
-            .bindOrCreate("okei.api.rate-limit", RateLimitProperties.class)
-            .poolSize();
+            .bindOrCreate("okei.api.rate-limit", RateLimitProperties.class);
+    int limiter = limits.poolSize();
+    int limiterIdle = limits.poolMinimumIdle();
     int keystore =
         (int)
             Objects.requireNonNull(
@@ -100,11 +102,15 @@ class RateLimitDocsTest {
     assertThat(section("### Conexões por instância"))
         .contains("abre até " + (business + limiter + keystore) + " conexões")
         .contains("No banco principal são até " + (business + limiter) + " por instância")
-        .contains("e " + (business + 1) + " com ela parada")
+        .contains("e " + (business + limiterIdle) + " com ela parada")
         .contains("`app_api` | " + business + ", o padrão do HikariCP | " + business + " |")
-        .contains("`app_api` | " + limiter + " | 1 |")
+        .contains("`app_api` | " + limiter + " | " + limiterIdle + " |")
         .contains("`ks_app` | " + keystore + " | " + keystore + " |")
         .contains("`max_connections = 100`");
+    assertThat(section("## Pool e executor próprios"))
+        .contains("`okei.api.rate-limit.pool-minimum-idle` (padrão " + limiterIdle + ")");
+    assertThat(section("## Propriedades"))
+        .contains("| `okei.api.rate-limit.pool-minimum-idle` | `" + limiterIdle + "` |");
   }
 
   private static PropertySource<?> resource(String name) throws IOException {
