@@ -158,7 +158,12 @@ public final class VerifyDatabase implements AutoCloseable {
 
   /** Acrescenta um evento pelo {@code append} real, numa transação própria do {@code app_api}. */
   public AppendedEvent append(Tenant tenant, AuditScope scope, Map<String, ?> data) {
-    AuditActor actor = AuditActor.operator(UUID.randomUUID());
+    return append(tenant, AuditActor.operator(UUID.randomUUID()), scope, data);
+  }
+
+  /** O mesmo, com o ator dado. */
+  public AppendedEvent append(
+      Tenant tenant, AuditActor actor, AuditScope scope, Map<String, ?> data) {
     return tenants.call(
         tenant.account(),
         status -> ActorContext.call(actor, () -> trail.append(scope, "signer.viewed", data)));

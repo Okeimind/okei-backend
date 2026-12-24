@@ -118,7 +118,9 @@ class ProofCoverageTest {
         "tenant e ambiente no hash do evento",
         "audit.AuditTenantBindingIT#sameContentInTwoAccountsHasDifferentHashes",
         "audit.AuditTenantBindingIT#sameContentInTwoEnvironmentsHasDifferentHashes",
-        "audit.AuditTenantBindingIT#scopeMovedToAnotherAccountNoLongerRecalculates");
+        "audit.AuditTenantBindingIT#scopeMovedToAnotherAccountNoLongerRecalculates",
+        "audit.verify.ChainVerifierIT"
+            + "#scopeOfTheAccountCredentialMovedToAnotherAccountFailsByTheAccountAlone");
     control(
         "evento de destruição na transação da lápide",
         "audit.KeyDestroyedEventIT#crashInsideTheTransactionUndoesTheTombstoneAndTheEvent",
@@ -226,7 +228,8 @@ class ProofCoverageTest {
             + "#keystoreRowCopiedToAnotherAccountDoesNotUnwrapForAnyOperation",
         "privacy.crypto.CryptoKeystoreIT"
             + "#keystoreRowMovedToTheOtherEnvironmentDoesNotUnwrapForAnyOperation",
-        "audit.verify.ChainVerifierIT#scopeMovedToAnotherAccountFailsInTheNewAccountContext",
+        "audit.verify.ChainVerifierIT"
+            + "#scopeOfTheAccountCredentialMovedToAnotherAccountFailsByTheAccountAlone",
         CROSSED + "objectUnderTheKeyOfTheOtherEnvironmentDiffersFromTheRow",
         CROSSED + "rowAndObjectOfTheOtherEnvironmentFailOnTheHashThePreviousAndTheStamp",
         CROSSED + "objectOfTheOtherEnvironmentInTheNextKeyHaltsTheJob");

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.audit.ActorType;
+import io.github.okeimind.audit.AuditActor;
 import io.github.okeimind.audit.AuditRejectedException;
 import io.github.okeimind.audit.AuditScope;
 import io.github.okeimind.audit.internal.EventHash;
@@ -265,8 +266,9 @@ class ChainVerifierIT {
 
   /**
    * O administrador move eventos e cabeça de um escopo para a conta irmã. No contexto da conta
-   * nova, pela RLS do {@code app_api}, a cadeia reprova porque o tenant está no corpo hasheado; o
-   * escopo não movido passa no contexto da própria conta.
+   * nova, pela RLS do {@code app_api}, a cadeia reprova; o escopo não movido passa no contexto da
+   * própria conta. Os eventos são de operador, e o {@code on_behalf_of} muda junto com a conta: é o
+   * caso seguinte que mostra que a conta sozinha basta para reprovar.
    */
   @Test
   void scopeMovedToAnotherAccountFailsInTheNewAccountContext() throws SQLException {
@@ -292,6 +294,44 @@ class ChainVerifierIT {
     assertFirstInvalid(inNewAccount, 1, Reason.HASH_MISMATCH);
     assertThat(chainAsApi(tenant.account(), kept).passed()).isTrue();
     assertThat(chainAsApi(tenant.account(), kept).lastSeq()).isEqualTo(8);
+  }
+
+  /**
+   * Eventos gravados pela credencial da própria conta não têm {@code on_behalf_of}. Movidos para a
+   * conta irmã, a única coluna que muda é a da conta, e a cadeia reprova porque ela está no corpo
+   * hasheado. Antes do ataque, a mesma cadeia passa na conta de origem.
+   */
+  @Test
+  void scopeOfTheAccountCredentialMovedToAnotherAccountFailsByTheAccountAlone()
+      throws SQLException {
+    AuditScope moved = db.envelope(tenant);
+    AuditActor credential = AuditActor.credential(UUID.randomUUID(), tenant.accountId());
+    for (long i = 1; i <= 3; i++) {
+      db.append(tenant, credential, moved, Map.of("n", i));
+    }
+    ChainResult before = chainAsApi(tenant.account(), moved);
+    assertThat(before.passed()).isTrue();
+    assertThat(before.lastSeq()).isEqualTo(3);
+    db.attack(c -> {
+      exec(
+          c,
+          "UPDATE public.audit_chain SET account_id = ? WHERE scope_id = ?",
+          sibling.accountId(),
+          moved.id());
+      int events =
+          exec(
+              c,
+              "UPDATE public.audit_event SET account_id = ?"
+                  + " WHERE scope_id = ? AND on_behalf_of IS NULL",
+              sibling.accountId(),
+              moved.id());
+      assertThat(events).as("nenhum evento tem on_behalf_of").isEqualTo(3);
+      return null;
+    });
+
+    ChainResult inNewAccount = chainAsApi(sibling.account(), moved);
+    assertThat(inNewAccount.lastSeq()).isEqualTo(3);
+    assertFirstInvalid(inNewAccount, 1, Reason.HASH_MISMATCH);
   }
 
   /** Cadeia vista pelo {@code app_api} com o contexto da conta, numa transação de leitura. */
