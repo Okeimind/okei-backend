@@ -36,7 +36,7 @@ O início do contrato descreve as convenções, e cada uma tem um componente reu
 | Filtros | descrição de `responses/BadRequest` | só os parâmetros declarados; 400 `unknown_parameter`, com o nome em `fields` |
 | Idempotência | `parameters/IdempotencyKey`, `responses/Conflict` | opcional; vale 24 h; 409 `idempotency_key_in_use` com `Retry-After`; 422 `idempotency_key_reused` |
 | Autenticação | `securitySchemes/bearer`, `responses/Unauthorized` | `Authorization: Bearer`; 401 com `WWW-Authenticate: Bearer` |
-| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto com rajada de 100, piso de 60; 429 `rate_limited` com `Retry-After`; `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` em toda resposta com credencial resolvida, inclusive 403, 404 e 422 de conta-alvo. O 401, o 413, o 415 e o 400 do filtro do corpo vêm antes do limite, sem os cabeçalhos; o contrato não os declara em nenhum 400, porque a resposta comum é uma só |
+| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto com rajada de 100, piso de 60; 429 `rate_limited` com `Retry-After`; `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` em toda resposta com credencial resolvida, inclusive 403, 404 e 422 de conta-alvo. O 401, o 413, o 415 e o 400 do filtro do corpo vêm antes do limite, sem os cabeçalhos; o contrato não os declara em nenhum 400, porque a resposta comum é uma só. No 429 os três são opcionais (`required: false`): vêm quando a credencial foi reconhecida, e o 429 das falhas de autenticação e o das rotas públicas só trazem `Retry-After` |
 | Conta-alvo | `parameters/AccountId`, `x-target-account` | parâmetro de consulta `account_id` |
 | Teto de corpo | `responses/PayloadTooLarge` | 256 KiB; 413 `payload_too_large` antes da autenticação |
 | Erros | `schemas/Error`, `x-error-codes` | `fields` com até 20 itens e `fields_truncated` |
@@ -78,7 +78,8 @@ O `/error` chamado direto pelo cliente responde 404 `not_found` em qualquer mét
 A credencial de organização indica a conta em que age pelo parâmetro de consulta `account_id`, e só por ele: cabeçalho, corpo e caminho não indicam conta. O `ApiKeyAuthenticationFilter` lê o parâmetro da query string (`TargetAccountParameter`), sem ler o corpo.
 
 - Conta de outra organização, do outro ambiente ou inexistente: 404, sem distinção. Conta desativada: 403. Credencial de conta que indica outra conta: 404.
-- `account_id` repetido (`duplicate_parameter`), vazio ou fora do formato de identificador (`invalid_format`): 422 `validation_failed` no campo `account_id`, depois da autenticação. Sem credencial válida, o 401 vem antes.
+- `account_id` repetido, também com o nome codificado: 400 `bad_request` no campo `account_id`, com o motivo `duplicate_parameter`, como o `limit` repetido. A requisição não diz qual conta o cliente quis, e não vale nem a primeira nem a última.
+- `account_id` vazio ou fora do formato de identificador: 422 `validation_failed` no campo `account_id`, com o motivo `invalid_format`. As duas recusas vêm depois da autenticação: sem credencial válida, o 401 vem antes.
 - Rota da organização (contas, credenciais e uso): a credencial de organização sem `account_id` age no escopo da organização.
 - Rota de negócio (`@RequiresTargetAccount` no método ou na classe do controller, `x-target-account: required` no contrato): a credencial de organização sem `account_id` recebe 422 `validation_failed` nomeando `account_id`, com o motivo `required`, pelo `TargetAccountInterceptor`, antes do método e de qualquer acesso a dado.
 

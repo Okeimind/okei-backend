@@ -10,8 +10,9 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Conta-alvo da requisição: o parâmetro de consulta {@code account_id}, a única origem. Lida da
- * query string, nunca do corpo, do caminho nem de cabeçalho. Repetido, vazio ou fora do formato de
- * identificador, o parâmetro é inválido.
+ * query string, nunca do corpo, do caminho nem de cabeçalho. Vazio ou fora do formato de
+ * identificador, o parâmetro é inválido; repetido, a requisição não diz qual conta o cliente quis,
+ * e não vale nem o primeiro nem o último.
  */
 final class TargetAccountParameter {
 
@@ -33,8 +34,11 @@ final class TargetAccountParameter {
   /** Um valor, no formato de identificador. */
   record Present(String accountId) implements Target {}
 
-  /** Parâmetro inválido, com o motivo do item de {@code fields}. */
+  /** Um valor vazio ou fora do formato, com o motivo do item de {@code fields}. */
   record Invalid(String reason) implements Target {}
+
+  /** O parâmetro mais de uma vez, também com o nome codificado. */
+  record Repeated() implements Target {}
 
   static Target read(HttpServletRequest request) {
     String query = request.getQueryString();
@@ -53,7 +57,7 @@ final class TargetAccountParameter {
       return new Absent();
     }
     if (values.size() > 1) {
-      return new Invalid("duplicate_parameter");
+      return new Repeated();
     }
     String value = values.getFirst();
     if (value == null || !IDENTIFIER.matcher(value).matches()) {

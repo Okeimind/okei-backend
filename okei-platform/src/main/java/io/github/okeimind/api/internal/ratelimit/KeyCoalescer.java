@@ -70,6 +70,16 @@ public final class KeyCoalescer implements AutoCloseable {
    * System#nanoTime}).
    */
   public StoreResult decide(byte[] key, long capacity, long perMinute, long deadlineNanos) {
+    return decide(key, capacity, perMinute, deadlineNanos, BucketAdmission.ANY);
+  }
+
+  /**
+   * O mesmo, com {@code admission} conferida no comando em voo, antes do consumo: a chave que ela
+   * recusa sai em {@link StoreResult.NoRoom}. A admissão é da classe do balde: a mesma chave vem
+   * sempre com a mesma.
+   */
+  public StoreResult decide(
+      byte[] key, long capacity, long perMinute, long deadlineNanos, BucketAdmission admission) {
     KeyRef ref = new KeyRef(key);
     Waiter me = new Waiter();
     Lane lane;
@@ -77,7 +87,7 @@ public final class KeyCoalescer implements AutoCloseable {
       if (!lanes.containsKey(ref) && lanes.size() >= maxKeys) {
         return new StoreResult.Failed(FailureClass.SATURATED);
       }
-      lane = lanes.computeIfAbsent(ref, any -> new Lane(ref, key, capacity, perMinute));
+      lane = lanes.computeIfAbsent(ref, any -> new Lane(ref, key, capacity, perMinute, admission));
       synchronized (lane) {
         if (lane.closed) {
           continue;
@@ -176,6 +186,10 @@ public final class KeyCoalescer implements AutoCloseable {
 
   private void decideGroup(Lane lane, List<Waiter> group) {
     try {
+      if (!lane.admission.admits(lane.key)) {
+        group.forEach(waiter -> waiter.complete(new StoreResult.NoRoom()));
+        return;
+      }
       Batch batch = store.tryConsume(lane.key, group.size(), lane.capacity, lane.perMinute);
       for (int i = 0; i < group.size(); i++) {
         group.get(i).complete(new StoreResult.Measured(i, batch));
@@ -225,6 +239,7 @@ public final class KeyCoalescer implements AutoCloseable {
     final byte[] key;
     final long capacity;
     final long perMinute;
+    final BucketAdmission admission;
 
     /** O grupo do próximo comando, na ordem de chegada, com quem lidera em primeiro. */
     final ArrayDeque<Waiter> next = new ArrayDeque<>();
@@ -235,11 +250,12 @@ public final class KeyCoalescer implements AutoCloseable {
     boolean inFlight;
     boolean closed;
 
-    Lane(KeyRef ref, byte[] key, long capacity, long perMinute) {
+    Lane(KeyRef ref, byte[] key, long capacity, long perMinute, BucketAdmission admission) {
       this.ref = ref;
       this.key = key;
       this.capacity = capacity;
       this.perMinute = perMinute;
+      this.admission = admission;
     }
   }
 

@@ -1,17 +1,21 @@
 package io.github.okeimind.api.security;
 
 import io.github.okeimind.api.error.AccessErrorResponses;
+import io.github.okeimind.api.paging.Paging;
+import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitDecision;
 import io.github.okeimind.api.ratelimit.RateLimitResponses;
 import io.github.okeimind.api.security.TargetAccountParameter.Invalid;
 import io.github.okeimind.api.security.TargetAccountParameter.Present;
+import io.github.okeimind.api.security.TargetAccountParameter.Repeated;
 import io.github.okeimind.api.security.TargetAccountParameter.Target;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.AuthenticationResult.Authenticated;
 import io.github.okeimind.iam.AuthenticationResult.Refusal;
 import io.github.okeimind.iam.CredentialCheckpoint;
+import io.github.okeimind.iam.CredentialIdentity;
 import jakarta.servlet.DispatcherType;
 import jakarta.servlet.Filter;
 import jakarta.servlet.FilterChain;
@@ -21,10 +25,11 @@ import jakarta.servlet.ServletResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.Optional;
 import org.jspecify.annotations.Nullable;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.AccessDeniedException;
@@ -54,10 +59,14 @@ import tools.jackson.databind.json.JsonMapper;
  * na resposta antes de qualquer outra coisa. Com o balde esgotado, a resposta é o 429, e a
  * conta-alvo não é consultada. O 401 não consome ficha da credencial.
  *
+ * <p>Toda falha de autenticação conta nos baldes do endereço e do {@code key_id} apresentado
+ * ({@link AuthFailureLimiter}), depois da comparação do segredo. Com um deles esgotado, a falha
+ * responde 429 no lugar do 401. A credencial correta não consulta esses baldes.
+ *
  * <p>A conta-alvo vem só do parâmetro de consulta {@code account_id} ({@link
- * TargetAccountParameter}). Parâmetro repetido, vazio ou fora do formato responde 422 {@code
- * validation_failed} nomeando {@code account_id}, depois da autenticação: a credencial é conferida
- * sem conta-alvo, e só a credencial aceita recebe o 422.
+ * TargetAccountParameter}). Parâmetro repetido responde 400 {@code bad_request}, e vazio ou fora do
+ * formato, 422 {@code validation_failed}, os dois nomeando {@code account_id} e depois da
+ * autenticação: a credencial é conferida sem conta-alvo, e só a aceita recebe o 400 ou o 422.
  *
  * <p>Não é bean do Spring, para o Spring Boot não o registrar também como filtro do contêiner. Age
  * só no despacho {@code REQUEST}. Não escreve em log.
@@ -66,6 +75,7 @@ final class ApiKeyAuthenticationFilter implements Filter {
 
   private final @Nullable ApiKeyAuthenticator authenticator;
   private final CredentialRateLimiter limiter;
+  private final AuthFailureLimiter failures;
   private final AuthenticationEntryPoint entryPoint;
   private final AccessDeniedHandler accessDenied;
   private final SecurityContextRepository contexts;
@@ -76,12 +86,14 @@ final class ApiKeyAuthenticationFilter implements Filter {
   ApiKeyAuthenticationFilter(
       @Nullable ApiKeyAuthenticator authenticator,
       CredentialRateLimiter limiter,
+      AuthFailureLimiter failures,
       AuthenticationEntryPoint entryPoint,
       AccessDeniedHandler accessDenied,
       SecurityContextRepository contexts,
       JsonMapper json) {
     this.authenticator = authenticator;
     this.limiter = Objects.requireNonNull(limiter, "limiter");
+    this.failures = Objects.requireNonNull(failures, "failures");
     this.entryPoint = Objects.requireNonNull(entryPoint, "entryPoint");
     this.accessDenied = Objects.requireNonNull(accessDenied, "accessDenied");
     this.contexts = Objects.requireNonNull(contexts, "contexts");
@@ -100,19 +112,19 @@ final class ApiKeyAuthenticationFilter implements Filter {
     }
     Target target = TargetAccountParameter.read(request);
     String targetAccount = target instanceof Present present ? present.accountId() : null;
-    AtomicReference<@Nullable RateLimitDecision> decision = new AtomicReference<>();
-    CredentialCheckpoint checkpoint =
-        identity -> {
-          RateLimitDecision decided = limiter.consume(identity);
-          decision.set(decided);
-          return !(decided instanceof RateLimitDecision.Limited);
-        };
-    AuthenticationResult result = authenticate(request, targetAccount, checkpoint);
-    RateLimitDecision decided = decision.get();
+    Attempt attempt = new Attempt(limiter);
+    AuthenticationResult result = authenticate(request, targetAccount, attempt);
+    RateLimitDecision decided = attempt.decision;
     if (decided != null) {
       RateLimitResponses.writeHeaders(response, decided);
     }
     switch (result) {
+      case Authenticated authenticated when target instanceof Repeated ->
+          AccessErrorResponses.write(
+              AccessErrorResponses.domain(
+                  request, Paging.repeatedParameters(List.of(TargetAccountParameter.NAME))),
+              response,
+              json);
       case Authenticated authenticated when target instanceof Invalid invalid ->
           AccessErrorResponses.write(
               AccessErrorResponses.invalidParameter(
@@ -126,8 +138,14 @@ final class ApiKeyAuthenticationFilter implements Filter {
         contexts.saveContext(context, request, response);
         chain.doFilter(request, response);
       }
-      case Refusal.UNAUTHENTICATED ->
+      case Refusal.UNAUTHENTICATED -> {
+        Optional<Duration> wait = failures.failed(request, attempt.failedKeyId);
+        if (wait.isPresent()) {
+          RateLimitResponses.writeRetryLater(request, response, wait.get(), json);
+        } else {
           entryPoint.commence(request, response, new BadCredentialsException("invalid api key"));
+        }
+      }
       case Refusal.FORBIDDEN ->
           accessDenied.handle(request, response, new AccessDeniedException("access denied"));
       case Refusal.NOT_FOUND ->
@@ -145,5 +163,29 @@ final class ApiKeyAuthenticationFilter implements Filter {
     }
     List<@Nullable String> values = Collections.list(request.getHeaders(HttpHeaders.AUTHORIZATION));
     return authenticator.authenticate(values, targetAccount, checkpoint);
+  }
+
+  /** O que a autenticação de uma requisição informou no caminho. */
+  private static final class Attempt implements CredentialCheckpoint {
+
+    private final CredentialRateLimiter limiter;
+    private @Nullable RateLimitDecision decision;
+    private @Nullable String failedKeyId;
+
+    Attempt(CredentialRateLimiter limiter) {
+      this.limiter = limiter;
+    }
+
+    @Override
+    public boolean admit(CredentialIdentity identity) {
+      RateLimitDecision decided = limiter.consume(identity);
+      decision = decided;
+      return !(decided instanceof RateLimitDecision.Limited);
+    }
+
+    @Override
+    public void failed(@Nullable String keyId) {
+      failedKeyId = keyId;
+    }
   }
 }

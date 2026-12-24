@@ -4,16 +4,20 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.AuthenticationResult.Authenticated;
 import io.github.okeimind.iam.AuthenticationResult.Refusal;
+import io.github.okeimind.iam.CredentialCheckpoint;
 import io.github.okeimind.iam.GeneratedApiKey;
 import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.iam.SecretHash;
@@ -24,11 +28,13 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.mockito.InOrder;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionCallback;
 
@@ -144,6 +150,64 @@ class KeyAuthenticatorTest {
     assertThat(authenticator.authenticate(List.of(forged), null))
         .isEqualTo(Refusal.UNAUTHENTICATED);
     verify(resolver, times(1)).resolve(key.keyId());
+  }
+
+  // Falha informada a quem chama
+
+  /** Com uma chave no formato, a falha só é informada depois da comparação do segredo. */
+  @Test
+  void failureIsReportedOnceWithTheKeyIdAfterTheComparison() {
+    GeneratedApiKey known = KEYS.generate("production");
+    store(known, accountCredential(known.secretHash()));
+    GeneratedApiKey expired = KEYS.generate("production");
+    store(expired, accountCredential(expired.secretHash(), NOW, "active", "active"));
+    GeneratedApiKey swapped = KEYS.generate("production");
+    store(swapped, accountCredential(swapped.secretHash()));
+    GeneratedApiKey unknown = KEYS.generate("production");
+    String secret = "." + secretOf(KEYS.generate("production"));
+    Map<String, String> presented =
+        Map.of(
+            known.keyId(), "Bearer ak_live_" + known.keyId() + secret,
+            expired.keyId(), bearer(expired).getFirst(),
+            // O segredo certo com o prefixo do outro ambiente também conta para o key_id.
+            swapped.keyId(), "Bearer ak_test_" + swapped.keyId() + "." + secretOf(swapped),
+            unknown.keyId(), "Bearer ak_live_" + unknown.keyId() + secret);
+
+    presented.forEach((keyId, header) -> {
+      CredentialCheckpoint checkpoint = mock(CredentialCheckpoint.class);
+      clearInvocations(comparator);
+
+      assertThat(authenticator.authenticate(List.of(header), null, checkpoint))
+          .isEqualTo(Refusal.UNAUTHENTICATED);
+
+      InOrder order = inOrder(comparator, checkpoint);
+      order.verify(comparator).matches(any(), any());
+      order.verify(checkpoint).failed(keyId);
+      verifyNoMoreInteractions(checkpoint);
+    });
+  }
+
+  @Test
+  void malformedHeaderIsReportedAsAFailureWithoutKeyId() {
+    CredentialCheckpoint checkpoint = mock(CredentialCheckpoint.class);
+
+    authenticator.authenticate(List.of("Bearer not-a-key"), null, checkpoint);
+
+    verify(checkpoint).failed(null);
+    verifyNoMoreInteractions(checkpoint);
+  }
+
+  @Test
+  void validKeyReportsNoFailure() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+    CredentialCheckpoint checkpoint = mock(CredentialCheckpoint.class);
+    when(checkpoint.admit(any())).thenReturn(true);
+
+    assertThat(authenticator.authenticate(bearer(key), null, checkpoint))
+        .isInstanceOf(Authenticated.class);
+
+    verify(checkpoint, never()).failed(any());
   }
 
   // Expiração e estados
