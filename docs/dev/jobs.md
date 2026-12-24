@@ -82,6 +82,14 @@ No último caso o serviço recebe duas chamadas. Com um código de uso único, o
 
 A exceção de `prepare` e a de `apply` seguem as mesmas regras.
 
+## `NOT_SUPPORTED` em tratador
+
+`@Transactional(propagation = NOT_SUPPORTED)` suspende a transação do job, mas a conexão dela continua emprestada durante toda a chamada. O `ArchitectureTest` recusa isso em tratador de job, nos dois modos, e o `JobHandlerRuleTest` prova a regra com iscas. A recusa alcança a anotação no tratador, em outra classe que ele chama, em qualquer número de saltos, e na implementação de uma interface injetada.
+
+A propagação escolhida por código também é recusada: `setPropagationBehavior`, `setPropagationBehaviorName` e o construtor de `DefaultTransactionDefinition` que recebe o número. O compilador copia o valor da constante, e a regra não distingue `NOT_SUPPORTED` de outra propagação; por isso recusa todas.
+
+A regra olha a classe inteira: se o tratador depende de uma classe em que qualquer método suspende a transação, ele é recusado mesmo sem chamar esse método. Ela não vê a suspensão dentro de uma biblioteca nem a chamada por reflexão.
+
 ## Exemplo
 
 ```java

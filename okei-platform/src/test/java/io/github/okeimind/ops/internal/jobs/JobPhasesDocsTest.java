@@ -1,0 +1,118 @@
+package io.github.okeimind.ops.internal.jobs;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/**
+ * Termos-chave do guia {@code docs/dev/jobs.md}, na seção certa, sem fixar a frase inteira: o que
+ * cada fase pode e não pode, o lease e a soma dos prazos, o valor só em memória, o que acontece
+ * depois de uma queda, com o limite dos dois valores, o resultado e a falha da chamada e a regra
+ * contra a transação suspensa. As listas esperadas ficam fixas aqui.
+ */
+class JobPhasesDocsTest {
+
+  /** Identificador de documento interno, que não entra em guia público. */
+  private static final Pattern INTERNAL_ID =
+      Pattern.compile("\\b(OKEI-[0-9]|(ADR|FR|NFR|CON|DP|OQ|CRIT|ARCH)[0-9]*-[0-9]|EP-[0-9])");
+
+  /** Provedores conhecidos de nuvem, e-mail e SMS, em ordem alfabética. */
+  private static final Pattern NAMED_PROVIDER =
+      Pattern.compile(
+          "\\b(amazon|aws|azure|brevo|cloudflare|google|infobip|mailgun|mailjet|oracle|postmark"
+              + "|resend|sendgrid|sinch|twilio|vonage|zenvia)\\b",
+          Pattern.CASE_INSENSITIVE);
+
+  private static String guide;
+  private static String readme;
+
+  @BeforeAll
+  static void readGuides() throws IOException {
+    Path root =
+        Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
+            .toAbsolutePath()
+            .getParent();
+    guide = Files.readString(root.resolve("docs/dev/jobs.md"), StandardCharsets.UTF_8);
+    readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
+  }
+
+  private static String section(String document, String heading) {
+    int start = document.indexOf("\n## " + heading + "\n");
+    assertThat(start).as("section " + heading).isNotNegative();
+    int end = document.indexOf("\n## ", start + 4);
+    return end < 0 ? document.substring(start) : document.substring(start, end);
+  }
+
+  @Test
+  void modeComesFromTheInterfaceAndExistsOnlyInTheWorker() {
+    assertThat(section(guide, "Qual modo usar"))
+        .contains("`JobHandler`", "`PhasedJobHandler<V, R>`", "`prepare`, `call` e `apply`")
+        .contains("só é aceito no perfil `worker`");
+  }
+
+  @Test
+  void eachPhaseSaysWhatItMayAndMayNotDo() {
+    assertThat(section(guide, "As três fases"))
+        .contains("| Pode | Não pode |", "Chamar serviço externo", "Usar o banco, abrir transação")
+        .contains("Nenhuma, e nenhuma conexão do pool emprestada")
+        .contains("com o token de lease", "`apply` não é chamado e nada é gravado")
+        .contains("`job.attempt()`", "O limite de cada tipo é do tratador");
+  }
+
+  @Test
+  void leaseIsLongerThanTheSumOfTheDeadlines() {
+    assertThat(section(guide, "O lease e a soma dos prazos"))
+        .contains("`callDeadline()`", "`applyDeadline()`", "`okei.jobs.lease`")
+        .contains("maior que a soma dos dois", "a aplicação não sobe")
+        .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez");
+  }
+
+  @Test
+  void valueStaysInMemory() {
+    assertThat(section(guide, "O valor que só existe em memória"))
+        .contains("`EphemeralValue<V>`", "`payload` do job", "log, métrica", "campo do tratador")
+        .contains("até o coletor de lixo passar", "quem chama `get()` responde pelo destino");
+  }
+
+  /** O limite declarado: a repetição entrega outro valor, e o anterior deixa de valer. */
+  @Test
+  void crashAfterTheDeliveryLeavesTwoValuesAndOnlyTheLastOneIsValid() {
+    assertThat(section(guide, "O que acontece depois de uma queda"))
+        .contains("O valor antigo se perdeu com o processo", "Gera um valor novo")
+        .contains("recebe dois valores e só o último vale", "limite declarado")
+        .contains("`UPDATE ... WHERE status = 'pending'`");
+  }
+
+  @Test
+  void resultAndFailureOfTheCall() {
+    assertThat(section(guide, "Resultado e falha da chamada"))
+        .contains("`apply` grava a recusa e o job termina em `done`")
+        .contains("volta à fila com o backoff, sem fase 3")
+        .contains("`PermanentJobFailureException`", "`failed` na hora");
+  }
+
+  @Test
+  void suspendedTransactionIsRefusedInAHandler() {
+    assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
+        .contains("continua emprestada", "`JobHandlerRuleTest`", "`setPropagationBehavior`")
+        .contains("outra classe", "interface injetada");
+  }
+
+  @Test
+  void guideNamesNoProviderAndNoInternalIdentifier() {
+    assertThat(INTERNAL_ID.matcher(guide).find()).isFalse();
+    assertThat(NAMED_PROVIDER.matcher(guide).find()).isFalse();
+  }
+
+  @Test
+  void readmePointsToTheGuide() {
+    assertThat(section(readme, "Fila de jobs"))
+        .contains("`PhasedJobHandler`", "`docs/dev/jobs.md`", "só existe na memória da execução");
+  }
+}

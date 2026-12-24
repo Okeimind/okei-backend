@@ -67,6 +67,7 @@ import org.springframework.stereotype.Repository;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
 
 /**
@@ -1595,6 +1596,100 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 22: nenhum tratador de job suspende a transação do job. Com {@code NOT_SUPPORTED}, a
+   * transação fica parada e a conexão dela continua emprestada durante a chamada externa. A busca
+   * parte de cada classe que implementa {@code ops.TypedJobHandler}, segue as classes da raiz em
+   * qualquer número de saltos e desce das interfaces às implementações. Recusa:
+   *
+   * <ul>
+   *   <li>{@code @Transactional(propagation = NOT_SUPPORTED)} no método ou na classe, direto ou por
+   *       anotação composta;
+   *   <li>o uso da constante {@code Propagation.NOT_SUPPORTED} em código;
+   *   <li>a propagação escolhida por código, por {@code setPropagationBehavior}, {@code
+   *       setPropagationBehaviorName} ou pelo construtor de {@code DefaultTransactionDefinition}
+   *       que recebe o número. O compilador copia a constante, e a regra não vê qual valor foi: por
+   *       isso recusa todos.
+   * </ul>
+   */
+  static ArchRule jobHandlersDoNotSuspendTheTransaction(String root) {
+    String handler = root + ".ops.TypedJobHandler";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not suspend the job transaction, directly, through other classes or through"
+                    + " injected interfaces, when they are job handlers") {
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (origin.isInterface() || !isSubtypeOf(origin, handler)) {
+                  return;
+                }
+                forEachReachedClass(
+                    root,
+                    origin,
+                    // Das interfaces dos tratadores a busca desceria a todos os outros tratadores.
+                    type -> type.isInterface() && isSubtypeOf(type, handler),
+                    (path, type) -> {
+                      for (String suspension : transactionSuspensions(type)) {
+                        events.add(SimpleConditionEvent.violated(origin, path + ": " + suspension));
+                      }
+                    });
+              }
+            });
+  }
+
+  private static boolean isSubtypeOf(JavaClass type, String supertype) {
+    return type.getAllClassesSelfIsAssignableTo().stream()
+        .anyMatch(candidate -> candidate.getName().equals(supertype));
+  }
+
+  /** Os pontos da classe que suspendem a transação, ou que escolhem a propagação por código. */
+  private static List<String> transactionSuspensions(JavaClass type) {
+    List<String> found = new ArrayList<>();
+    if (isNotSupported(transactionalOn(type.getAnnotations(), new HashSet<>()))) {
+      found.add("class annotated with NOT_SUPPORTED");
+    }
+    for (JavaCodeUnit unit : type.getCodeUnits()) {
+      if (isNotSupported(transactionalOn(unit.getAnnotations(), new HashSet<>()))) {
+        found.add(unit.getFullName() + " annotated with NOT_SUPPORTED");
+      }
+    }
+    for (JavaFieldAccess access : type.getFieldAccessesFromSelf()) {
+      if (access.getTargetOwner().getName().equals(Propagation.class.getName())
+          && access.getName().equals(Propagation.NOT_SUPPORTED.name())) {
+        found.add(access.getDescription());
+      }
+    }
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(type.getMethodCallsFromSelf());
+    accesses.addAll(type.getMethodReferencesFromSelf());
+    accesses.addAll(type.getConstructorCallsFromSelf());
+    accesses.addAll(type.getConstructorReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      boolean setter =
+          access.getName().equals("setPropagationBehavior")
+              || access.getName().equals("setPropagationBehaviorName");
+      boolean constructor =
+          access.getName().equals("<init>")
+              && access.getTargetOwner().isAssignableTo(DefaultTransactionDefinition.class)
+              && access.getTarget().getRawParameterTypes().stream()
+                  .anyMatch(parameter -> parameter.getName().equals("int"));
+      if (setter || constructor) {
+        found.add(access.getDescription());
+      }
+    }
+    return found;
+  }
+
+  private static boolean isNotSupported(Optional<JavaAnnotation<?>> transactional) {
+    return transactional
+        .flatMap(annotation -> annotation.get("propagation"))
+        .map(value -> enumName(value).equals(Propagation.NOT_SUPPORTED.name()))
+        .orElse(false);
+  }
+
   /** Chamada ou referência a um método com o nome, num tipo atribuível ao tipo dado. */
   private static boolean callsMethodOf(
       JavaCodeUnitAccess<?> access, String ownerType, String method) {
@@ -1616,20 +1711,35 @@ class ArchitectureTest {
       java.util.function.Predicate<JavaClass> stop,
       java.util.function.Predicate<JavaCodeUnitAccess<?>> matches,
       java.util.function.BiConsumer<String, JavaCodeUnitAccess<?>> found) {
+    forEachReachedClass(
+        root,
+        origin,
+        stop,
+        (path, current) -> {
+          List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+          accesses.addAll(current.getMethodCallsFromSelf());
+          accesses.addAll(current.getMethodReferencesFromSelf());
+          for (JavaCodeUnitAccess<?> access : accesses) {
+            if (matches.test(access)) {
+              found.accept(path, access);
+            }
+          }
+        });
+  }
+
+  /** O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. */
+  private static void forEachReachedClass(
+      String root,
+      JavaClass origin,
+      java.util.function.Predicate<JavaClass> stop,
+      java.util.function.BiConsumer<String, JavaClass> reached) {
     Map<JavaClass, JavaClass> reachedFrom = new LinkedHashMap<>();
     Deque<JavaClass> queue = new ArrayDeque<>();
     reachedFrom.put(origin, origin);
     queue.add(origin);
     while (!queue.isEmpty()) {
       JavaClass current = queue.poll();
-      List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
-      accesses.addAll(current.getMethodCallsFromSelf());
-      accesses.addAll(current.getMethodReferencesFromSelf());
-      for (JavaCodeUnitAccess<?> access : accesses) {
-        if (matches.test(access)) {
-          found.accept(pathTo(origin, current, reachedFrom), access);
-        }
-      }
+      reached.accept(pathTo(origin, current, reachedFrom), current);
       List<JavaClass> next = new ArrayList<>();
       for (Dependency dependency : current.getDirectDependenciesFromSelf()) {
         next.add(dependency.getTargetClass().getBaseComponentType());
@@ -1993,6 +2103,9 @@ class ArchitectureTest {
         Named.of(
             "ops.cli without internal of other modules",
             opsToolUsesNoInternalOfAnotherModule(ROOT)),
+        Named.of(
+            "job handlers without suspended transaction",
+            jobHandlersDoNotSuspendTheTransaction(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of(
             "ops.cli actor only through the operator identity",
