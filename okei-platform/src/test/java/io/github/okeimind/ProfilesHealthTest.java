@@ -11,6 +11,7 @@ import io.github.okeimind.audit.verify.TrailSource;
 import io.github.okeimind.iam.OrganizationCredentials;
 import io.github.okeimind.iam.operator.OperatorIdentity;
 import io.github.okeimind.iam.operator.Operators;
+import io.github.okeimind.notifications.NotificationPort;
 import io.github.okeimind.ops.PhasedJobHandler;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.privacy.InMemoryKms;
@@ -447,6 +448,29 @@ class ProfilesHealthTest {
     void wormPortExistsOnlyInTheWorkerOfThisTest() {
       assertThat(context.getBeanNamesForType(WormPort.class))
           .hasSize(profile.equals("worker") ? 1 : 0);
+    }
+
+    /**
+     * O {@code worker} deste teste não tem servidor de e-mail nem fonte de conteúdo: ele avisa que
+     * o tratador do envio falta, e o gauge fica em 0. Os outros papéis não têm nada do envio.
+     */
+    @Test
+    void notificationSendExistsOnlyInTheWorker() {
+      assertThat(context.getBeanNamesForType(NotificationPort.class)).isEmpty();
+      assertThat(context.getBeanDefinitionNames())
+          .filteredOn(name -> name.equals("sendHandlerStatus"))
+          .hasSize(profile.equals("worker") ? 1 : 0);
+      var gauge =
+          context
+              .getBean(MeterRegistry.class)
+              .find("okei.notifications.handler.registered")
+              .gauge();
+      if (profile.equals("worker")) {
+        assertThat(gauge).isNotNull();
+        assertThat(gauge.value()).isZero();
+      } else {
+        assertThat(gauge).isNull();
+      }
     }
 
     /**

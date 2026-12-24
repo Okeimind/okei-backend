@@ -21,3 +21,4 @@ io.github.okeimind.ops.cli.OpsProfileAutoConfiguration
 io.github.okeimind.notifications.internal.NotificationsAutoConfiguration
 io.github.okeimind.notifications.adapters.sink.LocalSinkAutoConfiguration
 io.github.okeimind.notifications.adapters.sink.IntegrationSinkAutoConfiguration
+io.github.okeimind.notifications.internal.NotificationSendAutoConfiguration

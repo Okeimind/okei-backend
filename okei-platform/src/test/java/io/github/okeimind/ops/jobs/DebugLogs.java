@@ -18,7 +18,7 @@ import org.slf4j.LoggerFactory;
  * DEBUG} na aplicação e no acesso do Spring ao banco; {@link #startWithEveryLogger()} liga {@code
  * TRACE} em todos os loggers.
  */
-final class DebugLogs implements AutoCloseable {
+public final class DebugLogs implements AutoCloseable {
 
   private static final List<String> DATABASE_LOGGERS =
       List.of("io.github.okeimind", "org.springframework.jdbc", "org.springframework.transaction");
@@ -48,14 +48,14 @@ final class DebugLogs implements AutoCloseable {
     root.addAppender(appender);
   }
 
-  static DebugLogs start() {
+  public static DebugLogs start() {
     LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
     DebugLogs logs = new DebugLogs(context);
     DATABASE_LOGGERS.forEach(name -> logs.set(context.getLogger(name), Level.DEBUG));
     return logs;
   }
 
-  static DebugLogs startWithEveryLogger() {
+  public static DebugLogs startWithEveryLogger() {
     LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
     DebugLogs logs = new DebugLogs(context);
     for (Logger logger : context.getLoggerList()) {
@@ -66,13 +66,24 @@ final class DebugLogs implements AutoCloseable {
     return logs;
   }
 
+  /**
+   * Liga {@code TRACE} só na raiz, como faz quem baixa o nível geral para investigar um problema.
+   * Os loggers com nível próprio na configuração da aplicação ficam como estão.
+   */
+  public static DebugLogs startWithTheRootAtTrace() {
+    LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+    DebugLogs logs = new DebugLogs(context);
+    logs.set(logs.root, Level.TRACE);
+    return logs;
+  }
+
   private void set(Logger logger, Level level) {
     loggers.add(logger);
     levels.add(logger.getLevel());
     logger.setLevel(level);
   }
 
-  List<String> events() {
+  public List<String> events() {
     return List.copyOf(events);
   }
 

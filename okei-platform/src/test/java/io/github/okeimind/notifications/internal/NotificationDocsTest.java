@@ -62,9 +62,28 @@ class NotificationDocsTest {
   }
 
   @Test
-  void saysThatTheSmtpClientLoggerStaysAtWarn() {
-    assertThat(section("Log"))
-        .contains("`org.eclipse.angus.mail`", "fica em `WARN`", "Não baixe esse nível");
+  void describesTheThreePhasesOfTheSend() {
+    assertThat(section("O envio"))
+        .contains("`notifications.send_otp`", "`docs/dev/jobs.md`")
+        .contains("`NotificationContentSource`", "sem transação e sem conexão do banco")
+        .contains("O `payload` do job leva só ids", "com outro código")
+        .contains("não leva a mensagem para o outro canal");
+  }
+
+  @Test
+  void describesTheWorkerWithoutTheHandler() {
+    assertThat(section("O envio"))
+        .contains("os jobs ficam na fila", "`WARN` na subida")
+        .contains("`okei.notifications.handler.registered`", "em 0", "fica em 1")
+        .contains("`api`, `validator` e `seal` não têm o tratador, o aviso nem o gauge");
+  }
+
+  @Test
+  void describesTheLogAndTheMetric() {
+    assertThat(section("Log e métrica"))
+        .contains("a classe da falha", "traz o destino, nem mascarado, o código")
+        .contains("`org.eclipse.angus.mail`", "fica em `WARN`", "Não baixe esse nível")
+        .contains("`okei.notifications.sent`", "`accepted`, `rejected`, `unavailable`");
   }
 
   @Test

@@ -29,9 +29,34 @@ As mensagens são texto puro. Não há HTML, imagem remota, pixel de abertura, r
 
 A porta recusa a mensagem com parâmetro fora da lista do modelo e o texto com `http`, `www.`, nome de domínio ou endereço IP, nos dois canais. É uma segunda barreira: o modelo já não leva link.
 
-## Log
+## O envio
+
+`OtpSendHandler` trata os jobs `notifications.send_otp`, no modo de três fases de `docs/dev/jobs.md`:
+
+1. Confere o limite de tentativas e pede a mensagem à `NotificationContentSource`, na transação da primeira fase. O código nasce aqui.
+2. Chama a porta do canal, sem transação e sem conexão do banco.
+3. Grava a notificação e chama `recorded` da fonte, na mesma transação.
+
+O código e o destino em claro existem só na memória, da primeira à terceira fase. O `payload` do job leva só ids. A repetição do job monta outra mensagem, com outro código. Provedor indisponível não leva a mensagem para o outro canal.
+
+Quem pede o envio implementa `NotificationContentSource`, com o limite de tentativas. A montagem da fonte vem antes da `NotificationSendAutoConfiguration`.
+
+### Worker sem o tratador
+
+O tratador só existe no papel `worker`, e só com a porta e a fonte de conteúdo. Sem uma delas, a aplicação sobe, os jobs ficam na fila, e o `worker` diz isso:
+
+- um `WARN` na subida, com o tipo de job e o que falta (`notification port` ou `content source`);
+- o gauge `okei.notifications.handler.registered`, sem rótulo, em 0. Com o tratador, ele fica em 1.
+
+Os papéis `api`, `validator` e `seal` não têm o tratador, o aviso nem o gauge.
+
+## Log e métrica
+
+O log do envio traz o id da notificação, o canal, o tipo, o estado, o adaptador e a classe da falha. Nenhum log, métrica ou exceção traz o destino, nem mascarado, o código, o texto da mensagem ou o identificador da mensagem no provedor.
 
 O logger do cliente SMTP (`org.eclipse.angus.mail`) fica em `WARN` no `application.yml`. Não baixe esse nível: em `TRACE`, ele grava a conversa com o servidor, com o endereço e o código.
+
+O contador `okei.notifications.sent` tem dois rótulos: `channel` (`email`, `sms`) e `result` (`accepted`, `rejected`, `unavailable`).
 
 ## Os sinks
 

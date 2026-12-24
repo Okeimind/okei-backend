@@ -496,7 +496,7 @@ O laço percorre os tipos numa ordem fixa, com o envio do código de uso único 
 
 ## Notificações
 
-O módulo `notifications` manda o código de uso único por e-mail e SMS pela `NotificationPort`, no papel `worker`. Não há provedor real: no modo local, os sinks entregam ao Mailpit; com `okei.environment=integration` e `okei.notifications.integration-sink.enabled=true`, o sink entrega na caixa de teste do ambiente. O SMS não leva link, e nenhuma mensagem tem imagem remota nem rastreador. O destino e o código não vão para log nem exceção. O guia é `docs/dev/notificacoes.md`.
+O módulo `notifications` manda o código de uso único por e-mail e SMS pela `NotificationPort`, num job de três fases do papel `worker`. Não há provedor real: no modo local, os sinks entregam ao Mailpit; com `okei.environment=integration` e `okei.notifications.integration-sink.enabled=true`, o sink entrega na caixa de teste do ambiente. O SMS não leva link, e nenhuma mensagem tem imagem remota nem rastreador. O destino e o código não vão para log, métrica nem exceção. Enquanto a porta ou a fonte de conteúdo não existe, o `worker` avisa na subida e o gauge `okei.notifications.handler.registered` fica em 0. O guia é `docs/dev/notificacoes.md`.
 
 ## Storage de objetos
 
