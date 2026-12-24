@@ -1,7 +1,6 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
 import io.github.okeimind.HookTestRepository.Result;
@@ -9,7 +8,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
@@ -20,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -417,39 +416,107 @@ class CommitMsgHookTest {
   }
 
   /**
-   * No limite de 64 KiB, qualquer forma de mensagem precisa ser checada em menos de 2 s, contando a
-   * subida do bash e do perl. O texto é cortado no limite, sem partir um caractere.
+   * No limite de 64 KiB, a CPU gasta em qualquer forma de mensagem cresce em linha com o tamanho. O
+   * texto é cortado sem partir um caractere, e a medida roda com todos os processadores ocupados.
    */
   @ParameterizedTest(name = "{0}")
   @MethodSource("inputsAtTheSizeLimit")
-  void checksAMessageAtTheSizeLimitInLessThanTwoSeconds(String shape, String text)
+  void checkingAMessageUpToTheSizeLimitGrowsLinearlyUnderLoad(String shape, String text)
       throws Exception {
-    Path message = outside.resolve("limite.txt");
-    Files.write(message, atMost(text, 64 * 1024));
-    List<String> command =
-        List.of(
-            "bash",
-            HookTestRepository.scripts().resolve("check-ai-attribution.sh").toString(),
-            message.toString());
-
-    Result check = assertTimeoutPreemptively(Duration.ofSeconds(2), () -> git.run(command));
-
-    assertThat(check.exitCode()).as(shape).isIn(0, 1);
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      assertLinear(shape, growth(HookTestRepository.scripts(), text));
+    }
   }
 
+  /**
+   * Controle da medida: com uma expressão de custo quadrático no script, a mesma medida reprova.
+   */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({"feito com o o o,o,'/o [o ]*[^o ]/'", "hífens,-,'/-[-]*[^-]/'"})
+  void aQuadraticExpressionIsNotLinear(String shape, String unit, String expression)
+      throws Exception {
+    String original =
+        Files.readString(HookTestRepository.scripts().resolve("check-ai-attribution.sh"));
+    String anchor = "    $line =~ s/\\s+/ /g;\n";
+    assertThat(original).containsOnlyOnce(anchor);
+    Path scripts = Files.createDirectory(outside.resolve("quadratico"));
+    Files.writeString(
+        scripts.resolve("check-ai-attribution.sh"),
+        original.replace(anchor, anchor + "    $line =~ " + expression + ";\n"));
+    String text = unit.equals("o") ? "o ".repeat(40_000) : unit.repeat(70_000);
+
+    CpuGrowth growth = growth(scripts, text);
+
+    assertThat(growth.linear()).as("%s: %s", shape, growth).isFalse();
+  }
+
+  /** CPU do script de regras com os primeiros 8 KiB e com os primeiros 64 KiB do texto. */
+  private CpuGrowth growth(Path scripts, String text) throws Exception {
+    String script = scripts.resolve("check-ai-attribution.sh").toString();
+    Path small = outside.resolve("pequena.txt");
+    Path large = outside.resolve("limite.txt");
+    Files.write(small, atMost(text, SIZE_LIMIT / CpuGrowth.SCALE));
+    Files.write(large, atMost(text, SIZE_LIMIT));
+    return CpuGrowth.measure(
+        outside.resolve("cpu.txt"),
+        wrapper -> git.run(CpuGrowth.join(wrapper, List.of("bash", script, small.toString()))),
+        wrapper -> {
+          Result check =
+              git.run(CpuGrowth.join(wrapper, List.of("bash", script, large.toString())));
+          // O processo morto pelo limite de CPU é acusado pela medida
+          assertThat(check.exitCode()).as(check.output()).isIn(0, 1, CpuGrowth.OUT_OF_CPU);
+        });
+  }
+
+  private static void assertLinear(String shape, CpuGrowth growth) {
+    assertThat(growth.linear())
+        .as("%s: a CPU cresceu mais de %d vezes: %s", shape, CpuGrowth.LIMIT, growth)
+        .isTrue();
+  }
+
+  /** O hook inteiro, com a mensagem verbosa no limite dos dois lados da linha de corte. */
   @Test
-  void hookChecksTheLargestVerboseMessageInLessThanTwoSeconds() throws Exception {
-    Path message = outside.resolve("mensagem.txt");
-    byte[] before = atMost("feito com o " + "o ".repeat(40_000), 64 * 1024 - 100);
-    byte[] after =
-        ("\n# ------------------------ >8 ------------------------\n" + "com o o o ".repeat(50_000))
-            .getBytes(StandardCharsets.UTF_8);
-    Files.write(message, concat(before, after));
+  void checkingTheLargestVerboseMessageGrowsLinearlyUnderLoad() throws Exception {
+    Path small = verbose("pequena.txt", SIZE_LIMIT / CpuGrowth.SCALE, SIZE_LIMIT / CpuGrowth.SCALE);
+    Path large = verbose("mensagem.txt", SIZE_LIMIT, 500_000);
 
-    Result hook =
-        assertTimeoutPreemptively(Duration.ofSeconds(2), () -> runHook(message, Map.of()));
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      assertLinear("mensagem verbosa", hookGrowth(small, large, Map.of(), Map.of(), 0));
+    }
+  }
 
-    assertThat(hook.exitCode()).as(hook.output()).isZero();
+  private Path verbose(String name, int before, int after) throws Exception {
+    Path message = outside.resolve(name);
+    Files.write(
+        message,
+        concat(
+            atMost("feito com o " + "o ".repeat(40_000), before - 100),
+            atMost(
+                "\n# ------------------------ >8 ------------------------\n"
+                    + "com o o o ".repeat(50_000),
+                after)));
+    return message;
+  }
+
+  /** CPU do hook instalado, chamado direto, com cada mensagem e ambiente. */
+  private CpuGrowth hookGrowth(
+      Path small,
+      Path large,
+      Map<String, String> smallEnv,
+      Map<String, String> largeEnv,
+      int exitCode)
+      throws Exception {
+    return CpuGrowth.measure(
+        outside.resolve("cpu.txt"),
+        wrapper -> measuredHook(wrapper, small, smallEnv, exitCode),
+        wrapper -> measuredHook(wrapper, large, largeEnv, exitCode));
+  }
+
+  private void measuredHook(
+      List<String> wrapper, Path message, Map<String, String> env, int exitCode) throws Exception {
+    List<String> command = List.of("bash", ".git/hooks/commit-msg", message.toString());
+    Result hook = git.run(CpuGrowth.join(wrapper, command), env);
+    assertThat(hook.exitCode()).as(hook.output()).isEqualTo(exitCode);
   }
 
   @Test
@@ -508,26 +575,22 @@ class CommitMsgHookTest {
   }
 
   /**
-   * Um user.name de 120 KiB com espaços no meio, gravado direto no config. O hook precisa recusar
-   * pelo tamanho em menos de 2 s, sem aparar o nome inteiro.
+   * Um user.name de 120 KiB com espaços no meio, gravado direto no config: o commit é recusado pelo
+   * tamanho.
    *
    * <p>O tamanho fica em 120 KiB porque o git commit repassa o autor aos hooks em GIT_AUTHOR_NAME,
    * e o Linux limita cada variável de ambiente a 128 KiB (MAX_ARG_STRLEN): acima disso o git nem
-   * consegue executar o pre-commit. Ainda basta para medir desempenho: aparar com alternância, como
-   * antes da correção, leva mais de 5 s num nome desse tamanho.
+   * consegue executar o pre-commit.
    */
   @Test
-  void refusesAnAuthorOf120KibOfSpacesInLessThanTwoSeconds() throws Exception {
+  void refusesAnAuthorOf120KibOfSpaces() throws Exception {
     Files.writeString(
         repo.resolve(".git/config"),
-        "[user]\n\tname = x" + " ".repeat(AUTHOR_SPACES) + "x\n\temail = a@example.com\n",
+        "[user]\n\tname = " + spacedName(AUTHOR_SPACES) + "\n\temail = a@example.com\n",
         StandardOpenOption.APPEND);
     List<String> command = List.of("git", "commit", "-m", "feat: incluir nota", "-m", "Corpo.");
 
-    Result commit =
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(2),
-            () -> git.run(command, Map.of(), Set.of("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL")));
+    Result commit = git.run(command, Map.of(), Set.of("GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL"));
 
     assertThat(commit.exitCode()).isNotZero();
     assertThat(commit.output())
@@ -536,8 +599,35 @@ class CommitMsgHookTest {
     assertThat(git.lastCommitSubject()).isEqualTo("inicial");
   }
 
+  /**
+   * O mesmo autor, só no hook: a recusa pelo tamanho vem antes de aparar o nome, que com
+   * alternância teria custo quadrático nos espaços.
+   */
+  @Test
+  void refusingAnAuthorOfSpacesGrowsLinearlyUnderLoad() throws Exception {
+    Path message = neutralMessage();
+
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      assertLinear(
+          "autor de espaços",
+          hookGrowth(
+              message,
+              message,
+              Map.of("GIT_AUTHOR_NAME", spacedName(AUTHOR_SPACES / CpuGrowth.SCALE)),
+              Map.of("GIT_AUTHOR_NAME", spacedName(AUTHOR_SPACES)),
+              1));
+    }
+  }
+
+  private static String spacedName(int spaces) {
+    return "x" + " ".repeat(spaces) + "x";
+  }
+
   /** Espaços no meio do autor: abaixo dos 128 KiB que o Linux aceita numa variável de ambiente. */
   private static final int AUTHOR_SPACES = 120 * 1024;
+
+  /** Tamanho máximo da mensagem que o script analisa. */
+  private static final int SIZE_LIMIT = 64 * 1024;
 
   private static byte[] atMost(String text, int bytes) {
     byte[] all = text.getBytes(StandardCharsets.UTF_8);
@@ -559,13 +649,18 @@ class CommitMsgHookTest {
 
   @Test
   void hookDoesNotHangOnDotsAndHyphensAfterThePhrase() throws Exception {
-    String bait = "Tabela feita com " + ".".repeat(200) + "-".repeat(200);
+    Path small = outside.resolve("pequena.txt");
+    Files.writeString(small, dotsAndHyphens(200 / CpuGrowth.SCALE));
+    Path large = outside.resolve("limite.txt");
+    Files.writeString(large, dotsAndHyphens(200));
 
-    Result commit =
-        assertTimeoutPreemptively(
-            Duration.ofSeconds(5), () -> commit("feat: incluir nota", "corpo neutro", bait));
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      assertLinear("pontos e hífens", hookGrowth(small, large, Map.of(), Map.of(), 0));
+    }
+  }
 
-    assertThat(commit.exitCode()).as(commit.output()).isZero();
+  private static String dotsAndHyphens(int each) {
+    return "feat: incluir nota\n\nTabela feita com " + ".".repeat(each) + "-".repeat(each) + "\n";
   }
 
   @Test
