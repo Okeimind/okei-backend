@@ -46,7 +46,9 @@ class LocalEnvironmentFilesTest {
       Pattern.compile(
           "(?i)\\b([A-Z0-9_]*(?:PASSWORD|SECRET|ACCESS_KEY|TOKEN)[A-Z0-9_]*)\\s*[=:]\\s*\"?([^\\s\"]*)");
 
-  private static final Pattern PLACEHOLDER = Pattern.compile("\\$\\{[A-Za-z0-9_.:-]+}");
+  /** Marcador, com padrão opcional; o padrão pode ser outro marcador, sem valor literal. */
+  private static final Pattern PLACEHOLDER =
+      Pattern.compile("\\$\\{[A-Za-z0-9_.:-]+(:\\$\\{[A-Za-z0-9_.:-]+})?}");
 
   private static final Pattern OKEI_VARIABLE = Pattern.compile("\\bOKEI_[A-Z0-9_]+");
 

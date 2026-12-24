@@ -63,9 +63,12 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 |---|---|
 | `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
 | `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
+| `OKEI_DB_OPS_PASSWORD` | Papel `app_ops`, da ferramenta de operação (perfil `ops`, `docs/dev/operador.md`) |
 | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore; as migrações de `db/keystore` rodam com ele |
 | `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
+
+Limite do perfil `local`: ele importa o `.okei-local/compose.env` inteiro, com a senha de todos os papéis, inclusive a do `app_ops`. Qualquer processo que suba com o perfil `local`, em qualquer papel, lê essas senhas. Fora do modo local, a senha de cada papel vem da implantação, e o perfil `local` não sobe.
 
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
 
@@ -83,7 +86,7 @@ Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-cr
 
 A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente local:
 
-1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal` e `app_validator` com as senhas de `.okei-local/compose/postgres.env`.
+1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V22 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, reaplica os atributos e mantém as senhas. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
 3. A aplicação conecta como `app_api`.
 

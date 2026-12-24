@@ -683,5 +683,11 @@ class AuditPayloadTest {
     public TenantScope currentScope() {
       throw new UnsupportedOperationException();
     }
+
+    @Override
+    public <T extends @Nullable Object> T switchScope(
+        TenantScope scope, java.util.function.Supplier<T> work) {
+      throw new UnsupportedOperationException("the scope switch is only for the ops tool");
+    }
   }
 }

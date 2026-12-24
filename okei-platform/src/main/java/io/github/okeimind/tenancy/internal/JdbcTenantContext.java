@@ -6,6 +6,7 @@ import io.github.okeimind.tenancy.TenantContextException.Reason;
 import io.github.okeimind.tenancy.TenantScope;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -90,6 +91,43 @@ public final class JdbcTenantContext implements TenantContext {
   @Override
   public TenantScope currentScope() {
     return TenantScopedInterceptor.check();
+  }
+
+  /**
+   * Abre o outro escopo na mesma conexão, troca a marca da transação e a declaração da execução, e
+   * no fim reabre o escopo anterior. Antes de deixar cada escopo, roda a conferência adiada da
+   * cabeça da trilha que está pendente, para ela valer no escopo que gravou o evento. Se o trabalho
+   * ou a reabertura falharem, a marca sai da transação, e o que vier depois nela falha antes de
+   * qualquer SQL de tenant.
+   */
+  @Override
+  public <T extends @Nullable Object> T switchScope(TenantScope scope, Supplier<T> work) {
+    if (scope == null) {
+      throw new TenantContextException(Reason.NO_SCOPE);
+    }
+    Objects.requireNonNull(work, "work");
+    TenantScope current = TenantScopedInterceptor.check();
+    if (scope.level() != TenantScope.Level.ORG
+        || current.level() != TenantScope.Level.ORG
+        || !scope.organizationId().equals(current.organizationId())) {
+      throw new TenantContextException(Reason.SWITCH_REFUSED);
+    }
+    boolean restored = false;
+    try {
+      opener.runPendingDeferredChecks();
+      opener.open(scope);
+      OpenedContexts.replace(scope);
+      T result = DeclaredScope.call(scope, work);
+      opener.runPendingDeferredChecks();
+      opener.open(current);
+      OpenedContexts.replace(current);
+      restored = true;
+      return result;
+    } finally {
+      if (!restored) {
+        OpenedContexts.clear();
+      }
+    }
   }
 
   private static boolean joinsCurrentTransaction(TransactionDefinition transaction) {

@@ -73,6 +73,12 @@ final class RecordingRows {
           public TenantScope currentScope() {
             return RecordingRows.this.tenant;
           }
+
+          @Override
+          public <T extends @Nullable Object> T switchScope(
+              TenantScope scope, java.util.function.Supplier<T> work) {
+            throw new UnsupportedOperationException("the scope switch is only for the ops tool");
+          }
         };
     Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
     writer =
