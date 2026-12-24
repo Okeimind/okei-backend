@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -70,7 +71,7 @@ import org.slf4j.LoggerFactory;
  * </ul>
  *
  * <p>Toda falha sai como {@link OutboundException}, sem causa, e entra na métrica. Nada do destino
- * vai para log.
+ * vai para log. Depois do {@link #close}, toda chamada falha do mesmo jeito.
  */
 public final class OutboundHttp implements AutoCloseable {
 
@@ -227,14 +228,20 @@ public final class OutboundHttp implements AutoCloseable {
 
     AtomicBoolean expired = new AtomicBoolean();
     long deadline = System.nanoTime() + limits.attempt().toNanos();
-    ScheduledFuture<?> timer =
-        deadlines.schedule(
-            () -> {
-              expired.set(true);
-              request.cancel();
-            },
-            limits.attempt().toNanos(),
-            TimeUnit.NANOSECONDS);
+    ScheduledFuture<?> timer;
+    try {
+      timer =
+          deadlines.schedule(
+              () -> {
+                expired.set(true);
+                request.cancel();
+              },
+              limits.attempt().toNanos(),
+              TimeUnit.NANOSECONDS);
+    } catch (RejectedExecutionException e) {
+      // O cliente já foi fechado.
+      throw failed(OutboundException.of(Reason.CONNECT));
+    }
     try {
       return ScopedValue.where(ATTEMPT, new Attempt(deadline, !post.url().https()))
           .call(() -> perform(request, reader));

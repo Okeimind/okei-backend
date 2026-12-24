@@ -7,6 +7,8 @@ import io.github.okeimind.shared.adapters.tsa.TestTls;
 import io.github.okeimind.shared.outbound.OutboundException.Reason;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
+import java.util.AbstractList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -67,6 +69,53 @@ class OutboundResolverTest {
           .hasMessage("address not approved")
           .hasNoCause();
     }
+  }
+
+  /** Até 16 endereços passam; o 17º recusa a resposta inteira. */
+  @Test
+  void answerWithTooManyAddressesIsRefusedWhole() throws Exception {
+    InetAddress[] most = Collections.nCopies(16, PUBLIC_IPV4).toArray(InetAddress[]::new);
+    InetAddress[] tooMany = Collections.nCopies(17, PUBLIC_IPV4).toArray(InetAddress[]::new);
+    assertThat(guard(HostRule.any(), most).approve(HOST, 443, false)).hasSize(16);
+    assertThatThrownBy(() -> guard(HostRule.any(), tooMany).approve(HOST, 443, false))
+        .isInstanceOf(BlockedAddressException.class);
+  }
+
+  @Test
+  void answerWithTooManyAddressesOpensNoConnection() {
+    try (HookServer server = HookServer.https(HookServer.keepingAlive())) {
+      OutboundClients clients =
+          outbound(server.port(), host -> Collections.nCopies(17, STAND_IN)).build();
+      try (OutboundHttp http = clients.webhook()) {
+        Attempts.assertFails(http, Attempts.hook(clients, server.port()), Reason.BLOCKED_ADDRESS);
+      }
+      assertThat(server.connections).hasValue(0);
+    }
+  }
+
+  /** A lista que muda a cada leitura: o endereço devolvido é o que foi conferido. */
+  @Test
+  void theReturnedAnswerIsACopyOfTheOneChecked() throws Exception {
+    AtomicInteger reads = new AtomicInteger();
+    List<InetAddress> changing =
+        new AbstractList<>() {
+          @Override
+          public InetAddress get(int index) {
+            return reads.getAndIncrement() == 0 ? PUBLIC_IPV4 : INTERNAL;
+          }
+
+          @Override
+          public int size() {
+            return 1;
+          }
+        };
+    OutboundGuard guard =
+        new OutboundGuard(
+            new OutboundRules(Set.of(443), 2048, false, false),
+            host -> changing,
+            HostRule.any(),
+            AddressPolicy.publicOnly());
+    assertThat(guard.approve(HOST, 443, false)).containsExactly(PUBLIC_IPV4);
   }
 
   @Test
@@ -236,9 +285,9 @@ class OutboundResolverTest {
     }
   }
 
-  /** A resposta 3xx é a falha da tentativa, com o código e sem o destino. */
+  /** Toda resposta 3xx é a falha da tentativa, com o código e sem o destino. */
   @ParameterizedTest
-  @ValueSource(ints = {301, 302, 303, 307, 308})
+  @ValueSource(ints = {300, 301, 302, 303, 304, 305, 306, 307, 308, 309, 399})
   void redirectFailsWithOnlyTheStatus(int status) {
     AtomicInteger lookups = new AtomicInteger();
     try (HookServer target = HookServer.https(HookServer.keepingAlive());

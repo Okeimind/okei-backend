@@ -16,7 +16,8 @@ import java.util.regex.Pattern;
  * o ponto final) e porta da lista. Recusa usuário e senha, fragmento, controle, espaço e barra
  * invertida, nome reservado e IP em qualquer forma: o leitor não pergunta ao {@code InetAddress} o
  * que o host é, porque ele aceita formas curtas, decimais e octais. Host cujo último rótulo é um
- * número, decimal ou hexadecimal, é IP; nenhum domínio de topo é numérico.
+ * número, decimal ou hexadecimal, é IP; nenhum domínio de topo é numérico. Host que o {@link URI}
+ * não reconhece, como o de último rótulo começado por dígito, também é recusado.
  *
  * <p>Com o loopback liberado, no modo local, aceita também {@code localhost}, {@code 127.a.b.c} e
  * {@code [::1]}, em qualquer porta e por {@code http}.
@@ -99,6 +100,9 @@ public final class OutboundUrl {
     }
     try {
       URI uri = new URI(scheme + "://" + host + (port == defaultPort ? "" : ":" + port) + rest);
+      if (!host.equals(uri.getHost())) {
+        throw new RefusedUrlException(Reason.HOST);
+      }
       return new OutboundUrl(uri, host, port);
     } catch (URISyntaxException e) {
       throw new RefusedUrlException(Reason.MALFORMED);
@@ -175,7 +179,10 @@ public final class OutboundUrl {
         || type == Character.UNASSIGNED;
   }
 
-  /** A URL normalizada. Pode levar segredo no caminho e na consulta: não vai para log. */
+  /**
+   * A URL normalizada, sempre com host. Pode levar segredo no caminho e na consulta: não vai para
+   * log.
+   */
   public URI toUri() {
     return uri;
   }

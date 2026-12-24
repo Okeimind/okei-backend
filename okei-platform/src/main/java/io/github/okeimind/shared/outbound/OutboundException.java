@@ -12,7 +12,10 @@ public final class OutboundException extends RuntimeException {
 
   /** Motivo da falha, no valor do rótulo {@code reason} da métrica. Lista fechada. */
   public enum Reason {
-    /** O nome resolve para algum endereço recusado, ou o cliente não pode falar com o nome. */
+    /**
+     * O nome resolve para algum endereço recusado ou para endereços demais, ou o cliente não pode
+     * falar com o nome.
+     */
     BLOCKED_ADDRESS("blocked_address"),
     /** Resposta 3xx, que nunca é seguida. */
     REDIRECT("redirect"),
@@ -20,7 +23,10 @@ public final class OutboundException extends RuntimeException {
     /** Cabeçalho acima do teto, ou corpo acima do teto quando o chamador precisa dele inteiro. */
     RESPONSE_TOO_LARGE("response_too_large"),
     TLS("tls"),
-    /** Nome que não resolve, conexão recusada ou cortada, resposta que não é HTTP. */
+    /**
+     * Nome que não resolve, conexão recusada ou cortada, resposta que não é HTTP, cliente já
+     * fechado.
+     */
     CONNECT("connect"),
     /** Porta fora da lista. */
     PORT("port");

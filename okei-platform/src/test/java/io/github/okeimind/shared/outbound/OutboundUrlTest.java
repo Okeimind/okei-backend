@@ -185,6 +185,25 @@ class OutboundUrlTest {
   }
 
   @Test
+  void hostGoesUpTo253Characters() {
+    String longest = "b".repeat(49) + ("." + "a".repeat(63)).repeat(3) + ".example.com";
+    assertThat(longest).hasSize(253);
+    assertThat(OutboundUrl.read("https://" + longest + "/", DEPLOYED).host()).isEqualTo(longest);
+    assertThat(OutboundUrl.read("https://" + longest + "./", DEPLOYED).host()).isEqualTo(longest);
+    assertRefused("https://b" + longest + "/", DEPLOYED, Reason.HOST);
+  }
+
+  /** O {@link URI} não reconhece host com o último rótulo começado por dígito. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"1.2.3.4a", "127.0.0.1e1", "1.2.3.0x1g", "hooks.example.1a", "hooks.example.0-a"})
+  void hostTheUriDoesNotRecognizeIsRefused(String host) {
+    assertThat(URI.create("https://" + host + "/").getHost()).isNull();
+    assertRefused("https://" + host + "/", DEPLOYED, Reason.HOST);
+    assertRefused("https://" + host + "/", LOCAL_WITH_LOOPBACK, Reason.HOST);
+  }
+
+  @Test
   void portListIsAProperty() {
     OutboundRules wider = new OutboundRules(Set.of(443, 8443), MAX_LENGTH, false, false);
     assertThat(OutboundUrl.read("https://hooks.example.com:8443/a", wider).port()).isEqualTo(8443);

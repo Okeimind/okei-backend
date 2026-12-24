@@ -17,7 +17,7 @@ OutboundUrl url = clients.read(text);        // RefusedUrlException, com o motiv
 int status = http.send(new OutboundPost(url, "application/json", headers, body));
 ```
 
-`send` devolve só o código de status e descarta o corpo. `exchange` devolve o corpo da resposta 2xx, e é o que a TSA usa. As duas lançam `OutboundException`, com o motivo, sem causa e sem dado do destino. Quem recebe a exceção decide se tenta de novo.
+`send` devolve só o código de status e descarta o corpo. `exchange` devolve o corpo da resposta 2xx, e é o que a TSA usa. As duas lançam `OutboundException`, com o motivo, sem causa e sem dado do destino; com o cliente já fechado, o motivo é `connect`. Quem recebe a exceção decide se tenta de novo.
 
 ## Política de endereços
 
@@ -57,7 +57,7 @@ O `OutboundUrl` não consulta DNS, e por isso serve também a quem não tem egre
 | `scheme` | Outro esquema que não `https` |
 | `ip_literal` | O host é um IP, em qualquer forma: decimal, hexadecimal, octal, abreviada ou IPv6; também quando seria público |
 | `reserved_name` | `localhost` e os nomes terminados em `.localhost`, `.internal`, `.local`, `.test` e `.invalid` |
-| `host` | Host vazio, de um rótulo só ou com caractere não aceito num nome |
+| `host` | Host vazio, de um rótulo só, acima de 253 caracteres, com caractere não aceito num nome ou com o último rótulo começado por dígito (`1.2.3.4a`), que o `URI` do Java não reconhece como host |
 | `port` | Porta fora de `okei.outbound.ports` |
 
 A URL aceita na leitura ainda passa pela política de endereços a cada conexão.
@@ -69,7 +69,8 @@ O cliente é o Apache HttpClient 5 clássico, em HTTP/1.1, com um `DnsResolver` 
 1. a porta é conferida de novo contra `okei.outbound.ports`;
 2. o nome passa pela `HostRule` e é resolvido uma vez;
 3. se qualquer endereço da resposta é recusado, a tentativa inteira falha com `blocked_address`, mesmo que os outros sejam públicos;
-4. a conexão usa os endereços conferidos, sem outra consulta.
+4. a resposta com mais de 16 endereços também falha com `blocked_address`, sem conexão: o cliente tenta um endereço depois do outro, e uma lista longa faria a plataforma abrir centenas de conexões contra terceiros;
+5. a conexão usa os endereços conferidos, sem outra consulta.
 
 Um DNS que alterna entre um endereço público e um interno não leva a conexão ao interno. A conexão que volta ao pool continua no endereço em que abriu. O TLS, 1.2 ou 1.3, confere o certificado contra o nome da URL e a cadeia do sistema.
 

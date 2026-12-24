@@ -76,6 +76,7 @@ Regras da URL, conferidas na subida da aplicação:
 
 - `https`, com nome de domínio no host, numa porta de `okei.outbound.ports`, sem fragmento e sem usuário e senha na própria URL (`https://usuario:senha@...` é recusada; use `username` e `password`). Host que é um endereço IP, em qualquer forma, e nome reservado são recusados;
 - fora do modo local, o nome precisa resolver, e nenhum endereço da resposta pode ser interno ou reservado. A lista de faixas é a de `docs/dev/outbound-http.md`, a mesma dos webhooks;
+- as outras regras são as da saída HTTP: nome com ao menos dois rótulos, caminho em ASCII, até `okei.outbound.max-url-length` caracteres e, na resposta do DNS, até 16 endereços;
 - no modo local, com `okei.outbound.allow-loopback=true`, a URL pode ser de loopback, em qualquer porta, também por `http` e, nesse caso, sem credencial. Sem a propriedade, a URL de loopback é recusada na subida. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`); qualquer combinação parcial, como o perfil `worker` com `okei.environment=local` e sem o perfil `local`, é recusada na subida pelo `LocalEnvironmentGuard`, antes de a TSA ser lida;
 - nos perfis `worker` e `seal`, fora dos ambientes local e de teste, a aplicação não sobe sem ao menos um ambiente configurado.
 

@@ -157,7 +157,7 @@ class OutboundHttpIT {
             outbound(full.getLocalPort())
                 .attempt(SHORT)
                 .connect(Duration.ofMillis(500))
-                .lookup(host -> Collections.nCopies(400, STAND_IN))
+                .lookup(host -> Collections.nCopies(16, STAND_IN))
                 .build();
         try (OutboundHttp http = clients.webhook()) {
           assertTimeoutPreemptively(
@@ -268,7 +268,9 @@ class OutboundHttpIT {
             List.of(
                 "X-A: b\r\n".repeat(99),
                 "X-A: " + "b".repeat(17 * 1024) + "\r\n",
-                ("X-A: " + "b".repeat(1024) + "\r\n").repeat(17))) {
+                ("X-A: " + "b".repeat(1024) + "\r\n").repeat(17),
+                // Só o nome é grande: ele conta no teto como o valor.
+                ("X-" + "a".repeat(1024) + ": b\r\n").repeat(17))) {
           server.script(HookServer.closing(ok + headers + "\r\n"));
           Attempts.assertFails(http, url, Reason.RESPONSE_TOO_LARGE);
         }
@@ -384,6 +386,56 @@ class OutboundHttpIT {
         assertThat(http.send(Attempts.post(url))).isEqualTo(503);
         assertThat(server.requests).hasSize(2);
       }
+    }
+  }
+
+  @Test
+  void closedClientFailsAsAnyOtherAttempt() {
+    try (HookServer server = HookServer.https(HookServer.keepingAlive())) {
+      OutboundClients clients = outbound(server.port()).build();
+      OutboundUrl url = Attempts.hook(clients, server.port());
+      OutboundHttp http = clients.webhook();
+      assertThat(http.send(Attempts.post(url))).isEqualTo(200);
+      http.close();
+
+      Attempts.assertFails(http, url, Reason.CONNECT);
+      assertThat(
+              catchThrowableOfType(OutboundException.class, () -> http.exchange(Attempts.post(url)))
+                  .reason())
+          .isEqualTo(Reason.CONNECT);
+      assertThat(server.requests).hasSize(1);
+    }
+  }
+
+  /** O cliente fechado no meio da troca: a tentativa em curso também sai como falha comum. */
+  @Test
+  void closingTheClientEndsTheAttemptInProgress() {
+    CountDownLatch asked = new CountDownLatch(1);
+    HookServer.Script mute =
+        out -> {
+          asked.countDown();
+          Thread.sleep(HANG);
+          return false;
+        };
+    try (HookServer server = HookServer.https(mute)) {
+      OutboundClients clients = outbound(server.port()).attempt(Duration.ofSeconds(60)).build();
+      OutboundHttp http = clients.webhook();
+      Thread closing =
+          Thread.ofVirtual()
+              .start(() -> {
+                try {
+                  asked.await();
+                } catch (InterruptedException e) {
+                  Thread.currentThread().interrupt();
+                }
+                http.close();
+              });
+      assertTimeoutPreemptively(
+          HANG,
+          () -> {
+            Attempts.assertFails(http, Attempts.hook(clients, server.port()), Reason.CONNECT);
+            closing.join();
+          });
     }
   }
 

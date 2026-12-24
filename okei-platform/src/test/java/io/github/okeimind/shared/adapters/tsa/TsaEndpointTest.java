@@ -8,11 +8,18 @@ import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
 import com.tngtech.archunit.core.importer.ImportOption;
 import com.tngtech.archunit.lang.syntax.ArchRuleDefinition;
+import io.github.okeimind.shared.TimestampUnavailableException;
 import io.github.okeimind.shared.outbound.HostLookup;
 import io.github.okeimind.shared.outbound.OutboundClients;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.net.InetAddress;
+import java.net.ServerSocket;
 import java.net.UnknownHostException;
+import java.time.Clock;
+import java.time.ZoneOffset;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -66,6 +73,39 @@ class TsaEndpointTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageStartingWith("okei.tsa.production.url must not point to")
         .hasNoCause();
+  }
+
+  /** O teto de endereços por resposta é o da guarda, também na subida. */
+  @Test
+  void dnsAnswerWithTooManyAddressesIsRefusedAtTheStart() {
+    String[] most = Collections.nCopies(16, "93.184.216.34").toArray(String[]::new);
+    String[] tooMany = Collections.nCopies(17, "93.184.216.34").toArray(String[]::new);
+    TestOutbound outbound = TestOutbound.outsideLocalMode();
+    assertThat(read(URL, outbound.lookup(answering(most)).build()).https()).isTrue();
+    assertThatThrownBy(() -> read(URL, outbound.lookup(answering(tooMany)).build()))
+        .hasMessageStartingWith("okei.tsa.production.url must not point to");
+  }
+
+  /** A falha da TSA conta no rótulo dela, e não no dos webhooks. */
+  @Test
+  void failuresAreCountedAsTheTsaClient() throws Exception {
+    int port;
+    try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.ofLiteral("127.0.0.1"))) {
+      port = socket.getLocalPort();
+    }
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    OutboundClients outbound = TestOutbound.localMode().registry(registry).build();
+    TsaEndpoint endpoint = read("http://127.0.0.1:" + port + "/tsa", outbound);
+    Clock clock = Clock.fixed(TsaTestPki.START, ZoneOffset.UTC);
+    try (TsaHttpClient client =
+        TsaHttpClient.open(PortBuilder.with(clock).properties(), clock, outbound)) {
+      assertThatThrownBy(() -> client.post(endpoint, new byte[0]))
+          .isInstanceOf(TimestampUnavailableException.class);
+    }
+    assertThat(registry.get("okei.outbound.failures").counters())
+        .filteredOn(counter -> counter.count() > 0)
+        .singleElement()
+        .satisfies(counter -> assertThat(counter.getId().getTag("client")).isEqualTo("tsa"));
   }
 
   @ParameterizedTest

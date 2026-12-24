@@ -112,7 +112,11 @@ class OutboundDocsTest {
   void resolutionAndConnection() {
     assertThat(section(guide, "Resolução e conexão"))
         .contains("`DnsResolver`", "a tentativa inteira falha", "`blocked_address`")
-        .contains("sem outra consulta", "`Location` não é lido", "`Accept-Encoding`");
+        .contains(
+            "mais de 16 endereços",
+            "sem outra consulta",
+            "`Location` não é lido",
+            "`Accept-Encoding`");
   }
 
   @Test

@@ -129,6 +129,35 @@ class TimestampFailureIT {
     }
   }
 
+  /**
+   * O prazo da troca é a soma dos dois. A resposta goteja por mais que o prazo de leitura, com cada
+   * byte dentro dele, e chega inteira: a falha é do conteúdo, e não do prazo.
+   */
+  @Test
+  void slowAnswerWithinTheSumOfTheDeadlinesIsReadWhole() {
+    try (RawServer server =
+            new RawServer((out, written) -> {
+              RawServer.writeAscii(
+                  out,
+                  "HTTP/1.1 200 OK\r\nContent-Type: application/timestamp-reply\r\n"
+                      + "Content-Length: 30\r\n\r\n");
+              for (int i = 0; i < 30; i++) {
+                Thread.sleep(100);
+                out.write(0x30);
+                out.flush();
+              }
+            });
+        TsaTimestampAdapter port =
+            PortBuilder.with(CLOCK)
+                .production(server.uri(), fixtures.anchorOf(fixtures.production))
+                .connectTimeout(Duration.ofSeconds(60))
+                .readTimeout(Duration.ofSeconds(2))
+                .maxResponseSize(MAX)
+                .build()) {
+      assertUnavailable(invoke(port, PRODUCTION), Reason.MALFORMED_RESPONSE);
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(ints = {500, 502, 504, 505})
   void serverErrorIsUnavailable(int status) {
