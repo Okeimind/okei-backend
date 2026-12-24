@@ -178,6 +178,8 @@ class RunbookDocsTest {
         .contains("por até 60 s", "por até 8 dias", "a união não a tira de lá")
         .contains("sem rota HTTP e sem comando próprio")
         .contains("O padrão da aplicação não acha nenhum")
+        .contains("- Comando para o operador: a aplicação não tem um")
+        .contains("- Restauração com perda declarada: não há como registrar")
         .contains("não foram executadas")
         .contains("## Saída registrada");
     assertThat(read(Runbook.root().resolve("docs/dev/keystore.md")))

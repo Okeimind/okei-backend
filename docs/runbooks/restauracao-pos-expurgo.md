@@ -120,8 +120,10 @@ O `key_ref` que o passo 4 listou em `withoutSigner` reprova no terceiro item, e 
 
 ## O que o runbook não cobre
 
+- Comando para o operador: a aplicação não tem um que rode a união das lápides ou o verificador sob demanda. Quem executa os passos 3 a 5 precisa de um processo próprio que chame as duas operações, como faz o `RunbookRestoreIT`.
+- Restauração com perda declarada: não há como registrar que o que veio depois do ponto se perdeu. Um signatário criado depois do ponto e já destruído deixa a lápide sem evento, o verificador continua reprovando depois da união, e o serviço fica fechado.
 - Chave destruída nas cópias de recuperação: depois da destruição, a chave embrulhada continua no WAL arquivado, nos backups-base e nos snapshots por até 8 dias, com a reescrita diária em dia, e a união não a tira de lá. Quem tem uma dessas cópias e `Decrypt` no KMS reconstrói a chave. As janelas estão em `docs/dev/keystore.md`, seção "Janela da chave destruída".
-- A restauração apagou também eventos e checkpoints da trilha posteriores ao ponto. A verificação completa contra a WORM e a parada do job da âncora tratam disso (`docs/dev/anchor.md`).
+- A restauração apagou também eventos e checkpoints da trilha posteriores ao ponto. A verificação completa contra a WORM reprova e o job da âncora para (`docs/dev/anchor.md`), e a união das lápides não repõe esses eventos.
 - A restauração no provedor gerenciado e a WORM do provedor não foram executadas.
 
 ## Saída registrada
