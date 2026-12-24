@@ -25,9 +25,20 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 /** Confere os workflows do GitHub Actions em .github/workflows. */
 class CiWorkflowTest {
 
-  /** O comando local, mais o volume cheio do estresse do outbox só no push da main. */
+  /**
+   * A referência do contrato da API: a branch de destino no pull request e, no push, o commit
+   * anterior, ou a {@code main} quando ele vem só com zeros.
+   */
+  private static final String CONTRACT_BASELINE =
+      " '-Dokei.contract.baseline-ref=${{ github.event_name == 'pull_request'"
+          + " && format('origin/{0}', github.base_ref)"
+          + " || github.event.before != '0000000000000000000000000000000000000000'"
+          + " && github.event.before || 'origin/main' }}'";
+
+  /** O comando local, com a referência do contrato e, só no push da main, o volume cheio. */
   private static final String BUILD_COMMAND =
       "./mvnw -B -Plicense-check verify"
+          + CONTRACT_BASELINE
           + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
           + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
 
@@ -120,6 +131,17 @@ class CiWorkflowTest {
                 .containsEntry("distribution", "temurin")
                 .containsEntry("java-version", "25"));
     assertThat(runs(ci, "build")).contains(BUILD_COMMAND);
+  }
+
+  /** A referência vem do histórico inteiro, e a forma da propriedade é a que o teste lê. */
+  @Test
+  void buildComparesTheContractWithTheTargetBranchOrTheCommitBeforeThePush() throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    assertThat(runs(ci, "build")).filteredOn(run -> run.contains(CONTRACT_BASELINE)).hasSize(1);
+    assertThat(stepsUsing(ci, "build", "actions/checkout"))
+        .singleElement()
+        .satisfies(step -> assertThat(map(step.get("with"))).containsEntry("fetch-depth", 0));
   }
 
   @Test

@@ -67,9 +67,15 @@ jobs:
 
       # O push na main roda o estresse do outbox com o volume cheio, e o teste recusa menos que
       # isso. O pull request fica com o volume comum do teste.
+      # O contrato da API é comparado com a branch de destino do pull request ou com o commit
+      # anterior ao push. Na branch nova esse commit vem só com zeros, e vale a main.
       - name: Build com checagem de licença
         run: >-
           ./mvnw -B -Plicense-check verify
+          '-Dokei.contract.baseline-ref=${{ github.event_name == 'pull_request'
+          && format('origin/{0}', github.base_ref)
+          || github.event.before != '0000000000000000000000000000000000000000'
+          && github.event.before || 'origin/main' }}'
           ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'
           && '-Dokei.outbox.stress.committed=200000' || '' }}
 
