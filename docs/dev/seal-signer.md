@@ -141,6 +141,8 @@ A cadeia do certificado de selo precisa chegar a uma âncora da lista do ambient
 
 A conferência vale para todos os certificados da cadeia, inclusive a âncora, mesmo que ela esteja na lista. Onde a tabela pede uma origem, certificado sem a extensão, com valor malformado ou com outra origem é recusado.
 
+Quando uma âncora é renovada, a vencida pode ficar na lista ao lado da nova. O processo sobe se algum caminho até uma âncora da lista cumprir tudo, e o resultado é o mesmo a cada subida.
+
 A subida também é recusada quando a lista do ambiente está vazia ou quando as duas listas têm uma âncora com a mesma chave pública. Fora de `local`, `test` e `integration`, as duas listas são obrigatórias.
 
 Quais âncoras valem em produção é uma decisão externa ao código. O repositório não traz nenhuma, nem certificado ou PKCS#12: os testes geram os deles a cada execução.

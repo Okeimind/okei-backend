@@ -291,6 +291,91 @@ class SealSignerAnchorIT {
     assertThatThrownBy(rig::open).hasMessageContaining("share a trust anchor");
   }
 
+  /** Âncora vencida e renovada, com o mesmo nome e a mesma chave; a intermediária não muda. */
+  private record Renewal(X509Certificate expired, X509Certificate renewed, TestCa.Issued seal) {
+
+    static Renewal of(TestCa.Marker marker) {
+      TestCa root =
+          TestCa.root("Raiz", marker, TestCa.NOT_BEFORE, SignerRig.NOW.minus(Duration.ofDays(1)));
+      X509Certificate renewed =
+          root.reissued("Raiz", marker, SignerRig.NOW.minus(Duration.ofDays(30)), TestCa.NOT_AFTER);
+      return new Renewal(
+          root.certificate(),
+          renewed,
+          root.intermediate("Intermediária", marker).issue(TestCa.Leaf.seal(marker)));
+    }
+
+    /** O PKCS#12 sem raiz, com a vencida ou com a renovada. */
+    List<TestCa.Issued> packages() {
+      List<X509Certificate> below = seal.chain().subList(0, 2);
+      return List.of(
+          new TestCa.Issued(seal.keys(), below),
+          seal,
+          new TestCa.Issued(seal.keys(), List.of(below.get(0), below.get(1), renewed)));
+    }
+  }
+
+  /** O validador do JDK, com as duas na mão, escolhia uma sem ordem fixa: daí as repetições. */
+  @ParameterizedTest
+  @EnumSource(SealEnvironment.class)
+  void anExpiredAnchorDoesNotHideTheRenewedOne(SealEnvironment tenant) {
+    Renewal renewal =
+        Renewal.of(
+            tenant == SealEnvironment.PRODUCTION
+                ? TestCa.Marker.NONE
+                : TestCa.Marker.of("okei-sandbox"));
+    for (TestCa.Issued seal : renewal.packages()) {
+      SignerRig rig = rig("production", tenant, seal);
+      for (int i = 0; i < 10; i++) {
+        rig.certificates(own(tenant), renewal.expired(), renewal.renewed());
+        assertThatCode(() -> rig.open().close()).doesNotThrowAnyException();
+        rig.certificates(own(tenant), renewal.renewed(), renewal.expired());
+        assertThatCode(() -> rig.open().close()).doesNotThrowAnyException();
+      }
+    }
+  }
+
+  @Test
+  void onlyTheExpiredAnchorIsRefusedEveryTime() {
+    Renewal renewal = Renewal.of(TestCa.Marker.NONE);
+    for (TestCa.Issued seal : renewal.packages()) {
+      SignerRig rig = rig("production", SealEnvironment.PRODUCTION, seal);
+      rig.certificates(PRODUCTION, renewal.expired());
+      for (int i = 0; i < 5; i++) {
+        assertThatThrownBy(rig::open)
+            .isInstanceOf(StartupRefusedException.class)
+            .hasMessageContaining("must be within their validity");
+      }
+    }
+  }
+
+  /** O que sobra na cadeia não ajuda nem escapa da marca. */
+  @Test
+  void aMarkedCertificateOutsideThePathIsStillRefusedInProduction() {
+    Renewal renewal = Renewal.of(TestCa.Marker.NONE);
+    X509Certificate marked = TestCa.root("Raiz", mark(true)).certificate();
+    List<X509Certificate> chain =
+        List.of(renewal.seal().chain().get(0), renewal.seal().chain().get(1), marked);
+    SignerRig rig =
+        rig(
+            "production",
+            SealEnvironment.PRODUCTION,
+            new TestCa.Issued(renewal.seal().keys(), chain));
+    rig.certificates(PRODUCTION, renewal.renewed());
+
+    assertThatThrownBy(rig::open).hasMessage(WRONG_CA);
+  }
+
+  /** Um certificado que se declara a própria âncora não tem caminho nenhum abaixo dela. */
+  @Test
+  void aSealThatIsItsOwnAnchorIsRefused() {
+    TestCa.Marker marker = TestCa.Marker.of("okei-sandbox");
+    TestCa own = TestCa.root("Selo", marker);
+    SignerRig rig = rig("production", SealEnvironment.SANDBOX, own.issued());
+
+    assertThatThrownBy(rig::open).hasMessageContaining("does not reach a trust anchor");
+  }
+
   private static TestCa.Issued sealUntil(Instant notAfter) {
     TestCa.Marker marker = TestCa.Marker.of("okei-devtools");
     return TestCa.root("Raiz", marker).issue(TestCa.Leaf.seal(marker).expiringAt(notAfter));

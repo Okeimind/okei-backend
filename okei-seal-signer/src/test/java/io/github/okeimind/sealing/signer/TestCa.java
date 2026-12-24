@@ -161,17 +161,12 @@ final class TestCa {
 
   /** Outro certificado autoassinado para a mesma chave, como numa renovação da AC. */
   X509Certificate reissued(String commonName) {
+    return reissued(commonName, Marker.NONE, NOT_BEFORE, NOT_AFTER);
+  }
+
+  X509Certificate reissued(String commonName, Marker marker, Instant notBefore, Instant notAfter) {
     return build(
-        commonName,
-        keys,
-        name(commonName),
-        keys,
-        NOT_BEFORE,
-        NOT_AFTER,
-        Marker.NONE,
-        null,
-        SHA256,
-        true);
+        commonName, keys, name(commonName), keys, notBefore, notAfter, marker, null, SHA256, true);
   }
 
   TestCa intermediate(String commonName, Marker marker) {
@@ -190,6 +185,11 @@ final class TestCa {
                 null,
                 SHA256,
                 true)));
+  }
+
+  /** A própria AC com a chave dela. */
+  Issued issued() {
+    return new Issued(keys, chain);
   }
 
   Issued issue(Leaf leaf) {

@@ -3,11 +3,8 @@ package io.github.okeimind.sealing.signer;
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import io.github.okeimind.sealing.protocol.TestCertificateMarker;
 import java.security.GeneralSecurityException;
-import java.security.InvalidAlgorithmParameterException;
-import java.security.cert.CertPath;
 import java.security.cert.CertPathValidator;
 import java.security.cert.CertificateFactory;
-import java.security.cert.PKIXCertPathValidatorResult;
 import java.security.cert.PKIXParameters;
 import java.security.cert.TrustAnchor;
 import java.security.cert.X509Certificate;
@@ -16,7 +13,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Optional;
-import java.util.stream.Collectors;
+import java.util.Set;
 
 /**
  * Quais certificados de selo a instância aceita. São duas barreiras: a cadeia chega a uma âncora da
@@ -92,19 +89,38 @@ final class AnchorPolicy {
   }
 
   /**
-   * Confere a cadeia do certificado de selo no instante dado, sem revogação.
+   * Confere a cadeia do certificado de selo no instante dado, sem revogação. Basta um caminho até
+   * uma das âncoras cumprir tudo: numa renovação, a âncora vencida fica na lista ao lado da nova, e
+   * o PKCS#12 pode trazer qualquer uma das duas.
    *
-   * @throws StartupRefusedException se ela não chega a uma âncora da lista, se a marca não é a do
-   *     ambiente ou se o certificado descumpre {@link SealCertificateRequirements}
+   * @throws StartupRefusedException se nenhum caminho chega a uma âncora da lista, ou se em todos
+   *     os que chegam a marca não é a do ambiente ou o certificado descumpre {@link
+   *     SealCertificateRequirements}; o motivo é o do caminho mais curto, na ordem da lista
    */
   void requireAccepted(List<X509Certificate> chain, Instant at) {
-    List<X509Certificate> path = belowAnchor(chain);
-    X509Certificate anchor =
-        reachedAnchor(path, at)
-            .orElseThrow(() ->
-                new StartupRefusedException(
-                    "the seal certificate chain does not reach a trust anchor in "
-                        + property(environment)));
+    String refusal = null;
+    for (int length = 1; length <= chain.size(); length++) {
+      List<X509Certificate> path = chain.subList(0, length);
+      for (X509Certificate anchor : anchors) {
+        if (path.contains(anchor) || !reaches(path, anchor, at)) {
+          continue;
+        }
+        Optional<String> unmet = unmet(chain, path, anchor, at);
+        if (unmet.isEmpty()) {
+          return;
+        }
+        refusal = refusal == null ? unmet.get() : refusal;
+      }
+    }
+    throw new StartupRefusedException(
+        refusal == null
+            ? "the seal certificate chain does not reach a trust anchor in " + property(environment)
+            : refusal);
+  }
+
+  /** A marca é vista em toda a cadeia do PKCS#12, também no que ficou fora do caminho. */
+  private Optional<String> unmet(
+      List<X509Certificate> chain, List<X509Certificate> path, X509Certificate anchor, Instant at) {
     List<X509Certificate> all = new ArrayList<>(chain);
     all.add(anchor);
     Optional<TestCertificateMarker.Origin> required = requiredOrigin();
@@ -114,15 +130,13 @@ final class AnchorPolicy {
             : all.stream()
                 .allMatch(certificate -> TestMarkerReader.origin(certificate).equals(required));
     if (!accepted) {
-      throw new StartupRefusedException(
+      return Optional.of(
           "the seal certificate chain comes from a CA that this environment does not accept");
     }
     boolean production =
         environment == SealEnvironment.PRODUCTION && deployment != Deployment.INTEGRATION;
-    SealCertificateRequirements.unmet(path, Optional.of(anchor), production, at)
-        .ifPresent(requirement -> {
-          throw new StartupRefusedException(requirement.message());
-        });
+    return SealCertificateRequirements.unmet(path, Optional.of(anchor), production, at)
+        .map(SealCertificateRequirements::message);
   }
 
   /** Vazio quando nenhum certificado da cadeia pode ter a marca. */
@@ -137,41 +151,17 @@ final class AnchorPolicy {
     };
   }
 
-  /** A âncora não entra no caminho que o validador confere. */
-  private List<X509Certificate> belowAnchor(List<X509Certificate> chain) {
-    List<X509Certificate> path = new ArrayList<>();
-    for (X509Certificate certificate : chain) {
-      if (anchors.contains(certificate)) {
-        break;
-      }
-      path.add(certificate);
-    }
-    return path;
-  }
-
-  private Optional<X509Certificate> reachedAnchor(List<X509Certificate> path, Instant at) {
-    if (path.isEmpty()) {
-      return Optional.empty();
-    }
+  /** Uma âncora por vez: com várias, o validador do JDK escolhe uma delas sem ordem fixa. */
+  private static boolean reaches(List<X509Certificate> path, X509Certificate anchor, Instant at) {
     try {
-      CertPath certPath = CertificateFactory.getInstance("X.509").generateCertPath(path);
-      PKIXCertPathValidatorResult result =
-          (PKIXCertPathValidatorResult)
-              CertPathValidator.getInstance("PKIX").validate(certPath, parameters(at));
-      return Optional.of(result.getTrustAnchor().getTrustedCert());
+      PKIXParameters parameters = new PKIXParameters(Set.of(new TrustAnchor(anchor, null)));
+      parameters.setRevocationEnabled(false);
+      parameters.setDate(Date.from(at));
+      CertPathValidator.getInstance("PKIX")
+          .validate(CertificateFactory.getInstance("X.509").generateCertPath(path), parameters);
+      return true;
     } catch (GeneralSecurityException e) {
-      return Optional.empty();
+      return false;
     }
-  }
-
-  private PKIXParameters parameters(Instant at) throws InvalidAlgorithmParameterException {
-    PKIXParameters parameters =
-        new PKIXParameters(
-            anchors.stream()
-                .map(anchor -> new TrustAnchor(anchor, null))
-                .collect(Collectors.toSet()));
-    parameters.setRevocationEnabled(false);
-    parameters.setDate(Date.from(at));
-    return parameters;
   }
 }
