@@ -1855,10 +1855,11 @@ components:
             contentMediaType: application/pdf
     BadRequest:
       description: |
-        Requisição malformada, como JSON inválido, corpo vazio ou corpo com
-        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro de consulta desconhecido recebe
-        `unknown_parameter`, com o nome em `fields`, e cursor inválido,
-        `invalid_cursor`.
+        Requisição com corpo em operação sem corpo e em `GET`, `HEAD` ou
+        `DELETE`, ou malformada, como JSON inválido, corpo vazio ou corpo com
+        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro
+        de consulta desconhecido recebe `unknown_parameter`, com o nome em
+        `fields`, e cursor inválido, `invalid_cursor`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -1938,7 +1939,10 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     UnsupportedMediaType:
-      description: Corpo com `Content-Type` diferente de `application/json`.
+      description: >-
+        Corpo com `Content-Type` diferente do que a operação aceita:
+        `application/json`, com `charset=utf-8` ou sem parâmetro, ou o tipo
+        declarado na operação de envio binário.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -2081,7 +2085,9 @@ components:
       x-error-codes:
         - status: 400
           code: bad_request
-          description: Requisição malformada ou que o servidor não consegue ler.
+          description: >-
+            Requisição malformada ou que o servidor não consegue ler, ou com corpo
+            em operação sem corpo e em `GET`, `HEAD` ou `DELETE`.
         - status: 400
           code: invalid_cursor
           description: Cursor de paginação inválido, de outra consulta ou de outra conta.
@@ -2118,7 +2124,10 @@ components:
           description: Corpo acima de 256 KiB.
         - status: 415
           code: unsupported_media_type
-          description: Corpo com `Content-Type` diferente de `application/json`.
+          description: >-
+            Corpo com `Content-Type` diferente do que a operação aceita:
+            `application/json`, com `charset=utf-8` ou sem parâmetro, ou o tipo
+            declarado na operação de envio binário.
         - status: 422
           code: validation_failed
           description: Corpo ou parâmetro inválido, com os campos em `fields`.

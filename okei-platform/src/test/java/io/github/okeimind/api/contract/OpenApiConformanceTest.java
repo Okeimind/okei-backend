@@ -175,6 +175,33 @@ class OpenApiConformanceTest {
         .containsExactly("not_blank", "size");
   }
 
+  /** O tipo e a presença do corpo, com o mesmo texto no catálogo e na resposta comum. */
+  @Test
+  void bodyTypeAndUnexpectedBodyAreDescribedInTheCatalogAndInTheResponses() {
+    String type =
+        "Corpo com `Content-Type` diferente do que a operação aceita: `application/json`, com"
+            + " `charset=utf-8` ou sem parâmetro, ou o tipo declarado na operação de envio"
+            + " binário.";
+    String unexpected = "com corpo em operação sem corpo e em `GET`, `HEAD` ou `DELETE`";
+
+    assertThat(catalogText("unsupported_media_type")).isEqualTo(type);
+    assertThat(responseText("UnsupportedMediaType")).isEqualTo(type);
+    assertThat(catalogText("bad_request"))
+        .isEqualTo(
+            "Requisição malformada ou que o servidor não consegue ler, ou " + unexpected + ".");
+    assertThat(responseText("BadRequest"))
+        .startsWith("Requisição " + unexpected + ", ou malformada");
+  }
+
+  private String catalogText(String code) {
+    for (var entry : contract.root().at("/components/schemas/Error/x-error-codes")) {
+      if (code.equals(entry.path("code").asString(""))) {
+        return entry.path("description").asString();
+      }
+    }
+    throw new AssertionError("no catalog entry for " + code);
+  }
+
   /** Nomes entre crases que não são motivo conhecido nem outro nome do contrato. */
   private static List<String> unknownReasons(String text) {
     return Pattern.compile("`([a-z]+(?:_[a-z]+)*)`")
@@ -189,9 +216,13 @@ class OpenApiConformanceTest {
   }
 
   private String validationFailedText() {
+    return responseText("ValidationFailed");
+  }
+
+  private String responseText(String name) {
     return contract
         .root()
-        .at("/components/responses/ValidationFailed/description")
+        .at("/components/responses/" + name + "/description")
         .asString()
         .replaceAll("\\s+", " ");
   }
