@@ -211,19 +211,7 @@ class ErrorFieldsLimitTest {
     int parameters = method.getParameterCount();
     List<ParameterValidationResult> results = new ArrayList<>();
     for (int parameter = 0; parameter < parameters; parameter++) {
-      List<DefaultMessageSourceResolvable> errors = new ArrayList<>();
-      for (int index = 0; index < 5_000 / parameters; index++) {
-        errors.add(new DefaultMessageSourceResolvable(new String[] {"Max"}, "max"));
-      }
-      results.add(
-          new ParameterValidationResult(
-              new MethodParameter(method, parameter),
-              500,
-              errors,
-              null,
-              null,
-              null,
-              (error, type) -> error));
+      results.add(tooLarge(new MethodParameter(method, parameter), 5_000 / parameters));
     }
 
     JsonNode error =
@@ -235,6 +223,35 @@ class ErrorFieldsLimitTest {
     assertThat(parameters).isEqualTo(25);
     assertFields(error, index -> "p%02d:out_of_range".formatted(index));
     assertThat(error.get("fields_truncated").asBoolean()).isTrue();
+  }
+
+  /** Os 5.000 erros de um parâmetro só são um item, e a lista não é cortada. */
+  @Test
+  void fiveThousandErrorsOfTheSameParameterAreOneItem() throws Exception {
+    Method method = Endpoint.class.getDeclaredMethod("single", int.class);
+
+    JsonNode error =
+        handled(
+                new HandlerMethodValidationException(
+                    MethodValidationResult.create(
+                        new Endpoint(),
+                        method,
+                        List.of(tooLarge(new MethodParameter(method, 0), 5_000)))))
+            .get("error");
+
+    assertThat(error.get("fields").valueStream())
+        .extracting(item -> item.get("field").asString() + ":" + item.get("reason").asString())
+        .containsExactly("limit:out_of_range");
+    assertThat(error.has("fields_truncated")).isFalse();
+  }
+
+  private static ParameterValidationResult tooLarge(MethodParameter parameter, int count) {
+    List<DefaultMessageSourceResolvable> errors = new ArrayList<>();
+    for (int index = 0; index < count; index++) {
+      errors.add(new DefaultMessageSourceResolvable(new String[] {"Max"}, "max"));
+    }
+    return new ParameterValidationResult(
+        parameter, 500, errors, null, null, null, (error, type) -> error);
   }
 
   /** O corpo do gate, com o teto de corpo levantado só neste contexto. */
@@ -360,6 +377,8 @@ class ErrorFieldsLimitTest {
   /** Métodos só para montar as exceções de validação. */
   static final class Endpoint {
     void create(Object draft) {}
+
+    void single(int limit) {}
 
     void list(
         int p00,
