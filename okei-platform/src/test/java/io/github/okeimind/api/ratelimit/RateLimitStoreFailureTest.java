@@ -14,7 +14,6 @@ import io.github.bucket4j.distributed.remote.Request;
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository;
 import io.github.okeimind.api.internal.ratelimit.BucketStateRepository.ClockTimeMeter;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
-import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import io.github.okeimind.iam.CredentialIdentity;
 import io.github.okeimind.shared.MutableClock;
 import io.micrometer.core.instrument.Meter;
@@ -38,7 +37,10 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.mock.web.MockHttpServletRequest;
 
 /**
  * Falha, disputa e falta de vaga do armazenamento dos baldes, com o gerenciador do Bucket4j trocado
@@ -47,8 +49,10 @@ import org.slf4j.LoggerFactory;
  * decisão lança (a requisição não vira 500), e quem decide é o balde local da instância: as 100
  * primeiras passam e a 101ª recebe 429, com {@code Retry-After}. A métrica sobe com a classe do
  * balde e o resultado; o sinal {@code ratelimit_store_unavailable} sai para {@code unavailable} e
- * {@code saturated}, nunca para {@code contended}, e sem identificador nem endereço. Com o teto de
- * chaves locais cheio, a requisição segue sem limite e sem 429. O relógio dos baldes fica parado.
+ * {@code saturated}, nunca para {@code contended}, e sem identificador nem endereço. Cada classe
+ * tem o seu mapa local: com ele no teto, a chave nova segue sem limite na credencial e na página de
+ * assinatura e divide o balde de transbordo no validador e nas tentativas inválidas. O relógio é o
+ * simulado.
  */
 class RateLimitStoreFailureTest {
 
@@ -188,13 +192,152 @@ class RateLimitStoreFailureTest {
     for (int i = 0; i < BURST * 2; i++) {
       assertThat(limiter.consume(other)).isEqualTo(new RateLimitDecision.Unlimited());
     }
-    assertThat(
-            registry
-                .get(RateLimitSignals.DECISION_METRIC)
-                .tags("bucket", "credential", "result", "local_full")
-                .counter()
-                .count())
-        .isEqualTo(BURST * 2);
+    assertThat(localFull(BucketClass.CREDENTIAL)).isEqualTo(BURST * 2);
+  }
+
+  /**
+   * Com o mapa da classe no teto, as chaves novas do validador e das tentativas inválidas dividem o
+   * balde de transbordo: passa a capacidade da classe, e a seguinte recebe 429 com espera. Quem já
+   * tem balde continua no seu. Um minuto depois, o transbordo está cheio de novo.
+   */
+  @ParameterizedTest
+  @EnumSource(
+      names = {
+        "PUBLIC_VALIDATOR_CODE",
+        "PUBLIC_VALIDATOR_FILE",
+        "AUTH_FAILURE_IP",
+        "AUTH_FAILURE_KEY_ID"
+      })
+  void newKeysOfAFullClassShareTheOverflowBucket(BucketClass bucketClass) {
+    PerMinutePolicy policy = new PerMinutePolicy(5);
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 2);
+    byte[] known = newKey();
+    consume(limiter, known, policy);
+    consume(limiter, newKey(), policy);
+
+    for (int round = 0; round < 2; round++) {
+      for (int i = 0; i < 5; i++) {
+        assertThat(consume(limiter, newKey(), policy))
+            .isInstanceOf(RateLimitDecision.Allowed.class);
+      }
+      RateLimitDecision refused = consume(limiter, newKey(), policy);
+      assertThat(refused).isInstanceOf(RateLimitDecision.Limited.class);
+      assertThat(((RateLimitDecision.Limited) refused).retryAfter())
+          .isEqualTo(Duration.ofSeconds(12));
+      assertThat(consume(limiter, known, policy)).isInstanceOf(RateLimitDecision.Allowed.class);
+      assertThat(localFull(bucketClass)).isEqualTo(6 * (round + 1));
+
+      clock.advance(Duration.ofMinutes(1));
+      // Os dois lugares do mapa voltam a ficar ocupados antes da segunda rodada.
+      consume(limiter, known, policy);
+      consume(limiter, newKey(), policy);
+    }
+  }
+
+  /** Na credencial e na página de assinatura, a chave nova segue sem limite e sem 429. */
+  @ParameterizedTest
+  @EnumSource(names = {"CREDENTIAL", "PUBLIC_TOKEN_OTP", "PUBLIC_SIGN"})
+  void newKeysOfAFullSigningClassFollowWithoutLimit(BucketClass bucketClass) {
+    PerMinutePolicy policy = new PerMinutePolicy(5);
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 1);
+    consume(limiter, newKey(), policy);
+
+    byte[] other = newKey();
+    for (int i = 0; i < 20; i++) {
+      assertThat(consume(limiter, other, policy)).isEqualTo(new RateLimitDecision.Unlimited());
+    }
+    assertThat(localFull(bucketClass)).isEqualTo(20);
+  }
+
+  /** Acima do teto de linhas novas, o endereço divide o balde de transbordo da classe. */
+  @ParameterizedTest
+  @EnumSource(names = {"PUBLIC_VALIDATOR_CODE", "PUBLIC_VALIDATOR_FILE", "AUTH_FAILURE_IP"})
+  void newAddressesWithoutARowShareTheOverflowBucket(BucketClass bucketClass) {
+    PerMinutePolicy policy = new PerMinutePolicy(5);
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 1_000, key -> false);
+
+    for (int i = 0; i < 5; i++) {
+      assertThat(consume(limiter, newKey(), policy)).isInstanceOf(RateLimitDecision.Allowed.class);
+    }
+    RateLimitDecision refused = consume(limiter, newKey(), policy);
+
+    assertThat(refused).isInstanceOf(RateLimitDecision.Limited.class);
+    assertThat(((RateLimitDecision.Limited) refused).retryAfter())
+        .isEqualTo(Duration.ofSeconds(12));
+    assertThat(localFull(bucketClass)).isEqualTo(6);
+  }
+
+  /** Na página de assinatura, o endereço sem linha segue sem limite. */
+  @ParameterizedTest
+  @EnumSource(names = {"PUBLIC_TOKEN_OTP", "PUBLIC_SIGN"})
+  void newAddressesWithoutARowFollowWithoutLimitOnTheSigningPage(BucketClass bucketClass) {
+    ClassLimiter limiter = failingLimiters().of(bucketClass, 1_000, key -> false);
+
+    byte[] address = newKey();
+    for (int i = 0; i < 20; i++) {
+      assertThat(consume(limiter, address, new PerMinutePolicy(5)))
+          .isEqualTo(new RateLimitDecision.Unlimited());
+    }
+    assertThat(localFull(bucketClass)).isEqualTo(20);
+  }
+
+  /** Encher uma classe até o teto não tira lugar das outras: a credencial tem o seu balde. */
+  @Test
+  void fillingAnotherClassDoesNotChangeTheDecisionOfTheCredential() {
+    ClassLimiters limiters = failingLimiters();
+    ClassLimiter failures = limiters.of(BucketClass.AUTH_FAILURE_IP, 3);
+    ClassLimiter credentials = limiters.of(BucketClass.CREDENTIAL, 3);
+    PerMinutePolicy policy = new PerMinutePolicy(30);
+    for (int i = 0; i < 3 + 30; i++) {
+      assertThat(consume(failures, newKey(), policy)).isInstanceOf(RateLimitDecision.Allowed.class);
+    }
+    assertThat(consume(failures, newKey(), policy)).isInstanceOf(RateLimitDecision.Limited.class);
+
+    byte[] credential = newKey();
+    for (int i = 0; i < BURST; i++) {
+      assertThat(consume(credentials, credential, RateLimitPolicy.DEFAULT))
+          .isEqualTo(
+              new RateLimitDecision.Allowed(
+                  new RateLimitQuota(600, BURST - 1 - i, i == BURST - 1 ? 1 : 0)));
+    }
+    assertThat(consume(credentials, credential, RateLimitPolicy.DEFAULT))
+        .isInstanceOf(RateLimitDecision.Limited.class);
+    assertThat(localFull(BucketClass.CREDENTIAL)).isZero();
+  }
+
+  /**
+   * Com o armazenamento fora do ar, as falhas de autenticação de um endereço continuam limitadas: a
+   * 31ª recebe 429 do balde local, e a credencial correta segue no balde dela.
+   */
+  @Test
+  void thirtyFirstFailureOfAnAddressIsRefusedByTheLocalBucket() {
+    ClassLimiters limiters = failingLimiters();
+    BucketKeys keys = new BucketKeys(newKey());
+    PerMinutePolicy policy = new PerMinutePolicy(30);
+    AuthFailureLimiter failures =
+        new AuthFailureLimiter(
+            keys,
+            AddressRateLimitPropertiesTest.bound(Map.of())
+                .clientIpResolver(new SimpleMeterRegistry()),
+            new AddressLimiter(
+                keys,
+                BucketClass.AUTH_FAILURE_IP,
+                policy,
+                limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
+                AddressAdmission.ANY),
+            limiters.of(BucketClass.AUTH_FAILURE_KEY_ID, 1_000),
+            policy);
+    MockHttpServletRequest request = new MockHttpServletRequest();
+    request.setRemoteAddr("203.0.113.7");
+
+    for (int i = 0; i < 30; i++) {
+      assertThat(failures.failed(request, "key-" + i)).as("failure %d", i + 1).isEmpty();
+    }
+
+    assertThat(failures.failed(request, "key-31")).contains(Duration.ofSeconds(2));
+    ClassLimiter credentials = limiters.of(BucketClass.CREDENTIAL, 1_000);
+    assertThat(consume(credentials, newKey(), RateLimitPolicy.DEFAULT))
+        .isInstanceOf(RateLimitDecision.Allowed.class);
   }
 
   /** Controle: com o armazenamento de pé, a mesma montagem decide pelo balde global. */
@@ -251,22 +394,48 @@ class RateLimitStoreFailureTest {
       AbstractProxyManager<byte[]> store, Duration timeout, int slots, int localMaxKeys) {
     byte[] key = new byte[32];
     new SecureRandom().nextBytes(key);
+    return new CredentialRateLimiter(
+        new BucketKeys(key),
+        new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, registry),
+        limiters(store, timeout, slots).of(BucketClass.CREDENTIAL, localMaxKeys));
+  }
+
+  private ClassLimiters limiters(AbstractProxyManager<byte[]> store, Duration timeout, int slots) {
     KeyCoalescer coalescer = new KeyCoalescer(new BucketStateRepository(store), slots, 1_000);
-    CredentialRateLimiter limiter =
-        new CredentialRateLimiter(
-            new BucketKeys(key),
-            new RateLimitPolicyResolver(RateLimitPolicySource.DEFAULT, registry),
-            coalescer,
-            new LocalBuckets(localMaxKeys, new ClockTimeMeter(clock)),
-            new RateLimitSignals(registry),
-            timeout,
-            coalescer::close);
-    opened.add(limiter);
-    return limiter;
+    LimiterStore shared = new LimiterStore(coalescer, null, timeout, coalescer::close);
+    opened.add(shared);
+    return new ClassLimiters(shared, new RateLimitSignals(registry), new ClockTimeMeter(clock));
+  }
+
+  private ClassLimiters failingLimiters() {
+    return limiters(
+        new FailingStore(() -> new BucketExecutionException(new SQLException("down"))),
+        LONG_TIMEOUT,
+        4);
+  }
+
+  private static RateLimitDecision consume(ClassLimiter limiter, byte[] key, BucketPolicy policy) {
+    return limiter.consume(key, policy, limiter.deadline());
+  }
+
+  private static byte[] newKey() {
+    byte[] key = new byte[32];
+    new SecureRandom().nextBytes(key);
+    return key;
   }
 
   private static CredentialIdentity identity() {
     return new CredentialIdentity(UUID.randomUUID(), "production", UUID.randomUUID(), null);
+  }
+
+  private double localFull(BucketClass bucketClass) {
+    return registry
+        .find(RateLimitSignals.DECISION_METRIC)
+        .tags("bucket", bucketClass.label(), "result", "local_full")
+        .counters()
+        .stream()
+        .mapToDouble(counter -> counter.count())
+        .sum();
   }
 
   private double allFailures() {

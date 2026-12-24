@@ -45,12 +45,14 @@ info:
       Cada ambiente tem o seu limite, e trocar de endereço de origem não muda
       o limite da credencial. Toda requisição cuja credencial autentica conta
       no limite, de sucesso ou de erro, inclusive o 403 de organização ou
-      conta desativada e o 404 e o 422 de `account_id`, e a resposta traz
+      conta desativada e o 400, o 404 e o 422 de `account_id`, e a resposta traz
       `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
       Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
       cabeçalhos, no lugar dessas recusas. O 401, o 413, o 415 e o 400 de
       corpo em `GET`, `HEAD` ou `DELETE` vêm antes do limite e não trazem os
-      cabeçalhos.
+      cabeçalhos. Falhas de autenticação repetidas passam a responder 429 com
+      `Retry-After`, sem os cabeçalhos, no lugar do 401; a credencial correta
+      não é afetada.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -1732,9 +1734,10 @@ components:
         age. Só este parâmetro indica a conta; cabeçalho, corpo e caminho não
         indicam. Conta de outra organização, do outro ambiente ou inexistente
         recebe 404, sem distinção; conta desativada, 403. A credencial de conta
-        que indica outra conta recebe 404. Parâmetro repetido, vazio ou fora do
-        formato de identificador recebe 422 `validation_failed` nomeando
-        `account_id`, depois da autenticação.
+        que indica outra conta recebe 404. Parâmetro repetido recebe 400
+        `bad_request` nomeando `account_id` com o motivo `duplicate_parameter`;
+        vazio ou fora do formato de identificador, 422 `validation_failed` com
+        o motivo `invalid_format`. As duas recusas vêm depois da autenticação.
       schema:
         type: string
     Limit:
@@ -1860,7 +1863,9 @@ components:
         `DELETE`, ou malformada, como JSON inválido, corpo vazio ou corpo com
         mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro
         de consulta desconhecido recebe `unknown_parameter`, com o nome em
-        `fields`, e cursor inválido, `invalid_cursor`.
+        `fields`, e cursor inválido, `invalid_cursor`. `account_id` ou `limit`
+        repetido recebe `bad_request`, com o parâmetro em `fields` e o motivo
+        `duplicate_parameter`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -1979,13 +1984,13 @@ components:
         um item só, com o primeiro motivo nesta ordem: `required`,
         `too_short`, `too_long`, `out_of_range`, `invalid_format`. Uma regra
         própria de uma operação tem motivo próprio, descrito na operação.
-        No `account_id`, o motivo é `required` (credencial de organização
-        sem a conta-alvo numa operação de negócio), `duplicate_parameter` ou
-        `invalid_format`. Nas listagens, o motivo é `out_of_range` para
-        `limit` fora de 1 a 100, `too_long` para filtro acima do tamanho
-        máximo e `invalid_format` para `limit` ou filtro fora do formato,
-        vazio ou com o caractere nulo. A mesma `Idempotency-Key` com outro
-        pedido recebe `idempotency_key_reused`.
+        No `account_id`, o motivo é `required` (credencial de organização sem a
+        conta-alvo numa operação de negócio) ou `invalid_format`. Nas
+        listagens, o motivo é `out_of_range` para `limit` fora de 1 a 100,
+        `too_long` para filtro acima do tamanho máximo e `invalid_format` para
+        `limit` ou filtro fora do formato, vazio ou com o caractere nulo. A
+        mesma `Idempotency-Key` com outro pedido recebe
+        `idempotency_key_reused`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -2016,18 +2021,37 @@ components:
         rajada de 100 por credencial, salvo ajuste da conta, nunca abaixo de
         60. A requisição recusada não conta no limite. Muitas requisições
         simultâneas da mesma credencial também recebem 429, com
-        `Retry-After: 1`, quando passam da rajada.
+        `Retry-After: 1`, quando passam da rajada. O `Retry-After` vem em
+        todo 429. Os três cabeçalhos `X-RateLimit-*` são da credencial e
+        opcionais: vêm quando ela foi reconhecida, e não vêm no 429 das
+        falhas de autenticação repetidas nem no das rotas públicas, limitadas
+        pelo endereço IP.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
         Retry-After:
           $ref: '#/components/headers/RetryAfter'
         X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
+          description: |
+            Só quando a credencial foi reconhecida: as requisições por minuto
+            dela.
+          required: false
+          schema:
+            type: integer
         X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
+          description: |
+            Só quando a credencial foi reconhecida: as requisições que ainda
+            cabem no limite dela, 0 no 429.
+          required: false
+          schema:
+            type: integer
         X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
+          description: |
+            Só quando a credencial foi reconhecida: os segundos, arredondados
+            para cima, até o limite dela voltar a aceitar requisições.
+          required: false
+          schema:
+            type: integer
       content:
         application/json:
           schema:

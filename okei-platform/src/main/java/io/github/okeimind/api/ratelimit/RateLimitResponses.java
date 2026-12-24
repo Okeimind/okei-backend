@@ -6,13 +6,14 @@ import io.github.okeimind.shared.ErrorStatus;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.List;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Respostas do limite por credencial: os cabeçalhos de limite restante, escritos assim que o
- * limitador decide, antes de qualquer outra resposta da requisição, e o 429 {@value #CODE} com
- * {@code Retry-After}, pelo montador único das respostas de erro dos filtros.
+ * Respostas do limite: os cabeçalhos de limite restante, escritos assim que o limitador decide,
+ * antes de qualquer outra resposta da requisição, e o 429 {@value #CODE} com {@code Retry-After},
+ * pelo montador único das respostas de erro dos filtros.
  */
 public final class RateLimitResponses {
 
@@ -40,9 +41,18 @@ public final class RateLimitResponses {
       JsonMapper json)
       throws IOException {
     RateLimitHeaders.write(response, limited.quota());
+    writeRetryLater(request, response, limited.retryAfter(), json);
+  }
+
+  /**
+   * O 429 dos baldes por endereço e das falhas de autenticação, só com {@code Retry-After}: os
+   * cabeçalhos da cota são da credencial.
+   */
+  public static void writeRetryLater(
+      HttpServletRequest request, HttpServletResponse response, Duration wait, JsonMapper json)
+      throws IOException {
     DomainException refused =
-        new DomainException(
-            ErrorStatus.TOO_MANY_REQUESTS, CODE, MESSAGE, List.of(), limited.retryAfter());
+        new DomainException(ErrorStatus.TOO_MANY_REQUESTS, CODE, MESSAGE, List.of(), wait);
     AccessErrorResponses.write(AccessErrorResponses.domain(request, refused), response, json);
   }
 }
