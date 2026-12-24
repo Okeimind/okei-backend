@@ -6,7 +6,6 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 
-import io.github.okeimind.api.limits.RequestBodyLimitConfiguration;
 import io.github.okeimind.shared.PublicRouteClass;
 import java.util.Collections;
 import java.util.List;
@@ -16,7 +15,6 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
-import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -110,6 +108,30 @@ class PublicRouteLimitFilterTest {
     assertThat(call("GET", PublicRouteTestController.BY_CODE, CLIENT).getStatus()).isEqualTo(200);
     assertThat(call("POST", PublicRouteTestController.SIGN, CLIENT).getStatus()).isEqualTo(200);
     assertThat(call("POST", PublicRouteTestController.TOKEN, CLIENT).getStatus()).isEqualTo(200);
+
+    // Assinar e a troca do token têm o mesmo valor por minuto, e mesmo assim baldes diferentes.
+    for (int i = 0; i < 30; i++) {
+      call("POST", PublicRouteTestController.SIGN, CLIENT);
+    }
+    assertThat(call("POST", PublicRouteTestController.SIGN, CLIENT).getStatus()).isEqualTo(429);
+    assertThat(call("POST", PublicRouteTestController.TOKEN, CLIENT).getStatus()).isEqualTo(200);
+  }
+
+  /** O rótulo separa as classes na métrica e o destino da chave nova com o mapa local no teto. */
+  @ParameterizedTest
+  @CsvSource({
+    "POST, /test/public/session, public_token_otp",
+    "POST, /test/public/sign, public_sign",
+    "GET, /test/public/validate/code-1, public_validator_code",
+    "POST, /test/public/validate, public_validator_file"
+  })
+  void eachRouteCountsOnTheLabelOfItsClass(String method, String path, String label)
+      throws Exception {
+    call(method, path, CLIENT);
+
+    assertThat(limiters.registry.getMeters())
+        .singleElement()
+        .satisfies(meter -> assertThat(meter.getId().getTag("bucket")).isEqualTo(label));
   }
 
   /** O arquivo enviado conta na mesma rota, e o caminho com variável é uma rota só. */
@@ -157,14 +179,6 @@ class PublicRouteLimitFilterTest {
   void unreadablePathHasNoClass() {
     assertThat(routes.classOf(new MockHttpServletRequest("GET", "/test/public/validate/%zz")))
         .isNull();
-  }
-
-  /** Depois do teto de corpo e antes da cadeia de segurança. */
-  @Test
-  void filterRunsBetweenTheBodyLimitAndTheSecurityChain() {
-    assertThat(RateLimitConfiguration.PUBLIC_ROUTES_ORDER)
-        .isGreaterThan(RequestBodyLimitConfiguration.ORDER)
-        .isLessThan(SecurityFilterProperties.DEFAULT_FILTER_ORDER);
   }
 
   private MockHttpServletResponse call(String method, String path, String address)

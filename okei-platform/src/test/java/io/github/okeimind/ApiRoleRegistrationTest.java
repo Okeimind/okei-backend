@@ -27,9 +27,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
@@ -198,6 +200,18 @@ class ApiRoleRegistrationTest {
       assertThat(context.containsBean("publicRouteLimitFilter")).as(role).isEqualTo(api());
       found.forEach((type, beans) ->
           assertThat(beans).as(role + " " + type.getSimpleName()).isEqualTo(api() ? 1 : 0));
+    }
+
+    /** O limite das rotas públicas roda depois do teto de corpo e antes da cadeia de segurança. */
+    @Test
+    void publicRouteLimitRunsBetweenTheBodyLimitAndTheSecurityChain() {
+      if (api()) {
+        FilterRegistrationBean<?> filter =
+            context.getBean("publicRouteLimitFilter", FilterRegistrationBean.class);
+        assertThat(filter.getOrder())
+            .isGreaterThan(RequestBodyLimitConfiguration.ORDER)
+            .isLessThan(SecurityFilterProperties.DEFAULT_FILTER_ORDER);
+      }
     }
 
     @Test
