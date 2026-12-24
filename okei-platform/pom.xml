@@ -109,6 +109,11 @@
       <artifactId>postgresql</artifactId>
       <scope>runtime</scope>
     </dependency>
+    <!-- Sinks de notificação: entregam por SMTP numa caixa de teste. -->
+    <dependency>
+      <groupId>org.springframework.boot</groupId>
+      <artifactId>spring-boot-starter-mail</artifactId>
+    </dependency>
     <!-- Carimbo do tempo: o OnlineTSPSource do DSS faz o pedido e o Bouncy Castle confere a
          resposta. A versão vem do dss-bom e a do Bouncy Castle, do pom pai. O dss-utils precisa
          de uma implementação em runtime. -->
@@ -155,12 +160,6 @@
     <dependency>
       <groupId>org.testcontainers</groupId>
       <artifactId>testcontainers-junit-jupiter</artifactId>
-      <scope>test</scope>
-    </dependency>
-    <!-- Ambiente local (LocalEnvironmentIT): SMTP; o cliente S3 e o Bouncy Castle vêm das dependências de produção -->
-    <dependency>
-      <groupId>org.springframework.boot</groupId>
-      <artifactId>spring-boot-starter-mail</artifactId>
       <scope>test</scope>
     </dependency>
     <!-- AC e TSA de teste. Só em test: o enforcer recusa o okei-devtools em compile e runtime -->

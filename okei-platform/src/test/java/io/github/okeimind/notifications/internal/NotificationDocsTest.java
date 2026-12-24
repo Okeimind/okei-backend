@@ -1,0 +1,88 @@
+package io.github.okeimind.notifications.internal;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** O guia das notificações descreve a porta, o conteúdo, o envio e as recusas de subida. */
+class NotificationDocsTest {
+
+  private static String guide;
+  private static String readme;
+
+  @BeforeAll
+  static void readGuides() throws IOException {
+    Path root =
+        Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
+            .toAbsolutePath()
+            .getParent();
+    guide = Files.readString(root.resolve("docs/dev/notificacoes.md"), StandardCharsets.UTF_8);
+    readme = Files.readString(root.resolve("README.md"), StandardCharsets.UTF_8);
+  }
+
+  private static String section(String heading) {
+    int start = guide.indexOf("\n## " + heading + "\n");
+    assertThat(start).as("section " + heading).isNotNegative();
+    int end = guide.indexOf("\n## ", start + 4);
+    return end < 0 ? guide.substring(start) : guide.substring(start, end);
+  }
+
+  @Test
+  void saysThatNoRealProviderIsCalled() {
+    assertThat(guide.substring(0, guide.indexOf("\n## ")))
+        .contains("nenhum provedor real", "só a uma caixa de teste", "o código de uso único");
+  }
+
+  @Test
+  void describesThePortTheStatesAndTheExceptions() {
+    assertThat(section("A porta"))
+        .contains("`NotificationPort`", "`Accepted`", "Não quer dizer que ela foi entregue")
+        .contains("`NotificationRejectedException`", "`NotificationUnavailableException`")
+        .contains("em `sent` e termina", "em `failed` e termina", "volta à fila com o backoff")
+        .contains("não têm mensagem nem causa", "`reveal()`");
+  }
+
+  @Test
+  void listsWhatEachSinkReceivesAndDoesNot() {
+    assertThat(section("O que cada mensagem leva"))
+        .contains("| Canal | O sink recebe | O sink não recebe |")
+        .contains("O código, o nome da plataforma e o telefone mascarado")
+        .contains(
+            "Link ou URL, telefone em claro, nome do signatário, do documento ou do envelope,"
+                + " identificador interno")
+        .contains("o endereço do destinatário, que o SMTP exige")
+        .contains("Link ou URL, nome do documento ou do envelope, outro dado do signatário")
+        .contains("imagem remota, pixel de abertura, rastreador de clique")
+        .contains("parâmetro fora da lista do modelo", "`http`, `www.`, nome de domínio");
+  }
+
+  @Test
+  void saysThatTheSmtpClientLoggerStaysAtWarn() {
+    assertThat(section("Log"))
+        .contains("`org.eclipse.angus.mail`", "fica em `WARN`", "Não baixe esse nível");
+  }
+
+  @Test
+  void describesTheIntegrationSinkAndTheRefusals() {
+    assertThat(section("Os sinks"))
+        .contains("`LocalEmailSink`", "`LocalSmsSink`", "`IntegrationSink`")
+        .contains("Ele não liga o modo local")
+        .contains("`okei.notifications.integration-sink.enabled`")
+        .contains("`okei.notifications.integration-sink.host`")
+        .contains("`okei.notifications.integration-sink.port`")
+        .contains("| `local`, `test` | Sobe | Aceita, mas quem sobe é o sink local | Recusado |")
+        .contains("| `integration` | Recusado | Sobe | Recusado |")
+        .contains("| Qualquer outro, ou ausente | Recusado | Recusado | Aceito |")
+        .contains("não repete o valor", "`@ProviderAdapter`");
+  }
+
+  @Test
+  void readmePointsToTheGuide() {
+    assertThat(readme).contains("docs/dev/notificacoes.md", "`NotificationPort`");
+  }
+}

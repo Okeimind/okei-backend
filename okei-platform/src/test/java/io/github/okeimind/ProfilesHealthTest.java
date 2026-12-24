@@ -365,6 +365,12 @@ class ProfilesHealthTest {
           .isFalse();
     }
 
+    /** Abaixo de INFO, o cliente SMTP grava o destinatário e o texto de cada mensagem. */
+    @Test
+    void smtpClientLoggersStayAtWarnOrAbove() {
+      assertThat(LoggerFactory.getLogger("org.eclipse.angus.mail.smtp").isInfoEnabled()).isFalse();
+    }
+
     @Test
     void keyServiceAndKeystoreExistOnlyInApiWorkerAndSeal() {
       int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;

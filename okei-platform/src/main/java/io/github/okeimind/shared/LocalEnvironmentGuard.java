@@ -34,6 +34,12 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
 
   public static final String ENVIRONMENT_PROPERTY = "okei.environment";
 
+  /**
+   * Valor de {@code okei.environment} reservado ao ambiente de integração, que roda fora do modo
+   * local. Quem libera ou recusa algo só nesse ambiente compara com ele.
+   */
+  public static final String INTEGRATION_ENVIRONMENT = "integration";
+
   private static final Set<String> LOCAL_ENVIRONMENTS = Set.of("local", "test");
 
   private @Nullable Environment environment;

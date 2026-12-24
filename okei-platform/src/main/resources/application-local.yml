@@ -36,6 +36,13 @@ spring:
     host: localhost
     port: ${OKEI_PORT_SMTP:11025}
 
+# O health não olha o Mailpit: só o papel worker envia mensagem, e o Mailpit fora do ar não tira
+# nenhum papel do ar.
+management:
+  health:
+    mail:
+      enabled: false
+
 # okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
 # subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:

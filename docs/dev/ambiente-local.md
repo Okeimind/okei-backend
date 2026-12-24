@@ -157,7 +157,7 @@ O `application-local.yml` importa `.okei-local/compose.env` e `.okei-local/ports
 - aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS, região `us-east-1`. O endpoint vem do placeholder `okei_s3_endpoint` do Flyway, que o perfil define como `http://localhost:${OKEI_PORT_S3:18333}`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
-- manda e-mail pelo SMTP do Mailpit em `localhost`, na porta de `OKEI_PORT_SMTP`.
+- manda e-mail e SMS ao Mailpit por SMTP, em `localhost`, na porta de `OKEI_PORT_SMTP`, só no papel `worker` (`docs/dev/notificacoes.md`). O health não olha o Mailpit.
 
 O perfil não define `okei.environment`, e nenhum outro perfil define. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização sem `okei.environment`, com uma mensagem que diz a propriedade e não traz valor, e em toda combinação parcial:
 

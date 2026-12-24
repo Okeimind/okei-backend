@@ -494,6 +494,10 @@ O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, por
 
 O laço percorre os tipos numa ordem fixa, com o envio do código de uso único em primeiro. A ordem não interrompe um job que já começou.
 
+## Notificações
+
+O módulo `notifications` manda o código de uso único por e-mail e SMS pela `NotificationPort`, no papel `worker`. Não há provedor real: no modo local, os sinks entregam ao Mailpit; com `okei.environment=integration` e `okei.notifications.integration-sink.enabled=true`, o sink entrega na caixa de teste do ambiente. O SMS não leva link, e nenhuma mensagem tem imagem remota nem rastreador. O destino e o código não vão para log nem exceção. O guia é `docs/dev/notificacoes.md`.
+
 ## Storage de objetos
 
 A `V3__storage_location.sql` cria a tabela `storage_location`, sem tenant: cada linha diz o provedor, o endpoint, a região e o bucket de uma combinação de ambiente do tenant (`production`, `sandbox`) e classe de dado (`documents`, `manifests`, `evidence-images`, `anchors`). Há no máximo uma linha por combinação, e um bucket atende uma rota só. A `V14__file_storage_location_environment.sql` amarra a rota gravada em `file` ao ambiente da linha, com a chave composta `(storage_location_id, environment)` para `storage_location (id, environment)`. A `V4__storage_location_normalized_endpoint.sql` aceita o endpoint só na forma normalizada (host em minúsculas, sem usuário e senha, sem a porta padrão do esquema, sem barra no fim), para que duas grafias do mesmo endereço não dividam um bucket. A migração não grava rotas; cada ambiente grava as suas. No perfil `local`, o Flyway lê também `db/local`, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas para os buckets do SeaweedFS do Compose. Os buckets seguem o padrão `okei-<ambiente>-<classe>`, sem versionamento; os do sandbox são `okei-sandbox-documents`, `okei-sandbox-manifests`, `okei-sandbox-evidence-images` e `okei-sandbox-anchors`, e nenhuma configuração de perfil grava rota de uma classe do sandbox para um bucket de produção.
