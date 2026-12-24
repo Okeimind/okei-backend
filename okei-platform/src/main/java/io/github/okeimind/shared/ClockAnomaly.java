@@ -48,7 +48,12 @@ public final class ClockAnomaly {
 
   /** O instante está no futuro além da {@link #TOLERANCE}. */
   public static boolean ahead(Instant at, Instant now) {
-    return at.isAfter(now.plus(TOLERANCE));
+    return ahead(Duration.between(at, now));
+  }
+
+  /** O tempo decorrido, medido por quem leu o instante, é negativo além da {@link #TOLERANCE}. */
+  public static boolean ahead(Duration elapsed) {
+    return elapsed.compareTo(TOLERANCE.negated()) < 0;
   }
 
   /**
@@ -56,10 +61,11 @@ public final class ClockAnomaly {
    * {@link #TOLERANCE} e como vencido além dela.
    */
   public static boolean elapsed(Instant since, Instant now, Duration limit) {
-    if (ahead(since, now)) {
-      return true;
-    }
-    Duration elapsed = since.isAfter(now) ? Duration.ZERO : Duration.between(since, now);
-    return elapsed.compareTo(limit) >= 0;
+    return elapsed(Duration.between(since, now), limit);
+  }
+
+  /** Como {@link #elapsed(Instant, Instant, Duration)}, com o tempo decorrido já medido. */
+  public static boolean elapsed(Duration elapsed, Duration limit) {
+    return ahead(elapsed) || (elapsed.isNegative() ? Duration.ZERO : elapsed).compareTo(limit) >= 0;
   }
 }

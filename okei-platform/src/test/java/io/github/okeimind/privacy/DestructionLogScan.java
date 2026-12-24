@@ -281,7 +281,7 @@ public final class DestructionLogScan {
             + wrappedCanary;
     for (FakeWalCycleKeystore.Mode mode : FakeWalCycleKeystore.Mode.values()) {
       FakeWalCycleKeystore fake =
-          new FakeWalCycleKeystore(keyCanaries, mode, clock.instant().minus(Duration.ofHours(25)));
+          new FakeWalCycleKeystore(keyCanaries, mode, clock.instant(), Duration.ofHours(25));
       KeystoreWalCycle cycle =
           new KeystoreWalCycle(
               fake.dataSource(),

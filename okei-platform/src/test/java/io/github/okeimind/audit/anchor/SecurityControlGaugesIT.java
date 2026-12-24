@@ -26,11 +26,13 @@ import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleConfig;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Connection;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -122,9 +124,32 @@ class SecurityControlGaugesIT {
     keystore.executeAsAdmin(
         "UPDATE public.signer_key_rewrite SET last_success_at = NULL, last_attempt_at = NULL,"
             + " consecutive_failures = 0, last_error_code = NULL");
-    keystore.executeAsAdmin(
-        "UPDATE public.maintenance_run SET pending_since = NULL, succeeded_at = NULL, beat = 0"
-            + " WHERE task = 'wal_cycle'");
+    keystore.setWalCycle("NULL", "NULL");
+  }
+
+  /**
+   * Relógio da aplicação uma hora à frente do banco, com a fração de segundo dada. O ciclo de WAL
+   * segue o banco: o que ele publicar com a hora da aplicação fica uma hora adiantado e aparece.
+   */
+  private static void clockAheadOfTheDatabase(long micros) {
+    clock.set(
+        Instant.now()
+            .truncatedTo(ChronoUnit.SECONDS)
+            .plus(Duration.ofHours(1))
+            .plus(micros, ChronoUnit.MICROS));
+  }
+
+  /** O {@code succeeded_at} do ciclo de WAL, gravado pelo banco, em segundos inteiros. */
+  private static double walCycleCompleted() throws SQLException {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT floor(EXTRACT(EPOCH FROM succeeded_at)) FROM public.maintenance_run"
+                    + " WHERE task = 'wal_cycle' AND succeeded_at IS NOT NULL")) {
+      assertThat(result.next()).as("ciclo concluído").isTrue();
+      return result.getDouble(1);
+    }
   }
 
   private static PGSimpleDataSource keystore(String role) throws SQLException {
@@ -413,14 +438,14 @@ class SecurityControlGaugesIT {
 
   /**
    * Com a partição 9 presa, a rodada do dia não terminou: nem o gauge da reescrita nem o do ciclo
-   * existem. Terminam os dois quando a 9 conclui, com o instante dela. No dia seguinte, outra
-   * partição presa deixa os dois valores onde estavam, e a rodada sem nada a fazer também.
+   * existem. Terminam os dois quando a 9 conclui, a reescrita com o instante dela e o ciclo com o
+   * do banco. No dia seguinte, outra partição presa deixa os dois valores onde estavam, e a rodada
+   * sem nada a fazer também.
    */
   @ParameterizedTest
-  @ValueSource(
-      strings = {"2026-12-13T03:00:00Z", "2026-12-13T03:00:00.500Z", "2026-12-13T03:00:00.123456Z"})
-  void theRewriteGaugeAdvancesOnlyWithTheLastPartitionOfTheDay(String start) throws SQLException {
-    clock.set(Instant.parse(start));
+  @ValueSource(longs = {0, 500_000, 123_456})
+  void theRewriteGaugeAdvancesOnlyWithTheLastPartitionOfTheDay(long micros) throws SQLException {
+    clockAheadOfTheDatabase(micros);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
     assertThat(value(registry, REWRITE_BY_PARTITION, "partition", "0")).isNull();
@@ -438,13 +463,14 @@ class SecurityControlGaugesIT {
     clock.advance(Duration.ofMinutes(15));
     assertThat(rewrite.run().rewritten()).containsExactly(KeystorePartitions.name(9));
     double finished = seconds(clock.instant());
+    double cycled = walCycleCompleted();
     assertThat(value(registry, REWRITE)).isEqualTo(finished);
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(finished);
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(cycled);
 
     clock.advance(Duration.ofMinutes(15));
     assertThat(rewrite.run().rewritten()).as("nada a fazer").isEmpty();
     assertThat(value(registry, REWRITE)).isEqualTo(finished);
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(finished);
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(cycled);
 
     clock.advance(Duration.ofHours(24));
     try (Connection holder = hold(3)) {
@@ -452,22 +478,22 @@ class SecurityControlGaugesIT {
       holder.rollback();
     }
     assertThat(value(registry, REWRITE)).as("rodada interrompida").isEqualTo(finished);
-    assertThat(value(registry, WAL_CYCLE)).as("ciclo não pedido").isEqualTo(finished);
+    assertThat(value(registry, WAL_CYCLE)).as("ciclo não pedido").isEqualTo(cycled);
 
     clock.advance(Duration.ofMinutes(15));
     assertThat(rewrite.run().rewritten()).containsExactly(KeystorePartitions.name(3));
     assertThat(value(registry, REWRITE)).isEqualTo(seconds(clock.instant()));
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
   }
 
   /** Um slot segura um segmento antigo: a rodada termina, e o ciclo de WAL não. */
   @Test
   void theWalCycleGaugeStaysWhenTheCycleIsInterrupted() throws SQLException {
-    clock.set(Instant.parse("2026-12-13T03:00:00.500Z"));
+    clockAheadOfTheDatabase(500_000);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
     assertThat(rewrite.run().allRewritten()).isTrue();
-    double first = seconds(clock.instant());
+    double first = walCycleCompleted();
 
     keystore.executeAsAdmin("SELECT pg_create_physical_replication_slot('" + SLOT + "', true)");
     clock.advance(Duration.ofHours(24));
@@ -636,8 +662,8 @@ class SecurityControlGaugesIT {
 
   /**
    * Um dia parado: depois da subida, antes de qualquer rodada, o checkpoint, a reescrita e o ciclo
-   * mostram o instante gravado, com a idade de um dia. A conferência e o verificador não têm estado
-   * gravado e ficam ausentes.
+   * mostram o instante gravado, com a idade de um dia. A do ciclo é do banco, e a fixture a grava.
+   * A conferência e o verificador não têm estado gravado e ficam ausentes.
    */
   @Test
   void afterARestartTheGaugesShowWhatThePersistedStateKnows() throws SQLException {
@@ -649,13 +675,15 @@ class SecurityControlGaugesIT {
     assertThat(rewrite(new SimpleMeterRegistry(), maintainer).run().allRewritten()).isTrue();
     double rewritten = seconds(clock.instant());
     clock.advance(Duration.ofDays(1));
+    keystore.setWalCycle("NULL", "statement_timestamp() - interval '1 day'");
+    clockAheadOfTheDatabase(0);
 
     try (ConfigurableApplicationContext context = worker(keystore.jdbcUrl())) {
       MeterRegistry registry = context.getBean(MeterRegistry.class);
       assertThat(checkpoint(registry, PRODUCTION)).isEqualTo(anchored);
       assertThat(checkpoint(registry, SANDBOX)).isNull();
       assertThat(value(registry, REWRITE)).isEqualTo(rewritten);
-      assertThat(value(registry, WAL_CYCLE)).isEqualTo(rewritten);
+      assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
       assertThat(registry.find(CONFERENCE).gauges()).isEmpty();
       assertThat(registry.find(VERIFIER).gauges()).isEmpty();
     }
@@ -793,16 +821,19 @@ class SecurityControlGaugesIT {
 
   /**
    * Rodada da reescrita com o relógio 30 dias adiantado. Depois da correção, o tempo decorrido é
-   * negativo: as 16 partições são reescritas de novo na primeira rodada, o ciclo de WAL roda, e os
-   * gauges ficam em agora, sem passar pelo futuro. A rodada seguinte já não tem nada a fazer.
+   * negativo: as 16 partições são reescritas de novo na primeira rodada, e os gauges ficam em
+   * agora, sem passar pelo futuro. O instante do ciclo de WAL é do banco e não sofre com o relógio
+   * errado: nenhuma anomalia dele. A rodada seguinte já não tem nada a fazer.
    */
   @Test
   void theRewriteAndTheWalCycleRunAgainAfterTheClockIsCorrected() throws SQLException {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
+    clockAheadOfTheDatabase(0);
     Instant truth = clock.instant();
     clock.advance(Duration.ofDays(30));
     assertThat(rewrite.run().allRewritten()).isTrue();
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
 
     clock.set(truth.plus(Duration.ofMinutes(15)));
     for (String name : List.of(REWRITE, WAL_CYCLE)) {
@@ -816,15 +847,15 @@ class SecurityControlGaugesIT {
     double now = seconds(clock.instant());
     assertThat(value(registry, REWRITE)).isEqualTo(now);
     assertThat(value(registry, REWRITE_BY_PARTITION, "partition", "0")).isEqualTo(now);
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(now);
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
     assertThat(anomalies(registry, "keystore_rewrite")).isEqualTo(1);
-    assertThat(anomalies(registry, "keystore_wal_cycle")).isEqualTo(1);
+    assertThat(anomalies(registry, "keystore_wal_cycle")).isZero();
 
     clock.advance(Duration.ofMinutes(15));
     assertThat(rewrite.run().rewritten()).isEmpty();
     assertThat(value(registry, REWRITE)).isEqualTo(now);
     assertThat(anomalies(registry, "keystore_rewrite")).isEqualTo(1);
-    assertThat(anomalies(registry, "keystore_wal_cycle")).isEqualTo(1);
+    assertThat(anomalies(registry, "keystore_wal_cycle")).isZero();
   }
 
   /**
@@ -834,13 +865,11 @@ class SecurityControlGaugesIT {
    */
   @Test
   void aKeystoreStateDatedInTheFutureIsNotPublishedAndIsDoneAgain() throws SQLException {
+    clockAheadOfTheDatabase(0);
     Instant future = clock.instant().plus(Duration.ofDays(30));
     keystore.executeAsAdmin(
         "UPDATE public.signer_key_rewrite SET last_success_at = timestamptz '" + future + "'");
-    keystore.executeAsAdmin(
-        "UPDATE public.maintenance_run SET succeeded_at = timestamptz '"
-            + future
-            + "' WHERE task = 'wal_cycle'");
+    keystore.setWalCycle("NULL", "statement_timestamp() + interval '30 days'");
     try (ConfigurableApplicationContext context = worker(keystore.jdbcUrl())) {
       MeterRegistry registry = context.getBean(MeterRegistry.class);
       assertThat(series(registry)).isEmpty();
@@ -860,16 +889,17 @@ class SecurityControlGaugesIT {
       assertThat(done.rewritten()).containsExactly(KeystorePartitions.name(9));
       assertThat(done.overdue()).isEmpty();
       assertThat(value(registry, REWRITE)).isEqualTo(seconds(clock.instant()));
-      assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
+      assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
     }
   }
 
   /**
-   * Ciclo de WAL que falhou com o relógio adiantado: corrigido o relógio, a nova tentativa não
-   * espera a data errada, e o pedido datado do futuro conta como atrasado.
+   * Ciclo de WAL que falhou com o relógio da aplicação adiantado: corrigido o relógio, a nova
+   * tentativa não espera a data errada. O pedido tem a hora do banco e não fica em atraso por isso.
    */
   @Test
-  void aWalCycleThatFailedWithTheClockAheadIsRetriedAndOverdue() throws SQLException {
+  void aWalCycleThatFailedWithTheClockAheadIsRetried() throws SQLException {
+    clockAheadOfTheDatabase(0);
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
     keystore.executeAsAdmin("SELECT pg_create_physical_replication_slot('" + SLOT + "', true)");
@@ -882,7 +912,7 @@ class SecurityControlGaugesIT {
     clock.set(truth.plus(Duration.ofMinutes(1)));
     KeystoreWalCycle.Result corrected = rewrite.run().walCycle().orElseThrow();
     assertThat(corrected.outcome()).isEqualTo(KeystoreWalCycle.Outcome.RETAINED);
-    assertThat(corrected.overdue()).isTrue();
+    assertThat(corrected.overdue()).isFalse();
     assertThat(value(registry, WAL_CYCLE)).isNull();
 
     keystore.executeAsAdmin("SELECT pg_drop_replication_slot('" + SLOT + "')");
@@ -890,23 +920,24 @@ class SecurityControlGaugesIT {
     KeystoreWalCycle.Result done = rewrite.run().walCycle().orElseThrow();
     assertThat(done.outcome()).isEqualTo(KeystoreWalCycle.Outcome.COMPLETED);
     assertThat(done.overdue()).isFalse();
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
   }
 
   // Diferença de relógio entre instâncias, dentro e além da tolerância de um minuto
 
-  /** O estado das 16 partições e do ciclo de WAL, gravado por outra instância. */
-  private static void keystoreRoundAt(Instant at) throws SQLException {
+  /**
+   * O estado das 16 partições, gravado por outra instância com o relógio tanto à frente, e o do
+   * ciclo de WAL, gravado pelo banco com o mesmo tanto à frente da hora de agora.
+   */
+  private static void keystoreRoundAhead(long millis) {
+    Instant at = clock.instant().plusMillis(millis);
     keystore.executeAsAdmin(
         "UPDATE public.signer_key_rewrite SET last_success_at = timestamptz '"
             + at
             + "', last_attempt_at = timestamptz '"
             + at
             + "'");
-    keystore.executeAsAdmin(
-        "UPDATE public.maintenance_run SET succeeded_at = timestamptz '"
-            + at
-            + "' WHERE task = 'wal_cycle'");
+    keystore.setWalCycle("NULL", "statement_timestamp() + interval '" + millis + " milliseconds'");
   }
 
   /** Meio segundo, ou um minuto exato, à frente: a rodada não refaz nada e nada é anomalia. */
@@ -915,7 +946,8 @@ class SecurityControlGaugesIT {
   void aSmallSkewBetweenInstancesDoesNotRepeatTheRewrite(long millis) throws SQLException {
     SimpleMeterRegistry registry = new SimpleMeterRegistry(SimpleConfig.DEFAULT, new MockClock());
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
-    keystoreRoundAt(clock.instant().plusMillis(millis));
+    clockAheadOfTheDatabase(0);
+    keystoreRoundAhead(millis);
 
     KeystoreRewrite.Round round = rewrite.run();
 
@@ -924,14 +956,15 @@ class SecurityControlGaugesIT {
     assertThat(anomalies(registry, "keystore_rewrite")).isZero();
     assertThat(anomalies(registry, "keystore_wal_cycle")).isZero();
     assertThat(value(registry, REWRITE)).isEqualTo(seconds(clock.instant()));
-    assertThat(value(registry, WAL_CYCLE)).isEqualTo(seconds(clock.instant()));
+    assertThat(value(registry, WAL_CYCLE)).isEqualTo(walCycleCompleted());
   }
 
   @Test
   void twoMinutesAheadIsAnAnomalyAndTheRewriteRuns() throws SQLException {
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry, maintainer);
-    keystoreRoundAt(clock.instant().plusSeconds(120));
+    clockAheadOfTheDatabase(0);
+    keystoreRoundAhead(120_000);
 
     KeystoreRewrite.Round round = rewrite.run();
 

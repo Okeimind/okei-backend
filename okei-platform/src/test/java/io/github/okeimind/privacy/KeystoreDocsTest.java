@@ -178,4 +178,21 @@ class KeystoreDocsTest {
         .doesNotContain(
             "O `pg_wal` ativo não tem prazo hoje", "Esse job ainda não existe neste código");
   }
+
+  /** Os instantes da maintenance_run pelo relógio do banco: gatilho, contagens e conferência. */
+  @Test
+  void guideDescribesTheDatabaseTimeOfTheMaintenanceRun() throws Exception {
+    assertThat(guide())
+        .contains(
+            "maintenance_run_database_time",
+            "statement_timestamp()",
+            "`requests` e `completions`",
+            "MR001",
+            "MR002",
+            "ALREADY_COMPLETED",
+            "calculado no banco",
+            "a gravação seguinte o corrige",
+            "`database_time_function`")
+        .doesNotContain("`SELECT`, `INSERT` e `UPDATE` na `maintenance_run`");
+  }
 }

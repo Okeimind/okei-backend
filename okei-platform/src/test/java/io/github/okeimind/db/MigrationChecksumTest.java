@@ -58,6 +58,7 @@ class MigrationChecksumTest {
       a8e8f9685a5342576c7b0536862e2bba30e50ba5e158b677a66e0a8d1884886d  keystore/V7__secret_statistics_without_partition_locks.sql
       9bd06dda9be17c30a1cf7bf29d551f8018dd0c768edbfaad23f164b76a18eaf1  keystore/V8__wal_cycle.sql
       90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
+      62d9688889a6172f0cd075ca4b7a8e3927692cfa3b662e2d09f08e7be6a878b2  keystore/V10__maintenance_run_database_time.sql
       """;
 
   /** Versões puladas abaixo da última publicada, por cadeia. */

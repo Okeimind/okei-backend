@@ -46,13 +46,17 @@ public final class LastSuccessGauge {
 
   /** Uma execução deste processo terminou agora, em {@code at}. O valor não volta no tempo. */
   public synchronized void concluded(Instant at) {
+    advance(at, Duration.between(at, clock.instant()));
+  }
+
+  /** Avança para {@code at}, com a idade medida por quem o leu; idade negativa vale zero. */
+  private void advance(Instant at, Duration elapsed) {
     Known current = known;
-    Instant now = clock.instant();
-    if (current != null && (at.equals(current.at()) || at.isBefore(published(current, now)))) {
+    if (current != null
+        && (at.equals(current.at()) || at.isBefore(published(current, clock.instant())))) {
       return;
     }
-    Duration age = at.isAfter(now) ? Duration.ZERO : Duration.between(at, now);
-    known = new Known(at, age, monotonic());
+    known = new Known(at, elapsed.isNegative() ? Duration.ZERO : elapsed, monotonic());
     if (current == null) {
       Gauge.builder(name, this, LastSuccessGauge::value)
           .description(description)
@@ -64,8 +68,16 @@ public final class LastSuccessGauge {
 
   /** Um instante lido do estado gravado. No futuro além da tolerância, é ignorado. */
   public synchronized void restored(Instant at) {
-    if (!ClockAnomaly.ahead(at, clock.instant())) {
-      concluded(at);
+    restored(at, Duration.between(at, clock.instant()));
+  }
+
+  /**
+   * Um instante gravado pelo banco, com o tempo decorrido que a mesma consulta calculou: o relógio
+   * da aplicação não decide se ele está no futuro.
+   */
+  public synchronized void restored(Instant at, Duration elapsed) {
+    if (!ClockAnomaly.ahead(elapsed)) {
+      advance(at, elapsed);
     }
   }
 
@@ -73,6 +85,13 @@ public final class LastSuccessGauge {
   public synchronized void restoredIfUnknown(Instant at) {
     if (known == null) {
       restored(at);
+    }
+  }
+
+  /** Como {@link #restored(Instant, Duration)}, só se nenhum outro instante é conhecido. */
+  public synchronized void restoredIfUnknown(Instant at, Duration elapsed) {
+    if (known == null) {
+      restored(at, elapsed);
     }
   }
 
