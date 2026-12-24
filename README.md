@@ -543,7 +543,7 @@ A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o 
 | `TimestampPortIT` | Carimbo da TSA do `okei-devtools` no loopback, com relógio simulado, pela porta e pelo `TSPSource` do DSS |
 | `TimestampAttackIT` | Carimbo de outra TSA, nonce e resumo diferentes, concorrência, isolamento entre ambientes, credenciais e redirecionamento |
 | `TimestampFailureIT` | TSA fora do ar, lenta, com 5xx, 429, 4xx, resposta vazia, truncada, ilegível ou grande demais |
-| `TimestampJobRetryIT` | Retry pela fila de jobs e carimbo inválido sem retry, com o PostgreSQL do Testcontainers |
+| `TimestampJobRetryIT` | Retry pela fila de jobs, carimbo inválido sem retry e conexão do banco livre durante a chamada, com o PostgreSQL do Testcontainers |
 | `TimestampConfigTest`, `TimestampTransactionGuardTest`, `TimestampSkewMetricTest`, `TimestampSourceRuleTest`, `TimestampLogScanTest` | Configuração e perfis, guarda de transação, métricas, regra do ArchUnit e varredura de log com canário |
 
 Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.test='Timestamp*IT'`; só o `TimestampJobRetryIT` precisa de Docker.
