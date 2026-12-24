@@ -12,6 +12,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
@@ -21,6 +22,7 @@ import javax.net.ssl.KeyManagerFactory;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLServerSocket;
 import javax.net.ssl.SSLSocket;
+import org.bouncycastle.asn1.x509.GeneralName;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -125,6 +127,16 @@ class SealSignerMtlsIT {
                   "o próprio seal-signer",
                   ca.issue(leaf("urn:okei:role:seal-signer:" + own))),
               Arguments.of(environment, "seal do outro ambiente", ca.issue(leaf(seal + other))),
+              Arguments.of(
+                  environment,
+                  "ambiente em maiúsculas",
+                  ca.issue(leaf(seal + own.toUpperCase(Locale.ROOT)))),
+              Arguments.of(
+                  environment, "papel em maiúsculas", ca.issue(leaf("URN:OKEI:ROLE:SEAL:" + own))),
+              Arguments.of(
+                  environment,
+                  "a identidade num SAN do tipo DNS",
+                  ca.issue(leaf().withNames(new GeneralName(GeneralName.dNSName, seal + own)))),
               Arguments.of(environment, "seal sem ambiente", ca.issue(leaf("urn:okei:role:seal"))),
               Arguments.of(environment, "seal com sufixo", ca.issue(leaf(seal + own + ":x"))),
               Arguments.of(

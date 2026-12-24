@@ -265,6 +265,18 @@ class SealSignerStartupTest {
         rig::open, "the PFX package was not opened for this environment and certificate serial");
   }
 
+  @Test
+  void withoutAnAddressItListensOnlyOnLoopback() {
+    rig.properties.remove("okei.signer.bind-address");
+    try (SealSigner signer = rig.open()) {
+      assertThat(signer.address().getAddress().getHostAddress()).isEqualTo("127.0.0.1");
+    }
+    rig.properties.put("okei.signer.bind-address", "0.0.0.0");
+    try (SealSigner signer = rig.open()) {
+      assertThat(signer.address().getAddress().isAnyLocalAddress()).isTrue();
+    }
+  }
+
   // Material do canal
 
   @ParameterizedTest

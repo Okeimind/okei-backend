@@ -153,6 +153,24 @@ class SignatureLogIT {
     assertThat(send(rig.request())).isEqualTo(SignResult.SIGNED);
   }
 
+  /** O pedido já foi recusado: a gravação atrasada não pode criar o objeto depois. */
+  @Test
+  void aWriteThatIsLateIsCancelled() throws Exception {
+    CountDownLatch storage = new CountDownLatch(1);
+    rig.log.hangUntil = storage;
+
+    assertThat(send(rig.request())).isEqualTo(SignResult.UNAVAILABLE);
+
+    long end = System.nanoTime() + Duration.ofSeconds(5).toNanos();
+    while (rig.log.interrupted.get() == 0 && System.nanoTime() < end) {
+      Thread.sleep(10);
+    }
+    assertThat(rig.log.interrupted).hasValue(1);
+    storage.countDown();
+    assertThat(send(rig.request())).isEqualTo(SignResult.SIGNED);
+    assertThat(rig.log.objects).hasSize(1);
+  }
+
   @Test
   void aRepeatedRequestLeavesTwoObjectsAndIsSigned() {
     SignRequest request = rig.request();

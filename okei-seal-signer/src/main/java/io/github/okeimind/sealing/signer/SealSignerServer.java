@@ -135,8 +135,8 @@ final class SealSignerServer implements AutoCloseable {
     stoppedAccepting.thenRun(action);
   }
 
-  int port() {
-    return listener.getLocalPort();
+  InetSocketAddress address() {
+    return (InetSocketAddress) listener.getLocalSocketAddress();
   }
 
   private void acceptLoop() {

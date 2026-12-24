@@ -92,7 +92,7 @@ public final class SealSigner implements AutoCloseable {
     try {
       SealSignerServer server =
           SealSignerServer.start(address, tls, handler, events, limits, seal, parts.connector());
-      events.ready(server.port());
+      events.ready(server.address().getPort());
       return new SealSigner(server, recorder, events);
     } catch (IOException e) {
       recorder.close();
@@ -151,7 +151,11 @@ public final class SealSigner implements AutoCloseable {
 
   /** Porta em que o processo escuta. */
   public int port() {
-    return server.port();
+    return address().getPort();
+  }
+
+  InetSocketAddress address() {
+    return server.address();
   }
 
   /** Roda a ação se o processo deixar de aceitar conexões sem {@link #close}. */

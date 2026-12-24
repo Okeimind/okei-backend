@@ -193,6 +193,21 @@ class PfxPackageTest {
   }
 
   @Test
+  void packageIsNotBuiltWithTheCertificateOfAnotherKey() {
+    TestCa.Issued other = SignerRig.seal(TestCa.Marker.of("okei-devtools"));
+    char[] password = TestCa.newPassword();
+    byte[] mismatched = new TestCa.Issued(other.keys(), material.issued().chain()).pkcs12(password);
+
+    assertThat(
+            catchThrowable(() ->
+                PfxPackage.build(SealEnvironment.PRODUCTION, mismatched, password, material.kms())))
+        .isInstanceOf(IllegalArgumentException.class)
+        .hasNoCause();
+    assertThat(catchThrowable(() -> SealKey.fromPkcs12(mismatched, 0, mismatched.length, password)))
+        .hasMessage("the certificate does not belong to the key");
+  }
+
+  @Test
   void passwordOutsideAsciiSurvivesTheRoundTrip() {
     char[] password = ("sênha-€-" + new String(TestCa.newPassword())).toCharArray();
     byte[] content =

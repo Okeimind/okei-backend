@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.security.KeyPair;
 import java.security.cert.X509Certificate;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.HashMap;
@@ -290,16 +291,27 @@ class SealSignerAnchorIT {
     assertThatThrownBy(rig::open).hasMessageContaining("share a trust anchor");
   }
 
-  @Test
-  void anExpiredSealCertificateIsRefused() {
-    TestCa.Issued expired =
-        TestCa.root("Raiz", TestCa.Marker.of("okei-devtools"))
-            .issue(
-                TestCa.Leaf.seal(TestCa.Marker.of("okei-devtools"))
-                    .expiringAt(SignerRig.NOW.minusSeconds(1)));
+  private static TestCa.Issued sealUntil(Instant notAfter) {
+    TestCa.Marker marker = TestCa.Marker.of("okei-devtools");
+    return TestCa.root("Raiz", marker).issue(TestCa.Leaf.seal(marker).expiringAt(notAfter));
+  }
 
-    assertThatThrownBy(rig("local", SealEnvironment.SANDBOX, expired)::open)
-        .hasMessageContaining("does not reach a trust anchor");
+  /**
+   * A validade é vista no relógio injetado. As datas partem do relógio do sistema, e os dois
+   * discordam nos dois sentidos em qualquer dia em que o teste rode.
+   */
+  @Test
+  void theValidityOfTheSealCertificateFollowsTheInjectedClock() {
+    Instant now = Instant.now();
+    SignerRig expired =
+        rig("local", SealEnvironment.SANDBOX, sealUntil(now.plus(Duration.ofDays(1))));
+    expired.clock.set(now.plus(Duration.ofDays(2)));
+    assertThatThrownBy(expired::open).hasMessageContaining("does not reach a trust anchor");
+
+    SignerRig valid =
+        rig("local", SealEnvironment.SANDBOX, sealUntil(now.minus(Duration.ofDays(1))));
+    valid.clock.set(now.minus(Duration.ofDays(2)));
+    assertThatCode(() -> valid.open().close()).doesNotThrowAnyException();
   }
 
   /** O OID por literal também do lado de quem confere. */

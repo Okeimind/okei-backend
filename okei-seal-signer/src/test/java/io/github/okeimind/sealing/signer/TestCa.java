@@ -105,6 +105,10 @@ final class TestCa {
       return new Leaf("Selo TESTE", List.of(), NOT_AFTER, marker, 2048);
     }
 
+    Leaf withNames(GeneralName... others) {
+      return new Leaf(commonName, List.of(others), notAfter, marker, keyBits);
+    }
+
     Leaf expiringAt(Instant instant) {
       return new Leaf(commonName, names, instant, marker, keyBits);
     }
