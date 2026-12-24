@@ -10,7 +10,8 @@
 # Failsafe e exige ao menos um caso executado. Classe abstrata e interface não
 # deixam relatório e ficam de fora. Também recusa relatório com falha, do
 # Failsafe ou do Surefire: com a falha de teste ignorada no pom, o Maven termina
-# em sucesso. Sai com 1 e mostra a diferença se algo não bater.
+# em sucesso. Relatório cortado também não passa. Sai com 1 e mostra a diferença
+# se algo não bater.
 set -euo pipefail
 export LC_ALL=C
 
@@ -33,9 +34,10 @@ selected() {
 }
 
 # Na dúvida, a classe conta: só sai quem é declarada como abstrata ou interface.
+# Vale o que vem antes do nome; o resto da linha pode ter comentário ou outro tipo.
 concrete() {
   local declaration
-  declaration="$(grep -E "^[a-z @-]*(class|interface|record|enum) +$2([^A-Za-z0-9_]|\$)" "$1" || true)"
+  declaration="$(grep -oE "^[a-z @-]*(class|interface|record|enum) +$2([^A-Za-z0-9_]|\$)" "$1" || true)"
   [ -z "$declaration" ] || grep -qvE '(^|[ @])(abstract|interface) ' <<<"$declaration"
 }
 
@@ -52,6 +54,16 @@ expected_classes() {
   done
 }
 
+# O relatório inteiro: o cabeçalho com as quatro contas e o fechamento no fim.
+readable() {
+  local suite count
+  suite="$(grep -m1 '<testsuite ' "$1" || true)"
+  for count in tests errors skipped failures; do
+    [[ "$suite" =~ \ $count=\"[0-9]+\" ]] || return 1
+  done
+  [ "$(tail -n 1 "$1")" = '</testsuite>' ]
+}
+
 # Uma linha por relatório: a classe de fora, os casos e os pulados.
 reports() {
   local directory="$1/target/failsafe-reports" file name suite
@@ -66,16 +78,21 @@ reports() {
   done
 }
 
+find okei-*/ -path '*/target/*-reports/TEST-*.xml' | sort >"$work/files"
+while IFS= read -r file; do
+  readable "$file" || echo "relatório que não dá para ler: $file"
+done <"$work/files" >"$work/unreadable"
+if [ -s "$work/unreadable" ]; then
+  cat "$work/unreadable"
+  exit 1
+fi
+
 failed=0
 total=0
 for directory in okei-*/; do
   module="${directory%/}"
   expected_classes "$module" | sort -u >"$work/expected"
   reports "$module" >"$work/reports"
-  if grep -qvE '^[^ ]+ [0-9]+ [0-9]+$' "$work/reports"; then
-    echo "$module: relatório que não dá para ler" >&2
-    exit 1
-  fi
   cut -d' ' -f1 "$work/reports" | sort -u >"$work/reported"
   expected="$(grep -c . "$work/expected" || true)"
   executed="$(awk '{ sum += $2 - $3 } END { print sum + 0 }' "$work/reports")"
