@@ -165,7 +165,10 @@ class AuditDocsTest {
         .contains("nem depois de reiniciar o `worker`", "abaixo da marca")
         .contains("- Operador declarado: ", "`app_ops`", "sem consultar a tabela `operator`")
         .contains("- Provedor da WORM: ", "não há testemunha independente dele")
-        .contains("- Âncora parada por configuração: ", "`okei.audit.anchor.interval`")
+        .contains("- Âncora parada por configuração: fora do modo local, o `worker` não sobe")
+        .contains("366 dias", "`okei.jobs.poll-interval` e `okei.jobs.lease`")
+        .contains("o alerta `security_control_stale` ainda não está configurado")
+        .doesNotContain("não limita os intervalos")
         .contains("por até 8 dias")
         .contains("A união das lápides não protege de quem lê essas cópias");
     for (String shown :
