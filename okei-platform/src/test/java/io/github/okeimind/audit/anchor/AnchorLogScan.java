@@ -278,6 +278,14 @@ public final class AnchorLogScan {
             Checkpointer.Hooks.NONE)
         .publishLastCheckpoints();
 
+    // Relógio adiantado numa gravação e corrigido depois: anomalia de relógio na rodada seguinte
+    UnitRig skewed = new UnitRig(start);
+    skewed.store.heads("production", List.of(UnitRig.head("a", 1)));
+    job(skewed, skewed.checkpointer());
+    skewed.clock.advance(Duration.ofDays(-30));
+    job(skewed, skewed.checkpointer());
+    skewed.registry.getMeters().forEach(meter -> metricTags.add(meter.getId().toString()));
+
     provider(start);
 
     // Subida do worker recusada: sem WormPort, com o bucket configurado com um canário, e com o

@@ -468,6 +468,7 @@ class ProfilesHealthTest {
       List<String> controls =
           List.of(
               "okei.anchor.halted",
+              "okei.security.control.clock.anomaly",
               "okei.keystore.rewrite.overdue.flag",
               "okei.keystore.wal.cycle.overdue.flag",
               "okei.privacy.destruction.verifier.findings");

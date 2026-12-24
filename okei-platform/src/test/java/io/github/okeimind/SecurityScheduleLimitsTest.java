@@ -3,6 +3,7 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeout;
 
 import io.github.okeimind.shared.MutableClock;
 import java.time.Duration;
@@ -322,6 +323,17 @@ class SecurityScheduleLimitsTest {
   void skippingRunsGivesTheSameAnswerAsVisitingEveryRun(String expression) {
     assertThat(starts(REWRITE, expression)).isEqualTo(largestGap(expression, Duration.ofHours(1)));
     assertThat(starts(VERIFIER, expression)).isEqualTo(largestGap(expression, Duration.ofDays(1)));
+  }
+
+  /** De segundo em segundo são mais de 31 milhões de disparos na janela, e a subida não os paga. */
+  @Test
+  void aCronThatFiresEverySecondDoesNotDelayTheStart() {
+    assertTimeout(
+        Duration.ofSeconds(10),
+        () -> {
+          assertStarts(REWRITE, "* * * * * *");
+          assertStarts(VERIFIER, "* * * * * *");
+        });
   }
 
   private boolean starts(String property, String expression) {

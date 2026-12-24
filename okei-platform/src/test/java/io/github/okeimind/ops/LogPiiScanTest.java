@@ -752,6 +752,7 @@ class LogPiiScanTest {
         .contains("outcome=STAMP_UNAVAILABLE")
         .contains("anchor stamp refused")
         .contains("anchor last checkpoint not read at startup")
+        .contains("security control clock anomaly: control=checkpoint")
         .contains("outcome=WORM_UNAVAILABLE")
         .contains("anchor round failed")
         .contains("reason=restored_leaf_mismatch")
