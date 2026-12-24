@@ -42,6 +42,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.AdditionalAnswers;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -339,6 +340,45 @@ class DestructionVerifierIT {
           .isEqualTo(new Tombstone(keyRef, applied, DestructionReason.RETENTION));
       assertThat(fixture.keyPresent(keyRef)).isFalse();
       assertOneWriteAndNoAlert(simulated, worm, keyRef);
+    }
+  }
+
+  /**
+   * Sem saber se a lápide já existe, a destruição não grava: nem a primeira, nem outra por cima.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "false, 500, InternalError",
+    "false, 503, SlowDown",
+    "false, 403, AccessDenied",
+    "true, 500, InternalError",
+    "true, 503, SlowDown",
+    "true, 403, AccessDenied"
+  })
+  void aFailedListingNeverWritesTheTombstone(boolean conditional, int status, String code)
+      throws Exception {
+    try (SimulatedWorm simulated = SimulatedWorm.start(CLOCK)) {
+      WormPort worm = conditional ? simulated.conditional() : simulated.unconditional();
+      UUID absent = newKey();
+      UUID written = newKey();
+      DestructionReport first = destroy(worm, written, DestructionReason.RETENTION);
+      simulated.server.forgetRequests();
+      simulated.server.failing("ListObjectVersions", status, code, Integer.MAX_VALUE);
+
+      for (UUID keyRef : List.of(absent, written)) {
+        assertThatThrownBy(() -> destroy(worm, keyRef, DestructionReason.CONTROLLER))
+            .isInstanceOf(KeyDestructionPendingException.class);
+      }
+
+      assertThat(simulated.server.count("PutObject")).isZero();
+      assertThat(fixture.keyPresent(absent)).isTrue();
+      assertThat(fixture.mainTombstone(absent)).isEmpty();
+      simulated.server.healthy();
+      assertThat(destroy(worm, written, DestructionReason.CONTROLLER).tombstone())
+          .isEqualTo(first.tombstone());
+      destroy(worm, absent, DestructionReason.CONTROLLER);
+      assertOneWriteAndNoAlert(simulated, worm, absent);
+      assertPasses(verifier(worm, new SimpleMeterRegistry()).verify(), written);
     }
   }
 
