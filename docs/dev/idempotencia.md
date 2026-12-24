@@ -35,6 +35,8 @@ O `IdempotentPostRuleTest` recusa o build quando o método aceita `POST` sob `/v
 
 O `IdempotentPostRoutesTest` é a segunda barreira: sobe a aplicação no papel `api`, o único que registra a `/v1`, e percorre as rotas que o Spring MVC registrou, com os métodos e os caminhos já combinados, e cobra a mesma declaração de toda rota que aceita `POST` sob `/v1/**`. Num segundo contexto, com as iscas registradas como controllers, ele precisa achar exatamente as mesmas violações que a regra acha. Rota registrada por `RouterFunction` não tem método anotado e fica fora das duas. Uma rota de controle, `GET` e só do papel `api`, precisa aparecer na lista: sem o papel, a lista de rotas da `/v1` viria vazia e a checagem passaria sem conferir nada.
 
+As duas comparam o texto do caminho com `/v1`, e por isso toda rota começa por um segmento de texto fixo: o `LiteralFirstSegmentRuleTest` recusa `/{segment}/x` e os outros caminhos variáveis nas anotações, e o `IdempotentPostRoutesTest`, nas rotas registradas.
+
 ## Fluxo
 
 1. Método diferente de `POST`: segue sem idempotência. `GET`, `PUT` e `DELETE` ignoram o cabeçalho, mesmo malformado.
@@ -103,7 +105,7 @@ As rotas que usarem a anotação tratam o segredo assim:
 | `IdempotencyKeyParsingTest` | Formato do cabeçalho, valores repetidos e o valor fora da mensagem, do campo e do `toString()`. |
 | `RequestFingerprintTest` | Forma canônica do corpo, partes do hash do pedido e partes da chave da trava. |
 | `IdempotentPostRuleTest` | A regra do `POST` com as iscas, a lista de isentos contra o código de produção e o endpoint de teste. |
-| `IdempotentPostRoutesTest` | As rotas registradas pela aplicação no papel `api`, e as iscas registradas como controllers, contra a mesma declaração; a rota de controle do papel `api` na lista. |
+| `IdempotentPostRoutesTest` | As rotas registradas pela aplicação no papel `api`, e as iscas registradas como controllers, contra a mesma declaração; a rota de controle do papel `api` na lista; o primeiro segmento de toda rota registrada. |
 | `IdempotencyConcurrencyIT` | Quatro `POST` simultâneos com a primeira requisição retida por uma trava de teste, 20 rodadas de 16 requisições, a mesma chave em outro tenant, rota e método, a colisão da trava e o caminho sem trava, em que o índice responde. |
 | `IdempotencyAttackIT` | Pool de uma conexão: corpo, caminho e consulta diferentes, segredo de exibição única e dado pessoal fora do registro, recurso apagado ou invisível, falha depois da gravação e no commit, validade, cabeçalho malformado antes do banco, métodos sem idempotência, dono vindo só do ator, pedido sem ator, escopo de API antes da repetição, `POST` sem chave sem registro e sem trava, travas que sobram na conexão, varredura do log e ataques por SQL direto como `app_api`. |
 | `SchemaConstraintsIT`, `RlsCatalogIT` | Colunas, índices, `CHECK`, estatística, política e grants da tabela. |

@@ -1,6 +1,11 @@
 spring:
   config:
     import: classpath:application-keystore.yml
+  web:
+    resources:
+      # O mapeamento de arquivos estáticos do Spring atende /**, o que inclui a /v1, onde só
+      # método de controller atende. O papel api não serve arquivo nenhum.
+      add-mappings: false
 
 okei:
   role: api

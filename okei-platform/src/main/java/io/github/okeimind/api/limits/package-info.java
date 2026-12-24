@@ -1,6 +1,6 @@
 /**
- * Teto de corpo da {@code /v1}: o filtro que recusa com 413 o corpo acima do teto antes da
- * autenticação, pelo {@code Content-Length} ou contando o corpo sem ele.
+ * Entrada do corpo na {@code /v1}: o filtro que confere o tipo e o teto antes da autenticação, a
+ * lista das operações binárias e a recusa do corpo em operação que não o declara.
  */
 @NullMarked
 package io.github.okeimind.api.limits;

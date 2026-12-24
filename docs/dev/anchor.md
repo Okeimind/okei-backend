@@ -12,7 +12,7 @@ Fora do modo local, o `worker` não sobe sem as duas portas. Sem a `TimestampPor
 
 ### Recusa de subida do worker
 
-A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfiguration`, que a `OkeiApplication` importa. Ela não está entre as configurações automáticas, e por isso `spring.autoconfigure.exclude` não a desliga. Roda no perfil `worker`, depois de criados todos os beans e antes de qualquer tarefa agendada, e olha a presença de cada bean, sem depender do motivo da falta. Fora do modo local, confere nesta ordem:
+A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfiguration`, que a `OkeiApplication` importa. Ela não está entre as configurações automáticas, e por isso `spring.autoconfigure.exclude` não a desliga. Fora do modo local, ela primeiro confere os limites dos agendamentos (seção seguinte), antes de criar qualquer bean da aplicação. O resto roda no perfil `worker`, depois de criados todos os beans e antes de qualquer tarefa agendada, e olha a presença de cada bean, sem depender do motivo da falta. Fora do modo local, confere nesta ordem:
 
 1. a `WormPort`;
 2. a `TimestampPort`;
@@ -22,6 +22,29 @@ A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfigura
 A mensagem nomeia o que falta, sem valor. Os beans do item 4 precisam do banco principal e do laço de tarefas recorrentes: sem o `DataSource` ou com `okei.jobs.enabled=false`, o `worker` fora do modo local também não sobe.
 
 Quem controla a implantação do `worker` ainda para a âncora de outros jeitos, como parar o `worker` ou trocar o artefato. Isso aparece como lacuna e alerta, sem ser impedido (seção "Riscos aceitos").
+
+### Limites dos agendamentos de segurança
+
+Um intervalo de anos, uma trava longa ou um `cron` desligado parariam um controle periódico sem nenhum aviso. Por isso o `worker` fora do modo local não sobe com uma destas propriedades fora do limite (`SecurityScheduleLimits`). Os limites são inclusivos:
+
+| Propriedade | Piso | Teto |
+|---|---|---|
+| `okei.audit.anchor.interval` | 10 s | 1 min |
+| `okei.audit.anchor.lock-at-most-for` | acima do prazo da rodada (seção "Periodicidade") | 15 min |
+| `okei.audit.anchor.conference-interval` | 1 h | 1 dia |
+| `okei.audit.anchor.conference-lock-at-most-for` | maior que zero | 2 h |
+| `okei.audit.verify.gap-limit` | maior que zero | 1 h 15 min |
+| `okei.audit.verify.max-stamp-delay` | a resolução do `genTime` mais a diferença de relógio (`docs/dev/audit-verify.md`) | 5 min |
+| `okei.keystore.rewrite.retry-interval` | 1 min | 1 h |
+| `okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |
+| `okei.keystore.rewrite.cron` | nenhum | 1 h entre dois disparos |
+| `okei.privacy.destruction-verifier.cron` | nenhum | 1 dia entre dois disparos |
+
+A mensagem nomeia a propriedade e o limite, sem o valor configurado. Nenhum valor é corrigido: zero, negativo, vazio, texto que não é duração e `cron` inválido também recusam a subida. Um número sem unidade conta em milissegundos, então `okei.audit.anchor.interval=60` são 60 ms e fica abaixo do piso.
+
+O `cron` é conferido nos 366 dias seguintes à subida, em UTC: conta o intervalo da subida ao primeiro disparo e os intervalos entre disparos, até o primeiro depois da janela. São recusadas a expressão `-`, que desliga o agendamento, a que não dispara na janela e a que deixa passar mais que o teto entre dois disparos. A expressão que só roda em parte do ano, como a diária só em janeiro (`0 30 3 * 1 *`) ou a que pula os dias 29 a 31, é recusada em qualquer dia de subida.
+
+No modo local os valores são livres, e só o `worker` tem essa recusa. Ela cobre a configuração. O controle parado por outra causa, como o processo fora do ar, a trava esquecida, a TSA ou a WORM sem resposta, não é recusado: aparece pela idade da última execução concluída (seção "Alertas e métricas"). A fila de jobs não entra na tabela. `okei.jobs.enabled=false` é recusado porque tira os beans da âncora, e `okei.jobs.poll-interval` e `okei.jobs.lease` ainda não têm limite.
 
 ### Leitura da trilha
 
@@ -151,8 +174,41 @@ Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nessas tabelas. O 
 |---|---|---|
 | `okei.anchor.alerts` | contador | `alert` (`anchor_gap`, `anchor_divergence`, `anchor_extra_version`, `anchor_restored_from_worm`) e `environment`, nenhum outro |
 | `okei.anchor.halted` | gauge | `environment`; 1 com parada sem reconhecimento, 0 sem ela |
+| `okei.anchor.checkpoint.last.success` | gauge | `environment`; instante do último checkpoint gravado |
+| `okei.anchor.conference.last.success` | gauge | `environment`; instante da última conferência diária concluída |
 
 O job emite `anchor_divergence`, `anchor_extra_version` e `anchor_restored_from_worm`, como métrica e como uma linha de log `WARN` (`anchor alert: alert=... environment=... checkpoint_id=... reason=...`). A conferência diária emite `anchor_divergence` (com a parada, motivo `checkpoint_differs` ou `database_ahead`; ou sem parada, motivo `worm_not_compliant`), `anchor_extra_version` (motivo `extra_version`) e `anchor_gap` (motivo `none`), na mesma linha de log, e o gauge acompanha a parada que ela grava. O log traz o ambiente, o id do checkpoint e o motivo; nunca o objeto, o carimbo, os escopos, a chave da WORM nem o payload. Cada rodada grava uma linha `anchor round` com o ambiente, o resultado, o id e as durações. A ligação ao canal de alertas segue o padrão do monitoramento.
+
+### Última execução concluída de cada controle
+
+Os alertas acima saem do próprio job, e um job que não roda não emite nada. Por isso cada controle periódico publica o instante da última execução concluída, em segundos desde a época, e quem calcula a idade é o monitoramento, fora do `worker`:
+
+| Controle | Métrica | Rótulo | Quando avança | Depois da subida |
+|---|---|---|---|---|
+| Checkpoint | `okei.anchor.checkpoint.last.success` | `environment` | Na rodada que grava um checkpoint, inclusive o de batimento | O `created_at` do último checkpoint do ambiente no banco |
+| Conferência diária | `okei.anchor.conference.last.success` | `environment` | Na conferência que chega ao fim, com ou sem alerta | Ausente até a primeira conclusão |
+| Reescrita do keystore | `okei.keystore.rewrite.round.last.success` | nenhum | Quando a última partição da rodada do dia é reescrita | O estado gravado no keystore (`docs/dev/keystore.md`) |
+| Ciclo de WAL do keystore | `okei.keystore.wal.cycle.last.success` | nenhum | Na conclusão do ciclo | O `succeeded_at` gravado no keystore |
+| Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação que lê todas as fontes, com ou sem achado | Ausente até a primeira conclusão |
+
+Execução que falha, para, é interrompida ou não tem nada a fazer não mexe no valor. A rodada do checkpoint que termina em `IDLE` também não: com cabeça nova ou com o batimento, um checkpoint sai pelo menos de hora em hora, e é a gravação que se mede. O checkpoint achado no banco e conferido com a WORM, gravado por outra instância ou regravado depois de uma queda, conta com o `created_at` dele. Um `created_at` no futuro não é publicado: até ele passar nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
+
+Nenhuma dessas séries publica um instante no futuro. Uma conclusão marcada com o relógio adiantado guarda também a idade pelo relógio monotônico, e depois da correção a série mostra o instante verdadeiro dela. A conclusão seguinte volta a contar. O contador `okei.security.control.clock.anomaly`, com o rótulo `control` (`checkpoint`, `conference`, `keystore_rewrite`, `keystore_wal_cycle` ou `destruction_verifier`), soma um a cada execução que acha um instante gravado no futuro, com uma linha de log sem o instante. Na reescrita e no ciclo de WAL, esse instante conta como prazo vencido, e o controle roda (`docs/dev/keystore.md`).
+
+Duas paradas por relógio adiantado continuam, e nelas o que avisa é a idade da série. A âncora não grava outro checkpoint até a data do último passar. E a trava das tarefas agendadas (`shedlock`) usa o relógio da aplicação: solta com o relógio adiantado, ela fica presa até aquela data, para todas as instâncias. A saída é corrigir o `lock_until` da linha da tarefa, como administrador do banco.
+
+Antes do primeiro instante conhecido a série não existe, e ela nunca vale zero, que seria lido como uma idade de décadas. Com o banco ou o keystore fora do ar na subida, a série aparece na primeira rodada que os ler. Os gauges só existem no `worker`. Com mais de uma instância, cada uma publica o que ela mesma concluiu, e vale o maior valor entre elas. Nenhum traz chave de objeto, `key_ref`, id de checkpoint, carimbo nem escopo.
+
+O alerta sobre essas séries é o `security_control_stale`, com os rótulos `control` e `environment`. Ele é avaliado no monitoramento, fora deste código, e ainda não está configurado. A regra é:
+
+- dispara quando a idade da última conclusão passa do teto do controle mais a margem: 1 h 15 min para o checkpoint, 26 h para a conferência e o verificador, 24 h para a reescrita e o ciclo de WAL;
+- sem conclusão no processo e sem estado gravado, usa no lugar a idade da subida do processo, pelo `process.start.time` que o Micrometer já publica;
+- a ausência por mais de 15 min só conta na série da subida do `worker`, que mostra se ele está vivo. A da conferência e a do verificador faltam depois de toda subida, por até um dia, e isso não é alerta;
+- o reinício em laço, que nunca deixaria a idade da subida crescer, é o `worker_restart_loop`: mais de 3 mudanças do `process.start.time` do `worker` em 1 h.
+
+Há um caso que nem a série nem essa regra mostram. A conferência diária espera o intervalo inteiro antes da primeira execução, contado da subida. Um `worker` reiniciado sempre antes de completar esse intervalo nunca chega a conferir, a série continua ausente e a idade da subida não passa de 26 h. Com implantações diárias, use um `okei.audit.anchor.conference-interval` menor que o tempo entre elas.
+
+O `anchor_gap` e o `keystore_wal_cycle_overdue` continuam como estão: dizem o que aconteceu, e o `security_control_stale` diz que nada está acontecendo.
 
 ## Verificação completa contra a WORM
 
