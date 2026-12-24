@@ -13,8 +13,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Termos-chave do guia {@code docs/dev/jobs.md}, na seção certa, sem fixar a frase inteira: o que
  * cada fase pode e não pode, o lease e a soma dos prazos, o valor só em memória, o que acontece
- * depois de uma queda, com o limite dos dois valores, o resultado e a falha da chamada e a regra
- * contra a transação suspensa. As listas esperadas ficam fixas aqui.
+ * depois de uma queda, com o limite dos dois valores, o resultado e a falha da chamada, a regra
+ * contra a transação suspensa e a regra contra a sincronização de transação. As listas esperadas
+ * ficam fixas aqui.
  */
 class JobPhasesDocsTest {
 
@@ -142,6 +143,23 @@ class JobPhasesDocsTest {
         .contains("a `KeyDestruction`, na destruição de chave, é a única exceção");
     assertThat(section(guide, "Testes"))
         .contains("Todo tratador novo de três fases tem", "o teste do pool");
+  }
+
+  @Test
+  void handlerRegistersNoSynchronizationAndTheListHasOneExceptionWithTheReason() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("tudo o que ele alcança não registram `TransactionSynchronization`")
+        .contains("`afterCompletion` com a mensagem e a causa, fora do `JobRunner`")
+        .contains("não põe esse valor em exceção", "`JobHandlerSynchronizationRuleTest`")
+        .contains("uma exceção, o `TenantContext`", "só solta e devolve essa marca");
+  }
+
+  /** O que a regra da sincronização não vê fica escrito, forma por forma. */
+  @Test
+  void guideListsTheRegistrationsTheBuildRuleDoesNotSee() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("a regra não vê", "por reflexão", "dentro de uma biblioteca")
+        .contains("`@TransactionalEventListener`", "`Runnable`");
   }
 
   @Test

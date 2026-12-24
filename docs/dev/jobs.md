@@ -107,6 +107,20 @@ Em execução, o `JobRunner` também não recusa a transação que o tratador ab
 
 Fora desse caso, `call` não abre transação. A proibição vale também para o tratador do OTP e para o do selo: a `KeyDestruction`, na destruição de chave, é a única exceção. Quem revisa confere que nenhuma transação aberta em `call` envolve a chamada externa.
 
+## Sincronização de transação em tratador
+
+O tratador de três fases e tudo o que ele alcança não registram `TransactionSynchronization`. O Spring registra no log a exceção de `beforeCompletion` e de `afterCompletion` com a mensagem e a causa, fora do `JobRunner`, e ela pode trazer o valor da primeira fase. O tratador também não põe esse valor em exceção.
+
+O `ArchitectureTest` recusa a chamada a `registerSynchronization`, a classe que implementa `TransactionSynchronization` e a criação de uma, no tratador ou em outra classe que ele alcança, com a mesma busca da seção anterior. O `JobHandlerSynchronizationRuleTest` prova a regra com iscas.
+
+A lista fixa do teste tem uma exceção, o `TenantContext`: ele marca a transação com o escopo aberto, e a sincronização dele só solta e devolve essa marca, sem dado do tratador. Entrada nova na lista leva o motivo, que diz por que o callback não lança exceção com dado do tratador, e passa por revisão. A entrada que deixou de registrar é recusada.
+
+Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
+
+- o registro por reflexão ou dentro de uma biblioteca;
+- o método com `@TransactionalEventListener`, que o Spring chama numa fase da transação;
+- a implementação de uma interface do JDK ou de biblioteca injetada, como `Runnable`.
+
 ## Exemplo
 
 ```java
