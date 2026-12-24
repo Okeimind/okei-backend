@@ -863,8 +863,10 @@ class LogPiiScanTest {
   void valueOfAPhasedJobStaysOutOfLogsRecordedErrorsAndExceptions() {
     JobPhasesLogScan scan = JobPhasesLogScan.run();
 
-    assertThat(scan.canaries).hasSize(9).doesNotHaveDuplicates();
-    assertThat(scan.applied).as("execuções que gravaram: sucesso, repetição e COMMIT").isEqualTo(3);
+    assertThat(scan.canaries).hasSize(10).doesNotHaveDuplicates();
+    assertThat(scan.applied)
+        .as("execuções que gravaram: sucesso, repetição e dois COMMIT")
+        .isEqualTo(4);
     assertThat(scan.exceptionTexts).as("prepare, apply e lease").hasSize(3);
     assertThat(scan.recordedErrors)
         .containsExactly(
@@ -874,9 +876,8 @@ class LogPiiScanTest {
             "java.lang.IllegalStateException",
             "java.lang.IllegalStateException");
     assertThat(scan.escapedErrors)
-        .singleElement()
-        .asString()
-        .contains("job phase ended with java.lang.AssertionError");
+        .hasSize(2)
+        .allMatch(text -> text.contains("job phase ended with java.lang.AssertionError"));
     assertThat(String.join("", scan.controlLines))
         .as("controle")
         .contains(scan.canaries.getFirst());
@@ -888,6 +889,8 @@ class LogPiiScanTest {
     assertThat(output)
         .contains("failed on attempt 1", "lost its lease before finishing")
         .contains("ended with java.lang.AssertionError and keeps its lease")
+        .contains("something failed after its commit: java.lang.IllegalStateException")
+        .contains("something failed after its commit: java.lang.AssertionError")
         .doesNotContain(scan.canaries);
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());

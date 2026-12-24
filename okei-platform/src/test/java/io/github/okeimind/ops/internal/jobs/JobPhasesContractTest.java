@@ -13,6 +13,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.okeimind.ops.EphemeralValue;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
@@ -42,6 +45,7 @@ import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.transaction.TransactionDefinition;
@@ -149,6 +153,131 @@ class JobPhasesContractTest {
 
     assertThat(steps).contains("call").doesNotContain("apply");
     verify(store).reschedule(any(), any(), eq(NullPointerException.class.getName()));
+  }
+
+  /**
+   * A falha definitiva que sobe do {@code COMMIT} da primeira fase vale como a do tratador: o job
+   * termina, com a classe da causa.
+   */
+  @Test
+  void permanentFailureFromTheFirstCommitFailsTheJobAtOnce() {
+    claimOnce(1);
+    tenants.commitFailure = new PermanentJobFailureException(new java.io.IOException("x"));
+
+    runner(new StepHandler()).runOnce(TYPE);
+
+    assertThat(steps).doesNotContain("call", "apply");
+    verify(store).fail(any(), any(), eq(java.io.IOException.class.getName()));
+    verify(store, never()).reschedule(any(), any(), any());
+  }
+
+  // O log depois do COMMIT que conclui o job
+
+  /** O job já está em {@code done}: o log não diz que ele falhou nem que guarda o lease. */
+  @ParameterizedTest
+  @ValueSource(strings = {"exception", "permanent failure", "error"})
+  void failureAfterTheLastCommitIsLoggedAsAJobThatIsDone(String kind) {
+    String canary = "canary-" + UUID.randomUUID();
+    claimOnce(1);
+    completes();
+    Throwable failure =
+        switch (kind) {
+          case "exception" -> new IllegalStateException(canary);
+          case "permanent failure" ->
+              new PermanentJobFailureException(new IllegalStateException(canary));
+          default -> new AssertionError(canary);
+        };
+    tenants.commitFailure = failure;
+    tenants.commitsBeforeTheFailure = 1;
+
+    List<String> logged =
+        loggedBy(() -> {
+          Throwable thrown = catchThrowable(() -> runner(new StepHandler()).runOnce(TYPE));
+          assertThat(thrown != null).isEqualTo(kind.equals("error"));
+        });
+
+    String recorded =
+        kind.equals("error")
+            ? AssertionError.class.getName()
+            : IllegalStateException.class.getName();
+    assertThat(logged)
+        .containsExactly(
+            "ERROR job "
+                + JOB
+                + " of type "
+                + TYPE
+                + " is done, and something failed after its commit: "
+                + recorded);
+    assertThat(String.join("", logged)).doesNotContain(canary);
+  }
+
+  /** O {@code Error} da primeira fase deixa o job em execução, com o lease. */
+  @Test
+  void errorAfterTheFirstCommitIsLoggedAsAJobThatKeepsItsLease() {
+    claimOnce(1);
+    tenants.commitFailure = new AssertionError("x");
+
+    List<String> logged =
+        loggedBy(() -> catchThrowable(() -> runner(new StepHandler()).runOnce(TYPE)));
+
+    assertThat(logged)
+        .containsExactly(
+            "ERROR job "
+                + JOB
+                + " of type "
+                + TYPE
+                + " ended with java.lang.AssertionError and keeps its lease");
+  }
+
+  /** Outra reivindicação já tem o job: a falha desta não é dada como gravada. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void failureOfAJobThatBelongsToAnotherClaimIsNotLoggedAsRecorded(boolean error) {
+    claimOnce(1);
+    StepHandler handler = new StepHandler();
+    handler.callFailure = error ? new AssertionError("x") : new IllegalStateException("x");
+    when(store.find(JOB))
+        .thenReturn(Optional.of(stored("running", 1)))
+        .thenReturn(Optional.of(stored("running", 1)))
+        .thenReturn(Optional.of(stored("done", 2)));
+
+    List<String> logged = loggedBy(() -> catchThrowable(() -> runner(handler).runOnce(TYPE)));
+
+    assertThat(logged)
+        .containsExactly(
+            "WARN job "
+                + JOB
+                + " of type "
+                + TYPE
+                + " lost its lease before its failure was recorded: "
+                + handler.callFailure.getClass().getName());
+  }
+
+  /** O estado que não se lê não troca o {@code Error} que chega ao agendador. */
+  @Test
+  void errorStillLeavesTheLoopWhenTheStateCannotBeRead() {
+    claimOnce(1);
+    StepHandler handler = new StepHandler();
+    handler.callFailure = new AssertionError("x");
+    when(store.find(JOB))
+        .thenReturn(Optional.of(stored("running", 1)))
+        .thenReturn(Optional.of(stored("running", 1)))
+        .thenThrow(new IllegalStateException("canary"));
+
+    List<String> logged =
+        loggedBy(() ->
+            assertThatThrownBy(() -> runner(handler).runOnce(TYPE))
+                .isInstanceOf(Error.class)
+                .hasMessage("job phase ended with java.lang.AssertionError"));
+
+    assertThat(logged)
+        .containsExactly(
+            "ERROR job "
+                + JOB
+                + " of type "
+                + TYPE
+                + " ended with java.lang.AssertionError, and its state could not be read:"
+                + " java.lang.IllegalStateException");
   }
 
   /** Sem o valor, a primeira fase é desfeita: nada vai ao COMMIT e a chamada não acontece. */
@@ -488,6 +617,36 @@ class JobPhasesContractTest {
     stored(attempt);
   }
 
+  /** O job passa a {@code done} na conclusão, e a fila recusa qualquer mudança depois dela. */
+  private void completes() {
+    when(store.complete(any(), any()))
+        .thenAnswer(invocation -> {
+          when(store.find(JOB)).thenReturn(Optional.of(stored("done", 1)));
+          return true;
+        });
+  }
+
+  private static StoredJob stored(String status, int attempt) {
+    return new StoredJob(TYPE, JobPayload.empty(), status, attempt, 8);
+  }
+
+  /** O nível, a mensagem e a exceção de cada linha do {@link JobRunner}. */
+  private static List<String> loggedBy(Runnable work) {
+    Logger logger = (Logger) LoggerFactory.getLogger(JobRunner.class);
+    ListAppender<ILoggingEvent> events = new ListAppender<>();
+    events.start();
+    logger.addAppender(events);
+    try {
+      work.run();
+    } finally {
+      logger.detachAppender(events);
+    }
+    assertThat(events.list).allMatch(event -> event.getThrowableProxy() == null);
+    return events.list.stream()
+        .map(event -> event.getLevel() + " " + event.getFormattedMessage())
+        .toList();
+  }
+
   private void stored(int attempt) {
     when(store.find(JOB))
         .thenReturn(Optional.of(new StoredJob(TYPE, JobPayload.empty(), "running", attempt, 8)));
@@ -632,7 +791,10 @@ class JobPhasesContractTest {
     private final List<String> steps;
     private final List<Integer> timeouts = new ArrayList<>();
     private final List<Throwable> crossed = new ArrayList<>();
-    private @Nullable RuntimeException commitFailure;
+    private @Nullable Throwable commitFailure;
+
+    /** Quantos {@code COMMIT} passam antes do que falha. */
+    private int commitsBeforeTheFailure;
 
     RecordingTenantContext(List<String> steps) {
       this.steps = steps;
@@ -650,10 +812,13 @@ class JobPhasesContractTest {
       timeouts.add(transaction.getTimeout());
       try {
         T result = work.doInTransaction(new SimpleTransactionStatus());
-        RuntimeException uncommitted = commitFailure;
-        if (uncommitted != null) {
+        Throwable uncommitted = commitFailure;
+        if (uncommitted != null && commitsBeforeTheFailure-- == 0) {
           commitFailure = null;
-          throw uncommitted;
+          if (uncommitted instanceof Error error) {
+            throw error;
+          }
+          throw (RuntimeException) uncommitted;
         }
         steps.add("commit");
         return result;
