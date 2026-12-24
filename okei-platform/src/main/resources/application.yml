@@ -30,6 +30,8 @@ logging:
     # Com um cookie inválido, o parser do Tomcat grava o cabeçalho Cookie inteiro em INFO
     # (e depois em DEBUG), com a sessão e qualquer outro valor que estiver nele.
     org.apache.tomcat.util.http.parser.Cookie: WARN
+    # Sem rota para o caminho, o Spring grava em WARN a URL inteira, e /s/<token> leva o token.
+    org.springframework.web.servlet.PageNotFound: ERROR
     # O OnlineTSPSource grava em INFO o texto de estado devolvido pela TSA. A porta registra o
     # resultado por conta própria, sem esse texto.
     eu.europa.esig.dss.service.tsp.OnlineTSPSource: WARN

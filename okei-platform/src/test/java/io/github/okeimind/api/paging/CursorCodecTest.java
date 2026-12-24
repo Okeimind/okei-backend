@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -85,6 +86,23 @@ class CursorCodecTest {
       }
     }
     assertThat(refused).isEqualTo(57 * 8);
+  }
+
+  /**
+   * A troca do último caractere sempre dá outro cursor, qualquer que seja o final do original:
+   * procura um cursor válido terminado em cada um dos 64 caracteres, inclusive o usado na troca.
+   */
+  @Test
+  void changedLastCharacterIsRefusedForEveryEndingOfTheOriginal() {
+    Set<Character> endings = new HashSet<>();
+    for (int attempt = 0; attempt < 100_000 && endings.size() < 64; attempt++) {
+      String cursor = codec.encode(new PagePosition(AT, UUID.randomUUID()), binding);
+      if (endings.add(cursor.charAt(75))) {
+        assertThat(tampered(cursor)).hasSize(76).isNotEqualTo(cursor);
+        assertRefused(tampered(cursor));
+      }
+    }
+    assertThat(endings).hasSize(64).contains('B');
   }
 
   @Test
@@ -316,6 +334,12 @@ class CursorCodecTest {
 
   // Apoio do codec
 
+  /** O cursor com o último caractere trocado por outro; o original pode já terminar em "B". */
+  private static String tampered(String cursor) {
+    String start = cursor.substring(0, 75);
+    return cursor.endsWith("B") ? start + "C" : start + "B";
+  }
+
   private void assertRefused(String cursor) {
     assertThatThrownBy(() -> codec.decode(cursor, binding))
         .as("cursor %s", cursor.length() > 80 ? cursor.length() + " caracteres" : cursor)
@@ -446,8 +470,7 @@ class CursorCodecTest {
               ITEMS + "&account_id=" + PagingTestConfiguration.ACCOUNT_A);
 
       Map<String, RawHttp.Response> responses = new LinkedHashMap<>();
-      responses.put(
-          "tampered", get(Caller.ACCOUNT_A, ITEMS + "&cursor=" + valid.substring(0, 75) + "B"));
+      responses.put("tampered", get(Caller.ACCOUNT_A, ITEMS + "&cursor=" + tampered(valid)));
       responses.put("sibling account", get(Caller.ACCOUNT_B, ITEMS + "&cursor=" + valid));
       responses.put(
           "other organization", get(Caller.OTHER_ORGANIZATION_ACCOUNT, ITEMS + "&cursor=" + valid));

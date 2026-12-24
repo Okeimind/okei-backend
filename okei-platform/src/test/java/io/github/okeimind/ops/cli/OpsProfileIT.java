@@ -8,14 +8,17 @@ import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.iam.OrganizationCredentials;
 import io.github.okeimind.iam.operator.OperatorIdentity;
 import io.github.okeimind.iam.operator.Operators;
+import io.github.okeimind.shared.LocalEnvironmentGuard;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.tenancy.Organizations;
 import io.github.okeimind.tenancy.TenantContext;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.BeforeAll;
@@ -148,6 +151,34 @@ class OpsProfileIT {
         result.next();
         assertThat(result.getString(1)).isEqualTo("app_ops");
       }
+    }
+  }
+
+  /**
+   * Os limites dos agendamentos de segurança são do {@code worker}. As mesmas propriedades fora do
+   * limite, no ambiente em que a ferramenta roda, não a impedem de subir, e ela não publica o
+   * instante de conclusão de nenhum controle.
+   */
+  @Test
+  void securityScheduleLimitsOfTheWorkerDoNotReachTheOpsTool() {
+    Map<String, Object> outOfRange =
+        Map.of(
+            "okei.audit.anchor.interval", "P3650D",
+            "okei.audit.anchor.conference-interval", "P3650D",
+            "okei.audit.verify.gap-limit", "P3650D",
+            "okei.keystore.rewrite.retry-interval", "P3650D",
+            "okei.keystore.rewrite.lock-timeout", "P3650D",
+            "okei.keystore.rewrite.cron", "-",
+            "okei.privacy.destruction-verifier.cron", "-");
+    try (ConfigurableApplicationContext context =
+        new OpsToolHarness(tool.database(), outOfRange).open()) {
+      assertThat(LocalEnvironmentGuard.isLocalMode(context.getEnvironment())).isFalse();
+      outOfRange.forEach((name, value) ->
+          assertThat(context.getEnvironment().getProperty(name)).as(name).isEqualTo(value));
+      assertThat(context.getBeansOfType(MeterRegistry.class).values())
+          .flatExtracting(MeterRegistry::getMeters)
+          .extracting(meter -> meter.getId().getName())
+          .noneMatch(name -> name.endsWith(".last.success"));
     }
   }
 

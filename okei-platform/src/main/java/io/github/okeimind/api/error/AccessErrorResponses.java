@@ -17,7 +17,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * Montador único das respostas escritas pelos filtros da API: 400 do firewall, 401 de credencial
  * ausente ou inválida, 403 de acesso negado, 404 de recurso que a credencial não enxerga, 413 de
- * corpo acima do teto, 400 e 422 da conta-alvo e 429 do limite de requisições.
+ * corpo acima do teto, 415 de tipo de corpo que a operação não aceita, 400 e 422 da conta-alvo e
+ * 429 do limite de requisições.
  *
  * <p>O ponto de entrada, o tratador de acesso negado e o filtro de chave escrevem a resposta pelo
  * {@link #write}; os dois {@code @ExceptionHandler} do {@link ApiExceptionHandler} devolvem a mesma
@@ -31,7 +32,7 @@ public final class AccessErrorResponses {
 
   private AccessErrorResponses() {}
 
-  /** 400 no modelo de erro, para a requisição recusada pelo firewall. */
+  /** 400 no modelo de erro, para a requisição recusada pelo firewall ou com corpo indevido. */
   public static ResponseEntity<ErrorResponse> rejected(HttpServletRequest request) {
     return entity(request, 400, Map.of());
   }
@@ -54,6 +55,11 @@ public final class AccessErrorResponses {
   /** 413 {@code payload_too_large}, sem campos. */
   public static ResponseEntity<ErrorResponse> payloadTooLarge(HttpServletRequest request) {
     return entity(request, 413, Map.of());
+  }
+
+  /** 415 {@code unsupported_media_type}, sem campos. */
+  public static ResponseEntity<ErrorResponse> unsupportedMediaType(HttpServletRequest request) {
+    return entity(request, 415, Map.of());
   }
 
   /** 422 {@code validation_failed} com um item, no parâmetro {@code field}. */

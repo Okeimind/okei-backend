@@ -11,6 +11,7 @@ import java.time.Duration;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnSingleCandidate;
@@ -54,8 +55,8 @@ public class AnchorAutoConfiguration {
   static final Duration DEFAULT_TSA_READ_TIMEOUT = Duration.ofSeconds(10);
 
   @Bean
-  AnchorMetrics anchorMetrics(ObjectProvider<MeterRegistry> registry) {
-    return new AnchorMetrics(registry.getIfAvailable(SimpleMeterRegistry::new));
+  AnchorMetrics anchorMetrics(ObjectProvider<MeterRegistry> registry, Clock clock) {
+    return new AnchorMetrics(registry.getIfAvailable(SimpleMeterRegistry::new), clock);
   }
 
   @Bean
@@ -78,6 +79,12 @@ public class AnchorAutoConfiguration {
   @Bean
   AnchorJob anchorJob(Checkpointer checkpointer) {
     return new AnchorJob(checkpointer);
+  }
+
+  /** Roda antes da primeira tarefa agendada: a idade do último checkpoint não espera a rodada. */
+  @Bean
+  SmartInitializingSingleton anchorLastCheckpoints(Checkpointer checkpointer) {
+    return checkpointer::publishLastCheckpoints;
   }
 
   @Bean

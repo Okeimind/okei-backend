@@ -43,8 +43,12 @@ final class ContractConventions {
   static final List<String> RATE_LIMIT_HEADERS =
       List.of("X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset");
 
-  /** Respostas que saem antes do limite de requisições, sem os cabeçalhos dele. */
-  private static final Set<String> BEFORE_THE_LIMIT = Set.of("401", "413");
+  /**
+   * Status que saem antes do limite de requisições, sem os cabeçalhos dele: a recusa do corpo pelo
+   * filtro, a da credencial e a de admissão. O 400 está aqui porque a resposta comum cobre também o
+   * do filtro. O 403 fica de fora: ele só sai depois de a credencial consumir uma ficha.
+   */
+  private static final Set<String> BEFORE_THE_LIMIT = Set.of("400", "401", "413", "415", "503");
 
   private static final Pattern INSTANT = Pattern.compile("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}.*");
 
@@ -158,7 +162,7 @@ final class ContractConventions {
   /**
    * Respostas comuns: 429 em toda operação; 413 em toda operação com corpo; 409 com {@code
    * Retry-After} em todo {@code POST}, pela {@code Idempotency-Key}; os cabeçalhos de limite
-   * restante em toda resposta depois do limite.
+   * restante em toda resposta depois do limite, e em nenhuma antes dele.
    */
   static List<String> commonResponses(OpenApiContract contract) {
     List<String> problems = new ArrayList<>();
@@ -187,20 +191,23 @@ final class ContractConventions {
   }
 
   /**
-   * Toda resposta de operação, de sucesso ou de erro, declara os três cabeçalhos de limite
-   * restante, salvo o 401 e o 413, que vêm antes do limite.
+   * Os cabeçalhos de limite restante, por status, nos dois sentidos: a resposta que vem antes do
+   * limite não declara nenhum, e toda outra, de sucesso ou de erro, declara os três.
    */
   static List<String> rateLimitHeaders(OpenApiContract contract) {
     List<String> problems = new ArrayList<>();
     for (Operation operation : contract.operations()) {
       for (Map.Entry<String, JsonNode> response : operation.node().path("responses").properties()) {
-        if (BEFORE_THE_LIMIT.contains(response.getKey())) {
-          continue;
-        }
+        boolean expected = !BEFORE_THE_LIMIT.contains(response.getKey());
         JsonNode headers = contract.resolve(response.getValue()).path("headers");
         for (String header : RATE_LIMIT_HEADERS) {
-          if (!headers.has(header)) {
-            problems.add(operation + " " + response.getKey() + " response without " + header);
+          if (headers.has(header) != expected) {
+            problems.add(
+                operation
+                    + " "
+                    + response.getKey()
+                    + (expected ? " response without " : " response before the limit with ")
+                    + header);
           }
         }
       }

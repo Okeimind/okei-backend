@@ -48,10 +48,11 @@ info:
       conta desativada e o 400, o 404 e o 422 de `account_id`, e a resposta traz
       `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`.
       Acima do limite, 429 `rate_limited` com `Retry-After` e os mesmos
-      cabeçalhos, no lugar dessas recusas. O 401 e o 413 vêm antes do limite
-      e não trazem os cabeçalhos. Falhas de autenticação repetidas passam a
-      responder 429 com `Retry-After`, sem os cabeçalhos, no lugar do 401; a
-      credencial correta não é afetada.
+      cabeçalhos, no lugar dessas recusas. O 401, o 413, o 415 e o 400 de
+      corpo em `GET`, `HEAD` ou `DELETE` vêm antes do limite e não trazem os
+      cabeçalhos. Falhas de autenticação repetidas passam a responder 429 com
+      `Retry-After`, sem os cabeçalhos, no lugar do 401; a credencial correta
+      não é afetada.
     - Conta-alvo: a credencial de organização indica a conta em que age pelo
       parâmetro de consulta `account_id`. Operação marcada com
       `x-target-account: required` é de negócio e roda sempre numa conta: a
@@ -275,10 +276,10 @@ paths:
       x-availability: planned
       x-target-account: required
       parameters:
-        - $ref: '#/components/parameters/ExternalReference'
         - $ref: '#/components/parameters/AccountId'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/ExternalReference'
       responses:
         '200':
           description: Envelopes encontrados.
@@ -1658,9 +1659,9 @@ paths:
       x-availability: planned
       parameters:
         - $ref: '#/components/parameters/UsageAccountId'
-        - $ref: '#/components/parameters/Period'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Period'
       responses:
         '200':
           description: Uso do período.
@@ -1858,21 +1859,16 @@ components:
             contentMediaType: application/pdf
     BadRequest:
       description: |
-        Requisição malformada, como JSON inválido, corpo vazio ou corpo com
-        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro de consulta desconhecido recebe
-        `unknown_parameter`, com o nome em `fields`, e cursor inválido,
-        `invalid_cursor`. `account_id` ou `limit` repetido recebe
-        `bad_request`, com o parâmetro em `fields` e o motivo
+        Requisição com corpo em operação sem corpo e em `GET`, `HEAD` ou
+        `DELETE`, ou malformada, como JSON inválido, corpo vazio ou corpo com
+        mais de 64 níveis de objeto e lista aninhados: `bad_request`. Parâmetro
+        de consulta desconhecido recebe `unknown_parameter`, com o nome em
+        `fields`, e cursor inválido, `invalid_cursor`. `account_id` ou `limit`
+        repetido recebe `bad_request`, com o parâmetro em `fields` e o motivo
         `duplicate_parameter`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
-        X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
-        X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
-        X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1943,16 +1939,13 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     UnsupportedMediaType:
-      description: Corpo com `Content-Type` diferente de `application/json`.
+      description: >-
+        Corpo com `Content-Type` diferente do que a operação aceita:
+        `application/json`, com `charset=utf-8` ou sem parâmetro, ou o tipo
+        declarado na operação de envio binário.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
-        X-RateLimit-Limit:
-          $ref: '#/components/headers/RateLimitLimit'
-        X-RateLimit-Remaining:
-          $ref: '#/components/headers/RateLimitRemaining'
-        X-RateLimit-Reset:
-          $ref: '#/components/headers/RateLimitReset'
       content:
         application/json:
           schema:
@@ -1960,19 +1953,44 @@ components:
     ValidationFailed:
       description: |
         Corpo ou parâmetro inválido: `validation_failed`, com um item em
-        `fields` por campo, na ordem do corpo, até 20 itens; acima disso a
-        lista é cortada e `fields_truncated` vem `true`. No corpo, o motivo é
-        `unknown_field` para campo desconhecido, `duplicate_field` para nome
-        repetido no mesmo objeto e `invalid_format` para valor de tipo errado,
-        inclusive número com fração em campo inteiro e número fora da faixa do
-        tipo. No `account_id`, o motivo é `required` (credencial de
-        organização sem a conta-alvo numa operação de negócio) ou
-        `invalid_format`. Nas listagens, o motivo é
-        `out_of_range` para `limit` fora de 1 a 100, `too_long` para filtro
-        acima do tamanho máximo e `invalid_format` para `limit` ou filtro fora
-        do formato, vazio ou com o caractere nulo. A mesma `Idempotency-Key`
-        com outro pedido recebe `idempotency_key_reused`. O valor enviado
+        `fields` por campo, até 20 itens; acima disso a lista é cortada e
+        `fields_truncated` vem `true`. O `field` é o nome do campo como ele
+        aparece no JSON e neste contrato, com o caminho a partir da raiz do
+        corpo (`items[2].name`); chave de mapa vira `[]`. O valor enviado
         nunca volta na resposta.
+        Na leitura do corpo, os itens vêm na ordem em que os campos aparecem
+        no corpo, com o motivo `unknown_field` para campo desconhecido,
+        `duplicate_field` para nome repetido no mesmo objeto e
+        `invalid_format` para valor de tipo errado, inclusive número com
+        fração em campo inteiro e número fora da faixa do tipo.
+        Nas regras de cada campo, os itens vêm na ordem dos campos no esquema
+        da operação, com os elementos de uma lista em ordem crescente de
+        índice. Um parâmetro ausente ou fora do tipo declarado é recusado
+        antes de o corpo ser conferido. Entre os parâmetros que a operação
+        liga um a um (caminho, consulta e cabeçalho), a resposta traz só o
+        primeiro nessa situação. Os parâmetros de paginação e de filtro de uma
+        listagem são conferidos juntos, e a resposta traz todos os que
+        falharam, na ordem em que a operação os declara. Um parâmetro presente
+        e do tipo certo que
+        falha numa regra sai junto com o corpo: primeiro os parâmetros, na
+        ordem em que a operação os declara, e depois o corpo. O corte em 20
+        vale sobre essa ordem. Os motivos são
+        `required` (campo obrigatório ausente, nulo, vazio ou só com
+        espaços; texto ou lista vazios são sempre `required`), `too_short` e
+        `too_long` (texto ou lista não vazios abaixo do mínimo ou acima do
+        máximo do esquema), `out_of_range` (número ou instante
+        fora do intervalo descrito no campo) e `invalid_format` (texto fora
+        do formato do campo). Quando um campo falha em mais de uma regra, sai
+        um item só, com o primeiro motivo nesta ordem: `required`,
+        `too_short`, `too_long`, `out_of_range`, `invalid_format`. Uma regra
+        própria de uma operação tem motivo próprio, descrito na operação.
+        No `account_id`, o motivo é `required` (credencial de organização sem a
+        conta-alvo numa operação de negócio) ou `invalid_format`. Nas
+        listagens, o motivo é `out_of_range` para `limit` fora de 1 a 100,
+        `too_long` para filtro acima do tamanho máximo e `invalid_format` para
+        `limit` ou filtro fora do formato, vazio ou com o caractere nulo. A
+        mesma `Idempotency-Key` com outro pedido recebe
+        `idempotency_key_reused`.
       headers:
         X-Request-Id:
           $ref: '#/components/headers/RequestId'
@@ -2067,7 +2085,9 @@ components:
       x-error-codes:
         - status: 400
           code: bad_request
-          description: Requisição malformada ou que o servidor não consegue ler.
+          description: >-
+            Requisição malformada ou que o servidor não consegue ler, ou com corpo
+            em operação sem corpo e em `GET`, `HEAD` ou `DELETE`.
         - status: 400
           code: invalid_cursor
           description: Cursor de paginação inválido, de outra consulta ou de outra conta.
@@ -2104,7 +2124,10 @@ components:
           description: Corpo acima de 256 KiB.
         - status: 415
           code: unsupported_media_type
-          description: Corpo com `Content-Type` diferente de `application/json`.
+          description: >-
+            Corpo com `Content-Type` diferente do que a operação aceita:
+            `application/json`, com `charset=utf-8` ou sem parâmetro, ou o tipo
+            declarado na operação de envio binário.
         - status: 422
           code: validation_failed
           description: Corpo ou parâmetro inválido, com os campos em `fields`.

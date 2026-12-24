@@ -261,6 +261,7 @@ final class AuditLogScan {
             main,
             new LocalWormAdapter(directory.resolve("worm")),
             new SimpleMeterRegistry(),
+            Clock.fixed(Instant.parse("2026-12-12T10:00:00Z"), ZoneOffset.UTC),
             List.of(
                 new DestroyedKeyEventCheck(
                     (after, limit) -> after == null ? events : List.of(), 10)));

@@ -52,7 +52,7 @@ public final class AnchorRig implements AutoCloseable {
   /** Métricas da âncora, novas a cada {@link #reset}; as da TSA ficam em outro registro. */
   public SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
-  AnchorMetrics metrics = new AnchorMetrics(registry);
+  AnchorMetrics metrics;
   private final List<HikariDataSource> pools = new ArrayList<>();
   final HikariDataSource worker;
   public WormPort worm;
@@ -69,6 +69,7 @@ public final class AnchorRig implements AutoCloseable {
 
   private AnchorRig(PostgreSQLContainer postgres) throws SQLException {
     db = VerifyDatabase.start(postgres);
+    metrics = new AnchorMetrics(registry, db.clock);
     AnchorTestPki pki = AnchorTestPki.get();
     productionTsa = new AnchorTsa(pki.production, pki.foreign, db.clock);
     sandboxTsa = new AnchorTsa(pki.sandbox, pki.foreign, db.clock);
@@ -135,7 +136,7 @@ public final class AnchorRig implements AutoCloseable {
     });
     db.clock.set(VerifyDatabase.START);
     registry = new SimpleMeterRegistry();
-    metrics = new AnchorMetrics(registry);
+    metrics = new AnchorMetrics(registry, db.clock);
     productionTsa.reset();
     sandboxTsa.reset();
     worm = newLocalWorm();

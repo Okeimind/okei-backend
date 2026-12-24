@@ -109,7 +109,8 @@ class AnchorHaltIT {
 
     HikariDataSource restarted = rig.workerPool(2);
     AnchorMetrics fresh =
-        new AnchorMetrics(new io.micrometer.core.instrument.simple.SimpleMeterRegistry());
+        new AnchorMetrics(
+            new io.micrometer.core.instrument.simple.SimpleMeterRegistry(), rig.db.clock);
     Checkpointer afterRestart =
         new Checkpointer(
             new JdbcAnchorStore(restarted),

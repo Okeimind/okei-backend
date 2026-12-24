@@ -5,18 +5,22 @@ import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormEnvironment;
 import io.github.okeimind.shared.WormPort;
+import java.time.Clock;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.SmartInitializingSingleton;
+import org.springframework.beans.factory.config.BeanFactoryPostProcessor;
+import org.springframework.beans.factory.config.ConfigurableListableBeanFactory;
 import org.springframework.core.env.Environment;
 import org.springframework.util.ClassUtils;
 
 /**
  * Recusa a subida do {@code worker} fora do modo local sem o que a âncora e a destruição de chaves
- * precisam, ou com o bucket da WORM de um dos dois ambientes fora do modo compliance.
+ * precisam, com o bucket da WORM de um dos dois ambientes fora do modo compliance, ou com o
+ * agendamento de um controle periódico de segurança fora dos limites.
  *
  * <p>Os beans da âncora e das lápides só nascem com a {@link WormPort}, a {@link TimestampPort}, o
  * banco e o laço de tarefas recorrentes. Sem qualquer um deles, o {@code worker} subiria gravando
@@ -30,9 +34,12 @@ import org.springframework.util.ClassUtils;
  * mensagem. No modo local, o modo simulado do adaptador local vale, e a porta e os beans podem
  * faltar.
  *
- * <p>Roda depois de todos os singletons criados, antes de qualquer tarefa agendada começar.
+ * <p>Os limites dos agendamentos ({@link SecurityScheduleLimits}) são conferidos antes de qualquer
+ * bean da aplicação existir, para que a recusa saia com o nome da propriedade e o limite, e não com
+ * o erro da classe que lê o valor, que o traz na mensagem. O resto roda depois de todos os
+ * singletons criados, antes de qualquer tarefa agendada começar.
  */
-final class WorkerStartupCheck implements SmartInitializingSingleton {
+final class WorkerStartupCheck implements BeanFactoryPostProcessor, SmartInitializingSingleton {
 
   /** Bucket da WORM do provedor em cada ambiente. */
   static final List<String> BUCKET_PROPERTIES =
@@ -57,6 +64,13 @@ final class WorkerStartupCheck implements SmartInitializingSingleton {
   WorkerStartupCheck(ListableBeanFactory beans, Environment environment) {
     this.beans = Objects.requireNonNull(beans, "beans");
     this.environment = Objects.requireNonNull(environment, "environment");
+  }
+
+  @Override
+  public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
+    if (!LocalEnvironmentGuard.isLocalMode(environment)) {
+      SecurityScheduleLimits.require(environment, () -> beanFactory.getBean(Clock.class));
+    }
   }
 
   @Override

@@ -3,9 +3,13 @@ package io.github.okeimind.privacy;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
+import io.github.okeimind.shared.ClockAnomaly;
+import io.github.okeimind.shared.LastSuccessGauge;
 import io.github.okeimind.shared.WormPort;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Tags;
+import java.time.Clock;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -37,11 +41,16 @@ import org.slf4j.LoggerFactory;
  * corrige e vai para investigação. A saída é o relatório, a métrica {@value #FINDINGS_METRIC} por
  * alerta e uma linha de log por alerta, só com o nome e a contagem: nenhum {@code key_ref} em
  * rótulo de métrica nem no log.
+ *
+ * <p>A execução que termina, com ou sem achado, publica o instante dela em {@value
+ * #LAST_SUCCESS_METRIC}. A que falha na leitura de uma fonte não mexe nele, e antes da primeira
+ * conclusão do processo a série não existe.
  */
 public final class DestructionVerifier {
 
   public static final String FINDINGS_METRIC = "okei.privacy.destruction.verifier.findings";
   public static final String RUNS_METRIC = "okei.privacy.destruction.verifier.runs";
+  public static final String LAST_SUCCESS_METRIC = "okei.privacy.destruction.verifier.last.success";
 
   private static final Logger LOG = LoggerFactory.getLogger(DestructionVerifier.class);
 
@@ -113,6 +122,9 @@ public final class DestructionVerifier {
   private final SignerKeyTombstoneRepository mainTombstones;
   private final WormTombstones worm;
   private final List<Check> extraChecks;
+  private final Clock clock;
+  private final LastSuccessGauge lastSuccess;
+  private final ClockAnomaly clockAnomaly;
   private final Map<Alert, AtomicInteger> gauges = new EnumMap<>(Alert.class);
   private final Counter passedRuns;
   private final Counter failedRuns;
@@ -122,11 +134,21 @@ public final class DestructionVerifier {
       SignerKeyTombstoneRepository mainTombstones,
       WormPort worm,
       MeterRegistry registry,
+      Clock clock,
       List<Check> extraChecks) {
     this.keystore = keystore;
     this.mainTombstones = mainTombstones;
     this.worm = new WormTombstones(worm);
     this.extraChecks = List.copyOf(extraChecks);
+    this.clock = clock;
+    this.clockAnomaly = new ClockAnomaly(registry, "destruction_verifier");
+    this.lastSuccess =
+        new LastSuccessGauge(
+            registry,
+            clock,
+            LAST_SUCCESS_METRIC,
+            "Instante da última verificação de destruição concluída, em segundos desde a época",
+            Tags.empty());
     for (Alert alert : Alert.values()) {
       gauges.put(
           alert,
@@ -191,6 +213,10 @@ public final class DestructionVerifier {
 
     Report report = new Report(findings, investigate);
     publish(report);
+    if (lastSuccess.ahead()) {
+      clockAnomaly.record();
+    }
+    lastSuccess.concluded(clock.instant());
     return report;
   }
 

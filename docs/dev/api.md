@@ -36,7 +36,7 @@ O início do contrato descreve as convenções, e cada uma tem um componente reu
 | Filtros | descrição de `responses/BadRequest` | só os parâmetros declarados; 400 `unknown_parameter`, com o nome em `fields` |
 | Idempotência | `parameters/IdempotencyKey`, `responses/Conflict` | opcional; vale 24 h; 409 `idempotency_key_in_use` com `Retry-After`; 422 `idempotency_key_reused` |
 | Autenticação | `securitySchemes/bearer`, `responses/Unauthorized` | `Authorization: Bearer`; 401 com `WWW-Authenticate: Bearer` |
-| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto com rajada de 100, piso de 60; 429 `rate_limited` com `Retry-After`; `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` em toda resposta com credencial resolvida, inclusive 403, 404 e 422 de conta-alvo, salvo o 401 e o 413 |
+| Limite de requisições | `responses/TooManyRequests`, `headers/RetryAfter`, `headers/RateLimit*` | 600 por minuto com rajada de 100, piso de 60; 429 `rate_limited` com `Retry-After`; `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset` em toda resposta com credencial resolvida, inclusive 403, 404 e 422 de conta-alvo. O 401, o 413, o 415 e o 400 do filtro do corpo vêm antes do limite, sem os cabeçalhos; o contrato não os declara em nenhum 400, porque a resposta comum é uma só |
 | Conta-alvo | `parameters/AccountId`, `x-target-account` | parâmetro de consulta `account_id` |
 | Teto de corpo | `responses/PayloadTooLarge` | 256 KiB; 413 `payload_too_large` antes da autenticação |
 | Erros | `schemas/Error`, `x-error-codes` | `fields` com até 20 itens e `fields_truncated` |
@@ -94,11 +94,25 @@ Os dois tetos ficam na propriedade `okei.api`:
 | `okei.api.max-request-body` | `256KB` (262.144 bytes) | Corpo acima do teto em toda a `/v1`: 413 `payload_too_large` |
 | `okei.api.max-error-fields` | `20` | Itens em `fields`; acima disso, corte e `fields_truncated: true` |
 
-O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da cadeia do Spring Security. Com `Content-Length` acima do teto, ele responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, hoje vazia; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos.
+O `RequestBodyLimitFilter` fica na `/v1`, logo depois do filtro de request id e antes da admissão e da cadeia do Spring Security. Ele confere primeiro o tipo do corpo, só pelos cabeçalhos:
+
+| Requisição | Resposta |
+|---|---|
+| Sem corpo | Segue, com qualquer `Content-Type` |
+| Corpo em `GET`, `HEAD` ou `DELETE` | 400 `bad_request` |
+| Corpo em outro método, com um só `Content-Type`: `application/json`, sem parâmetro ou com `charset=utf-8` | Segue para o teto |
+| Corpo numa operação de envio binário, com um dos tipos dela na lista | Segue |
+| Corpo com outro tipo, outro `charset`, outro parâmetro ou sem `Content-Type` | 415 `unsupported_media_type` |
+
+Há corpo quando o `Content-Length` é maior que zero ou há `Transfer-Encoding`. O corpo em pedaços conta mesmo que não traga nenhum byte, porque só a leitura diria isso, e o filtro não lê. Com o formulário e o multipart recusados aqui, o servidor nunca monta parâmetros nem partes a partir do corpo, seja qual for o código do controller.
+
+Depois do mapeamento da rota, o `UndeclaredBodyInterceptor` recusa com 400 a requisição com corpo numa operação que não o declara, isto é, cujo método não tem `@RequestBody` nem `BinaryBody`.
+
+Passado o tipo, vem o teto. Com `Content-Length` acima dele, o filtro responde 413 sem ler nenhum byte do corpo. Sem `Content-Length` (corpo em pedaços), ele lê o corpo em pedaços de 8 KiB, contando, e para no primeiro que passa do teto; dentro do teto, o corpo lido segue na requisição. A resposta é a mesma para qualquer credencial, sem `WWW-Authenticate` e sem nada da requisição além do request id. O `maxPostSize` do Tomcat não serve, porque vale só para formulário. Ficam fora do filtro só as operações de envio binário de `RequestBodyLimitFilter.BINARY_UPLOADS`, cada uma com método, caminho e teto, hoje nenhuma; o `RequestBodyLimitTest` confere essa lista contra o contrato nos dois sentidos. O filtro a lê pelo bean `BinaryUploads`, o mesmo que a subida do papel `api` confere contra as rotas registradas: rota com parâmetro `BinaryBody` fora da lista, ou item da lista sem exatamente uma rota registrada com esse parâmetro, e a aplicação não sobe.
 
 A segunda barreira é o parser: o `StrictJson` cria o parser com `StreamReadConstraints.maxDocumentLength` igual à mesma propriedade, e a recusa dele sai com o mesmo 413.
 
-Depois do 413 sem ler o corpo, o Tomcat responde com `Connection: close` e tenta descartar até 2 MiB do corpo declarado (`maxSwallowSize`) antes de fechar; se o cliente não manda o corpo, a conexão fica aberta até o tempo limite de leitura.
+Toda recusa do filtro sai com `Connection: close`, porque o corpo que ficou sem ler seria tomado pela requisição seguinte da mesma conexão. O 415 precisa que o filtro peça isso; no 400 e no 413 o Tomcat já fecharia. Antes de fechar, o Tomcat tenta descartar até 2 MiB do corpo declarado (`maxSwallowSize`); se o cliente não manda o corpo, a conexão fica aberta até o tempo limite de leitura.
 
 A lista `fields` é cortada num ponto só, o `ErrorResponses` do pacote `api.error`, para todo erro com campos, venha de onde vier. A leitura estrita também para: o `StrictParser` confere cada nome de campo no momento em que o lê, e o `BodyFields` guarda no máximo 21 campos recusados e interrompe a leitura no 21º.
 
@@ -161,14 +175,14 @@ O conversor JSON das requisições HTTP lê o corpo com regras estritas. O `Stri
 | Nome repetido no mesmo objeto (`{"a": 1, "a": 2}`) | 422, `reason` `duplicate_field`; não vale nem o primeiro nem o último |
 | Nome com outra caixa (`Name` para `name`) | Campo desconhecido |
 | Tipo errado: texto onde se espera número ou booleano, número ou booleano onde se espera texto, texto onde se espera objeto, número com fração onde se espera inteiro (sem truncar) e número fora da faixa do tipo | 422, `reason` `invalid_format` |
-| `Content-Type` diferente de `application/json` | 415 |
+| `Content-Type` diferente de `application/json`, ou com parâmetro que não seja `charset=utf-8` | 415, antes da autenticação |
 | Corpo vazio ou corpo de outra forma (lista onde se espera objeto) | 400 `bad_request` |
 | JSON malformado | 400 `bad_request`, a não ser que a leitura chegue antes ao 21º campo recusado (desconhecido, repetido ou de tipo errado), que sai 422 |
 | Mais de 20 campos recusados | 422 com os 20 primeiros e `fields_truncated: true`; a leitura para no 21º |
 | Corpo acima de 256 KiB | 413 `payload_too_large` |
 | Mais de 64 níveis de objeto e lista aninhados | 400 `bad_request`, pelo `maxNestingDepth` do parser (`StrictJson.MAX_NESTING_DEPTH`) |
 
-O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. As regras valem para corpo lido como objeto (record ou classe), mapa e lista. Corpo lido como `JsonNode` fica fora da recusa de campo desconhecido e dá 400, e não 422, para nome repetido; nenhuma rota lê `JsonNode` hoje, e a rota nova recebe o corpo num record.
+O nome do campo vem do cliente: ele sai na resposta só com até 64 caracteres de `A-Za-z0-9_.[]-`, e qualquer outro nome sai como `invalid_field_name`. O valor do campo nunca volta na resposta nem vai ao log, e a mensagem das exceções da leitura estrita não traz nome nem valor. As regras valem para corpo lido como objeto (record ou classe), mapa e lista. A chave de um mapa também vem do cliente, e por isso o campo sai com `[]` no lugar dela (`colors[]`, `attrs[].name`), na resposta e no log. Os campos recusados se somam numa resposta só, com uma exceção: um valor fora da lista de um enum encerra a leitura e sai como o único item, sem os outros erros do mesmo corpo. Corpo lido como `JsonNode` fica fora da recusa de campo desconhecido e dá 400, e não 422, para nome repetido; nenhuma rota lê `JsonNode` hoje, e a rota nova recebe o corpo num record.
 
 O `LogPiiScanTest` manda segredo, token e código em campo desconhecido, em nome repetido, em valor de tipo errado, no corpo acima do teto e em cabeçalho que o Tomcat recusa, e confere que nada chega ao log nem volta na resposta.
 
@@ -183,26 +197,75 @@ record NewEnvelope(@NotBlank String title) {}
 ResponseEntity<?> create(@Valid @RequestBody NewEnvelope body) { ... }
 ```
 
-O `@Valid` é obrigatório em todo `@RequestBody`, `@RequestPart` e `@ModelAttribute` de controller: o `ValidRequestBodyRuleTest` recusa o build sem ele. O `@Validated` também vale, direto ou por anotação composta, desde que os grupos dele incluam o `Default` (ou um grupo que o estende); com outro grupo só, as restrições do grupo padrão não rodam. O método de rota não lê o corpo por `HttpEntity` nem `RequestEntity`, que o Spring não valida. Sem o `@Valid`, ou sem o provedor no classpath, o Spring lê o corpo e não aplica as restrições, e o campo inválido entra sem erro nem aviso.
+O `@Valid` é obrigatório em todo `@RequestBody`, `@RequestPart` e `@ModelAttribute` de controller: o `ValidRequestBodyRuleTest` recusa o build sem ele. O `@Validated` também vale, direto ou por anotação composta, desde que os grupos dele incluam o `Default` (ou um grupo que o estende); com outro grupo só, as restrições do grupo padrão não rodam. O método de rota não lê o corpo por `HttpEntity` nem `RequestEntity`, que o Spring não valida.
+
+Sem o `@Valid`, ou sem o provedor no classpath, o Spring lê o corpo e não aplica as restrições, e o campo inválido entra sem erro nem aviso.
+
+Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou classe concreta da aplicação), que o leitor estrito lê campo a campo. O mesmo teste recusa:
+
+- parâmetro `InputStream` ou `Reader`;
+- `@RequestBody` de `String`, `byte[]`, `Map`, lista, `JsonNode`, `Object` ou outro tipo que não é DTO;
+- DTO cujo criador do Jackson recebe o corpo inteiro, e não os campos: `@JsonCreator(mode = DELEGATING)` ou um criador de um argumento que o Jackson trata assim. O corpo da `/v1` é sempre um objeto JSON com campos declarados;
+- multipart: `@RequestPart`, com ou sem `@Valid`, e `MultipartFile` ou `Part`, sozinho ou em lista, com anotação ou sem. O arquivo entra pelo `BinaryBody`;
+- `@ModelAttribute`, também o implícito, que é o objeto sem anotação nenhuma: a ligação por parâmetros ignora o parâmetro desconhecido, e o filtro não documentado tem de responder 400. A listagem recebe um `PageRequest`;
+- `@RequestParam` de `Map` ou `MultiValueMap`, que aceita parâmetro não documentado;
+- `BinaryBody` em rota fora da lista de operações binárias. O tipo existe sem comportamento, e a lista de produção está vazia.
+
+Sem anotação de ligação, só passam `PageRequest`, `HttpServletRequest` e `HttpServletResponse`; o tipo novo resolvido por argumento próprio entra na lista fixa do teste.
+
+O corpo (`@RequestBody` ou `BinaryBody`) é o último parâmetro ligado à requisição: o Spring lê os argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro ausente. Depois dele só podem vir `HttpServletRequest` e `HttpServletResponse`. O `PageRequest` vem antes, porque recusa cursor, filtro e `limit` inválidos.
+
+O método `@ModelAttribute` sem rota, num controller ou num `@ControllerAdvice`, roda antes da rota e também não recebe `InputStream`, `Reader`, `HttpEntity` nem `RequestEntity`, em caminho nenhum.
+
+Só o `RequestBodyLimitFilter`, o `BufferedBodyRequest`, o `RequestBodyCapture` e o `StrictJsonHttpMessageConverter` leem o corpo da requisição, por `getInputStream`, `getReader`, `getPart`, `getParts`, pelo `getBody` da mensagem do Spring ou por uma classe dele que embrulha a requisição (`HttpMessageConverter.read`, `ServerRequest.create`, `ContentCachingRequestWrapper`, `MultipartResolver.resolveMultipart`). A lista é fechada e vale para toda classe de produção, para o controller não entregar a requisição a uma classe de apoio que leia o corpo. O `RequestBodyRoutesTest` cobra as mesmas regras das rotas que a aplicação registrou no papel `api`. O que nenhuma das duas vê, como um `getParameter` sobre um formulário, é fechado em execução pelo tipo do corpo.
 
 O `@Valid` do parâmetro valida o objeto do corpo e desce só onde há outro `@Valid`: um record aninhado precisa de `@Valid` no componente (`@Valid Address address`), e o elemento de lista ou de mapa, no tipo do elemento (`List<@Valid Item> items`). Sem isso, as restrições de dentro do aninhado são ignoradas sem aviso.
 
-O corpo que viola uma restrição não chega ao método. A resposta é 422 `validation_failed`, com um item em `fields` por campo inválido, até 20, e o motivo em snake_case derivado do nome da restrição: `@NotBlank` dá `not_blank`, `@Size` dá `size`. O nome do campo é o do componente do record, com o índice de lista (`items[1].name`); a chave de mapa vem do cliente e não volta: o campo sai como `attrs[]`. O `KeylessFieldValidator`, em `api.error`, toma o lugar do `defaultValidator` do Spring Boot e monta o nome assim no `@Valid` do corpo e na validação de método; no nome padrão do Spring, a chave entraria entre colchetes e, com `]` ou `[` no texto, a leitura do valor rejeitado falharia com uma exceção que traz a chave. O nome também passa pelo `FieldNames`, com o teto de 64 caracteres. A resposta traz o `request_id` e não traz o valor enviado nem a mensagem do provedor, e o valor também não vai ao log. A validação roda depois da leitura estrita: campo desconhecido, nome repetido e tipo errado continuam recusados por ela, antes das restrições. Com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes de qualquer acesso ao registro da idempotência.
+O corpo que viola uma restrição não chega ao método. A resposta é 422 `validation_failed`, com um item em `fields` por campo inválido, até 20, montada pelo `ValidationFields` em `api.error`. O motivo sai de uma tabela fechada, a do `FieldReasons`, e o nome da restrição nunca aparece na resposta nem no log:
+
+| Restrição | `reason` |
+|---|---|
+| `@NotNull`, `@NotBlank`, `@NotEmpty` | `required` |
+| `@Size` abaixo do mínimo | `too_short` |
+| `@Size` acima do máximo | `too_long` |
+| `@Min`, `@Max`, `@DecimalMin`, `@DecimalMax`, `@Positive`, `@PositiveOrZero`, `@Negative`, `@NegativeOrZero`, `@Future`, `@FutureOrPresent`, `@Past`, `@PastOrPresent` | `out_of_range` |
+| `@Pattern`, `@Email` e qualquer restrição fora da tabela | `invalid_format` |
+
+Texto ou lista vazios dão sempre `required`, também com `@Size(min = 1)` ou `@Pattern`; `too_short` fica para o valor não vazio abaixo do mínimo. A regra própria de uma operação tem motivo próprio: o módulo dono declara um bean `OwnReason` (`OwnReason.of(Anotacao.class, "motivo")`, ou `OwnReason.ofCode` para o código de um `Validator` do Spring) e a operação descreve o motivo no contrato. O `FieldReasonsTest` percorre as restrições dos controllers de produção e reprova o build quando uma delas não está na tabela.
+
+Quando um campo viola mais de uma restrição, sai um item só, com o primeiro motivo nesta ordem: `required`, `too_short`, `too_long`, `out_of_range`, `invalid_format` e, depois deles, os próprios em ordem alfabética. Vale também para o parâmetro com mais de uma violação.
+
+A restrição no valor de retorno de um método de controller é conferida depois que ele roda, e a violação é falha do servidor: sai 500 `internal_error`, sem campos, e o log leva só a operação e o tipo da falha.
+
+Os itens seguem a ordem do esquema, que é a de declaração dos componentes do DTO (na classe com herança, os campos da superclasse vêm antes), com os elementos de uma lista pelo índice. A ordem em que o cliente mandou os campos não conta aqui; ela vale só para as recusas da leitura estrita. Com parâmetro e corpo inválidos juntos, os parâmetros saem primeiro, na ordem em que o método os declara. Isso vale para os dois validados juntos: o parâmetro ausente ou de tipo errado é recusado antes da validação e sai sozinho no 422, sem os itens do corpo. Com dois parâmetros assim, sai só o primeiro da declaração, e o cliente vê o resto na tentativa seguinte. Na listagem é diferente: o `PageRequest` confere o `limit` e os filtros juntos, e a resposta traz todos os que falharam, com o `limit` primeiro e os filtros na ordem do `@Listing`. Isso depende de o método declarar o corpo por último, e o `ValidRequestBodyRuleTest` cobra a ordem. O corte em 20 é feito depois da ordenação, no `ErrorResponses`. O erro do objeto inteiro sai com `field` igual a `body`, no fim.
+
+O nome do campo é o do JSON, pelo `JsonMapper` do contexto (`JsonFieldNames`): o do `@JsonProperty` ou o da regra de nomes do Jackson, nunca o nome Java. O caminho parte da raiz do corpo, com o índice de lista (`items[1].display_name`); a chave de mapa vem do cliente e não volta: o campo sai como `attrs[]`. O campo de um `@JsonUnwrapped` sai como o JSON o traz, no objeto de fora e com o prefixo e o sufixo da anotação. Quando o nome no JSON não é conhecido, sai o do objeto que contém o campo: é o caso de uma propriedade que o Jackson não lê (um `@AssertTrue` num método, um componente com `@JsonIgnore`) e de uma propriedade que só o subtipo tem, numa lista de tipo polimórfico (`shapes[0]`). O parâmetro de consulta, cabeçalho, cookie, matriz ou caminho sai pelo nome da anotação.
+
+O `KeylessFieldValidator`, em `api.error`, toma o lugar do `defaultValidator` do Spring Boot e tira a chave de mapa do caminho no `@Valid` do corpo e na validação de método; no nome padrão do Spring, a chave entraria entre colchetes e, com `]` ou `[` no texto, a leitura do valor rejeitado falharia com uma exceção que traz a chave. O nome também passa pelo `FieldNames`, com o teto de 64 caracteres. A resposta traz o `request_id` e não traz o valor enviado nem a mensagem do provedor, e o valor também não vai ao log. A validação roda depois da leitura estrita: campo desconhecido, nome repetido e tipo errado continuam recusados por ela, antes das restrições. Com `Idempotency-Key`, o corpo inválido recebe o mesmo 422 antes de qualquer acesso ao registro da idempotência.
 
 Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas rotas que as usam.
 
 | Teste | O que confere |
 |---|---|
-| `BeanValidationContextTest` | Pela `/v1` real, campo em branco e ausente com `not_blank`, dois campos inválidos na mesma resposta, nenhum valor enviado na resposta, o `request_id` igual ao `X-Request-Id`, o método do controller sem chamada e o 422 com `Idempotency-Key`; chave de mapa com segredo, número com formato de CPF, mais de 64 caracteres e colchetes, pelo `@Valid` e pela validação de método, sai `attrs[]`, sem a chave. Falha quando o provedor sai do classpath. |
-| `FieldPathsTest` | Nome do campo pelo validador da aplicação: chave de mapa fora, índice de lista dentro, erro de um `Validator` do Spring sem violação e o teto de 64; controle com o adaptador padrão do Spring, que falha com a chave na mensagem. |
-| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`, com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `BeanValidationContextTest` | Pela `/v1` real, campo em branco e ausente com `required`, dois campos inválidos na mesma resposta, nenhum valor enviado na resposta, o `request_id` igual ao `X-Request-Id`, o método do controller sem chamada e o 422 com `Idempotency-Key`; o nome do `@JsonProperty`, a ordem do esquema com o corpo enviado fora de ordem, o corte em 20 e os parâmetros antes do corpo; chave de mapa com segredo, número com formato de CPF, mais de 64 caracteres e colchetes, pelo `@Valid` e pela validação de método, sai `attrs[]`, sem a chave. Falha quando o provedor sai do classpath. |
+| `FieldPathsTest` | Nome do campo pelo validador da aplicação: o do JSON, com `@JsonProperty` ou regra de nomes, aninhado e em lista; chave de mapa fora, índice de lista dentro, erro de um `Validator` do Spring sem violação e o teto de 64 nos dois casos; controle com o adaptador padrão do Spring, que falha com a chave na mensagem. |
+| `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio, a restrição fora da tabela e um item por campo; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
+| `ValidationGuideTest` | Este guia cita os motivos, o `@JsonProperty` e a ordem do esquema, e não volta a derivar o motivo do nome da restrição. |
+| `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO, o multipart, o objeto sem anotação e o parâmetro declarado depois do corpo; a leitura do corpo da requisição fora da lista fechada de classes; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `RequestBodyRoutesTest` | As regras do corpo sobre as rotas registradas no papel `api`, com iscas; a lista de operações binárias contra as rotas nos dois sentidos, a mesma lista no filtro e a recusa na subida. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
+
+## Caminho das rotas
+
+Toda rota de controller começa por um segmento de texto fixo, como `/v1/...` ou `/s/{token}`. As regras da `/v1` comparam o texto do caminho, e `/{segment}/x`, `/{version:v1}/x`, `/v?/x` ou `/*/x` atenderiam um pedido em `/v1/x` sem passar por elas. O `LiteralFirstSegmentRuleTest` lê as anotações, e o `IdempotentPostRoutesTest`, as rotas registradas, com as propriedades resolvidas. Primeiro segmento vindo de propriedade só passa pela lista fixa do primeiro teste, hoje só o `${server.error.path:/error}` do `ContainerErrorController`.
+
+Só método de controller atende uma rota, porque as regras do corpo, da idempotência, do escopo e do caminho partem dele. O `ArchitectureTest` recusa a classe que implementa ou devolve `RouterFunction`, `HandlerFunction`, `HttpRequestHandler` ou o `Controller` antigo do Spring MVC. Na subida do papel `api`, o `ControllerRoutesOnly` confere os mapeamentos registrados: havendo rota funcional, em qualquer caminho, ou outro mapeamento que possa atender a `/v1`, a aplicação não sobe, e a mensagem traz só o nome do mapeamento. O mapeamento de arquivos estáticos do Spring atende `/**`, e por isso fica desligado no papel `api` (`spring.web.resources.add-mappings`).
 
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,ValidRequestBodyRuleTest'
+  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

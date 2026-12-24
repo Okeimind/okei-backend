@@ -10,6 +10,7 @@ import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.tenancy.TenantContext;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
 import javax.sql.DataSource;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
@@ -82,6 +83,7 @@ public class DestructionAutoConfiguration {
       JdbcSignerKeyRepository keystore,
       JdbcSignerKeyTombstoneRepository mainTombstones,
       WormPort worm,
+      Clock clock,
       ObjectProvider<MeterRegistry> registry,
       ObjectProvider<DestructionVerifier.Check> checks) {
     return new DestructionVerifier(
@@ -89,6 +91,7 @@ public class DestructionAutoConfiguration {
         mainTombstones,
         worm,
         registry.getIfAvailable(SimpleMeterRegistry::new),
+        clock,
         checks.orderedStream().toList());
   }
 }
