@@ -17,6 +17,7 @@ import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampResult;
 import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
 import io.github.okeimind.testing.LocalProjectOwnership;
@@ -200,6 +201,10 @@ class LocalEnvironmentIT {
                 "--server.address=127.0.0.1",
                 "--server.port=0",
                 "--okei.jobs.poll-interval=1h"));
+    if (Set.of("worker", "seal").contains(role)) {
+      // A TSA do Compose fica no loopback, e só estes dois papéis falam com ela
+      arguments.add("--okei.outbound.allow-loopback=true");
+    }
     PORTS.asVariables().forEach((name, value) -> arguments.add("--" + name + "=" + value));
     return new SpringApplicationBuilder(OkeiApplication.class)
         .sources(extra)
@@ -469,7 +474,8 @@ class LocalEnvironmentIT {
    */
   @Nested
   @ActiveProfiles("worker")
-  @org.springframework.test.context.TestPropertySource(properties = {"okei.jobs.poll-interval=1h"})
+  @org.springframework.test.context.TestPropertySource(
+      properties = {"okei.jobs.poll-interval=1h", "okei.outbound.allow-loopback=true"})
   class DestructionWithTheWorkerRole {
 
     @Autowired private KeyService keys;
@@ -562,7 +568,8 @@ class LocalEnvironmentIT {
    */
   @Nested
   @ActiveProfiles("worker")
-  @org.springframework.test.context.TestPropertySource(properties = {"okei.jobs.poll-interval=1h"})
+  @org.springframework.test.context.TestPropertySource(
+      properties = {"okei.jobs.poll-interval=1h", "okei.outbound.allow-loopback=true"})
   class AnchorWithTheWorkerRole {
 
     @Autowired private io.github.okeimind.audit.anchor.Checkpointer checkpointer;
@@ -891,7 +898,8 @@ class LocalEnvironmentIT {
         MessageDigest.getInstance("SHA-256")
             .digest("porta do carimbo no ambiente local".getBytes(StandardCharsets.UTF_8));
     try (TsaTimestampAdapter port =
-        TsaTimestampAdapter.create(properties, clock, new SimpleMeterRegistry(), true)) {
+        TsaTimestampAdapter.create(
+            properties, clock, new SimpleMeterRegistry(), TestOutbound.localMode().build())) {
       for (TimestampEnvironment tsaEnvironment : TimestampEnvironment.values()) {
         TimestampResult result = port.timestamp(tsaEnvironment, "SHA-256", digest);
 

@@ -1,6 +1,9 @@
 package io.github.okeimind.shared.adapters.tsa;
 
 import io.github.okeimind.shared.TimestampEnvironment;
+import io.github.okeimind.shared.outbound.HostLookup;
+import io.github.okeimind.shared.outbound.OutboundClients;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.net.InetAddress;
 import java.net.URI;
@@ -20,11 +23,13 @@ final class PortBuilder {
   private Duration maxSkew = Duration.ofMinutes(5);
   private Duration connectTimeout = Duration.ofSeconds(5);
   private Duration readTimeout = Duration.ofSeconds(10);
+  private int lookups = 32;
+  private int connections = 128;
   private DataSize maxResponseSize = DataSize.ofKilobytes(256);
   private Duration maxRetryAfter = Duration.ofMinutes(10);
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   private boolean localOrTest = true;
-  private TsaEndpoint.Resolver resolver = TsaEndpoint.Resolver.system();
+  private HostLookup resolver = HostLookup.system();
   private @Nullable Predicate<InetAddress> approvedAddress;
 
   private PortBuilder(Clock clock) {
@@ -66,6 +71,12 @@ final class PortBuilder {
     return this;
   }
 
+  PortBuilder capacity(int maxLookups, int maxConnections) {
+    lookups = maxLookups;
+    connections = maxConnections;
+    return this;
+  }
+
   PortBuilder connectTimeout(Duration value) {
     connectTimeout = value;
     return this;
@@ -92,7 +103,7 @@ final class PortBuilder {
     return this;
   }
 
-  PortBuilder resolver(TsaEndpoint.Resolver value) {
+  PortBuilder resolver(HostLookup value) {
     resolver = value;
     return this;
   }
@@ -108,17 +119,27 @@ final class PortBuilder {
 
   TsaProperties properties() {
     return new TsaProperties(
-        maxSkew, connectTimeout, readTimeout, maxResponseSize, maxRetryAfter, production, sandbox);
+        maxSkew,
+        connectTimeout,
+        readTimeout,
+        lookups,
+        connections,
+        maxResponseSize,
+        maxRetryAfter,
+        production,
+        sandbox);
   }
 
   TsaTimestampAdapter build() {
-    return TsaTimestampAdapter.create(
-        properties(),
-        clock,
-        registry,
-        localOrTest,
-        TestTls.get().client,
-        resolver,
-        approvedAddress != null ? approvedAddress : GuardedDnsResolver.policy(localOrTest));
+    return TsaTimestampAdapter.create(properties(), clock, registry, outbound());
+  }
+
+  OutboundClients outbound() {
+    TestOutbound outbound =
+        localOrTest ? TestOutbound.localMode() : TestOutbound.outsideLocalMode();
+    if (approvedAddress != null) {
+      outbound.policy(approvedAddress);
+    }
+    return outbound.lookup(resolver).tls(TestTls.get().client).build();
   }
 }

@@ -18,10 +18,9 @@ import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Expected
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.SkewHolder;
 import io.github.okeimind.shared.adapters.tsa.TimestampResponseVerifier.Verified;
 import io.github.okeimind.shared.adapters.tsa.TsaMetrics.Outcome;
+import io.github.okeimind.shared.outbound.OutboundClients;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
-import java.net.InetAddress;
-import java.security.NoSuchAlgorithmException;
 import java.security.SecureRandom;
 import java.security.cert.TrustAnchor;
 import java.time.Clock;
@@ -31,8 +30,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.function.Predicate;
-import javax.net.ssl.SSLContext;
 import org.bouncycastle.asn1.ASN1ObjectIdentifier;
 import org.bouncycastle.asn1.nist.NISTObjectIdentifiers;
 import org.jspecify.annotations.Nullable;
@@ -82,79 +79,33 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
   }
 
   /**
-   * Cria a porta a partir da configuração, com o contexto TLS padrão do JDK e a resolução de nomes
-   * do sistema.
+   * Cria a porta a partir da configuração, com o próprio cliente de saída.
    *
-   * @param localOrTest se a aplicação está no modo local ({@link
-   *     io.github.okeimind.shared.LocalEnvironmentGuard#isLocalMode}): perfil {@code local} ou
-   *     {@code test} ativo e, junto, {@code okei.environment} {@code local} ou {@code test}
+   * @param outbound guarda e regras da saída; dizem também se a aplicação está no modo local
    * @throws IllegalStateException se a configuração não vale; fora do modo local, também sem nenhum
-   *     ambiente configurado
+   *     ambiente configurado ou com um prazo ou um recurso acima do teto
    */
   public static TsaTimestampAdapter create(
-      TsaProperties properties, Clock clock, MeterRegistry registry, boolean localOrTest) {
-    SSLContext tls;
-    try {
-      tls = SSLContext.getDefault();
-    } catch (NoSuchAlgorithmException e) {
-      throw new IllegalStateException("Default TLS context unavailable", e);
+      TsaProperties properties, Clock clock, MeterRegistry registry, OutboundClients outbound) {
+    if (!outbound.rules().localMode()) {
+      properties.requireCeilings();
     }
-    return create(properties, clock, registry, localOrTest, tls, TsaEndpoint.Resolver.system());
-  }
-
-  static TsaTimestampAdapter create(
-      TsaProperties properties,
-      Clock clock,
-      MeterRegistry registry,
-      boolean localOrTest,
-      SSLContext tls,
-      TsaEndpoint.Resolver resolver) {
-    return create(
-        properties,
-        clock,
-        registry,
-        localOrTest,
-        tls,
-        resolver,
-        GuardedDnsResolver.policy(localOrTest));
-  }
-
-  /**
-   * Como o anterior, com a política de endereços aprovados na conexão dada pelo chamador (os testes
-   * usam endereços de loopback como se fossem públicos).
-   */
-  static TsaTimestampAdapter create(
-      TsaProperties properties,
-      Clock clock,
-      MeterRegistry registry,
-      boolean localOrTest,
-      SSLContext tls,
-      TsaEndpoint.Resolver resolver,
-      Predicate<InetAddress> approvedAddress) {
     Map<TimestampEnvironment, TsaEndpoint> endpoints = new EnumMap<>(TimestampEnvironment.class);
-    TsaProperties.Endpoint production = properties.production();
-    TsaProperties.Endpoint sandbox = properties.sandbox();
     put(
         endpoints,
-        TsaEndpoint.read(TimestampEnvironment.PRODUCTION, production, localOrTest, resolver));
-    put(endpoints, TsaEndpoint.read(TimestampEnvironment.SANDBOX, sandbox, localOrTest, resolver));
-    if (endpoints.isEmpty() && !localOrTest) {
+        TsaEndpoint.read(TimestampEnvironment.PRODUCTION, properties.production(), outbound));
+    put(endpoints, TsaEndpoint.read(TimestampEnvironment.SANDBOX, properties.sandbox(), outbound));
+    if (endpoints.isEmpty() && !outbound.rules().localMode()) {
       throw new IllegalStateException(
           "okei.tsa: configure okei.tsa.production or okei.tsa.sandbox for the worker and seal"
               + " profiles");
     }
-    TsaHttpClient http =
-        new TsaHttpClient(
-            tls,
-            properties.connectTimeout(),
-            properties.readTimeout(),
-            (int) properties.maxResponseSize().toBytes(),
-            properties.maxRetryAfter(),
-            clock,
-            new GuardedDnsResolver(resolver, approvedAddress));
     return new TsaTimestampAdapter(
         endpoints,
-        http,
+        TsaHttpClient.open(
+            properties,
+            clock,
+            outbound.onPortsOf(endpoints.values().stream().map(TsaEndpoint::url).toList())),
         new TimestampResponseVerifier(clock, properties.maxSkew()),
         new TsaMetrics(registry));
   }
@@ -217,7 +168,7 @@ public final class TsaTimestampAdapter implements TimestampPort, AutoCloseable {
     BigInteger nonce = new BigInteger(127, random).setBit(127);
 
     ResponseCapture capture = new ResponseCapture(http, endpoint);
-    OnlineTSPSource source = new OnlineTSPSource(endpoint.url().toString(), capture);
+    OnlineTSPSource source = new OnlineTSPSource(endpoint.url().toUri().toString(), capture);
     source.setNonceSource(new CallNonce(nonce));
     boolean acceptedByDss;
     try {
