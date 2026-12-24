@@ -274,10 +274,10 @@ paths:
       x-availability: planned
       x-target-account: required
       parameters:
-        - $ref: '#/components/parameters/ExternalReference'
         - $ref: '#/components/parameters/AccountId'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/ExternalReference'
       responses:
         '200':
           description: Envelopes encontrados.
@@ -1657,9 +1657,9 @@ paths:
       x-availability: planned
       parameters:
         - $ref: '#/components/parameters/UsageAccountId'
-        - $ref: '#/components/parameters/Period'
         - $ref: '#/components/parameters/Limit'
         - $ref: '#/components/parameters/Cursor'
+        - $ref: '#/components/parameters/Period'
       responses:
         '200':
           description: Uso do período.

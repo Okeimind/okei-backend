@@ -2,6 +2,7 @@ package io.github.okeimind.api.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowableOfType;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 
@@ -19,16 +20,28 @@ import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.api.paging.Direction;
 import io.github.okeimind.api.paging.InvalidCursorException;
+import io.github.okeimind.api.paging.ListingDeclaration;
+import io.github.okeimind.api.paging.ListingDeclaration.FilterDeclaration;
 import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.paging.UnknownParameterException;
 import io.github.okeimind.api.ratelimit.RateLimitHeaders;
 import io.github.okeimind.api.ratelimit.RateLimitPolicy;
 import io.github.okeimind.api.ratelimit.RateLimitResponses;
+import io.github.okeimind.shared.DomainException;
+import io.github.okeimind.shared.FieldViolation;
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.tenancy.TenantScope;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
+import java.util.UUID;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
@@ -43,6 +56,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -257,6 +272,81 @@ class OpenApiConformanceTest {
                 + RateLimitPolicy.DEFAULT.burst(),
             "nunca abaixo de " + RateLimitPolicy.FLOOR_PER_MINUTE + " por minuto");
     assertThat(ContractConventions.rateLimitHeaders(contract)).isEmpty();
+  }
+
+  /** Em toda listagem, os itens do 422 saem na ordem em que o contrato declara os parâmetros. */
+  @Test
+  void listingRefusalsFollowTheParameterOrderOfTheContract() {
+    Map<String, List<String>> declared = listingParameters(contract);
+
+    assertThat(declared)
+        .containsOnlyKeys(
+            "listEnvelopes",
+            "listWebhookEndpoints",
+            "listWebhookDeliveries",
+            "listAccounts",
+            "listCredentials",
+            "getUsage");
+    assertThat(declared.get("listEnvelopes")).containsExactly("limit", "external_reference");
+    assertThat(declared.get("getUsage")).containsExactly("limit", "period");
+    declared.forEach(
+        (operation, names) -> assertThat(refusedParameters(names)).as(operation).isEqualTo(names));
+  }
+
+  @Test
+  void filterDeclaredBeforeTheLimitDoesNotMatchTheOrderOfTheRefusals() {
+    OpenApiContract bait = contract.copy();
+    ArrayNode parameters = (ArrayNode) bait.root().at("/paths/~1envelopes/get").path("parameters");
+    parameters.insert(0, parameters.remove(parameters.size() - 1));
+    List<String> names = listingParameters(bait).get("listEnvelopes");
+
+    assertThat(names).containsExactly("external_reference", "limit");
+    assertThat(refusedParameters(names)).isNotEqualTo(names);
+  }
+
+  /**
+   * O {@code limit} e os filtros de cada operação com {@code limit}, na ordem do contrato. O {@code
+   * account_id} é conferido antes, pela autenticação, e o {@code cursor} tem resposta própria.
+   */
+  private static Map<String, List<String>> listingParameters(OpenApiContract contract) {
+    Map<String, List<String>> listings = new LinkedHashMap<>();
+    for (OpenApiContract.Operation operation : contract.operations()) {
+      List<String> names = new ArrayList<>();
+      for (JsonNode parameter : operation.parameters()) {
+        JsonNode resolved = contract.resolve(parameter);
+        String name = resolved.path("name").asString("");
+        if (resolved.path("in").asString("").equals("query")
+            && !name.equals(Paging.ACCOUNT_ID)
+            && !name.equals(Paging.CURSOR)) {
+          names.add(name);
+        }
+      }
+      if (names.contains(Paging.LIMIT)) {
+        listings.put(operation.operationId(), names);
+      }
+    }
+    return listings;
+  }
+
+  /** Os itens que o leitor da listagem devolve com todos inválidos, na consulta ao contrário. */
+  private static List<String> refusedParameters(List<String> names) {
+    List<FilterDeclaration> filters =
+        names.stream()
+            .filter(name -> !name.equals(Paging.LIMIT))
+            .map(name -> FilterDeclaration.exact(name, 255))
+            .toList();
+    ListingDeclaration listing =
+        new ListingDeclaration("test_items", Direction.NEWEST_FIRST, filters, true);
+    String query =
+        names.reversed().stream().map(name -> name + "=").collect(Collectors.joining("&"));
+    TenantScope scope = TenantScope.account("production", UUID.randomUUID(), UUID.randomUUID());
+    byte[] key = new byte[32];
+    new SecureRandom().nextBytes(key);
+
+    DomainException refused =
+        catchThrowableOfType(
+            DomainException.class, () -> new Paging(key).read(query, listing, scope));
+    return refused.fields().stream().map(FieldViolation::field).toList();
   }
 
   // Iscas do contrato quebrado
