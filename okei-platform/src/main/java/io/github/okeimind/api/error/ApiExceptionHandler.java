@@ -8,6 +8,7 @@ import io.github.okeimind.shared.ErrorResponse;
 import io.github.okeimind.shared.FieldViolation;
 import jakarta.servlet.http.HttpServletRequest;
 import java.util.List;
+import java.util.Map;
 import org.apache.tomcat.util.http.InvalidParameterException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -210,12 +211,16 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
     return List.of();
   }
 
-  /** Caminho do campo no formato {@code lista[1].nome}. */
+  /**
+   * Caminho do campo no formato {@code lista[1].nome}, com {@code []} no lugar da chave de mapa.
+   */
   private static String pathOf(JacksonException exception) {
     StringBuilder path = new StringBuilder();
     for (var reference : exception.getPath()) {
       String name = reference.getPropertyName();
-      if (name != null) {
+      if (name != null && isMap(reference.from())) {
+        path.append("[]");
+      } else if (name != null) {
         if (!path.isEmpty()) {
           path.append('.');
         }
@@ -225,6 +230,12 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
       }
     }
     return path.toString();
+  }
+
+  /** O Jackson guarda o mapa em leitura, ou a classe dele, em cada passo do caminho. */
+  private static boolean isMap(@Nullable Object owner) {
+    return owner instanceof Map
+        || owner instanceof Class<?> type && Map.class.isAssignableFrom(type);
   }
 
   @Override

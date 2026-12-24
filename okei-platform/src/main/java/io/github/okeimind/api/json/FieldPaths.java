@@ -1,22 +1,26 @@
 package io.github.okeimind.api.json;
 
-import java.util.ArrayDeque;
-import java.util.Deque;
+import org.jspecify.annotations.Nullable;
 import tools.jackson.core.JsonParser;
 import tools.jackson.core.JsonToken;
 import tools.jackson.core.TokenStreamContext;
 
 /**
  * Caminho de um campo do corpo a partir da posição do parser: {@code nome}, {@code pai.nome} e
- * {@code lista[1].nome}.
+ * {@code lista[1].nome}. A chave de um mapa vem do cliente e não entra: o valor dela sai como
+ * {@code mapa[]}. O nome só entra quando o {@link StrictParser} sabe que o tipo do objeto o
+ * declara; num objeto sem nomes declarados, ou lido de um trecho guardado por outro parser, todo
+ * nome é tratado como chave.
  */
 final class FieldPaths {
+
+  private static final String KEY = "[]";
 
   private FieldPaths() {}
 
   /**
-   * Caminho do campo {@code name} do objeto em que o parser está. Quando o valor do campo é objeto
-   * ou lista, o parser já entrou nele, e o objeto do campo é o pai do contexto atual.
+   * Caminho do campo {@code name}, que o tipo do objeto não declara. Quando o valor do campo é
+   * objeto ou lista, o parser já entrou nele, e o objeto do campo é o pai do contexto atual.
    */
   static String of(JsonParser parser, String name) {
     TokenStreamContext context = parser.streamReadContext();
@@ -25,16 +29,13 @@ final class FieldPaths {
         && context.getParent() != null) {
       context = context.getParent();
     }
-    String parent = pathOf(context);
-    return parent.isEmpty() ? name : parent + "." + name;
+    return child(pathOf(parser, context), name, true);
   }
 
-  /**
-   * Caminho do objeto em que o parser está, no início dele ({@code START_OBJECT}) ou num nome de
-   * campo dele; vazio para o objeto da raiz.
-   */
-  static String objectPath(JsonParser parser) {
-    return pathOf(parser.streamReadContext());
+  /** Caminho do nome de campo em que o parser está. */
+  static String namePath(StrictParser parser) {
+    TokenStreamContext context = parser.streamReadContext();
+    return child(pathOf(parser, context), context.currentName(), parser.declaresNamesOf(context));
   }
 
   /**
@@ -45,38 +46,33 @@ final class FieldPaths {
     TokenStreamContext context = parser.streamReadContext();
     JsonToken token = parser.currentToken();
     if (token == JsonToken.START_OBJECT || token == JsonToken.START_ARRAY) {
-      return pathOf(context);
+      return pathOf(parser, context);
     }
-    if (context == null || context.inRoot()) {
-      return "";
-    }
-    String parent = pathOf(context);
-    if (context.inArray()) {
-      return parent + "[" + context.getCurrentIndex() + "]";
-    }
-    String name = context.currentName();
-    String child = name == null ? "" : name;
-    return parent.isEmpty() ? child : parent + "." + child;
+    return context == null || context.inRoot() ? "" : valueIn(parser, context);
   }
 
   /** Caminho do objeto ou da lista {@code context}, vazio para o valor da raiz. */
-  private static String pathOf(TokenStreamContext context) {
-    Deque<String> parts = new ArrayDeque<>();
-    TokenStreamContext current = context;
-    while (current != null && !current.inRoot()) {
-      TokenStreamContext parent = current.getParent();
-      if (parent == null || parent.inRoot()) {
-        break;
-      }
-      if (parent.inArray()) {
-        parts.push("[" + parent.getCurrentIndex() + "]");
-      } else {
-        String name = parent.currentName();
-        parts.push("." + (name == null ? "" : name));
-      }
-      current = parent;
+  private static String pathOf(JsonParser parser, @Nullable TokenStreamContext context) {
+    TokenStreamContext parent = context == null || context.inRoot() ? null : context.getParent();
+    return parent == null || parent.inRoot() ? "" : valueIn(parser, parent);
+  }
+
+  /** Caminho do valor atual do objeto ou da lista {@code context}. */
+  private static String valueIn(JsonParser parser, TokenStreamContext context) {
+    String parent = pathOf(parser, context);
+    if (context.inArray()) {
+      return parent + "[" + context.getCurrentIndex() + "]";
     }
-    String path = String.join("", parts);
-    return path.startsWith(".") ? path.substring(1) : path;
+    return child(
+        parent,
+        context.currentName(),
+        parser instanceof StrictParser strict && strict.declaresNamesOf(context));
+  }
+
+  private static String child(String parent, @Nullable String name, boolean declared) {
+    if (!declared) {
+      return parent + KEY;
+    }
+    return parent.isEmpty() ? String.valueOf(name) : parent + "." + name;
   }
 }

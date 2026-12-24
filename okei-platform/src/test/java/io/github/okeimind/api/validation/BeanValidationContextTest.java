@@ -6,6 +6,7 @@ import archfixtures.fieldreasons.api.OwnRule;
 import io.github.okeimind.api.ApiProbe;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.error.OwnReason;
+import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
 import java.io.IOException;
@@ -306,6 +307,23 @@ class BeanValidationContextTest {
     // Ausente junto de outro presente e fora da regra.
     assertThat(fields(refused(post(WIDE_BETWEEN + "?until=long", wideBody(3), Map.of()))))
         .containsExactly("after:required");
+  }
+
+  /** Na leitura do corpo, a chave de mapa também não volta, nem vai ao log. */
+  @Test
+  void mapKeyOfAnUnreadableValueStaysOutOfTheResponseAndOfTheLog() throws Exception {
+    String key = "k" + HexFormat.of().formatHex(bytes(16));
+    try (CapturedLogs logs = CapturedLogs.start()) {
+      HttpResponse<String> response =
+          post(
+              "/v1/test/validation/palettes",
+              "{\"colors\": {\"%s\": \"GREEN\"}}".formatted(key),
+              Map.of());
+
+      assertThat(fields(refused(response))).containsExactly("colors[]:invalid_format");
+      assertThat(response.body()).doesNotContain(key);
+      assertThat(String.join("", logs.lines())).doesNotContain(key);
+    }
   }
 
   /** Itens de {@code count} campos a partir do {@code w<first>}, na ordem da declaração. */

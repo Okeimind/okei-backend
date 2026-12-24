@@ -13,6 +13,8 @@ import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
@@ -284,6 +286,64 @@ class StrictBodyTest {
         .isEqualTo(2);
   }
 
+  /** A chave de mapa vem do cliente: o campo sai com {@code []} no lugar dela, em toda recusa. */
+  @ParameterizedTest(name = "{0} dá {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          {"colors": {"KEY": "GREEN"}}                 | colors[]:invalid_format
+          {"colors": {"KEY": "RED", "KEY": "RED"}}     | colors[]:duplicate_field
+          {"amounts": {"KEY": "x"}}                    | amounts[]:invalid_format
+          {"amounts": {"KEY": {"KEY": 1}}}             | amounts[]:invalid_format
+          {"byKey": {"KEY": 5}}                        | byKey[]:invalid_format
+          {"byKey": {"KEY": {"label": 5}}}             | byKey[].label:invalid_format
+          {"byKey": {"KEY": {"label": "a", "z": 1}}}   | byKey[].z:unknown_field
+          {"byKey": {"KEY": {"label": "", "label": ""}}} | byKey[].label:duplicate_field
+          {"lists": {"KEY": [1, "x"]}}                 | lists[][1]:invalid_format
+          {"grid": {"KEY": {"KEY": "x"}}}              | grid[][]:invalid_format
+          {"rows": [{"KEY": 1}, {"KEY": "x"}]}         | rows[1][]:invalid_format
+          {"free": {"KEY": 1, "KEY": 2}}               | free[]:duplicate_field
+          {"free": {"a": [{"KEY": 1, "KEY": 2}]}}      | free[][0][]:duplicate_field
+          """)
+  void mapKeyNeverEntersThePath(String body, String expected) throws Exception {
+    assertRefused(
+        postTo("/test/strict-body/keyed", body.replace("KEY", canary)), List.of(expected));
+  }
+
+  /** A chave que não vira o tipo do mapa também não volta. */
+  @Test
+  void mapKeyOfTheWrongTypeIsNotEchoed() throws Exception {
+    MockHttpServletResponse response =
+        postTo("/test/strict-body/keyed", "{\"byNumber\": {\"%s\": \"x\"}}".formatted(canary));
+
+    assertRefused(response, List.of("byNumber:invalid_format"));
+  }
+
+  /** O valor fora do enum encerra a leitura: nem o erro lido antes nem o que viria depois sai. */
+  @Test
+  void valueOutsideAnEnumIsRefusedAlone() throws Exception {
+    MockHttpServletResponse response =
+        postTo(
+            "/test/strict-body/keyed",
+            "{\"amounts\": {\"a\": \"x\"}, \"colors\": {\"b\": \"GREEN\"}, \"name\": 5}");
+
+    assertRefused(response, List.of("colors[]:invalid_format"));
+  }
+
+  /** O campo depois do mapa continua com o nome dele. */
+  @Test
+  void fieldAfterAMapKeepsItsName() throws Exception {
+    MockHttpServletResponse response =
+        postTo(
+            "/test/strict-body/keyed",
+            "{\"amounts\": {\"%s\": \"x\"}, \"name\": 5, \"other\": 1}".formatted(canary));
+
+    assertRefused(
+        response,
+        List.of("amounts[]:invalid_format", "name:invalid_format", "other:unknown_field"));
+  }
+
   private void assertNumbersRefused(String body, String expected) throws Exception {
     MockHttpServletResponse response = postNumbers(body);
     String content = response.getContentAsString();
@@ -310,8 +370,12 @@ class StrictBodyTest {
   }
 
   private MockHttpServletResponse post(String body) throws Exception {
+    return postTo(PATH, body);
+  }
+
+  private MockHttpServletResponse postTo(String path, String body) throws Exception {
     return mvc.perform(
-            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(PATH)
+            org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post(path)
                 .contentType(MediaType.APPLICATION_JSON)
                 .content(body))
         .andReturn()

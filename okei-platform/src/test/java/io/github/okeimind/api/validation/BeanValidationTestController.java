@@ -95,6 +95,14 @@ class BeanValidationTestController {
       @NotBlank String w02,
       @NotBlank String w01) {}
 
+  /** Mapa com valor de uma lista fechada e chave que o cliente escolhe. */
+  record Palette(Map<String, Color> colors) {}
+
+  enum Color {
+    RED,
+    BLUE
+  }
+
   record NoteCreated(UUID id, String label) implements IdempotentResource {}
 
   @PostMapping("/notes")
@@ -134,6 +142,15 @@ class BeanValidationTestController {
     CALLS.incrementAndGet();
     return ResponseEntity.status(HttpStatus.CREATED)
         .body(new NoteCreated(UUID.randomUUID(), body.w01()));
+  }
+
+  @PostMapping("/palettes")
+  @PreAuthorize("hasAuthority('SCOPE_envelopes:write')")
+  @Idempotent(resource = "test_note")
+  ResponseEntity<?> createPalette(@Valid @RequestBody Palette body) {
+    CALLS.incrementAndGet();
+    return ResponseEntity.status(HttpStatus.CREATED)
+        .body(new NoteCreated(UUID.randomUUID(), body.toString()));
   }
 
   /** Dois parâmetros com restrição, declarados fora da ordem alfabética. */
