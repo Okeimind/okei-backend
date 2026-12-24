@@ -33,6 +33,7 @@ import io.github.okeimind.privacy.DestructionFixture;
 import io.github.okeimind.privacy.DestructionReason;
 import io.github.okeimind.privacy.KeyEnvironment;
 import io.github.okeimind.privacy.KeyService;
+import io.github.okeimind.privacy.KmsPort;
 import io.github.okeimind.privacy.TestMasterKeys;
 import io.github.okeimind.privacy.crypto.SignerKeyUnavailableException;
 import io.github.okeimind.privacy.crypto.TrailAttacker;
@@ -70,6 +71,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.BeforeParameterizedClassInvocation;
 import org.junit.jupiter.params.Parameter;
 import org.junit.jupiter.params.ParameterizedClass;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -85,7 +87,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * O atacante é o administrador do banco: ignora a RLS, desliga os gatilhos e usa a mesma TSA, mas
  * nunca chama a WORM.
  *
- * <p>Ficam aqui só os casos que atravessam módulos e que nenhum outro teste cobre.
+ * <p>Ficam aqui só os casos que atravessam módulos e que nenhum outro teste cobre. Os três grupos
+ * rodam com o relógio em segundo inteiro, em {@code .500} e em microssegundos: em todos o instante
+ * entra no hash dos eventos, no do checkpoint e no carimbo.
  */
 @Testcontainers
 class AuditProofIT {
@@ -386,7 +390,12 @@ class AuditProofIT {
    * cabeçalho que o {@code checkpoint_hash} cobre e na TSA que carimba.
    */
   @Nested
+  @ParameterizedClass(name = "relógio em {0}")
+  @ValueSource(
+      strings = {"2026-12-19T10:00:00Z", "2026-12-19T10:00:00.500Z", "2026-12-19T10:00:00.123456Z"})
   class CheckpointOfTheOtherEnvironment {
+
+    @Parameter String start;
 
     private VersionAppendingWorm worm;
     private final Map<String, AuditScope> scopes = new LinkedHashMap<>();
@@ -394,7 +403,7 @@ class AuditProofIT {
     @BeforeEach
     void twoCheckpointsInEachEnvironment() throws SQLException {
       rig.reset();
-      rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.500Z"));
+      rig.db.clock.set(Instant.parse(start));
       worm = new VersionAppendingWorm();
       rig.worm = worm;
       rig.compliance = new WormCompliance(Duration.ofDays(3650), false);
@@ -565,7 +574,13 @@ class AuditProofIT {
    * depois da destruição.
    */
   @Nested
+  @ParameterizedClass(name = "relógio em {0}")
+  @ValueSource(
+      strings = {"2026-12-19T10:00:00Z", "2026-12-19T10:00:00.500Z", "2026-12-19T10:00:00.123456Z"})
   class PersonalDataOfTheSigner {
+
+    /** Sem este campo, o JUnit não entrega o relógio ao método que monta cada rodada. */
+    @Parameter String start;
 
     private static final AuditCanaries CANARIES = new AuditCanaries();
     private static final AtomicInteger REFUSED_IN_THE_CLEAR = new AtomicInteger();
@@ -573,29 +588,38 @@ class AuditProofIT {
     private static AuditApp api;
     private static AuditApp worker;
     private static CapturedLogs logs;
+    private static KeystorePostgres keystore;
+    private static KmsPort kms;
+    private static Path wormRoot;
     private static DestructionFixture fixture;
     private static KeyService keys;
     private static UUID organization;
     private static Tenant tenant;
     private static final byte[] IMAGE = TestMasterKeys.randomBytes(64);
 
+    /** Uma vez para os três relógios: as aplicações, o keystore e o KMS. */
     @BeforeAll
-    static void everyTypeThreeCheckpointsAndADestroyedKey(@TempDir Path directory)
-        throws SQLException {
+    static void startTheApplications(@TempDir Path directory) throws SQLException {
+      keystore = KeystorePostgres.migrate(KEYSTORE);
+      kms = TestMasterKeys.write(directory.resolve("kms")).kms();
+      wormRoot = directory;
+      api = AuditApp.start(POSTGRES, rig.db.database, "app_api", 2);
+      worker = AuditApp.start(POSTGRES, rig.db.database, "app_worker", 2);
+      // A subida das aplicações configura o log: antes dela não há o que capturar
+      logs = CapturedLogs.start();
+    }
+
+    /** Para cada relógio, a trilha vazia, uma WORM nova, uma organização e uma conta novas. */
+    @BeforeParameterizedClassInvocation
+    static void everyTypeThreeCheckpointsAndADestroyedKey(String start) throws SQLException {
       rig.reset();
-      rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.123456Z"));
+      rig.db.clock.set(Instant.parse(start));
+      REFUSED_IN_THE_CLEAR.set(0);
       MigratedPostgres database = rig.db.database;
       fixture =
           DestructionFixture.start(
-              database,
-              KeystorePostgres.migrate(KEYSTORE),
-              TestMasterKeys.write(directory.resolve("kms")).kms(),
-              directory.resolve("worm"));
+              database, keystore, kms, wormRoot.resolve("worm-" + UUID.randomUUID()));
       rig.worm = fixture.worm();
-      api = AuditApp.start(POSTGRES, database, "app_api", 2);
-      worker = AuditApp.start(POSTGRES, database, "app_worker", 2);
-      // A subida das aplicações configura o log: antes dela não há o que capturar
-      logs = CapturedLogs.start();
       keys = fixture.keyService(rig.db.clock);
       organization = AuditFixtures.organization(database);
       tenant = AuditFixtures.account(database, organization, PRODUCTION);

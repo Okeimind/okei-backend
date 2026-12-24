@@ -46,8 +46,12 @@ import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.springframework.boot.Banner;
 import org.springframework.boot.WebApplicationType;
@@ -68,14 +72,26 @@ import org.testcontainers.utility.MountableFile;
  *
  * <p>O resolvedor do signatário é um duplo que lê a tabela {@code signer}: o do módulo dos
  * envelopes ainda não existe, e com o padrão da aplicação o evento não é refeito.
+ *
+ * <p>Roda com o relógio em segundo inteiro, em {@code .500} e em microssegundos: o instante da
+ * destruição entra na lápide, que a união compara entre as fontes, e no hash dos eventos.
  */
+@ParameterizedClass(name = "relógio em {0}")
+@ValueSource(
+    strings = {"2026-12-12T21:00:00Z", "2026-12-12T21:00:00.500Z", "2026-12-12T21:00:00.123456Z"})
 class RunbookRestoreIT {
 
   private static final String POINT = "before_purge";
-  private static final Instant START = Instant.parse("2026-12-12T21:00:00.123456Z");
 
-  private final MutableClock clock = new MutableClock(START, ZoneOffset.UTC);
+  @Parameter String start;
+
+  private final MutableClock clock = new MutableClock(Instant.EPOCH, ZoneOffset.UTC);
   private final Runbook runbook = Runbook.read();
+
+  @BeforeEach
+  void setTheClock() {
+    clock.set(Instant.parse(start));
+  }
 
   /**
    * Só o principal volta para antes da destruição: os HMACs e a coluna cifrada voltam, a chave não.

@@ -301,9 +301,12 @@ class ChainVerifierIT {
    * conta irmã, a única coluna que muda é a da conta, e a cadeia reprova porque ela está no corpo
    * hasheado. Antes do ataque, a mesma cadeia passa na conta de origem.
    */
-  @Test
-  void scopeOfTheAccountCredentialMovedToAnotherAccountFailsByTheAccountAlone()
+  @ParameterizedTest(name = "relógio em {0}")
+  @ValueSource(
+      strings = {"2026-12-19T10:00:00Z", "2026-12-19T10:00:00.500Z", "2026-12-19T10:00:00.123456Z"})
+  void scopeOfTheAccountCredentialMovedToAnotherAccountFailsByTheAccountAlone(String start)
       throws SQLException {
+    db.clock.set(Instant.parse(start));
     AuditScope moved = db.envelope(tenant);
     AuditActor credential = AuditActor.credential(UUID.randomUUID(), tenant.accountId());
     for (long i = 1; i <= 3; i++) {

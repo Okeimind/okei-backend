@@ -18,6 +18,9 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.Parameter;
+import org.junit.jupiter.params.ParameterizedClass;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -27,11 +30,16 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * docs/dev/audit.md}, seção "Limites da prova".
  */
 @Testcontainers
+@ParameterizedClass(name = "relógio em {0}")
+@ValueSource(
+    strings = {"2026-12-19T10:00:00Z", "2026-12-19T10:00:00.500Z", "2026-12-19T10:00:00.123456Z"})
 class AuditProofLimitsIT {
 
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
   private static AnchorRig rig;
+
+  @Parameter String start;
 
   private AuditScope scope;
 
@@ -50,7 +58,7 @@ class AuditProofLimitsIT {
   @BeforeEach
   void oneAnchoredTrail() throws SQLException {
     rig.reset();
-    rig.db.clock.set(Instant.parse("2026-12-19T10:00:00.123456Z"));
+    rig.db.clock.set(Instant.parse(start));
     scope = rig.envelopeWithEvents(PRODUCTION, 3);
     assertThat(rig.checkpointer().run(PRODUCTION).written().id()).isEqualTo(1);
     assertThat(rig.verifyWithWorm(PRODUCTION).passed()).as("controle").isTrue();
