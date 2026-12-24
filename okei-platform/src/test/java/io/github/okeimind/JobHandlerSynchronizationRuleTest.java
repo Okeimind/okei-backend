@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.util.HashMap;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Named;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -25,7 +26,8 @@ import org.junit.jupiter.params.provider.ValueSource;
  * O tratador de três fases e o que ele alcança não registram sincronização de transação. O código
  * de produção é conferido pela mesma regra no {@link ArchitectureTest}; aqui ficam as iscas de
  * {@code archfixtures.jobsync}, a lista fixa e um tratador que alcança o contexto de tenant, a
- * trilha e a destruição de chave reais.
+ * trilha e a destruição de chave reais. O {@code @TransactionalEventListener} é recusado em
+ * qualquer classe, com as iscas de {@code archfixtures.txlisteners}.
  */
 class JobHandlerSynchronizationRuleTest {
 
@@ -136,6 +138,37 @@ class JobHandlerSynchronizationRuleTest {
   void entryWithoutAReasonIsRejected() {
     assertThat(violationsOf(baits, BAITS, Map.of(LISTED, " ")))
         .contains("entry <" + LISTED + "> without a reason");
+  }
+
+  // @TransactionalEventListener, em qualquer classe
+
+  @ParameterizedTest
+  @ValueSource(strings = {"Direct", "InAnotherPhase", "Composed"})
+  void transactionalEventListenerIsRejectedInAnyClass(String form) {
+    assertThat(listenerViolations()).contains("TransactionListeners$" + form + ".on(");
+  }
+
+  @Test
+  void plainEventListenerIsAccepted() {
+    assertThat(listenerViolations()).doesNotContain("TransactionListeners$Plain");
+  }
+
+  private static String listenerViolations() {
+    String root = "archfixtures.txlisteners";
+    JavaClasses listeners = new ClassFileImporter().importPackages(root);
+    Throwable thrown =
+        catchThrowable(() -> ArchitectureTest.noTransactionalEventListener(root).check(listeners));
+    assertThat(thrown).isInstanceOf(AssertionError.class);
+    return thrown.getMessage();
+  }
+
+  /** As duas regras rodam sobre o código de produção no {@link ArchitectureTest}. */
+  @Test
+  void bothRulesRunOnTheProductionCode() {
+    assertThat(ArchitectureTest.productionRules().map(Named::getName))
+        .contains(
+            "three-phase handlers without transaction synchronization",
+            "no transactional event listener");
   }
 
   // Código de produção, com um tratador que o alcança

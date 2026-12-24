@@ -113,6 +113,8 @@ O tratador de três fases e tudo o que ele alcança não registram `TransactionS
 
 O `ArchitectureTest` recusa a chamada a `registerSynchronization`, a classe que implementa `TransactionSynchronization` e a criação de uma, no tratador ou em outra classe que ele alcança, com a mesma busca da seção anterior. O `JobHandlerSynchronizationRuleTest` prova a regra com iscas.
 
+O `ArchitectureTest` também recusa `@TransactionalEventListener` em qualquer classe de produção, direto ou por anotação composta. O Spring chama esse método numa fase da transação de quem publicou o evento, e a exceção dele vai para o log com a mensagem e a causa.
+
 A lista fixa do teste tem uma exceção, o `TenantContext`: ele marca a transação com o escopo aberto, e a sincronização dele só solta e devolve essa marca, sem dado do tratador. Entrada nova na lista leva o motivo, que diz por que o callback não lança exceção com dado do tratador, e passa por revisão. A entrada que deixou de registrar é recusada.
 
 Um `afterCommit` que venha a ser necessário passa pelo `JobRunner`, que registra só a classe da exceção: a mensagem e as causas não vão para o log, para o `last_error` nem para a exceção que chega ao agendador.
@@ -129,7 +131,8 @@ O log da fase 3 é uma linha `ERROR`, `is done, and something failed after its c
 Estas formas a regra não vê, e quem revisa o tratador precisa procurar:
 
 - o registro por reflexão ou dentro de uma biblioteca;
-- o método com `@TransactionalEventListener`, que o Spring chama numa fase da transação;
+- o método com `@EventListener` que registra a sincronização: o tratador publica o evento e não depende de quem ouve;
+- o tratador de uma transação só, chamado pela interface `JobHandler`: ele pode registrar, e a busca não entra nele;
 - a implementação de uma interface do JDK ou de biblioteca injetada, como `Runnable`.
 
 ## Exemplo

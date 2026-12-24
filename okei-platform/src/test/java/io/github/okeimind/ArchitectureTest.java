@@ -6,6 +6,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyP
 import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -68,6 +69,7 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -1779,6 +1781,22 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Regra 24: nenhum método é {@code @TransactionalEventListener}, direto ou por anotação composta.
+   * O Spring o chama numa fase da transação de quem publicou o evento, e a exceção dele vai para o
+   * log com a mensagem e a causa. A regra 23 não o alcança: quem publica não depende de quem ouve.
+   */
+  static ArchRule noTransactionalEventListener(String root) {
+    return noMethods()
+        .that()
+        .areDeclaredInClassesThat()
+        .resideInAPackage(root + "..")
+        .should()
+        .beAnnotatedWith(TransactionalEventListener.class)
+        .orShould()
+        .beMetaAnnotatedWith(TransactionalEventListener.class);
+  }
+
   private static boolean isEntry(String entry, JavaClass type) {
     return type.getName().equals(entry) || type.getName().startsWith(entry + "$");
   }
@@ -2297,6 +2315,7 @@ class ArchitectureTest {
         Named.of(
             "three-phase handlers without transaction synchronization",
             phasedHandlersRegisterNoSynchronization(ROOT, SYNCHRONIZATIONS_WITH_A_REASON)),
+        Named.of("no transactional event listener", noTransactionalEventListener(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of(
             "ops.cli actor only through the operator identity",

@@ -170,7 +170,16 @@ class JobPhasesDocsTest {
   void guideListsTheRegistrationsTheBuildRuleDoesNotSee() {
     assertThat(section(guide, "Sincronização de transação em tratador"))
         .contains("a regra não vê", "por reflexão", "dentro de uma biblioteca")
-        .contains("`@TransactionalEventListener`", "`Runnable`");
+        .contains("- o método com `@EventListener` que registra a sincronização")
+        .contains("- o tratador de uma transação só, chamado pela interface `JobHandler`")
+        .contains("`Runnable`");
+  }
+
+  @Test
+  void transactionalEventListenerIsRefusedInAnyClass() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("recusa `@TransactionalEventListener` em qualquer classe de produção")
+        .contains("vai para o log com a mensagem e a causa");
   }
 
   @Test
