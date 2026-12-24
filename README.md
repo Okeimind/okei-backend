@@ -551,7 +551,7 @@ Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.
 O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
 
 ```sh
-scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço e por papel
 scripts/dev-ports.sh           # nome do projeto e portas em .okei-local/ports.env
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose --env-file .okei-local/ports.env up -d --wait
@@ -564,7 +564,11 @@ OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSH
 docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. No perfil `local`, os papéis `api`, `worker`, `seal`, `validator` e `ops` leem cada um só as credenciais deles e conectam ao banco com o próprio usuário; `local` sem papel vale como `api`. A `OKEI_DB_OPS_PASSWORD` só chega ao `ops`. A lista por papel está no guia.
+
+As senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida, que são todos menos o `ops`; o `validator` recebe só a do banco principal. Fora do modo local, as credenciais vêm do ambiente de cada processo.
+
+Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
 
 | Serviço | Variável | Padrão |
 |---|---|---|
