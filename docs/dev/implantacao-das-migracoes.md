@@ -32,8 +32,10 @@ Critério de escolha do ambiente de banco: o administrador que ele entrega preci
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() TO keystore_admin WITH GRANT OPTION;
 GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_waldir() TO keystore_admin WITH GRANT OPTION;
 -- vale no cluster inteiro
-GRANT pg_checkpoint TO keystore_admin WITH ADMIN OPTION;
+GRANT pg_checkpoint TO keystore_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
 ```
+
+Com essas opções, o administrador só repassa o `pg_checkpoint` e não roda `CHECKPOINT` ele mesmo. Nas duas funções, o PostgreSQL não separa o direito de repassar do direito de executar.
 
 ## O que as migrações fazem com cada papel
 
@@ -59,7 +61,13 @@ Quem cria um papel sem ser superusuário recebe do PostgreSQL só o direito de a
 | `app_queue` | `SET TRUE, INHERIT TRUE` | O mesmo, com as funções de transição da fila | V6 |
 | `ks_migrator` | `SET TRUE, INHERIT TRUE` | O mesmo que o `app_migrator`, no keystore | V1 do keystore |
 
-O `app_bootstrap` e o `app_queue` têm também `CREATE` no schema `public`, porque o PostgreSQL o exige do novo dono de uma função. Os dois são `NOLOGIN`, e só o administrador que migra é membro deles. A herança não dá ao administrador um acesso novo: ele já herda o `app_migrator` e já tem `BYPASSRLS`.
+O `app_bootstrap` e o `app_queue` têm também `CREATE` no schema `public`, porque o PostgreSQL o exige do novo dono de uma função. Os dois são `NOLOGIN`, e só o administrador que migra é membro deles. A herança não dá ao administrador acesso novo a dado: ele já herda o `app_migrator` e já tem `BYPASSRLS`.
+
+### Custódia da credencial do administrador
+
+Essas filiações são permanentes. Nenhuma migração as revoga no fim, porque a seguinte precisa delas, e o administrador também administra todo papel que criou. Na prática, a credencial dele equivale à posse de todas as tabelas e funções da aplicação, enquanto existir. Quem a tem pode reescrever o corpo das funções `SECURITY DEFINER`, como a `resolve_credential` e a `claim_jobs`, que os papéis de runtime executam. No keystore vale o mesmo com o `ks_migrator` e a `destroy_signer_key`.
+
+O banco não limita esse uso. O controle é a custódia: a credencial do administrador só entra no passo que aplica as migrações, com acesso restrito a quem o roda. Fora do ambiente local, nenhum processo da aplicação precisa dela.
 
 O `RlsCatalogIT` e o `KeystoreMigrationIT` conferem essas filiações pelo catálogo e recusam um membro a mais.
 
@@ -100,6 +108,8 @@ Sem os três direitos, o ciclo de WAL do keystore não roda, e a chave destruíd
 O Flyway guarda o checksum de cada migração aplicada e recusa a que mudou. Os blocos de papel da V1 e da V6 do banco principal e da V1 e da V3 do keystore foram corrigidos uma vez, quando só existiam bancos locais e de teste, que se recriam. A exceção vale só para essas quatro migrações e só para essa correção. Nenhuma migração publicada muda depois dela.
 
 O `MigrationChecksumTest` fixa o SHA-256 de cada arquivo das duas cadeias, e o build recusa a edição de uma migração publicada. Quem cria uma migração acrescenta a linha dela à lista no mesmo commit.
+
+A versão nova é sempre maior que a última publicada da cadeia. O Flyway roda sem `outOfOrder`, e num banco que já passou dela uma versão menor faz a migração falhar. As versões puladas ficam numa lista do mesmo teste, e o build recusa a volta de uma delas.
 
 Quem tem um banco local de antes da correção vê o Flyway falhar com `Migration checksum mismatch for migration version 1` e recria o banco com `docker compose down -v`, pelo passo a passo de `docs/dev/ambiente-local.md`, seção "Checksum mismatch: recriar o banco local".
 

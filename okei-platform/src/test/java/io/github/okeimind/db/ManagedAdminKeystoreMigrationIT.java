@@ -247,6 +247,25 @@ class ManagedAdminKeystoreMigrationIT {
     assertThat(pendingMigrations(ONE)).isZero();
   }
 
+  /** O {@code ADMIN} sem {@code INHERIT} nem {@code SET} basta para a V8 e não dá o CHECKPOINT. */
+  @Test
+  void administratorPassesCheckpointOnWithoutBeingAbleToRunIt() throws SQLException {
+    migrate(ONE);
+
+    assertThat(
+            administrator.query(
+                "postgres",
+                "SELECT m.rolname || ' admin=' || a.admin_option || ' inherit=' || a.inherit_option"
+                    + " || ' set=' || a.set_option FROM pg_auth_members a"
+                    + " JOIN pg_roles m ON m.oid = a.member"
+                    + " WHERE a.roleid = 'pg_checkpoint'::regrole ORDER BY 1"))
+        .containsExactly(
+            "ks_maintainer admin=false inherit=true set=true",
+            administrator.name() + " admin=true inherit=false set=false");
+    assertThatThrownBy(() -> administrator.run(ONE, "CHECKPOINT"))
+        .hasMessageContaining("permission denied to execute CHECKPOINT command");
+  }
+
   @Test
   void administratorWithoutAdminOverCheckpointFailsNamingIt() throws SQLException {
     administrator.superuser("postgres", "REVOKE pg_checkpoint FROM " + administrator.name());

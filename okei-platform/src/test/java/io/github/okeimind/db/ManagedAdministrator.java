@@ -70,14 +70,14 @@ final class ManagedAdministrator {
 
   /**
    * Os direitos que a migração do ciclo de WAL repassa ao {@code ks_maintainer}. O das funções vale
-   * por banco; o papel {@code pg_checkpoint}, no cluster.
+   * por banco; o papel {@code pg_checkpoint}, no cluster, e só para repassar.
    */
   void receiveWalRights(String database) throws SQLException {
     superuser(
         database,
         "GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() TO " + NAME + " WITH GRANT OPTION",
         "GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_waldir() TO " + NAME + " WITH GRANT OPTION",
-        "GRANT pg_checkpoint TO " + NAME + " WITH ADMIN OPTION");
+        "GRANT pg_checkpoint TO " + NAME + " WITH ADMIN TRUE, INHERIT FALSE, SET FALSE");
   }
 
   FluentConfiguration flyway(String database, String location) {

@@ -48,7 +48,8 @@ class DeploymentDocsTest {
     assertThat(section(read(GUIDE), "## Pré-condições do administrador do keystore"))
         .contains("| Dono do banco do keystore |", "| `CREATEROLE` |")
         .contains("pg_switch_wal", "pg_ls_waldir", "pg_checkpoint")
-        .contains("WITH GRANT OPTION", "WITH ADMIN OPTION");
+        .contains("WITH GRANT OPTION")
+        .contains("pg_checkpoint TO keystore_admin WITH ADMIN TRUE, INHERIT FALSE, SET FALSE");
   }
 
   @Test
@@ -75,6 +76,13 @@ class DeploymentDocsTest {
   }
 
   @Test
+  void guideAsksForCustodyOfTheAdministratorCredential() throws IOException {
+    assertThat(section(read(GUIDE), "### Custódia da credencial do administrador"))
+        .contains("permanentes", "`SECURITY DEFINER`", "`resolve_credential`", "`claim_jobs`")
+        .contains("O controle é a custódia");
+  }
+
+  @Test
   void guideSaysWhatEachFailureMeans() throws IOException {
     assertThat(section(read(GUIDE), "## Quando a migração falha"))
         .contains("does not own database", "has the SUPERUSER attribute", "is a member of")
@@ -88,8 +96,8 @@ class DeploymentDocsTest {
     String guide = read(GUIDE);
 
     assertThat(section(guide, "## Migração publicada não muda"))
-        .contains(
-            "`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas quatro migrações");
+        .contains("`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas quatro migrações")
+        .contains("maior que a última publicada", "`outOfOrder`");
     assertThat(section(guide, "## Regras para migração nova"))
         .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
   }
