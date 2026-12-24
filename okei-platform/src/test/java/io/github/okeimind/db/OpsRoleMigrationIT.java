@@ -28,11 +28,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * A migração do papel da ferramenta com um administrador do banco sem superusuário, como num
- * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE}, {@code CREATEDB}
- * e {@code BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
- * superusuário do contêiner. Quatro casos: o papel não existe; o papel já existe, criado por outro,
- * com os atributos certos; o papel tem {@code SUPERUSER} ou {@code REPLICATION}; e a criação
- * simultânea do papel por outra sessão, que chega como {@code unique_violation}.
+ * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE} e {@code
+ * BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
+ * superusuário do contêiner. Os casos: o papel não existe; já existe, criado por outro, com os
+ * atributos certos; tem um atributo ou uma filiação a mais; está sem o {@code LOGIN}; e é criado ao
+ * mesmo tempo por outra sessão, o que chega como {@code unique_violation}.
  */
 @Testcontainers
 class OpsRoleMigrationIT {
@@ -55,7 +55,7 @@ class OpsRoleMigrationIT {
         "postgres",
         "CREATE ROLE "
             + ADMIN
-            + " LOGIN NOSUPERUSER CREATEROLE CREATEDB BYPASSRLS PASSWORD '"
+            + " LOGIN NOSUPERUSER CREATEROLE BYPASSRLS PASSWORD '"
             + adminPassword
             + "'");
   }
@@ -76,7 +76,8 @@ class OpsRoleMigrationIT {
   void administratorWithoutSuperuserCreatesTheMissingRoleWithItsAttributes() throws SQLException {
     String database = databaseAtTheVersionBefore();
 
-    migrateAsAdministrator(database);
+    assertThat(ManagedAdministrator.warningsOf(() -> migrateAsAdministrator(database)))
+        .noneMatch(warning -> warning.contains(" lacks "));
 
     assertThat(attributes())
         .isEqualTo(
@@ -115,19 +116,28 @@ class OpsRoleMigrationIT {
     assertThat(attributes()).startsWith("login=true super=false");
   }
 
+  /**
+   * O atributo a mais faz a migração falhar nomeando o papel e o atributo, sem tirá-lo, tenha o
+   * administrador {@code ADMIN} sobre o papel ou não. Com {@code ADMIN}, ele poderia tirar o {@code
+   * BYPASSRLS} e o {@code CREATEROLE}.
+   */
   @ParameterizedTest
-  @ValueSource(strings = {"SUPERUSER", "REPLICATION"})
-  void roleWithAnAttributeOnlyASuperuserRemovesMakesTheMigrationFailNamingIt(String attribute)
-      throws SQLException {
+  @ValueSource(strings = {"SUPERUSER", "REPLICATION", "BYPASSRLS", "CREATEROLE", "CREATEDB"})
+  void extraAttributeMakesTheMigrationFailNamingItAndStays(String attribute) throws SQLException {
     String database = databaseAtTheVersionBefore();
     superuser("postgres", "CREATE ROLE app_ops LOGIN " + attribute);
 
-    assertThatThrownBy(() -> migrateAsAdministrator(database))
-        .satisfies(failure ->
-            assertThat(messages(failure))
-                .contains("role app_ops has the " + attribute + " attribute"));
-    assertThat(superuserQuery(database, "SELECT (to_regclass('public.operator') IS NULL)::text"))
-        .isEqualTo("true");
+    for (String step : List.of("SELECT 1", "GRANT app_ops TO " + ADMIN + " WITH ADMIN TRUE")) {
+      superuser("postgres", step);
+      assertThatThrownBy(() -> migrateAsAdministrator(database))
+          .as(step)
+          .satisfies(failure ->
+              assertThat(messages(failure))
+                  .contains("role app_ops has the " + attribute + " attribute; remove it"));
+      assertThat(attributes()).contains(ManagedAdministrator.attributeName(attribute) + "=true");
+      assertThat(superuserQuery(database, "SELECT (to_regclass('public.operator') IS NULL)::text"))
+          .isEqualTo("true");
+    }
   }
 
   /**
@@ -148,45 +158,38 @@ class OpsRoleMigrationIT {
         .isEqualTo("true");
   }
 
-  /**
-   * O papel que o próprio administrador criou antes, com um atributo a mais, perde o atributo na
-   * migração: o administrador tem {@code ADMIN} sobre ele e emite só a cláusula que difere.
-   */
-  @ParameterizedTest
-  @ValueSource(strings = {"CREATEDB", "CREATEROLE", "BYPASSRLS"})
-  void extraAttributeOfAnExistingRoleIsRemoved(String attribute) throws SQLException {
+  /** O {@code LOGIN} que só falta é dado, e o log do Flyway traz o aviso. */
+  @Test
+  void missingLoginIsAddedWithAWarningNamingTheRole() throws SQLException {
     String database = databaseAtTheVersionBefore();
     try (Connection connection = connect("postgres", ADMIN, adminPassword);
         Statement statement = connection.createStatement()) {
-      statement.execute("CREATE ROLE app_ops LOGIN " + attribute);
+      statement.execute("CREATE ROLE app_ops NOLOGIN");
     }
-    assertThat(attributes()).contains(attribute.toLowerCase(java.util.Locale.ROOT) + "=true");
 
-    migrateAsAdministrator(database);
-
+    assertThat(ManagedAdministrator.warningsOf(() -> migrateAsAdministrator(database)))
+        .filteredOn(warning -> warning.contains(" lacks "))
+        .singleElement()
+        .asString()
+        .contains("role app_ops lacks the LOGIN attribute; this migration adds it");
     assertThat(attributes())
         .isEqualTo(
             "login=true super=false createdb=false createrole=false"
                 + " replication=false bypassrls=false");
   }
 
-  /**
-   * O papel criado por outro administrador com um atributo a mais: o administrador que migra não
-   * tem {@code ADMIN} sobre ele e não consegue tirar o atributo. A migração falha com a recusa do
-   * PostgreSQL, que nomeia o papel, em vez de passar com o atributo no lugar, e não cria nada.
-   */
+  /** Sem {@code ADMIN} sobre o papel, a recusa de dar o que falta é a do PostgreSQL. */
   @Test
-  void extraAttributeOfARoleCreatedByAnotherAdministratorMakesTheMigrationFail()
-      throws SQLException {
+  void missingLoginOfARoleOfAnotherAdministratorMakesTheMigrationFail() throws SQLException {
     String database = databaseAtTheVersionBefore();
-    superuser("postgres", "CREATE ROLE app_ops LOGIN CREATEDB");
+    superuser("postgres", "CREATE ROLE app_ops NOLOGIN");
 
     assertThatThrownBy(() -> migrateAsAdministrator(database))
         .satisfies(failure ->
             assertThat(messages(failure))
                 .contains("permission denied to alter role")
                 .contains("\"app_ops\""));
-    assertThat(attributes()).contains("createdb=true");
+    assertThat(attributes()).startsWith("login=false");
     assertThat(superuserQuery(database, "SELECT (to_regclass('public.operator') IS NULL)::text"))
         .isEqualTo("true");
   }
