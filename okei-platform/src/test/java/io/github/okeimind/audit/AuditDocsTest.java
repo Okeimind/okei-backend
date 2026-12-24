@@ -162,6 +162,8 @@ class AuditDocsTest {
     String limits = section(audit, "Limites da prova");
     assertThat(limits)
         .contains("Evento inventado", "Âncora parada", "WORM local", "Conferência diária")
+        .contains("- Provedor da WORM: ", "não há testemunha independente dele")
+        .contains("- Âncora parada por configuração: ", "`okei.audit.anchor.interval`")
         .contains("por até 8 dias")
         .contains("A união das lápides não protege de quem lê essas cópias");
     for (String shown :
@@ -181,7 +183,7 @@ class AuditDocsTest {
           .isNull();
     }
     assertThat(limits)
-        .contains("`AuditProofIT.lastCheckpointDeletedWithItsEventAlteredIsMissingInTheDatabase`");
+        .contains("`AuditProofIT.middleCheckpointReplacedAndTheNextRestampedDifferFromTheWorm`");
     assertThat(readme).contains("docs/runbooks/restauracao-pos-expurgo.md", "RunbookRestoreIT");
   }
 

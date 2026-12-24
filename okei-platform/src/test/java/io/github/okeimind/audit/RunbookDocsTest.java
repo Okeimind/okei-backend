@@ -43,10 +43,24 @@ class RunbookDocsTest {
   @Test
   void theFiveStepsCarryTheirKeyTermsInOrder() {
     Map<Integer, List<String>> steps = new LinkedHashMap<>();
-    steps.put(1, List.of("restaurar o keystore", "recovery_target_name", "pg_is_in_recovery"));
+    steps.put(
+        1,
+        List.of(
+            "restaurar só o banco que precisa voltar no tempo",
+            "O banco que não precisa voltar fica como está",
+            "recovery_target_name",
+            "pg_is_in_recovery"));
     steps.put(
         2, List.of("três fontes", "tombstone_log", "public.signer_key_tombstone", "tombstones/"));
-    steps.put(3, List.of("numa transação", "tombstone_log", "union.apply(", "SELECT count(*)"));
+    steps.put(
+        3,
+        List.of(
+            "numa transação",
+            "tombstone_log",
+            "union.apply(",
+            "SELECT count(*)",
+            "A consulta só vê a chave que tem linha no `tombstone_log`",
+            "quem decide é o verificador, no passo 5"));
     steps.put(
         4,
         List.of(

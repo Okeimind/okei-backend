@@ -6,7 +6,7 @@ Uma restauração do banco para um ponto anterior a uma destruição de chave tr
 - banco principal restaurado sozinho: a chave não volta, mas a lápide e o evento `signer.key_destroyed` somem do principal;
 - queda no meio de uma destruição, logo depois da gravação na WORM: a chave continua no keystore, com lápide só na WORM.
 
-O caso da queda não tem restauração: ele começa no passo 2. O `RunbookRestoreIT` executa os cinco passos sobre os três casos, com os comandos deste arquivo e as saídas anotadas aqui.
+O caso da queda não tem restauração: ele começa no passo 2. O `RunbookRestoreIT` executa o runbook com os dois bancos restaurados, com só o principal restaurado e depois da queda, usa os comandos deste arquivo e grava as saídas anotadas aqui.
 
 ## Antes de começar
 
@@ -16,7 +16,15 @@ O caso da queda não tem restauração: ele começa no passo 2. O `RunbookRestor
 - Os passos 3 a 5 são operações da aplicação, sem rota HTTP e sem comando próprio. Os trechos em Java abaixo rodam num processo com o perfil `worker`, ligado aos bancos restaurados, com `okei.jobs.enabled=false`. Essa configuração só sobe em modo local: fora dele, o `worker` recusa a subida com as tarefas desligadas (`docs/dev/anchor.md`, seção "Recusa de subida do worker"), e com elas ligadas o job da âncora e a manutenção de chaves rodariam no meio da restauração.
 - O evento do passo 4 depende de um `DestructionScopeResolver` que ache o signatário pelo `key_ref`. O padrão da aplicação não acha nenhum: com ele, só a lápide é gravada, e o passo 5 reprova. No `RunbookRestoreIT` o resolvedor é um duplo que lê a tabela `signer`.
 
-## Passo 1: restaurar o keystore para o ponto escolhido
+## Passo 1: restaurar só o banco que precisa voltar no tempo
+
+O banco que não precisa voltar fica como está. Restaurar os dois sem necessidade perde mais: o keystore traz de volta as chaves destruídas depois do ponto, e o principal perde os eventos e os signatários posteriores a ele.
+
+| O que precisa voltar | O que restaurar | O que falta depois |
+|---|---|---|
+| Só o keystore | O keystore | A chave destruída voltou, e a lápide do `tombstone_log` sumiu |
+| Só o banco principal | O banco principal | A lápide e o evento sumiram do principal. A chave não voltou |
+| Os dois | Os dois, para o mesmo ponto | A chave destruída voltou, e a lápide sumiu dos dois bancos, junto com o evento |
 
 Em banco gerenciado, a restauração para um ponto no tempo é a operação do provedor, que este runbook não descreve porque ainda não foi executada. No PostgreSQL local, com backup-base e WAL arquivado, os comandos rodam como o usuário `postgres`:
 
@@ -39,13 +47,13 @@ O servidor restaurado precisa ter saído da recuperação. A consulta se repete 
 SELECT pg_is_in_recovery();
 ```
 
-Se o banco principal também voltou no tempo, ele é restaurado para o mesmo ponto pelos mesmos comandos, com o backup-base e o WAL dele.
+Os comandos são os mesmos para o keystore e para o banco principal, cada um com o backup-base e o WAL dele.
 
 ## Passo 2: reunir as lápides das três fontes
 
 A união do passo 3 lê as três fontes sozinha. Esta leitura serve para saber o que esperar dela e não muda nada.
 
-No keystore restaurado:
+No keystore:
 
 ```sql
 SELECT key_ref, destroyed_at, reason FROM tombstone_log ORDER BY key_ref;
@@ -76,11 +84,13 @@ TombstoneUnion.UnionReport report =
         () -> union.apply(new DestructionActor("operator", operator, null)));
 ```
 
-No keystore, nenhuma chave com lápide pode sobrar. A resposta é `0`:
+No keystore, nenhuma chave com linha no `tombstone_log` pode sobrar. A resposta é `0`:
 
 ```sql
 SELECT count(*) FROM signer_key JOIN tombstone_log USING (key_ref);
 ```
+
+A consulta só vê a chave que tem linha no `tombstone_log`. A chave cuja lápide está só na WORM ou só no banco principal, porque a união não rodou ou não leu essa fonte, não aparece nela. O `0` não libera a reabertura: quem decide é o verificador, no passo 5, que compara as três fontes.
 
 ## Passo 4: completar o banco principal e a WORM
 
