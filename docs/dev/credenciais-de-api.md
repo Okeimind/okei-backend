@@ -103,7 +103,7 @@ Com conta-alvo, a autenticação lê a conta numa transação própria do `Tenan
 
 O escopo `accounts:manage` só chega ao ator no escopo `org`. Uma credencial de conta com esse escopo, gravada à força no banco, e a credencial de organização que age numa conta-alvo não o recebem.
 
-A conta-alvo vem só do parâmetro de consulta `account_id`, declarado no OpenAPI. O filtro o lê da query string (`TargetAccountParameter`), sem ler o corpo; repetido, vazio ou malformado, ele recebe 422 `validation_failed` nomeando `account_id`, depois da autenticação. Na operação de negócio (`@RequiresTargetAccount`), a credencial de organização sem o parâmetro recebe 422 com o motivo `required`. Os detalhes estão em `docs/dev/api.md`.
+A conta-alvo vem só do parâmetro de consulta `account_id`, declarado no OpenAPI. O filtro o lê da query string (`TargetAccountParameter`), sem ler o corpo; repetido, ele recebe 400 `bad_request` com o motivo `duplicate_parameter`, e vazio ou malformado, 422 `validation_failed` com `invalid_format`, os dois nomeando `account_id` e depois da autenticação. Na operação de negócio (`@RequiresTargetAccount`), a credencial de organização sem o parâmetro recebe 422 com o motivo `required`. Os detalhes estão em `docs/dev/api.md`.
 
 O serviço lê o ator com `@AuthenticationPrincipal RequestActor` e roda o trabalho com dado de tenant em `tenantContext.call(actor.scope(), ...)`. O contexto de segurança fica só no atributo da requisição e é limpo pelo Spring Security ao fim de cada uma; o escopo de tenant vale só dentro do `call`. A requisição seguinte na mesma thread não herda nada, nem depois de exceção.
 

@@ -1,11 +1,13 @@
 package io.github.okeimind.api.security;
 
 import io.github.okeimind.api.error.AccessErrorResponses;
+import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitDecision;
 import io.github.okeimind.api.ratelimit.RateLimitResponses;
 import io.github.okeimind.api.security.TargetAccountParameter.Invalid;
 import io.github.okeimind.api.security.TargetAccountParameter.Present;
+import io.github.okeimind.api.security.TargetAccountParameter.Repeated;
 import io.github.okeimind.api.security.TargetAccountParameter.Target;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
@@ -55,9 +57,9 @@ import tools.jackson.databind.json.JsonMapper;
  * conta-alvo não é consultada. O 401 não consome ficha da credencial.
  *
  * <p>A conta-alvo vem só do parâmetro de consulta {@code account_id} ({@link
- * TargetAccountParameter}). Parâmetro repetido, vazio ou fora do formato responde 422 {@code
- * validation_failed} nomeando {@code account_id}, depois da autenticação: a credencial é conferida
- * sem conta-alvo, e só a credencial aceita recebe o 422.
+ * TargetAccountParameter}). Parâmetro repetido responde 400 {@code bad_request}, e vazio ou fora do
+ * formato, 422 {@code validation_failed}, os dois nomeando {@code account_id} e depois da
+ * autenticação: a credencial é conferida sem conta-alvo, e só a aceita recebe o 400 ou o 422.
  *
  * <p>Não é bean do Spring, para o Spring Boot não o registrar também como filtro do contêiner. Age
  * só no despacho {@code REQUEST}. Não escreve em log.
@@ -113,6 +115,12 @@ final class ApiKeyAuthenticationFilter implements Filter {
       RateLimitResponses.writeHeaders(response, decided);
     }
     switch (result) {
+      case Authenticated authenticated when target instanceof Repeated ->
+          AccessErrorResponses.write(
+              AccessErrorResponses.domain(
+                  request, Paging.repeatedParameters(List.of(TargetAccountParameter.NAME))),
+              response,
+              json);
       case Authenticated authenticated when target instanceof Invalid invalid ->
           AccessErrorResponses.write(
               AccessErrorResponses.invalidParameter(

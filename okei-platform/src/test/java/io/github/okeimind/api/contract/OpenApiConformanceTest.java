@@ -41,6 +41,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.context.WebApplicationContext;
 import org.springframework.web.servlet.mvc.method.annotation.RequestMappingHandlerMapping;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -139,6 +140,32 @@ class OpenApiConformanceTest {
                 .replaceAll("\\s+", " "))
         .contains(
             "`" + Paging.OUT_OF_RANGE + "` para `limit`", "`" + Paging.TOO_LONG + "` para filtro");
+  }
+
+  /**
+   * O {@code account_id} repetido no contrato é o do código: 400 {@code bad_request} com {@code
+   * duplicate_parameter} no parâmetro e no 400, e o 422 não lista mais esse motivo.
+   */
+  @Test
+  void repeatedTargetAccountInTheContractIsABadRequest() {
+    var account = contract.root().at("/components/parameters/AccountId");
+
+    assertThat(account.path("name").asString()).isEqualTo("account_id");
+    assertThat(description(account))
+        .contains(
+            "repetido recebe 400 `bad_request` nomeando `account_id` com o motivo `"
+                + Paging.DUPLICATE_PARAMETER
+                + "`",
+            "422 `validation_failed` com o motivo `" + Paging.INVALID_FORMAT + "`");
+    assertThat(description(contract.root().at("/components/responses/BadRequest")))
+        .contains("`account_id` ou `limit` repetido", "`" + Paging.DUPLICATE_PARAMETER + "`");
+    assertThat(description(contract.root().at("/components/responses/ValidationFailed")))
+        .contains("No `account_id`, o motivo é")
+        .doesNotContain(Paging.DUPLICATE_PARAMETER);
+  }
+
+  private static String description(JsonNode node) {
+    return node.path("description").asString().replaceAll("\\s+", " ");
   }
 
   /**

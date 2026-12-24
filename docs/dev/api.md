@@ -78,7 +78,8 @@ O `/error` chamado direto pelo cliente responde 404 `not_found` em qualquer mét
 A credencial de organização indica a conta em que age pelo parâmetro de consulta `account_id`, e só por ele: cabeçalho, corpo e caminho não indicam conta. O `ApiKeyAuthenticationFilter` lê o parâmetro da query string (`TargetAccountParameter`), sem ler o corpo.
 
 - Conta de outra organização, do outro ambiente ou inexistente: 404, sem distinção. Conta desativada: 403. Credencial de conta que indica outra conta: 404.
-- `account_id` repetido (`duplicate_parameter`), vazio ou fora do formato de identificador (`invalid_format`): 422 `validation_failed` no campo `account_id`, depois da autenticação. Sem credencial válida, o 401 vem antes.
+- `account_id` repetido, também com o nome codificado: 400 `bad_request` no campo `account_id`, com o motivo `duplicate_parameter`, como o `limit` repetido. A requisição não diz qual conta o cliente quis, e não vale nem a primeira nem a última.
+- `account_id` vazio ou fora do formato de identificador: 422 `validation_failed` no campo `account_id`, com o motivo `invalid_format`. As duas recusas vêm depois da autenticação: sem credencial válida, o 401 vem antes.
 - Rota da organização (contas, credenciais e uso): a credencial de organização sem `account_id` age no escopo da organização.
 - Rota de negócio (`@RequiresTargetAccount` no método ou na classe do controller, `x-target-account: required` no contrato): a credencial de organização sem `account_id` recebe 422 `validation_failed` nomeando `account_id`, com o motivo `required`, pelo `TargetAccountInterceptor`, antes do método e de qualquer acesso a dado.
 
