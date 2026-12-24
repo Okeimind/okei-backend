@@ -1,8 +1,8 @@
 package io.github.okeimind.ops;
 
 /**
- * Tratador de um tipo de job. Cada tratador é um bean do Spring; o laço de execução reivindica só
- * os tipos que têm tratador, e dois tratadores para o mesmo tipo impedem a subida.
+ * Tratador de um tipo de job que roda numa transação só. Serve ao trabalho que fica no banco; o
+ * tratador que chama serviço externo implementa {@link PhasedJobHandler}.
  *
  * <p>{@link #handle} roda dentro da transação que o {@code TenantContext} abriu com o escopo {@code
  * account} do job. Se ele termina sem exceção, o job é concluído na mesma transação. Se lança, a
@@ -17,10 +17,7 @@ package io.github.okeimind.ops;
  * isso o tratador precisa ser idempotente no que faz fora da transação, por exemplo usando o id do
  * job como chave de idempotência.
  */
-public interface JobHandler {
-
-  /** Tipo atendido, no formato aceito por {@link JobQueue#enqueue}. */
-  String type();
+public non-sealed interface JobHandler extends TypedJobHandler {
 
   void handle(Job job) throws Exception;
 }
