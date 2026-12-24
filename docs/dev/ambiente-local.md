@@ -81,7 +81,7 @@ No perfil `local`, cada papel da aplicação lê só as credenciais que usa, em 
 
 Só o `ops` recebe a `OKEI_DB_OPS_PASSWORD`. O perfil `local` sem papel lê o arquivo do `api`. Dois papéis no mesmo processo, como em `local,api,worker`, são recusados na subida, com ou sem o perfil `local`: suba um processo por papel. A aplicação não lê o `compose.env`.
 
-Limite: as senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida: `api`, `worker` e `seal` nos dois bancos, `validator` só no principal. O processo continua com elas depois da subida. O `ops` não aplica migração e não as recebe. Fora do modo local, o perfil `local` não sobe, nenhum destes arquivos é lido, e as credenciais vêm do ambiente de cada processo.
+Limite: as senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida: `api`, `worker` e `seal` nos dois bancos, `validator` só no principal. O processo continua com elas depois da subida. O `ops` não aplica migração e não as recebe. A separação é do que cada processo carrega: os arquivos são todos do mesmo usuário da máquina, e um processo dele consegue abrir os outros. Fora do modo local, o perfil `local` não sobe, nenhum destes arquivos é lido, e as credenciais vêm do ambiente de cada processo.
 
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
 
