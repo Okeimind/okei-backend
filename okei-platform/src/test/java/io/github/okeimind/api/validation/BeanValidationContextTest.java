@@ -355,7 +355,11 @@ class BeanValidationContextTest {
           .contains("GET /v1/test/validation/broken-returns/{size}")
           .contains("HandlerMethodValidationException")
           .doesNotContain(
-              BeanValidationTestController.RETURNED, "brokenReturn", "BeanValidationTest", "Size");
+              BeanValidationTestController.RETURNED,
+              "brokenReturn",
+              "BeanValidationTest",
+              "Size",
+              "error_stack");
     }
 
     BeanValidationTestController.CALLS.set(0);
