@@ -4,7 +4,7 @@
 -- operator não tem tenant e não tem RLS: o cadastro dos operadores não pertence a organização
 -- nenhuma. A mudança do cadastro fica na própria linha (created_by, status_changed_at,
 -- status_changed_by), sem evento de trilha. created_by é nulo só no primeiro operador, criado
--- com --bootstrap. created_at e status_changed_at vêm do Clock da aplicação, sem DEFAULT do
+-- com --bootstrap (índice único parcial), e nunca é o próprio operador. created_at e status_changed_at vêm do Clock da aplicação, sem DEFAULT do
 -- relógio do banco.
 --
 -- display_name é dado pessoal em claro numa tabela sem RLS que o app_ops lê. Nasce com
@@ -28,15 +28,50 @@
 -- Os papéis de runtime leem só id e status de operator; nenhum deles grava na tabela.
 --
 -- A migração não define senha: quem cria a senha e a injeta é o ambiente, como em V1.
+--
+-- O papel roda também com um administrador do banco sem superusuário, que tem CREATEROLE,
+-- CREATEDB e BYPASSRLS e pode assumir o app_migrator. Por isso o bloco abaixo: cria o papel se ele
+-- não existe (a criação simultânea em outro banco do mesmo cluster chega como unique_violation, e
+-- não como duplicate_object); lê o pg_roles e emite ALTER ROLE só com as cláusulas que diferem,
+-- então um papel criado por outro administrador com os atributos certos passa sem que quem migra
+-- tenha ADMIN sobre ele; e confere SUPERUSER e REPLICATION sem alterar, porque só um superusuário
+-- os tira: com um dos dois, a migração falha nomeando o papel e o atributo.
 
 DO $$
+DECLARE
+  actual  record;
+  clauses text := '';
 BEGIN
   BEGIN
     CREATE ROLE app_ops;
-  EXCEPTION WHEN duplicate_object THEN
+  EXCEPTION WHEN duplicate_object OR unique_violation THEN
     NULL;
   END;
-  ALTER ROLE app_ops LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+  SELECT rolsuper, rolreplication, rolcanlogin, rolcreatedb, rolcreaterole, rolbypassrls
+    INTO actual
+    FROM pg_catalog.pg_roles
+   WHERE rolname = 'app_ops';
+  IF actual.rolsuper THEN
+    RAISE EXCEPTION 'role app_ops has the SUPERUSER attribute; remove it before this migration';
+  END IF;
+  IF actual.rolreplication THEN
+    RAISE EXCEPTION 'role app_ops has the REPLICATION attribute; remove it before this migration';
+  END IF;
+  IF NOT actual.rolcanlogin THEN
+    clauses := clauses || ' LOGIN';
+  END IF;
+  IF actual.rolcreatedb THEN
+    clauses := clauses || ' NOCREATEDB';
+  END IF;
+  IF actual.rolcreaterole THEN
+    clauses := clauses || ' NOCREATEROLE';
+  END IF;
+  IF actual.rolbypassrls THEN
+    clauses := clauses || ' NOBYPASSRLS';
+  END IF;
+  IF clauses <> '' THEN
+    EXECUTE 'ALTER ROLE app_ops' || clauses;
+  END IF;
 END
 $$;
 
@@ -53,8 +88,15 @@ CREATE TABLE public.operator (
   status_changed_at timestamptz,
   status_changed_by uuid        REFERENCES public.operator (id),
   CONSTRAINT operator_status_change_check
-    CHECK ((status_changed_at IS NULL) = (status_changed_by IS NULL))
+    CHECK ((status_changed_at IS NULL) = (status_changed_by IS NULL)),
+  CONSTRAINT operator_not_self_created_check CHECK (created_by <> id),
+  CONSTRAINT operator_status_change_after_creation_check
+    CHECK (status_changed_at >= created_at)
 );
+
+-- Só um operador sem criador: o primeiro, do --bootstrap. A ferramenta confere a tabela vazia
+-- sob a trava consultiva; o índice barra também o SQL direto.
+CREATE UNIQUE INDEX operator_bootstrap_key ON public.operator ((true)) WHERE created_by IS NULL;
 
 ALTER TABLE public.operator ALTER COLUMN display_name SET STATISTICS 0;
 

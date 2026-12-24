@@ -95,6 +95,30 @@ class OperatorBootstrapIT {
   }
 
   /**
+   * A trava sozinha: com o índice único do operador sem criador derrubado nesta preparação de
+   * teste, duas execuções simultâneas ainda criam um operador só. O índice é a segunda barreira, e
+   * esta prova mostra que a trava não depende dele. Três rodadas.
+   */
+  @RepeatedTest(3)
+  void theLockAloneKeepsTwoSimultaneousBootstrapsToOneOperator() throws Exception {
+    try (Connection admin = tool.database().admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute("DROP INDEX public.operator_bootstrap_key");
+    }
+    try {
+      twoSimultaneousBootstrapsCreateExactlyOneOperator();
+    } finally {
+      tool.clearOperators();
+      try (Connection admin = tool.database().admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute(
+            "CREATE UNIQUE INDEX operator_bootstrap_key ON public.operator ((true))"
+                + " WHERE created_by IS NULL");
+      }
+    }
+  }
+
+  /**
    * Duas execuções liberadas juntas, cada uma com a própria conexão do {@code app_ops}. Um gatilho
    * de teste segura cada {@code INSERT} em {@code operator} por meio segundo antes do {@code
    * COMMIT}: sem a trava, as duas veriam a tabela vazia e gravariam. Três rodadas.

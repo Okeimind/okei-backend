@@ -144,15 +144,21 @@ class StatisticsCatalogIT {
     }
   }
 
-  /** Operadores com nomes distintos, gravados pelo administrador: a tabela não tem RLS. */
+  /**
+   * Operadores com nomes distintos, gravados pelo administrador: a tabela não tem RLS. O primeiro
+   * fica sem criador e é o criador dos outros, porque só um operador pode ficar sem.
+   */
   private static void operators(Connection admin) throws SQLException {
+    UUID first = UUID.randomUUID();
     try (PreparedStatement statement =
         admin.prepareStatement(
-            "INSERT INTO public.operator (id, display_name, created_at) VALUES (?, ?, ?)")) {
+            "INSERT INTO public.operator (id, display_name, created_at, created_by)"
+                + " VALUES (?, ?, ?, ?)")) {
       for (int i = 0; i < 20; i++) {
-        statement.setObject(1, UUID.randomUUID());
+        statement.setObject(1, i == 0 ? first : UUID.randomUUID());
         statement.setString(2, "Operadora de teste " + i);
         statement.setObject(3, OffsetDateTime.ofInstant(NOW, ZoneOffset.UTC));
+        statement.setObject(4, i == 0 ? null : first);
         statement.addBatch();
       }
       statement.executeBatch();

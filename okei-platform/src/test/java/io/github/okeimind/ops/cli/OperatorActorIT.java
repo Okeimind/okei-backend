@@ -10,12 +10,18 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -183,6 +189,262 @@ class OperatorActorIT {
                     first.toString())
                 .exit())
         .isZero();
+  }
+
+  // Restrições da tabela, por SQL direto com o app_ops
+
+  @Test
+  void secondOperatorWithoutCreatorIsRefusedByTheIndex() throws SQLException {
+    try (Connection ops = tool.database().connectAs("app_ops");
+        Statement statement = ops.createStatement()) {
+      assertState(
+          statement,
+          "23505",
+          "INSERT INTO public.operator (id, display_name, created_at) VALUES ('"
+              + UUID.randomUUID()
+              + "', 'Sem criador', now())");
+    }
+    assertThat(tool.count("SELECT count(*) FROM public.operator WHERE created_by IS NULL"))
+        .isEqualTo(1);
+  }
+
+  @Test
+  void operatorCreatedByItselfIsRefused() throws SQLException {
+    UUID id = UUID.randomUUID();
+    try (Connection ops = tool.database().connectAs("app_ops");
+        Statement statement = ops.createStatement()) {
+      assertState(
+          statement,
+          "23514",
+          "INSERT INTO public.operator (id, display_name, created_at, created_by) VALUES ('"
+              + id
+              + "', 'Autocriada', now(), '"
+              + id
+              + "')");
+    }
+    assertThat(tool.count("SELECT count(*) FROM public.operator WHERE id = ?", id)).isZero();
+  }
+
+  @Test
+  void statusChangeBeforeTheCreationIsRefused() throws SQLException {
+    UUID second = register("Segunda");
+    try (Connection ops = tool.database().connectAs("app_ops");
+        Statement statement = ops.createStatement()) {
+      assertState(
+          statement,
+          "23514",
+          "UPDATE public.operator SET status = 'inactive',"
+              + " status_changed_at = created_at - interval '1 second', status_changed_by = '"
+              + first
+              + "' WHERE id = '"
+              + second
+              + "'");
+    }
+    assertThat(tool.rows("SELECT status FROM public.operator WHERE id = ?", second))
+        .containsExactly("active");
+  }
+
+  // Proteções do cadastro em execuções simultâneas
+
+  /**
+   * A identidade lê o operador com {@code FOR SHARE}: a inativação dele espera a ação que ele
+   * começou e só termina depois dela. A ação segura a transação por 0,6 s num gatilho de teste.
+   */
+  @Test
+  void deactivationOfAnOperatorWaitsForTheActionItIsRunning() throws Exception {
+    UUID second = register("Segunda");
+    UUID organization =
+        tool.run(
+                "create-organization",
+                "--environment",
+                "production",
+                "--name",
+                "Organização em uso",
+                "--operator",
+                second.toString())
+            .id("Organização");
+
+    List<Finished> runs =
+        concurrently(
+            "organization",
+            "UPDATE",
+            new String[] {
+              "deactivate-organization",
+              "--organization",
+              organization.toString(),
+              "--operator",
+              second.toString()
+            },
+            new String[] {
+              "deactivate-operator", "--target", second.toString(), "--operator", first.toString()
+            });
+
+    assertThat(runs.get(0).run().exit()).isZero();
+    assertThat(runs.get(1).run().exit()).isZero();
+    assertThat(runs.get(1).at())
+        .as("the deactivation ends after the action")
+        .isGreaterThan(runs.get(0).at());
+    Run after =
+        tool.run(
+            "reactivate-organization",
+            "--organization",
+            organization.toString(),
+            "--operator",
+            second.toString());
+    assertThat(after.exit()).isEqualTo(ExitCode.OPERATOR_REFUSED);
+  }
+
+  /**
+   * Os dois últimos operadores ativos inativam a si mesmos ao mesmo tempo. A identidade não as
+   * serializa, porque cada uma trava só a própria linha; quem impede que as duas passem é a trava
+   * do cadastro, e a segunda termina com {@code registry_busy}. Sobra um operador ativo.
+   */
+  @Test
+  void lastTwoActiveOperatorsDeactivatingThemselvesTogetherLeaveOneActive() throws Exception {
+    UUID second = register("Segunda");
+
+    List<Finished> runs =
+        concurrently(
+            "operator",
+            "UPDATE",
+            new String[] {
+              "deactivate-operator", "--target", first.toString(), "--operator", first.toString()
+            },
+            new String[] {
+              "deactivate-operator", "--target", second.toString(), "--operator", second.toString()
+            });
+
+    assertThat(runs.get(0).run().exit()).isZero();
+    assertThat(runs.get(1).run().exit()).isEqualTo(ExitCode.REFUSED);
+    assertThat(runs.get(1).run().err()).isEqualTo("erro: registry_busy\n");
+    assertThat(tool.count("SELECT count(*) FROM public.operator WHERE status = 'active'"))
+        .isEqualTo(1);
+  }
+
+  // Recuperação quando não sobra operador ativo
+
+  /**
+   * Por SQL direto, a credencial do {@code app_ops} inativa todos os operadores: a ferramenta
+   * recusa todo comando que exige {@code --operator}, e o {@code --bootstrap} não serve, porque a
+   * tabela não está vazia. Reativar um operador pelo mesmo SQL devolve a ferramenta ao normal.
+   */
+  @Test
+  void everyOperatorDeactivatedBySqlStopsTheToolAndReactivatingOneBringsItBack() throws Exception {
+    UUID second = register("Segunda");
+    UUID organization =
+        tool.run(
+                "create-organization",
+                "--environment",
+                "production",
+                "--name",
+                "Antes da parada",
+                "--operator",
+                first.toString())
+            .id("Organização");
+    try (Connection ops = tool.database().connectAs("app_ops");
+        Statement statement = ops.createStatement()) {
+      assertThat(
+              statement.executeUpdate(
+                  "UPDATE public.operator SET status = 'inactive', status_changed_at = now(),"
+                      + " status_changed_by = id WHERE status = 'active'"))
+          .isEqualTo(2);
+    }
+    String org = organization.toString();
+    for (UUID operator : List.of(first, second)) {
+      String id = operator.toString();
+      for (String[] command :
+          List.of(
+              new String[] {"register-operator", "--name", "Nova", "--operator", id},
+              new String[] {"deactivate-operator", "--target", id, "--operator", id},
+              new String[] {
+                "create-organization", "--environment", "sandbox", "--name", "Org", "--operator", id
+              },
+              new String[] {
+                "issue-organization-credential",
+                "--organization",
+                org,
+                "--environment",
+                "production",
+                "--operator",
+                id
+              },
+              new String[] {"deactivate-organization", "--organization", org, "--operator", id},
+              new String[] {"reactivate-organization", "--organization", org, "--operator", id})) {
+        assertThat(tool.run(command).exit()).as(command[0]).isEqualTo(ExitCode.OPERATOR_REFUSED);
+      }
+    }
+    assertThat(tool.run("register-operator", "--bootstrap", "--name", "Outra").err())
+        .isEqualTo("erro: bootstrap_refused\n");
+
+    try (Connection ops = tool.database().connectAs("app_ops");
+        Statement statement = ops.createStatement()) {
+      assertThat(
+              statement.executeUpdate(
+                  "UPDATE public.operator SET status = 'active', status_changed_at = now(),"
+                      + " status_changed_by = id WHERE id = '"
+                      + first
+                      + "'"))
+          .isEqualTo(1);
+    }
+    assertThat(
+            tool.run(
+                    "deactivate-organization",
+                    "--organization",
+                    org,
+                    "--operator",
+                    first.toString())
+                .exit())
+        .isZero();
+  }
+
+  /** Execução terminada e o instante relativo em que terminou. */
+  private record Finished(Run run, long at) {}
+
+  /**
+   * A primeira execução começa; a segunda, 150 ms depois, em outro processo da ferramenta, com um
+   * gatilho de teste que segura cada linha alterada da tabela por 0,6 s.
+   */
+  private static List<Finished> concurrently(
+      String table, String event, String[] firstArgs, String[] secondArgs) throws Exception {
+    try (Connection admin = tool.database().admin();
+        Statement statement = admin.createStatement()) {
+      statement.execute(
+          "CREATE FUNCTION public.test_actor_delay() RETURNS trigger LANGUAGE plpgsql AS"
+              + " $$ BEGIN PERFORM pg_sleep(0.6); RETURN NEW; END $$");
+      statement.execute(
+          "CREATE TRIGGER test_actor_delay BEFORE "
+              + event
+              + " ON public."
+              + table
+              + " FOR EACH ROW EXECUTE FUNCTION public.test_actor_delay()");
+    }
+    ExecutorService pool = Executors.newFixedThreadPool(2);
+    try (ConfigurableApplicationContext one = tool.open();
+        ConfigurableApplicationContext two = tool.open()) {
+      long start = System.nanoTime();
+      Future<Finished> a =
+          pool.submit(
+              () -> new Finished(OpsToolHarness.run(one, firstArgs), System.nanoTime() - start));
+      Thread.sleep(150);
+      Future<Finished> b =
+          pool.submit(
+              () -> new Finished(OpsToolHarness.run(two, secondArgs), System.nanoTime() - start));
+      return List.of(a.get(30, TimeUnit.SECONDS), b.get(30, TimeUnit.SECONDS));
+    } finally {
+      pool.shutdownNow();
+      try (Connection admin = tool.database().admin();
+          Statement statement = admin.createStatement()) {
+        statement.execute("DROP TRIGGER test_actor_delay ON public." + table);
+        statement.execute("DROP FUNCTION public.test_actor_delay()");
+      }
+    }
+  }
+
+  private static void assertState(Statement statement, String state, String sql) {
+    assertThatThrownBy(() -> statement.execute(sql))
+        .as(sql)
+        .isInstanceOfSatisfying(
+            SQLException.class, error -> assertThat(error.getSQLState()).isEqualTo(state));
   }
 
   private UUID register(String name) {

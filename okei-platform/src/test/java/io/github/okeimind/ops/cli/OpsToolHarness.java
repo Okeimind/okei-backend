@@ -206,14 +206,20 @@ public final class OpsToolHarness {
     }
   }
 
-  /** Grava um operador como administrador e devolve o id. */
+  /**
+   * Grava um operador como administrador e devolve o id. O primeiro da tabela fica sem criador,
+   * como o do {@code --bootstrap}; os seguintes têm o primeiro como criador, porque só um operador
+   * pode ficar sem.
+   */
   public UUID insertOperator(String name, String status) throws SQLException {
     UUID id = UUID.randomUUID();
     try (Connection admin = database.admin();
         PreparedStatement statement =
             admin.prepareStatement(
-                "INSERT INTO public.operator (id, display_name, status, created_at,"
-                    + " status_changed_at, status_changed_by) VALUES (?, ?, ?, ?, ?, ?)")) {
+                "INSERT INTO public.operator (id, display_name, status, created_at, created_by,"
+                    + " status_changed_at, status_changed_by)"
+                    + " VALUES (?, ?, ?, ?, (SELECT o.id FROM public.operator o"
+                    + " WHERE o.created_by IS NULL), ?, ?)")) {
       statement.setObject(1, id);
       statement.setString(2, name);
       statement.setString(3, status);
