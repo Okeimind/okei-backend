@@ -1,0 +1,132 @@
+package io.github.okeimind.shared.adapters.tsa;
+
+import static io.github.okeimind.shared.TimestampEnvironment.PRODUCTION;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.tngtech.archunit.core.domain.JavaClasses;
+import com.tngtech.archunit.core.importer.ClassFileImporter;
+import com.tngtech.archunit.core.importer.ImportOption;
+import com.tngtech.archunit.lang.syntax.ArchRuleDefinition;
+import io.github.okeimind.shared.outbound.HostLookup;
+import io.github.okeimind.shared.outbound.OutboundClients;
+import io.github.okeimind.shared.outbound.TestOutbound;
+import java.net.UnknownHostException;
+import java.util.Arrays;
+import java.util.List;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
+
+/** A URL da TSA passa pela leitura e pela guarda da saída, as mesmas dos webhooks. */
+class TsaEndpointTest {
+
+  private static final String URL = "https://tsa.example.com/tsa";
+
+  private static String anchor;
+
+  @BeforeAll
+  static void readAnchor() throws Exception {
+    TsaTestPki fixtures = TsaTestPki.get();
+    anchor = fixtures.anchorOf(fixtures.production);
+  }
+
+  private static TsaEndpoint read(String url, OutboundClients outbound) {
+    return TsaEndpoint.read(
+        PRODUCTION, new TsaProperties.Endpoint(url, List.of(anchor), null, null, null), outbound);
+  }
+
+  private static HostLookup answering(String... addresses) {
+    return host -> Arrays.stream(addresses).map(TestOutbound::address).toList();
+  }
+
+  @Test
+  void publicNameOnPort443IsAccepted() {
+    OutboundClients outbound =
+        TestOutbound.outsideLocalMode()
+            .lookup(answering("93.184.216.34", "2606:2800:220:1:248:1893:25c8:1946"))
+            .build();
+    assertThat(read(" " + URL + " ", outbound).url().toUri()).hasToString(URL);
+  }
+
+  /** Um endereço recusado na resposta basta, em qualquer posição. */
+  @ParameterizedTest
+  @CsvSource({
+    "93.184.216.34, 10.0.0.1",
+    "169.254.169.254, 93.184.216.34",
+    "93.184.216.34, 168.63.129.16",
+    "93.184.216.34, 2002:5db8:d822::"
+  })
+  void mixedDnsAnswerIsRefusedAtTheStart(String first, String second) {
+    OutboundClients outbound =
+        TestOutbound.outsideLocalMode().lookup(answering(first, second)).build();
+    assertThatThrownBy(() -> read(URL, outbound))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("okei.tsa.production.url must not point to")
+        .hasNoCause();
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "https://93.184.216.34/tsa, nor use an IP address as the host",
+    "https://2130706433/tsa, nor use an IP address as the host",
+    "https://tsa.example.internal/tsa, must not point to",
+    "https://tsa.example.com:8443/tsa, port is not in okei.outbound.ports",
+    "https://tsa/tsa, must have a domain name as the host",
+    "https://tsa.example.com/tsa#a, must not have a fragment",
+    "http://tsa.example.com/tsa, must use https"
+  })
+  void urlRefusedByTheReaderStopsTheStartWithoutRepeatingIt(String url, String message) {
+    OutboundClients outbound =
+        TestOutbound.outsideLocalMode().lookup(answering("93.184.216.34")).build();
+    assertThatThrownBy(() -> read(url, outbound))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("okei.tsa.production.url")
+        .hasMessageContaining(message)
+        .hasMessageNotContaining("example.com")
+        .hasMessageNotContaining("93.184")
+        .hasNoCause();
+  }
+
+  @Test
+  void nameThatDoesNotResolveIsRefusedAtTheStart() {
+    OutboundClients outbound =
+        TestOutbound.outsideLocalMode()
+            .lookup(host -> {
+              throw new UnknownHostException(host);
+            })
+            .build();
+    assertThatThrownBy(() -> read(URL, outbound))
+        .hasMessage("okei.tsa.production.url host could not be resolved")
+        .hasNoCause();
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"http://localhost:28318/tsa", "http://127.0.0.1:28318/tsa"})
+  void loopbackNeedsTheReleaseInTheLocalMode(String url) {
+    assertThat(read(url, TestOutbound.localMode().build()).https()).isFalse();
+    assertThatThrownBy(() -> read(url, TestOutbound.localMode().withoutLoopback().build()))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("okei.outbound.allow-loopback");
+  }
+
+  /** O adaptador não tem cópia da política, da resolução nem do cliente. */
+  @Test
+  void theAdapterHasNoAddressRuleResolverOrClientOfItsOwn() {
+    JavaClasses adapter =
+        new ClassFileImporter()
+            .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+            .importPackages("io.github.okeimind.shared.adapters.tsa");
+    assertThat(adapter.contain(TsaHttpClient.class)).isTrue();
+    ArchRuleDefinition.noClasses()
+        .should()
+        .dependOnClassesThat()
+        .haveNameMatching("java\\.net\\.(Inet.*|Socket.*|IDN)")
+        .orShould()
+        .dependOnClassesThat()
+        .resideInAnyPackage("org.apache.hc..", "java.net.http..", "javax.net..")
+        .check(adapter);
+  }
+}
