@@ -169,7 +169,8 @@ class ProofCoverageTest {
         "lápide lida antes da gravação na WORM",
         "privacy.DestructionVerifierIT#destroyingTheSameKeyTwiceWritesOneTombstoneVersion",
         "privacy.DestructionVerifierIT"
-            + "#retryingADestructionWhoseWriteTimedOutAfterBeingAppliedWritesOneVersion");
+            + "#retryingADestructionWhoseWriteTimedOutAfterBeingAppliedWritesOneVersion",
+        "privacy.DestructionVerifierIT#aFailedListingNeverWritesTheTombstone");
     control(
         "recusa de subida do worker fora da configuração automática",
         "audit.anchor.WormComplianceIT#excludingAnAutoConfigurationDoesNotTurnOffTheRefusal",
@@ -200,6 +201,9 @@ class ProofCoverageTest {
     scenario(
         "checkpoint fora de ordem",
         "audit.anchor.WormVerificationIT#keyOutOfSequenceWrittenOutsideTheJobFailsWithKeyMissing",
+        "audit.verify.CheckpointVerifierIT#previousCheckpointAlteredAfterTheNextWasStampedBreaksTheNext",
+        "audit.verify.CheckpointVerifierIT"
+            + "#lastCheckpointRedoneTenMinutesBeforeThePreviousGenTimeFailsOutOfOrder",
         "audit.verify.CheckpointVerifierIT#alteredPreviousCheckpointHashFailsTheChain",
         REWRITTEN + "lastCheckpointStampedBeforeThePreviousFailsInBothModes");
     scenario(
@@ -226,8 +230,11 @@ class ProofCoverageTest {
             + "#combinedRestoreBringsTheKeyBackAndOnlyTheWormTombstoneRemovesItAgain");
     scenario(
         "evento de destruição ausente ou forjado",
+        "audit.DestructionVerifierEventIT#eventDeletedByTheAdministratorIsASeqGapAndFailsItemThree",
         "audit.DestructionVerifierEventIT#tombstoneWithoutEventFailsOnlyWithItemThree",
-        "audit.DestructionVerifierEventIT#eventWithoutTombstoneFailsOnlyWithItemThree");
+        "audit.DestructionVerifierEventIT#eventWithoutTombstoneFailsOnlyWithItemThree",
+        "audit.verify.ChainVerifierIT"
+            + "#administratorAttackWithoutRecalculationPointsAtTheFirstInvalidEvent");
     scenario(
         "cruzamento entre contas e ambientes",
         "privacy.crypto.TrailHmacTest"
