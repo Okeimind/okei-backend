@@ -4,7 +4,7 @@ Este guia descreve o material de chave que protege o dado pessoal do signatário
 
 ## Keystore
 
-O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador da instância, porque a V1 cria os papéis.
+O keystore é uma segunda instância PostgreSQL, com credenciais próprias e migrações Flyway em `okei-platform/src/main/resources/db/keystore/`. O histórico do Flyway fica no próprio banco do keystore, separado do principal, e as versões do keystore não disputam a numeração de `db/migration`. As migrações rodam com o administrador do banco, dono dele, porque a V1 cria os papéis; ele não precisa ser superusuário, e as pré-condições estão em `docs/dev/implantacao-das-migracoes.md`.
 
 | Tabela | Colunas |
 |---|---|
@@ -14,7 +14,7 @@ O keystore é uma segunda instância PostgreSQL, com credenciais próprias e mig
 | `maintenance_run` | `task` (`signer_key_rewrite` ou `wal_cycle`), `succeeded_at` (nulo até a primeira conclusão), `pending_since`, `beat`: estado das tarefas de manutenção; a reescrita por partição não grava mais na linha `signer_key_rewrite`, e a linha `wal_cycle` guarda o ciclo de WAL (V8) |
 | `signer_key_rewrite` | `partition_remainder` (0 a 15, chave primária), `last_success_at`, `last_attempt_at`, `consecutive_failures`, `last_error_code`: estado da reescrita de cada partição; as 16 linhas nascem na V6 |
 
-A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`; a V4 tira as colunas secretas das estatísticas do planejador; a V5 cria a `maintenance_run` e os prazos de sessão do `ks_app`; a V6 particiona a `signer_key`, cria a `signer_key_rewrite` e faz o `ks_app` planejar cada comando com os valores (`plan_cache_mode = force_custom_plan`). A V7 refaz as duas `secret_column_statistics` sobre `pg_inherits`, sem travar as partições. A V8 abre a `maintenance_run` para o ciclo de WAL (`CHECK` de `task` com `wal_cycle`, `succeeded_at` nulável, `pending_since` e `beat bigint NOT NULL DEFAULT 0`, e a linha `wal_cycle`) e dá ao `ks_maintainer` os grants do WAL. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
+A V2 tira o `DELETE` direto do `ks_app` e cria a função `destroy_signer_key`; a V3 cria o papel `ks_maintainer`; a V4 tira as colunas secretas das estatísticas do planejador; a V5 cria a `maintenance_run` e os prazos de sessão do `ks_app`; a V6 particiona a `signer_key`, cria a `signer_key_rewrite` e faz o `ks_app` planejar cada comando com os valores (`plan_cache_mode = force_custom_plan`). A V7 refaz as duas `secret_column_statistics` sobre `pg_inherits`, sem travar as partições. A V8 abre a `maintenance_run` para o ciclo de WAL (`CHECK` de `task` com `wal_cycle`, `succeeded_at` nulável, `pending_since` e `beat bigint NOT NULL DEFAULT 0`, e a linha `wal_cycle`) e dá ao `ks_maintainer` os grants do WAL. A V9 confere que ele ficou com os três direitos da V8 e falha nomeando o que falta. Nenhuma tabela tem dado pessoal. Os instantes vêm do `Clock` da aplicação.
 
 | Papel | Uso | Grants |
 |---|---|---|
@@ -44,7 +44,7 @@ A leitura por `key_ref` toca só a partição dele: o plano poda as outras, e as
 
 O keystore e o `KeyService` existem só nos perfis `api`, `worker` e `seal`, que importam o `application-keystore.yml` (tamanho do pool e prazo de conexão). O pool vem de `okei.keystore.datasource.url`, `.username` e `.password`, com o papel `ks_app`; ele nunca é o `DataSource` primário, não entra no health e só abre conexão na primeira consulta. Sem URL, usuário e senha, sem nenhum `KmsPort`, ou com a URL igual à do banco principal, esses perfis não sobem. No perfil `validator` não há bean nem leitura de `okei.keystore.*`, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`, o keystore, a `KmsPort`, a `WormPort` ou o pacote `shared.adapters.worm`.
 
-Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador da instância.
+Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador do banco (`docs/dev/implantacao-das-migracoes.md`).
 
 ## Chave do signatário
 
