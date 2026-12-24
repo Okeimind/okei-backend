@@ -8,6 +8,8 @@ import archfixtures.idempotentpost.api.ExchangeController;
 import archfixtures.idempotentpost.api.RootController;
 import archfixtures.idempotentpost.api.ThingController;
 import archfixtures.idempotentpost.signing.web.SigningPageController;
+import archfixtures.variablepath.api.LiteralPathController;
+import archfixtures.variablepath.api.VariablePathController;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.shared.TestEnvironments;
 import java.util.ArrayList;
@@ -37,6 +39,9 @@ import org.springframework.web.servlet.mvc.method.RequestMappingInfoHandlerMappi
  * registrou, com os métodos HTTP e os caminhos já combinados pelo Spring MVC, e cobra de toda rota
  * que aceita {@code POST} sob {@code /v1/**} a mesma declaração que o {@link
  * IdempotentPostRuleTest} cobra das classes. Pega o que a leitura das anotações não alcançar.
+ *
+ * <p>Confere também que toda rota registrada começa por texto fixo, como o {@link
+ * LiteralFirstSegmentRuleTest} cobra das anotações.
  */
 @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
 @ApiRole
@@ -76,12 +81,27 @@ class IdempotentPostRoutesTest {
         .sum();
   }
 
-  /** Caminhos sob {@code /v1} que o contexto registrou, de qualquer método. */
-  static List<String> v1Routes(ApplicationContext context) {
+  /** Todo caminho que o contexto registrou, com as propriedades já resolvidas. */
+  static List<String> allPaths(ApplicationContext context) {
     return context.getBeansOfType(RequestMappingInfoHandlerMapping.class).values().stream()
         .flatMap(mapping -> mapping.getHandlerMethods().keySet().stream())
         .flatMap(info -> info.getPatternValues().stream())
-        .filter(ControllerMappings::isUnderV1)
+        .toList();
+  }
+
+  /** Caminhos sob {@code /v1} que o contexto registrou, de qualquer método. */
+  static List<String> v1Routes(ApplicationContext context) {
+    return allPaths(context).stream().filter(ControllerMappings::isUnderV1).toList();
+  }
+
+  /**
+   * Caminhos que não começam por texto fixo. A comparação com {@code /v1} das outras conferências
+   * só é exata sem eles.
+   */
+  static List<String> variablePaths(ApplicationContext context) {
+    return allPaths(context).stream()
+        .filter(path -> !ControllerMappings.startsWithALiteral(path))
+        .map(path -> "registered route does not start with a literal segment: " + path)
         .toList();
   }
 
@@ -101,6 +121,14 @@ class IdempotentPostRoutesTest {
     assertThat(routes(context)).isPositive();
 
     assertThat(violations(context, IdempotentPostRuleTest.EXEMPT_POSTS)).isEmpty();
+  }
+
+  /** O {@code /error} vem de uma propriedade e precisa resolver para texto fixo. */
+  @Test
+  void everyRegisteredRouteStartsWithALiteralSegment() {
+    assertThat(allPaths(context)).contains("/error", CONTROL_ROUTE);
+
+    assertThat(variablePaths(context)).isEmpty();
   }
 
   /** As iscas da regra, registradas como controllers: o Spring liga cada uma a {@code POST}. */
@@ -125,6 +153,27 @@ class IdempotentPostRoutesTest {
       List<String> found = violations(baits, IdempotentPostRuleTest.LISTED_BAIT_EXEMPTIONS);
 
       assertThat(found).containsExactlyInAnyOrderElementsOf(IdempotentPostRuleTest.BAIT_VIOLATIONS);
+    }
+  }
+
+  /** Rotas que começam por variável, curinga ou expressão, registradas como controllers. */
+  @Nested
+  @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
+  @SpringBootTest(properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+  @ApiRole
+  @Import({VariablePathController.class, LiteralPathController.class})
+  class RegisteredVariablePaths {
+
+    @Autowired private ApplicationContext baits;
+
+    @Test
+    void routesWithoutALiteralFirstSegmentAreRejected() {
+      String text = "registered route does not start with a literal segment: ";
+
+      assertThat(allPaths(baits)).contains("/v1/x", "/s/{token}");
+      assertThat(variablePaths(baits))
+          .containsExactlyInAnyOrder(
+              text + "/{version:v1}/x", text + "/{segment}/x", text + "/v?/x", text + "/*/x");
     }
   }
 
