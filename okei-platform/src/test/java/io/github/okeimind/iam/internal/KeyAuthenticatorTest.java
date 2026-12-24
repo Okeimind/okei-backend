@@ -161,12 +161,16 @@ class KeyAuthenticatorTest {
     store(known, accountCredential(known.secretHash()));
     GeneratedApiKey expired = KEYS.generate("production");
     store(expired, accountCredential(expired.secretHash(), NOW, "active", "active"));
+    GeneratedApiKey swapped = KEYS.generate("production");
+    store(swapped, accountCredential(swapped.secretHash()));
     GeneratedApiKey unknown = KEYS.generate("production");
     String secret = "." + secretOf(KEYS.generate("production"));
     Map<String, String> presented =
         Map.of(
             known.keyId(), "Bearer ak_live_" + known.keyId() + secret,
             expired.keyId(), bearer(expired).getFirst(),
+            // O segredo certo com o prefixo do outro ambiente também conta para o key_id.
+            swapped.keyId(), "Bearer ak_test_" + swapped.keyId() + "." + secretOf(swapped),
             unknown.keyId(), "Bearer ak_live_" + unknown.keyId() + secret);
 
     presented.forEach((keyId, header) -> {
