@@ -12,8 +12,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * O contrato e o changelog são publicados: sem identificador interno, chave, token, e-mail ou
- * endereço real e sem travessão. A lista de termos proibidos fica com o {@code
- * scripts/scan-forbidden-terms.sh}, porque ela não está no repositório.
+ * endereço real, tag HTML, valor em moeda ou travessão. A lista de termos proibidos fica com o
+ * {@code scripts/scan-forbidden-terms.sh}, porque ela não está no repositório.
  */
 class PublicDocsHygieneTest {
 
@@ -107,6 +107,52 @@ class PublicDocsHygieneTest {
       })
   void aDocumentationAddressATimeAndAVersionPass(String text) {
     assertThat(PublicDocs.problems("em " + text + " ")).isEmpty();
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"R$ 99,90", "R$99", "US$ 10", "€ 5", "€\u00a05", "$20", "no código `R$ 1`"})
+  void anAmountOfMoneyFails(String text) {
+    assertThat(PublicDocs.problems("custa " + text)).containsExactly("line 1: amount of money");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<span hidden>",
+        "<br>",
+        "</div>",
+        "<script",
+        "<span\nhidden>",
+        "<!-- nota -->",
+        "<?x ?>",
+        "<https://example.com>",
+        "`a` <b>x</b> `c`"
+      })
+  void anHtmlTagFails(String text) {
+    assertThat(PublicDocs.problems("linha\ntexto " + text)).contains("line 2: HTML tag");
+  }
+
+  /** As crases de um parágrafo não escondem a tag do seguinte. */
+  @Test
+  void aBacktickWithoutItsPairDoesNotHideTheTag() {
+    assertThat(PublicDocs.problems("uma ` crase\n\n<b> e outra `"))
+        .containsExactly("line 3: HTML tag");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "`Authorization: Bearer <chave>`",
+        "``a ` <chave>``",
+        "código em `duas\nlinhas <chave>`",
+        "1 < 2 e x <= 3",
+        "&lt;chave&gt;",
+        "$ref: '#/components/schemas/Error'",
+        "pattern: '^[0-9]+$'"
+      })
+  void aPlaceholderInsideCodeAComparisonAndAReferencePass(String text) {
+    assertThat(PublicDocs.problems(text)).isEmpty();
   }
 
   @ParameterizedTest

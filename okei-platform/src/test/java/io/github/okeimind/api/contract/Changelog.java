@@ -1,6 +1,8 @@
 package io.github.okeimind.api.contract;
 
+import java.time.Clock;
 import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -44,9 +46,13 @@ record Changelog(List<Entry> entries, List<String> problems) {
    * Uma mudança.
    *
    * @param lines as linhas do arquivo, sem o espaço do fim
-   * @param noticed a linha do aviso ao integrador está lá, com data válida
+   * @param notices as datas do aviso ao integrador, uma por linha de aviso com data do calendário
    */
-  record Item(String type, List<String> lines, boolean noticed) {
+  record Item(String type, List<String> lines, List<LocalDate> notices) {
+
+    boolean noticed() {
+      return !notices.isEmpty();
+    }
 
     /** Os nomes entre crases. */
     Set<String> names() {
@@ -61,6 +67,38 @@ record Changelog(List<Entry> entries, List<String> problems) {
 
   static Changelog parse(String text) {
     return new Reader(text.lines().map(String::stripTrailing).toList()).read();
+  }
+
+  /**
+   * As datas que não podem estar certas no dia do build, em UTC. A entrada tem um dia de folga,
+   * pelo fuso de quem escreve: uma no futuro obrigaria todas as seguintes a ter data igual ou
+   * maior. O aviso já foi dado, então a data dele vai da primeira entrada do changelog à da própria
+   * entrada.
+   */
+  List<String> dateProblems(Clock clock) {
+    LocalDate today = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC);
+    List<String> found = new ArrayList<>();
+    LocalDate first =
+        entries.isEmpty() ? today : Reader.date(entries.getLast().date()).orElse(today);
+    for (Entry entry : entries) {
+      Optional<LocalDate> day = Reader.date(entry.date());
+      if (day.filter(today.plusDays(1)::isBefore).isPresent()) {
+        found.add("the entry " + entry.date() + " is in the future");
+      }
+      for (LocalDate notice : entry.items().stream().flatMap(i -> i.notices().stream()).toList()) {
+        String at = "the notice " + notice + " of the entry " + entry.date();
+        if (notice.isAfter(today)) {
+          found.add(at + " is in the future");
+        }
+        if (day.filter(notice::isAfter).isPresent()) {
+          found.add(at + " is after the entry");
+        }
+        if (notice.isBefore(first)) {
+          found.add(at + " is before the first entry of the changelog");
+        }
+      }
+    }
+    return found;
   }
 
   /** Leitura linha a linha. */
@@ -133,7 +171,9 @@ record Changelog(List<Entry> entries, List<String> problems) {
         Item item = items.removeLast();
         List<String> all = new ArrayList<>(item.lines());
         all.add(line);
-        items.add(new Item(item.type(), all, item.noticed() || notice(line.strip(), item)));
+        List<LocalDate> notices = new ArrayList<>(item.notices());
+        notice(line.strip(), item).ifPresent(notices::add);
+        items.add(new Item(item.type(), all, notices));
       } else {
         problem("every line starts with '- ' and its type, or continues one with two spaces");
       }
@@ -149,7 +189,7 @@ record Changelog(List<Entry> entries, List<String> problems) {
       } else if (!NAME.matcher(line + " " + continuation()).find()) {
         problem("the line must name the operation or the component between backticks");
       }
-      items.add(new Item(type, List.of(line), false));
+      items.add(new Item(type, List.of(line), List.of()));
     }
 
     /** As linhas que continuam a atual, juntas. */
@@ -162,19 +202,19 @@ record Changelog(List<Entry> entries, List<String> problems) {
     }
 
     /** A linha do aviso, só no tipo que registra quebra e com data do calendário. */
-    private boolean notice(String line, Item item) {
+    private Optional<LocalDate> notice(String line, Item item) {
       if (!line.startsWith(NOTICE)) {
-        return false;
+        return Optional.empty();
       }
       if (!item.type().equals(INCOMPATIBLE)) {
         problem("only an " + INCOMPATIBLE + " line takes the notice to the integrator");
-        return false;
+        return Optional.empty();
       }
-      if (date(line.substring(NOTICE.length()).strip()).isEmpty()) {
+      Optional<LocalDate> day = date(line.substring(NOTICE.length()).strip());
+      if (day.isEmpty()) {
         problem("the notice to the integrator must have a date of the calendar");
-        return false;
       }
-      return true;
+      return day;
     }
 
     private static Optional<LocalDate> date(String text) {

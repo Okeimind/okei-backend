@@ -28,6 +28,15 @@ final class PublicDocs {
   private static final Pattern IPV6 =
       Pattern.compile("(?<![0-9A-Fa-f:.])[0-9A-Fa-f]*:[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*");
 
+  private static final Pattern MONEY = Pattern.compile("[$€][\\s\\u00a0]*\\d");
+
+  /** Início de tag, de fechamento, de comentário ou de instrução. */
+  private static final Pattern HTML = Pattern.compile("<[A-Za-z/!?]");
+
+  /** Código entre crases, dentro de um parágrafo: nele, {@code <chave>} é só texto. */
+  private static final Pattern CODE =
+      Pattern.compile("(?<!`)(`+)(?!`)(?:(?!\\n[ \\t]*\\n)[\\s\\S])*?(?<!`)\\1(?!`)");
+
   /** Faixas reservadas para documentação. */
   private static final Pattern DOCUMENTATION_IPV4 =
       Pattern.compile("(?:192\\.0\\.2|198\\.51\\.100|203\\.0\\.113)\\..*");
@@ -43,7 +52,18 @@ final class PublicDocs {
         problems.add("line " + number + ": " + found);
       }
     }
+    problems.addAll(html(text));
     return problems;
+  }
+
+  /** Sobre o texto inteiro, porque a tag e o código podem ocupar mais de uma linha. */
+  private static List<String> html(String text) {
+    String prose = CODE.matcher(text).replaceAll(code -> code.group().replaceAll("[^\n]", " "));
+    return HTML.matcher(prose)
+        .results()
+        .map(tag -> 1 + prose.substring(0, tag.start()).chars().filter(c -> c == '\n').count())
+        .map(line -> "line " + line + ": HTML tag")
+        .toList();
   }
 
   private static List<String> inLine(String line) {
@@ -59,6 +79,9 @@ final class PublicDocs {
     }
     if (DASH.matcher(line).find()) {
       found.add("dash");
+    }
+    if (MONEY.matcher(line).find()) {
+      found.add("amount of money");
     }
     Matcher email = EMAIL.matcher(line);
     while (email.find()) {

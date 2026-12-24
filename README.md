@@ -109,8 +109,8 @@ Toda mudança do contrato entra no `docs/api/CHANGELOG.md`, numa entrada nova co
 | `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado, conteúdo público (sem identificador interno, host real nem dado pessoal) e as convenções: datas pelo `Timestamp`, paginação, marca de conta-alvo, respostas 409, 413 e 429 e o esquema `Error`. |
 | `ContractCompatibilityTest` | O contrato contra o da versão de referência, com os `$ref` resolvidos: a tabela do que quebra e do que não quebra o integrador, e a linha `Incompatível` com o aviso. |
 | `ContractBaselineTest` | A referência é um commit, e a que não existe reprova. |
-| `ChangelogFormatTest`, `ChangelogRuleTest` | Formato do changelog; entrada nova com o nome de tudo o que mudou; histórico só de acréscimo. |
-| `PublicDocsHygieneTest` | Contrato e changelog sem identificador interno, chave, token, e-mail ou IP real e sem travessão. |
+| `ChangelogFormatTest`, `ChangelogRuleTest` | Formato e datas do changelog; entrada nova com o nome de tudo o que mudou; histórico só de acréscimo. |
+| `PublicDocsHygieneTest` | Contrato e changelog sem identificador interno, chave, token, e-mail ou IP real, tag HTML, valor em moeda ou travessão. |
 | `ContractErrorModelTest` | Respostas de erro reais (404, 405, 413 do filtro e do parser, 415, JSON malformado, tipo errado, 503 com `Retry-After`, 500, 422 cortado, recusa do Tomcat e `/error` direto) validam contra o esquema `Error`; o catálogo `x-error-codes` bate com os códigos do código nos dois sentidos. |
 | `TomcatRefusalTest` | Requisição recusada pelo Tomcat antes dos filtros sai no modelo de erro, com `X-Request-Id` gerado, sem HTML; exceção de válvula do motor sai 500 no modelo, com o id do log. |
 | `ErrorEndpointDirectCallTest` | `/error` chamado direto responde 404 em todo método; `sendError` abaixo de 400 também; 500 do `sendError` e da exceção em filtro continua 500. |

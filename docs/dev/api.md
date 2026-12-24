@@ -173,6 +173,8 @@ Até a primeira publicação do contrato, a mudança incompatível passa com uma
   Aviso ao integrador: 2026-12-24
 ```
 
+A data do aviso vai da primeira entrada do changelog até a da própria entrada, e nunca fica no futuro. A data de uma entrada pode ser, no máximo, a de amanhã em UTC. Uma entrada mais à frente travaria as seguintes, que não podem ter data menor.
+
 Quem avisa o integrador e escreve essa data é o responsável pelo produto. Quem muda o código para nesse ponto e pede o aviso. Cada linha `Incompatível` leva o seu.
 
 Depois da publicação, a referência passa a ser a versão publicada e essa saída fecha: dentro da `/v1`, mudança incompatível reprova sempre, e só uma nova versão no caminho a admite.
@@ -185,7 +187,7 @@ Depois da publicação, a referência passa a ser a versão publicada e essa sa�
 
 ### Conteúdo público
 
-O `PublicDocsHygieneTest` recusa, no contrato e no changelog, identificador interno, chave de API, token, e-mail fora de `example.com` e `.test`, IP fora das faixas de documentação e travessão.
+O `PublicDocsHygieneTest` recusa, no contrato e no changelog, identificador interno, chave de API, token, e-mail fora de `example.com` e `.test`, IP fora das faixas de documentação, tag HTML, valor em moeda e travessão. Um marcador como `<chave>` só passa dentro de crases. Nome de pessoa ou de empresa e os outros termos da lista proibida não têm conferência no CI, porque a lista não está no repositório: quem os procura é o hook local e a varredura feita antes do push.
 
 ## Testes do contrato
 
