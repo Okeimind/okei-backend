@@ -24,7 +24,7 @@ public final class TestPdfGate {
 
   /** Os da produção. */
   public static final PdfCeilings CEILINGS =
-      new PdfCeilings(500, 100_000, 16 << 20, 64L << 20, 4, 64);
+      new PdfCeilings(500, 300_000, 16 << 20, 64L << 20, 4, 64);
 
   static final long MAX_BYTES = 25L << 20;
 

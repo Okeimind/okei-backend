@@ -84,6 +84,8 @@ class ValueBudgetTest {
     assertThat(perValue(i -> "3000 3 0 R")).isEqualTo(number + listed);
     assertThat(perValue(i -> "<</A 3000/B 3 0 R>>"))
         .isGreaterThan(perValue(i -> "<</A 0/B 3 0 R>>") + number - 12);
+    // Um dos números está no vetor de fora, e os dois continuam na memória.
+    assertThat(perValue(i -> "3000 [3000 R]")).isGreaterThan(perValue(i -> "3000 [3000]"));
   }
 
   @Test
@@ -113,6 +115,25 @@ class ValueBudgetTest {
       byte[] content = pdf().body().object(4, value).table();
       assertThat(cost(content)).as(value.substring(0, 2)).isBetween(500_000L, 530_000L);
     }
+  }
+
+  /** O que o PDFBox guarda descomprimido enquanto lê conta junto com os valores. */
+  @Test
+  void whatTheLibraryKeepsDecodedIsCounted() throws IOException {
+    int size = 300_000;
+    byte[] spaces = HostilePdfs.deflate(new byte[0], " ", size);
+    assertThat(cost(HostilePdfs.objectStreamBomb(size))).as("object stream").isGreaterThan(size);
+    assertThat(cost(HostilePdfs.referenceStreamBomb(size))).as("references").isGreaterThan(size);
+    assertThat(cost(pdf().body().stream(4, "/Filter/FlateDecode", spaces).table()))
+        .as("content of one filter")
+        .isLessThan(size / 10);
+    assertThat(cost(pdf().body().stream(4, "/Filter[/FlateDecode/LZWDecode]", spaces).table()))
+        .as("content of two filters")
+        .isGreaterThan(size);
+    String predictor = "/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns " + size + ">>";
+    assertThat(cost(pdf().body().stream(4, predictor, spaces).table()))
+        .as("two rows of the predictor")
+        .isGreaterThan(2 * size);
   }
 
   /** A quantidade só limita o tempo: valores baratos cabem na memória e param nela. */

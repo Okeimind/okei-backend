@@ -31,7 +31,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 class PdfBoxExtensionPointsTest {
 
   private static final PdfLimits LIMITS =
-      new PdfLimits(500, 100_000, 5_000_000, 160L << 20, 16 << 20, 64L << 20, 4, 64);
+      new PdfLimits(500, 300_000, 5_000_000, 160L << 20, 16 << 20, 64L << 20, 4, 64);
 
   @Test
   void theReviewedVersionIsTheOneInUse() {
@@ -53,7 +53,7 @@ class PdfBoxExtensionPointsTest {
   @ParameterizedTest
   @ValueSource(ints = {1_000_000, 100})
   void aThousandFilesLeaveNoNameBehind(int values) throws Exception {
-    PdfLimits limits = new PdfLimits(500, 100_000, values, 160L << 20, 16 << 20, 64L << 20, 4, 64);
+    PdfLimits limits = new PdfLimits(500, 300_000, values, 160L << 20, 16 << 20, 64L << 20, 4, 64);
     int refused = 0;
     for (int i = 0; i < 1000; i++) {
       refused += open(HostilePdfs.ownNames("file" + i + "x", 200), limits) ? 0 : 1;

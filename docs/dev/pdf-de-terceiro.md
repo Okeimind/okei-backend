@@ -81,7 +81,7 @@ O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no h
 
 A memória é estimada valor a valor, antes de cada um ser criado. Vetor, dicionário, entrada de dicionário, número, texto, nome, objeto e fluxo somam um custo fixo pelo tipo, e o texto soma também o tamanho. O nome repetido e a referência a um objeto da tabela custam só o lugar que tomam. Os custos ficam no `ValueBudget` e são maiores que o tamanho real medido. O `PdfMemoryEstimateIT` monta, para cada tipo, o arquivo que enche o teto só com ele e o abre com 224 MiB de heap; o mesmo arquivo com uma revisão aberta junto passa com 352 MiB. Os 32 MiB que faltam para o piso são a parte de cada uso nos nomes que esperam a limpeza.
 
-A quantidade de valores só limita o tempo. Treze milhões de números de um algarismo, o que cabe num arquivo de 25 MB, abrem em menos de 3 segundos.
+A quantidade de valores e a de objetos só limitam o tempo: quem recusa pelo tamanho é a memória. Use 300.000 objetos em produção; com 100.000, uma tabela marcada de 12.000 linhas seria recusada com 126 MB. Treze milhões de números de um algarismo, o que cabe num arquivo de 25 MB, abrem em menos de 3 segundos.
 
 Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`.
 
@@ -114,17 +114,17 @@ A medida usa um corpus fora do repositório, de arquivos gerados para isso com c
 
 | Origem | Arquivos | Recusados |
 |---|---|---|
-| Três bibliotecas de PDF em JavaScript, com texto, imagem, formulário, junção e página que é uma foto | 88 | 0 |
+| Três bibliotecas de PDF em JavaScript, com texto, imagem, formulário, junção e página que é uma foto | 89 | 0 |
 | Impressão para PDF de dois navegadores | 64 | 1 |
 | Impressão do sistema operacional, de texto formatado, de texto puro e de imagem | 77 | 0 |
 | Conversor que reescreve o PDF do navegador | 27 | 0 |
 | PDFs que vêm com o sistema operacional e com aplicativos | 809 | 1 |
 
-Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 colunas com 2.800 e 5.600 linhas, documento marcado para acessibilidade, formulário com 1.000 a 2.000 campos e documento de mais de 400 páginas. A impressão de texto do sistema não terminou a tabela nem o documento longo; dela, o maior tem 120 páginas.
+Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 colunas com 2.800 e 5.600 linhas, documento marcado para acessibilidade, formulário com 1.000 a 2.000 campos e documento de mais de 400 páginas. Alguns têm medida parcial. A impressão de texto formatado do sistema não terminou a tabela nem o documento longo, e o maior dela tem 120 páginas; a de texto puro e a de imagem não geram tabela marcada nem formulário.
 
 O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido e a dos 2 KB finais não recusaram nenhum.
 
-O recusado do navegador é uma tabela marcada para acessibilidade, com 9.300 linhas e 24 MB. Nela cada célula vira dois objetos, e o arquivo passa do teto de objetos e do de memória. A tabela de 5.600 linhas, com 15 MB, usa 157 dos 160 MB e é aceita. Sem a marcação, a de 9.300 linhas tem 1,4 MB e usa menos de 1 MB. Fora essas, o maior custo do corpus é de 79 MB e o segundo produtor mais pesado chega a 24 MB.
+O recusado do navegador é uma tabela marcada para acessibilidade, com 9.300 linhas e 24 MB. Nela cada célula vira dois objetos, e o arquivo passa do teto de memória: seriam 261 MB. O motivo é `LIMIT_EXCEEDED`, e quem responde ao cliente diz que o documento é complexo demais, nunca que o arquivo é inválido. A saída é imprimir sem a marcação de acessibilidade ou dividir o documento. A tabela de 5.600 linhas, com 15 MB, usa 157 dos 160 MB e é aceita; sem a marcação ela usa 0,4 MB, e a de 9.300 linhas tem 1,4 MB e também é aceita.
 
 A digitalização por aplicativo de celular e por scanner de mesa ainda não foi medida, nem o PDF exportado por editor de texto e planilha instalados: falta amostra.
 

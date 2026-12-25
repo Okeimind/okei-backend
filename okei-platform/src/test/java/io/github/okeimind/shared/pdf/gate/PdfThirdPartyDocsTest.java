@@ -69,9 +69,14 @@ class PdfThirdPartyDocsTest {
   void theLimitsOfTheProtectionAreDeclared() {
     assertThat(section("Limites"))
         .contains("que ninguém conhece ainda", "derrubar a instância", "Nenhum dado se perde")
-        .contains("antes de cada um ser criado", "só limita o tempo");
+        .contains("antes de cada um ser criado", "só limitam o tempo");
     assertThat(section("Quantos arquivos legítimos são recusados"))
-        .contains("digitalização", "não foi medida", "teto de objetos e do de memória");
+        .contains(
+            "digitalização",
+            "não foi medida",
+            "medida parcial",
+            "sem a marcação de acessibilidade",
+            "dividir");
   }
 
   @Test

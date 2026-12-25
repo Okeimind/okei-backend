@@ -97,6 +97,24 @@ class PdfMemoryEstimateIT {
     assertThat(GateProcess.run(256, "admit", file)).startsWith("opened 1");
   }
 
+  /** Acima do teto, o motivo é o limite, e não o de arquivo inválido. */
+  @Test
+  void aTableAboveTheCeilingIsRefusedAsTooLarge() throws Exception {
+    Path file = Files.write(directory.resolve("table.pdf"), accessibleTable(9_300));
+
+    assertThat(GateProcess.run(256, "admit", file)).startsWith("LIMIT_EXCEEDED");
+  }
+
+  /** Quem recusa pelo tamanho é a memória; o teto de objetos só limita o tempo. */
+  @Test
+  void manySmallObjectsFitTheMemory() throws Exception {
+    HostilePdfs.Writer pdf = new HostilePdfs.Writer().body();
+    IntStream.range(4, 300_000).forEach(number -> pdf.object(number, "0"));
+    Path file = Files.write(directory.resolve("objects.pdf"), pdf.table());
+
+    assertThat(GateProcess.run(DOCUMENT, "admit", file)).startsWith("opened 1");
+  }
+
   /** A árvore de estrutura que um navegador escreve para uma tabela de oito colunas. */
   private static byte[] accessibleTable(int rows) {
     HostilePdfs.Writer pdf =

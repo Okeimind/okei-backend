@@ -373,7 +373,7 @@ final class BoundedPdfParser extends PDFParser {
           || stream.getInt(COSName.N) > length) {
         throw malformed();
       }
-      budget.require(expanded.getOrDefault(number, 0L));
+      budget.objectStream(expanded.getOrDefault(number, 0L));
       ObjectStreamParser parser = new ObjectStreamParser(stream, document);
       content = parser.parseAllObjects();
       objectStreams.put(number, content);

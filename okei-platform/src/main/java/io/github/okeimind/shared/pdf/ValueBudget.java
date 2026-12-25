@@ -52,6 +52,9 @@ final class ValueBudget {
   private static final int COMPRESSED = 200;
   private static final int STREAM = 160;
 
+  /** Os conjuntos de números e de valores que cada fluxo de objetos cria, mesmo com um só. */
+  private static final int OBJECT_STREAM = 480;
+
   /** Cópias do texto que coexistem enquanto o PDFBox o lê, por byte escrito no arquivo. */
   private static final int COPIES = 5;
 
@@ -125,6 +128,12 @@ final class ValueBudget {
 
   void stream() {
     add(STREAM);
+  }
+
+  /** O conteúdo fica descomprimido só durante a leitura. */
+  void objectStream(long decoded) {
+    add(OBJECT_STREAM);
+    require(decoded);
   }
 
   /** O conteúdo decodificado da tabela em fluxo fica na heap enquanto as entradas são criadas. */
