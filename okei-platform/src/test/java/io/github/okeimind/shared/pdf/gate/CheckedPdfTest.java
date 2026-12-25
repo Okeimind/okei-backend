@@ -63,12 +63,19 @@ class CheckedPdfTest {
 
   /** O conteúdo da página 2 só é lido por quem percorre o arquivo inteiro. */
   private static byte[] bombOnTheSecondPage() {
+    return bombOnTheSecondPage(17);
+  }
+
+  private static byte[] bombOnTheSecondPage(int megabytes) {
     return new HostilePdfs.Writer()
             .object(1, "<</Type/Catalog/Pages 2 0 R>>")
             .object(2, "<</Type/Pages/Kids[3 0 R 4 0 R]/Count 2>>")
             .object(3, "<</Type/Page/Parent 2 0 R>>")
             .object(4, "<</Type/Page/Parent 2 0 R/Contents 5 0 R>>")
-            .stream(5, "/Filter/FlateDecode", HostilePdfs.deflate(new byte[0], " ", 17 << 20))
+            .stream(
+                5,
+                "/Filter/FlateDecode",
+                HostilePdfs.deflate(new byte[0], " ", (long) megabytes << 20))
             .table();
   }
 
@@ -103,7 +110,7 @@ class CheckedPdfTest {
                 () -> use.reopen(TestPdfGate.inFile(content), digest, TestPdfGate.CEILINGS))
             .isInstanceOf(PdfDigestMismatchException.class);
       }
-      PdfIntake unrecorded = TestPdfGate.inFile(content);
+      PdfIntake unrecorded = TestPdfGate.inFile(bombOnTheSecondPage(256));
       assertThatThrownBy(() -> use.reopen(unrecorded, null, TestPdfGate.CEILINGS))
           .isInstanceOf(PdfDigestMismatchException.class);
       assertThatThrownBy(unrecorded::finish).isInstanceOf(IllegalStateException.class);

@@ -25,7 +25,9 @@ class PdfBombMemoryIT {
   @Test
   void theWidthOfAReferenceIsCheckedBeforeTheRowIsReserved() throws Exception {
     for (String widths :
-        new String[] {"[2000000000 1 0]", "[1 2000000000 0]", "[1 1 2000000000]"}) {
+        new String[] {
+          "[1000000000 1 0]", "[2000000000 1 0]", "[1 2000000000 0]", "[1 1 2000000000]"
+        }) {
       Path file =
           Files.write(
               directory.resolve("row.pdf"),
