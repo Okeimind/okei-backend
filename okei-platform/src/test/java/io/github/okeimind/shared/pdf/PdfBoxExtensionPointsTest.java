@@ -23,7 +23,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * O que a leitura limitada supõe do interior do PDFBox. Uma versão nova quebra este teste de
- * propósito: antes de trocar o número, rode o {@code PdfMemoryTest}, leia no fonte se todo fluxo do
+ * propósito: antes de trocar o número, rode o {@code PdfSixBombsIT}, leia no fonte se todo fluxo do
  * arquivo ainda nasce em {@code parseCOSStream}, se todo valor passa por {@code parseDirObject} e
  * onde os nomes ficam guardados, e procure caminho novo que descomprima ou aloque por fora deles.
  */

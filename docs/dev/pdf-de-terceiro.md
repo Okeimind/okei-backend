@@ -100,6 +100,24 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 
 Há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Uma tolerância nova entra do mesmo jeito, com nome e teste, e nunca pelo modo tolerante da biblioteca.
 
+## Quantos arquivos legítimos são recusados
+
+A medida usa um corpus fora do repositório, de arquivos gerados para isso com conteúdo inventado e de PDFs que já vêm com o sistema operacional. Toda recusa é lida e classificada, e a de um produtor que os clientes usam precisa virar tolerância com nome ou limite escrito aqui.
+
+| Origem | Arquivos | Recusados |
+|---|---|---|
+| Três bibliotecas de PDF em JavaScript, com texto, imagem, formulário, junção e página que é uma foto | 75 | 0 |
+| Impressão para PDF de dois navegadores | 50 | 0 |
+| Impressão do sistema operacional, de texto formatado, de texto puro e de imagem | 75 | 0 |
+| Conversor que reescreve o PDF do navegador | 25 | 0 |
+| PDFs que vêm com o sistema operacional e com aplicativos | 809 | 1 |
+
+O recusado é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela não recusou nenhum. Os arquivos gerados têm de 1 a 162 páginas.
+
+A digitalização por aplicativo de celular e por scanner de mesa ainda não foi medida, nem o PDF exportado por editor de texto e planilha instalados: falta amostra.
+
+Para repetir, aponte `-Dokei.pdf.corpus` para um diretório com um subdiretório por produtor e rode o `DifferentialCorpusIT`. Ele abre cada arquivo pelas duas entradas, compara o conteúdo, escreve `relatorio.tsv` e falha com uma recusa que não esteja em `classificacao.tsv`.
+
 ## Memória dos nomes
 
 O PDFBox guarda num mapa estático cada nome que lê e nunca o esvazia. Sem limpeza, 200 arquivos com 20 mil nomes próprios cada deixam 579 MiB presos, aceitos ou recusados.
@@ -108,4 +126,4 @@ O mapa é limpo quando o último documento aberto fecha. Com carga contínua ess
 
 ## Trocar a versão do PDFBox
 
-A proteção usa métodos `protected` da biblioteca. O `PdfBoxExtensionPointsTest` prende a versão conferida e quebra de propósito quando ela muda. Antes de trocar o número, rode o `PdfMemoryTest`, que abre as bombas de verdade num processo filho, e leia no fonte se todo fluxo, todo valor e todo nome ainda passam pelos métodos que o `BoundedPdfParser` redefine.
+A proteção usa métodos `protected` da biblioteca. O `PdfBoxExtensionPointsTest` prende a versão conferida e quebra de propósito quando ela muda. Antes de trocar o número, rode o `PdfSixBombsIT`, que abre as bombas de verdade num processo filho, e o `DifferentialCorpusIT` com um corpus, e leia no fonte se todo fluxo, todo valor e todo nome ainda passam pelos métodos que o `BoundedPdfParser` redefine.
