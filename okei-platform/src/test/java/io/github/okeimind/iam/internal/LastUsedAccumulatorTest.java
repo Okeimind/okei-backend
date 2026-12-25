@@ -43,6 +43,12 @@ class LastUsedAccumulatorTest {
   private static final int PER_THREAD = 8_192;
   private static final int ROUNDS = 3;
 
+  /** Pares de usos seguidos, cada par esperado na gravação antes do próximo. */
+  private static final int PAIRS = 100_000;
+
+  /** Depois disto, o uso que não chegou à gravação conta como perdido. */
+  private static final Duration LOST = Duration.ofSeconds(5);
+
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
 
   private record Write(TenantScope scope, UUID credentialId, Instant lastUsed) {}
@@ -232,6 +238,52 @@ class LastUsedAccumulatorTest {
   }
 
   // Volume
+
+  /**
+   * Cada uso precisa chegar à gravação antes do seguinte, para a perda de um só aparecer: no teste
+   * de volume, ela só aparece quando cai no maior de todos. O segundo uso de cada par chega
+   * enquanto a rodada retira o primeiro.
+   */
+  @Test
+  void aUseNotedWhileTheRoundTakesThePreviousOneIsWritten() throws Exception {
+    RequestActor actor = accountActor();
+    Rows rows = new Rows();
+    LastUsedAccumulator accumulator = new LastUsedAccumulator(rows, registry);
+    AtomicBoolean done = new AtomicBoolean();
+    ExecutorService thread = Executors.newSingleThreadExecutor();
+    try {
+      Future<?> flusher =
+          thread.submit(() -> {
+            while (!done.get()) {
+              accumulator.flush();
+            }
+          });
+      for (int pair = 1; pair <= PAIRS; pair++) {
+        Instant last = NOW.plusMillis(2L * pair + 1);
+        accumulator.authenticated(actor, NOW.plusMillis(2L * pair));
+        accumulator.authenticated(actor, last);
+
+        assertThat(written(rows, actor, last)).as("par %d", pair).isTrue();
+      }
+      done.set(true);
+      flusher.get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+    } finally {
+      done.set(true);
+      thread.shutdownNow();
+      assertThat(thread.awaitTermination(LIMIT.toSeconds(), TimeUnit.SECONDS)).isTrue();
+    }
+  }
+
+  private static boolean written(Rows rows, RequestActor actor, Instant expected) {
+    long deadline = System.nanoTime() + LOST.toNanos();
+    while (!expected.equals(rows.values.get(actor.credentialId()))) {
+      if (System.nanoTime() > deadline) {
+        return false;
+      }
+      Thread.onSpinWait();
+    }
+    return true;
+  }
 
   /** Os instantes de cada thread, por credencial, sorteados com semente fixa. */
   private static int[][] offsets(int round) {
