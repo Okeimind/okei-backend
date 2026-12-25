@@ -178,8 +178,8 @@ class OperatorDocsTest {
         .contains("permissão 600")
         .doesNotContain("SPRING_DATASOURCE_PASSWORD=<");
     assertThat(localEnvironment)
-        .contains("Limite do perfil `local`")
-        .contains("inclusive a do `app_ops`");
+        .contains("Só o `ops` recebe a `OKEI_DB_OPS_PASSWORD`")
+        .doesNotContain("inclusive a do `app_ops`");
   }
 
   @Test

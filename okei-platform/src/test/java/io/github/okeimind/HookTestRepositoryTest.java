@@ -1,0 +1,150 @@
+package io.github.okeimind;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+import org.opentest4j.AssertionFailedError;
+import org.opentest4j.TestAbortedException;
+
+/**
+ * O que acontece com os testes dos hooks sem um executável de que eles precisam e com um hook que
+ * não termina.
+ */
+class HookTestRepositoryTest {
+
+  private static final String MISSING = "okei-executavel-ausente";
+  private static final Duration CEILING = Duration.ofSeconds(5);
+
+  @TempDir Path repo;
+  @TempDir Path outside;
+
+  @Test
+  void aMissingExecutableFailsInCi() {
+    assertThatThrownBy(() -> HookTestRepository.requireOnPath(MISSING, true))
+        .isInstanceOf(AssertionFailedError.class)
+        .hasMessageContaining(MISSING + " não está no PATH");
+  }
+
+  @Test
+  void aMissingExecutableSkipsOutsideCi() {
+    assertThatThrownBy(() -> HookTestRepository.requireOnPath(MISSING, false))
+        .isInstanceOf(TestAbortedException.class)
+        .hasMessageContaining(MISSING + " não está no PATH");
+  }
+
+  @Test
+  void anExecutableOnThePathIsAccepted() {
+    assertThatCode(() -> HookTestRepository.requireOnPath("bash", true)).doesNotThrowAnyException();
+  }
+
+  /** Um hook parado não gasta CPU, então o limite de CPU da medida não o encerra. */
+  @Test
+  void aSleepingHookIsEndedAtTheCeiling() throws Exception {
+    Path pids = outside.resolve("pids");
+
+    assertEndedAtTheCeiling(
+        """
+        echo "antes de parar"
+        sleep 300 &
+        echo "$$ $!" >"%s"
+        wait
+        """
+            .formatted(pids),
+        "antes de parar");
+
+    assertThat(alive(pids)).isEmpty();
+  }
+
+  /** O hook e o git terminam, e o filho que ficou sem pai mantém a saída aberta. */
+  @Test
+  void aChildHoldingTheOutputOfAFinishedHookIsEndedAtTheCeiling() throws Exception {
+    Path pids = outside.resolve("pids");
+
+    HookTestRepository git =
+        assertEndedAtTheCeiling(
+            """
+            sleep 300 &
+            echo "$!" >"%s"
+            echo "hook terminado"
+            exit 0
+            """
+                .formatted(pids),
+            "hook terminado");
+
+    assertThat(alive(pids)).isEmpty();
+    assertThat(git.lastCommitSubject()).isEqualTo("teste do teto");
+  }
+
+  @Test
+  void theExitCodeAndTheOutputOfTheCommandAreKept() throws Exception {
+    HookTestRepository git = HookTestRepository.create(repo, outside);
+
+    assertThat(git.run(List.of("bash", "-c", "echo saída; echo erro >&2; exit 7")))
+        .isEqualTo(new CappedCommand.Result(7, "saída\nerro\n"));
+    assertThat(git.run(List.of("bash", "-c", "kill -TERM $$")).exitCode()).isEqualTo(128 + 15);
+  }
+
+  /** Um teste que só espera código diferente de zero não pode passar sem o comando. */
+  @Test
+  void aCommandThatDoesNotStartIsAnException() {
+    assertThatThrownBy(() -> CappedCommand.run(new ProcessBuilder(MISSING, "argumento")))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith(
+            "O comando não começou: [" + MISSING + ", argumento]: No such file");
+  }
+
+  /** Faz um commit que passa pelo hook dado e confere que o teto o encerrou. */
+  private HookTestRepository assertEndedAtTheCeiling(String hook, String output) throws Exception {
+    HookTestRepository git = HookTestRepository.create(repo, outside);
+    Path hooks = Files.createDirectory(outside.resolve("hooks"));
+    Files.writeString(hooks.resolve("commit-msg"), "#!/usr/bin/env bash\n" + hook);
+    assertThat(hooks.resolve("commit-msg").toFile().setExecutable(true)).isTrue();
+    // Só o hook deste teste, sem o pre-commit instalado, que precisa do gitleaks
+    List<String> commit =
+        List.of(
+            "git",
+            "-c",
+            "core.hooksPath=" + hooks,
+            "commit",
+            "--allow-empty",
+            "-m",
+            "teste do teto");
+
+    // O sleep dos hooks dura 300 s: sem o teto, a chamada estoura este limite
+    assertTimeoutPreemptively(
+        Duration.ofSeconds(60),
+        () ->
+            assertThatThrownBy(() -> git.run(commit, Map.of(), Set.of(), CEILING))
+                .isInstanceOf(AssertionFailedError.class)
+                .hasMessageContaining("O teto de 5 s encerrou o comando e os filhos dele: [git, ")
+                .hasMessageContaining(output));
+    return git;
+  }
+
+  /** Os processos que o hook anotou e que ainda estão vivos, com uma espera curta pelo fim. */
+  private static List<Long> alive(Path pids) throws Exception {
+    List<Long> noted =
+        Stream.of(Files.readString(pids).strip().split(" ")).map(Long::valueOf).toList();
+    List<Long> alive = noted;
+    for (int attempt = 0; attempt < 50 && !alive.isEmpty(); attempt++) {
+      Thread.sleep(100);
+      alive =
+          noted.stream()
+              .filter(pid -> ProcessHandle.of(pid).map(ProcessHandle::isAlive).orElse(false))
+              .toList();
+    }
+    return alive;
+  }
+}

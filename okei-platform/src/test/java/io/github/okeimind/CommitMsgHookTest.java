@@ -1,9 +1,8 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,9 +23,9 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Exercita scripts/commit-msg.sh, instalado por scripts/install-hooks.sh junto com o pre-commit,
- * num repositório git temporário. Os casos de commit passam pelo pre-commit antes, então o teste
- * precisa de git, bash e gitleaks no PATH; sem o gitleaks ele é pulado, como o {@link
- * PreCommitHookTest}.
+ * num repositório git temporário. Precisa de git e bash no PATH. Os casos de commit passam pelo
+ * pre-commit antes e precisam também do gitleaks: sem ele são pulados, e com CI=true reprovam, como
+ * o {@link PreCommitHookTest}. Os que chamam só o hook ou o script de regras rodam sem ele.
  *
  * <p>Os casos de atribuição a IA usam commits-isca: cada um tenta gravar uma linha que uma regra de
  * scripts/check-ai-attribution.sh precisa recusar, e os controles positivos trazem mensagens
@@ -42,8 +41,7 @@ class CommitMsgHookTest {
 
   @BeforeEach
   void createRepositoryWithHooks() throws Exception {
-    assumeTrue(HookTestRepository.onPath("git"), "git não está no PATH");
-    assumeTrue(HookTestRepository.onPath("gitleaks"), "gitleaks não está no PATH");
+    HookTestRepository.requireOnPath("git");
     git = HookTestRepository.create(repo, outside);
     term = git.term();
     Files.writeString(repo.resolve("nota.txt"), "conteúdo neutro\n");
@@ -510,16 +508,93 @@ class CommitMsgHookTest {
   }
 
   private Path verbose(String name, int before, int after) throws Exception {
+    return verbose(
+        name, "feito com o " + "o ".repeat(40_000), before, "com o o o ".repeat(50_000), after);
+  }
+
+  /** Mensagem com até {@code before} bytes antes da linha de corte e {@code after} depois. */
+  private Path verbose(String name, String text, int before, String diff, int after)
+      throws Exception {
     Path message = outside.resolve(name);
     Files.write(
         message,
         concat(
-            atMost("feito com o " + "o ".repeat(40_000), before - 100),
-            atMost(
-                "\n# ------------------------ >8 ------------------------\n"
-                    + "com o o o ".repeat(50_000),
-                after)));
+            atMost(text, before - 100),
+            atMost("\n# ------------------------ >8 ------------------------\n" + diff, after)));
     return message;
+  }
+
+  /**
+   * O hook inteiro, na forma verbosa maior de cada mensagem: 64 KiB antes da linha de corte e 512
+   * KiB depois. O script de regras já tem a medida dele; esta pega também o custo do que o próprio
+   * hook faz com a mensagem e com o diff.
+   */
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("inputsAtTheSizeLimit")
+  void theWholeHookGrowsLinearlyUnderLoad(String shape, String text) throws Exception {
+    try (CpuGrowth.Load load = new CpuGrowth.Load()) {
+      assertLinear(shape, hookGrowth(repo.resolve(".git/hooks/commit-msg"), text));
+    }
+  }
+
+  /**
+   * Controle da medida do hook inteiro: uma expressão de custo quadrático no próprio hook, sobre a
+   * mensagem ou sobre o arquivo todo, reprova. No arquivo todo, que é oito vezes maior, a expressão
+   * começa a casar em menos posições, para a entrada pequena caber no limite de CPU da medida.
+   */
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({"mensagem antes da linha de corte,$message,1", "arquivo inteiro,$1,64"})
+  void aQuadraticExpressionInTheHookIsNotLinear(String where, String file, int every)
+      throws Exception {
+    Path scripts = Files.createDirectory(outside.resolve("hook-quadratico"));
+    Files.copy(
+        HookTestRepository.scripts().resolve("check-ai-attribution.sh"),
+        scripts.resolve("check-ai-attribution.sh"));
+    String original = Files.readString(HookTestRepository.scripts().resolve("commit-msg.sh"));
+    String anchor = "blocked=0\n";
+    assertThat(original).containsOnlyOnce(anchor);
+    Path hook = scripts.resolve("commit-msg.sh");
+    Files.writeString(
+        hook, original.replace(anchor, "perl -lne '/=[=-]*[^=-]/' \"" + file + "\"\n" + anchor));
+
+    String rule = ("=" + "-".repeat(every - 1)).repeat(70_000 / every);
+
+    CpuGrowth growth = hookGrowth(hook, rule);
+
+    assertThat(growth.linear()).as("%s: %s", where, growth).isFalse();
+  }
+
+  /**
+   * CPU do hook com a mensagem verbosa de 8 KiB e com a de 64 KiB, sem a de uma mensagem mínima: o
+   * hook sobe o perl três vezes, e esse custo fixo esconderia o crescimento.
+   */
+  private CpuGrowth hookGrowth(Path hook, String text) throws Exception {
+    // Uma sequência só: a segunda metade não tem o prefixo do texto, em que uma expressão lenta
+    // acharia logo o fim da sequência
+    String unbroken = text.substring(text.length() / 2);
+    String diff = text + unbroken.repeat(DIFF_LIMIT / unbroken.length() + 1);
+    Path small =
+        verbose(
+            "pequena.txt", text, SIZE_LIMIT / CpuGrowth.SCALE, diff, DIFF_LIMIT / CpuGrowth.SCALE);
+    Path large = verbose("limite.txt", text, SIZE_LIMIT, diff, DIFF_LIMIT);
+    Path minimal = neutralMessage();
+    return CpuGrowth.measureAbove(
+        outside.resolve("cpu.txt"),
+        wrapper -> assertThat(measuredHook(wrapper, hook, minimal).exitCode()).isZero(),
+        wrapper -> {
+          Result hookResult = measuredHook(wrapper, hook, small);
+          assertThat(hookResult.exitCode()).as(hookResult.output()).isIn(0, 1);
+        },
+        wrapper -> {
+          Result hookResult = measuredHook(wrapper, hook, large);
+          assertThat(hookResult.exitCode())
+              .as(hookResult.output())
+              .isIn(0, 1, CpuGrowth.OUT_OF_CPU);
+        });
+  }
+
+  private Result measuredHook(List<String> wrapper, Path hook, Path message) throws Exception {
+    return git.run(CpuGrowth.join(wrapper, List.of("bash", hook.toString(), message.toString())));
   }
 
   @Test
@@ -651,6 +726,9 @@ class CommitMsgHookTest {
   /** Tamanho máximo da mensagem que o script analisa. */
   private static final int SIZE_LIMIT = 64 * 1024;
 
+  /** Tamanho do diff depois da linha de corte na medida do hook inteiro. */
+  private static final int DIFF_LIMIT = 512 * 1024;
+
   private static byte[] atMost(String text, int bytes) {
     byte[] all = text.getBytes(StandardCharsets.UTF_8);
     if (all.length <= bytes) {
@@ -680,8 +758,8 @@ class CommitMsgHookTest {
       assertLinear("pontos e hífens", growth(HookTestRepository.scripts(), MESSAGE, small, large));
     }
 
-    Result commit = git.run(List.of("git", "commit", "-F", large.toString()));
-    assertThat(commit.exitCode()).as(commit.output()).isZero();
+    Result hook = runHook(large, Map.of());
+    assertThat(hook.exitCode()).as(hook.output()).isZero();
   }
 
   private static String dotsAndHyphens(int each) {
