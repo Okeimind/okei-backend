@@ -191,8 +191,56 @@ class CredentialGrantsIT {
 
     assertThat(insertCreatedBy(ofAccount.id())).isEqualTo("1 rows");
     assertThat(insertCreatedBy(ofOrganization.id())).isEqualTo("1 rows");
+    long before = credentials();
     for (UUID refused : List.of(otherOrganization.id(), otherEnvironment.id(), UUID.randomUUID())) {
       assertThat(insertCreatedBy(refused)).isEqualTo("23503");
+    }
+    assertThat(credentials()).as("a recusa não deixa credencial").isEqualTo(before);
+  }
+
+  @Test
+  void aRevokedCreatorIsStillReferenced() throws SQLException {
+    assertThat(updateAsAdmin(ofAccount, "created_by = '" + ofOrganization.id() + "'"))
+        .isEqualTo("1 rows");
+
+    assertThat(updateAsApi(orgScope(), ofOrganization, "revoked_at = now()")).isEqualTo("1 rows");
+
+    assertThat(creatorOf(ofAccount)).isEqualTo(ofOrganization.id().toString());
+  }
+
+  /** A credencial que o operador emite não tem quem a criou, e ele não pode dizer que tem. */
+  @Test
+  void theOperatorDoesNotWriteACreator() throws SQLException {
+    UUID issued = UUID.randomUUID();
+    String insert =
+        "INSERT INTO public.api_credential (id, organization_id, environment, name, key_id,"
+            + " secret_sha256, scopes, created_at%s) VALUES ('%s', '"
+            + ORG
+            + "', 'production', 'credential', replace(gen_random_uuid()::text, '-', ''),"
+            + " sha256(gen_random_uuid()::text::bytea), ARRAY['envelopes:read'], now()%s)";
+    String creator = ", '" + ofOrganization.id() + "'";
+
+    assertThat(
+            as("app_ops", orgScope(), insert.formatted(", created_by", UUID.randomUUID(), creator)))
+        .isEqualTo(DENIED);
+    assertThat(as("app_ops", orgScope(), insert.formatted("", issued, ""))).isEqualTo("1 rows");
+
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement();
+        ResultSet row =
+            statement.executeQuery(
+                "SELECT created_by FROM public.api_credential WHERE id = '" + issued + "'")) {
+      assertThat(row.next()).isTrue();
+      assertThat(row.getString(1)).isNull();
+    }
+  }
+
+  private static long credentials() throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement();
+        ResultSet row = statement.executeQuery("SELECT count(*) FROM public.api_credential")) {
+      row.next();
+      return row.getLong(1);
     }
   }
 
@@ -356,7 +404,11 @@ class CredentialGrantsIT {
 
   /** Roda como app_api no escopo e confirma: as linhas alcançadas ou o SQLSTATE da recusa. */
   private static String asApi(Scope scope, String sql) throws SQLException {
-    try (Connection api = database.connectAs("app_api")) {
+    return as("app_api", scope, sql);
+  }
+
+  private static String as(String role, Scope scope, String sql) throws SQLException {
+    try (Connection api = database.connectAs(role)) {
       api.setAutoCommit(false);
       EnvelopeFixtures.openContext(
           api, scope.level(), scope.environment(), scope.organization(), scope.account());

@@ -119,6 +119,23 @@ class CredentialScopePolicyTest {
     }
   }
 
+  /** Na rotação, os escopos pedidos são os da antiga: sai a mesma lista, ou nada. */
+  @Test
+  void everyKindOfCreatorGrantsWhatItHasAndNothingElse() {
+    List<String> old = List.of("envelopes:read", "files:write");
+    for (RequestActor creator :
+        List.of(
+            organization("credentials:manage", "envelopes:read", "files:write"),
+            account("credentials:manage", "envelopes:read", "files:write"),
+            organizationActingForTheAccount(
+                "credentials:manage", "envelopes:read", "files:write"))) {
+      assertThat(CredentialScopePolicy.grant(creator, old)).isEqualTo(old);
+      assertThatExceptionOfType(ScopeNotGrantableException.class)
+          .isThrownBy(
+              () -> CredentialScopePolicy.grant(creator, List.of("files:write", "usage:read")));
+    }
+  }
+
   @Test
   void repeatedScopeIsGrantedOnceInTheOrderOfTheRequest() {
     assertThat(

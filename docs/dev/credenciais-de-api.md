@@ -165,7 +165,7 @@ Nos dois primeiros casos nada é gravado, e a repetição com `Idempotency-Key` 
 
 Sobra uma corrida, que nada trava: a revogação confirmada depois da nova leitura e antes do fim da transação deixa valer a gravação que já estava em curso. A janela é a duração da transação. Quem revoga uma chave vazada confere depois o que ela criou.
 
-O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca.
+O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca. O `CredentialWriteRevalidationIT` revoga a credencial e desativa a conta e a organização no banco, com a linha ainda no cache.
 
 ### Último uso
 
@@ -182,11 +182,13 @@ O valor é atrasado:
 
 O contador `okei.iam.last_used.writes` tem só o rótulo `result`: `written`, `postponed` (a gravação falhou e volta na rodada seguinte) e `missing` (o escopo não enxerga a credencial, o que não deve acontecer e sai também no log, sem identificador).
 
+O `CredentialLastUsedIT` confere no PostgreSQL a precisão do instante, o maior valor entre duas instâncias, a linha presa e o volume; o `CredentialLastUsedApiIT`, a gravação única depois de 100 requisições e a do desligamento.
+
 ### Log
 
 O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no log. O `toString()` de `PresentedKey`, `ResolvedCredential`, da entrada do cache e de `RequestActor` não mostra chave, `key_id`, hash nem identificadores. O `ApiKeyLogScanIT` manda a chave por cabeçalho, query string, caminho, corpo e `X-Request-Id`, em respostas 200 a 500 e numa exceção dentro do filtro, e confere que nenhuma linha do log JSON traz a chave, o segredo, o `key_id`, o hash nem o cabeçalho `Authorization`.
 
-### O que fica para outras stories
+### O que ainda não existe
 
 - Criar, listar, rotacionar e revogar credenciais pela API.
 
