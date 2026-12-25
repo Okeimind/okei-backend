@@ -28,7 +28,8 @@ public final class OpenPdfMain {
     try (RandomAccessRead content = new RandomAccessReadBufferedFile(Path.of(args[1]).toFile())) {
       if (args[0].equals("bounded")) {
         try (BoundedPdf pdf =
-            BoundedPdf.open(content, limits, IOUtils.createMemoryOnlyStreamCache())) {
+            BoundedPdf.open(
+                content, limits, IOUtils.createMemoryOnlyStreamCache(), HostilePdfs.CLEANUP)) {
           pdf.checkWholeFile();
           end = "opened " + pdf.pages().size();
           readContents(pdf.document());

@@ -27,35 +27,37 @@ class ParsedNamesTest {
     threads.shutdownNow();
   }
 
-  private ParsedNames names(Duration wait) {
-    return new ParsedNames(1000, wait, cleanups::incrementAndGet);
+  private final ParsedNames names = new ParsedNames(cleanups::incrementAndGet);
+
+  private void open(Duration longestWait) {
+    names.open(new NameCleanup(1000, longestWait));
   }
 
   @Test
   void theLastDocumentToCloseCleans() {
-    ParsedNames names = names(LONG);
-    names.open();
-    names.open();
+    Duration wait = LONG;
+    open(wait);
+    open(wait);
     names.read(1, 10);
 
     names.close();
     assertThat(cleanups).hasValue(0);
-    assertThat(names.retainedBytes()).isPositive();
+    assertThat(names.memory().retainedBytes()).isPositive();
 
     names.close();
     assertThat(cleanups).hasValue(1);
-    assertThat(names.retainedBytes()).isZero();
+    assertThat(names.memory().retainedBytes()).isZero();
   }
 
   /** Dois documentos sempre sobrepostos: sem a espera, a contagem nunca chegaria a zero. */
   @Test
   void aPendingCleanupHoldsNewDocumentsUntilTheOpenOnesClose() throws Exception {
-    ParsedNames names = names(LONG);
-    names.open();
-    names.open();
+    Duration wait = LONG;
+    open(wait);
+    open(wait);
     names.read(1, 5000);
 
-    CompletableFuture<Void> next = CompletableFuture.runAsync(names::open, threads);
+    CompletableFuture<Void> next = CompletableFuture.runAsync(() -> open(wait), threads);
     names.close();
     Thread.sleep(200);
     assertThat(next).isNotDone();
@@ -67,24 +69,24 @@ class ParsedNamesTest {
 
   @Test
   void belowTheThresholdNobodyWaits() throws Exception {
-    ParsedNames names = names(LONG);
-    names.open();
+    Duration wait = LONG;
+    open(wait);
     names.read(1, 10);
 
-    CompletableFuture.runAsync(names::open, threads).get(5, TimeUnit.SECONDS);
+    CompletableFuture.runAsync(() -> open(wait), threads).get(5, TimeUnit.SECONDS);
     assertThat(cleanups).hasValue(0);
   }
 
   /** Um documento lento: quem espera desiste no prazo, sem abrir e sem limpar por baixo dele. */
   @Test
   void theWaitEndsWithABusyRefusalAndNeverOpensWithoutCleaning() {
-    ParsedNames names = names(Duration.ofMillis(300));
-    names.open();
+    Duration wait = Duration.ofMillis(300);
+    open(wait);
     names.read(1, 5000);
 
     for (int i = 0; i < 2; i++) {
       long start = System.nanoTime();
-      assertThatThrownBy(names::open).isInstanceOf(PdfBusyException.class);
+      assertThatThrownBy(() -> open(wait)).isInstanceOf(PdfBusyException.class);
       assertThat(Duration.ofNanos(System.nanoTime() - start))
           .isBetween(Duration.ofMillis(290), Duration.ofSeconds(5));
     }
@@ -92,18 +94,33 @@ class ParsedNamesTest {
 
     names.close();
     assertThat(cleanups).hasValue(1);
-    names.open();
+    open(wait);
     names.close();
   }
 
-  /** Um documento aberto de dentro de outro, em outra thread, com a limpeza pendente: não trava. */
+  /** A revisão do arquivo já aberto não espera por ele mesmo. */
   @Test
-  void aDocumentOpenedInsideAnotherDoesNotBlockForever() throws Exception {
-    ParsedNames names = names(Duration.ofMillis(300));
-    names.open();
+  void aDocumentOpenedInsideAnotherDoesNotWaitForIt() {
+    assertThatThrownBy(names::openInside).isInstanceOf(IllegalStateException.class);
+    open(LONG);
     names.read(1, 5000);
 
-    CompletableFuture<Void> inner = CompletableFuture.runAsync(names::open, threads);
+    names.openInside();
+    names.close();
+    assertThat(cleanups).hasValue(0);
+    names.close();
+    assertThat(cleanups).hasValue(1);
+    assertThat(names.memory()).isEqualTo(new NameMemory(0, 0, 1));
+  }
+
+  /** Um documento aberto por engano de dentro de outro, em outra thread: espera só até o prazo. */
+  @Test
+  void aDocumentOpenedInsideAnotherDoesNotBlockForever() throws Exception {
+    Duration wait = Duration.ofMillis(300);
+    open(wait);
+    names.read(1, 5000);
+
+    CompletableFuture<Void> inner = CompletableFuture.runAsync(() -> open(wait), threads);
     assertThatThrownBy(() -> inner.get(5, TimeUnit.SECONDS))
         .hasCauseInstanceOf(PdfBusyException.class);
     names.close();
@@ -113,12 +130,12 @@ class ParsedNamesTest {
 
   @Test
   void anInterruptedWaitRefusesAndHoldsNoSlot() throws Exception {
-    ParsedNames names = names(LONG);
-    names.open();
+    Duration wait = LONG;
+    open(wait);
     names.read(1, 5000);
 
     Thread.currentThread().interrupt();
-    assertThatThrownBy(names::open)
+    assertThatThrownBy(() -> open(wait))
         .isInstanceOfSatisfying(
             PdfRefusedException.class,
             e -> assertThat(e.refusal()).isEqualTo(PdfRefusal.INTERRUPTED));

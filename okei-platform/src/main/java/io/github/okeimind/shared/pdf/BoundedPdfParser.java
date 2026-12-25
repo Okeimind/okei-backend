@@ -3,17 +3,22 @@ package io.github.okeimind.shared.pdf;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.regex.Pattern;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
 import org.apache.pdfbox.cos.COSName;
+import org.apache.pdfbox.cos.COSNull;
+import org.apache.pdfbox.cos.COSNumber;
+import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.cos.COSStream;
 import org.apache.pdfbox.filter.FilterFactory;
@@ -62,9 +67,32 @@ final class BoundedPdfParser extends PDFParser {
           COSName.JPX_DECODE,
           COSName.JBIG2_DECODE);
 
+  private static final char[] OBJECT = {'o', 'b', 'j'};
+
+  /** Quanto do fim do arquivo o PDFBox lê para achar o último {@code startxref}. */
+  private static final int TAIL = 2048;
+
+  /** O que pode haver do último {@code startxref} em diante. */
+  private static final Pattern END_OF_FILE =
+      Pattern.compile(
+          "startxref[\\x00\\t\\n\\f\\r ]+\\d+[\\x00\\t\\n\\f\\r ]+%%EOF[\\x00\\t\\n\\f\\r ]*");
+
   private final PdfLimits limits;
-  private final Set<COSObjectKey> objects = new HashSet<>();
+  private final long length;
+
+  /** Cada objeto da tabela e a seção mais nova que o define; a seção 0 é a última do arquivo. */
+  private final Map<COSObjectKey, Integer> objects = new HashMap<>();
+
+  /** Os fluxos de objetos que cada seção da tabela aponta. */
+  private final List<Set<Long>> containers = new ArrayList<>();
+
+  private final Set<Long> sectionOffsets = new HashSet<>();
+  private @Nullable Map<Long, COSObjectKey> objectOffsets;
+  private long entries;
+
   private final Map<Long, Map<COSObjectKey, @Nullable COSBase>> objectStreams = new HashMap<>();
+  private final Map<Long, Set<Long>> compressedNumbers = new HashMap<>();
+  private final Set<COSName> names = new HashSet<>();
   private long values;
   private long decoded;
   private int nesting;
@@ -74,6 +102,7 @@ final class BoundedPdfParser extends PDFParser {
       throws IOException {
     super(content, "", null, null, cache);
     this.limits = limits;
+    this.length = content.length();
     this.xrefTrailerResolver = new CountingResolver();
   }
 
@@ -81,13 +110,36 @@ final class BoundedPdfParser extends PDFParser {
 
   /** Conta as entradas antes de guardá-las. Cobre a tabela em texto e a em fluxo. */
   private final class CountingResolver extends XrefTrailerResolver {
+
+    @Override
+    public void nextXrefObj(long startBytePos, XRefType type) {
+      containers.add(new HashSet<>());
+      sectionOffsets.add(startBytePos);
+      super.nextXrefObj(startBytePos, type);
+    }
+
     @Override
     public void setXRef(COSObjectKey key, long offset) {
       countValue();
-      if (objects.add(key) && objects.size() > limits.objects()) {
+      entries++;
+      if (entries > length) {
         throw exceeded();
       }
+      if (objects.putIfAbsent(key, containers.size() - 1) == null
+          && objects.size() > limits.objects()) {
+        throw exceeded();
+      }
+      if (offset < 0) {
+        containers.getLast().add(-offset);
+      }
       super.setXRef(key, offset);
+    }
+  }
+
+  /** O nome repetido no arquivo ocupa o mapa uma vez só, e só a primeira conta. */
+  private void countName(COSName name, long bytes) {
+    if (names.add(name)) {
+      ParsedNames.SHARED.read(1, bytes);
     }
   }
 
@@ -131,7 +183,7 @@ final class BoundedPdfParser extends PDFParser {
     countValue();
     long start = source.getPosition();
     COSName name = super.parseCOSName();
-    ParsedNames.SHARED.read(1, source.getPosition() - start);
+    countName(name, source.getPosition() - start);
     return name;
   }
 
@@ -161,6 +213,9 @@ final class BoundedPdfParser extends PDFParser {
    * Toda leitura de objeto indireto passa por aqui, na abertura ou depois dela. O erro sai como
    * recusa: o PDFBox trocaria a {@link IOException} por um objeto nulo, e o objeto quebrado
    * passaria despercebido.
+   *
+   * <p>O objeto fora de fluxo é lido aqui, e não pela biblioteca, por causa do fim dele ({@link
+   * #requireEndOfObject}).
    */
   @Override
   protected synchronized COSBase parseObjectDynamically(
@@ -172,7 +227,16 @@ final class BoundedPdfParser extends PDFParser {
       if (resolving > limits.depth()) {
         throw exceeded();
       }
-      return super.parseObjectDynamically(key, requireExistingNotCompressedObj);
+      Long offset = document.getXrefTable().get(key);
+      COSObject reference = document.getObjectFromPool(key);
+      if (offset == null || offset <= 0 || !reference.isObjectNull()) {
+        return super.parseObjectDynamically(key, requireExistingNotCompressedObj);
+      }
+      COSBase value = parseObjectAt(offset, key);
+      if (value instanceof COSNull) {
+        reference.setToNull();
+      }
+      return value;
     } catch (PdfRefusedException e) {
       throw e;
     } catch (IOException | RuntimeException e) {
@@ -183,6 +247,71 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
+  private COSBase parseObjectAt(long offset, COSObjectKey key) throws IOException {
+    source.seek(offset);
+    requireObjectHeader(key);
+    COSBase value = parseDirObject();
+    if (value == null) {
+      throw malformed();
+    }
+    value.setDirect(false);
+    value.setKey(key);
+    long end = source.getPosition();
+    if (readString().equals("stream")) {
+      if (!(value instanceof COSDictionary dictionary)) {
+        throw malformed();
+      }
+      source.seek(end);
+      value = parseCOSStream(dictionary);
+    } else {
+      source.seek(end);
+    }
+    requireEndOfObject();
+    return value;
+  }
+
+  private void requireObjectHeader(COSObjectKey key) throws IOException {
+    if (readObjectNumber() != key.getNumber() || readGenerationNumber() != key.getGeneration()) {
+      throw malformed();
+    }
+    readExpectedString(OBJECT, true);
+  }
+
+  /**
+   * O objeto termina em {@code endobj}. Sem ele, só é aceito se depois do valor houver apenas
+   * espaço ou comentário até um marco que está exatamente onde a tabela diz: o cabeçalho de outro
+   * objeto ou uma seção da tabela. Assim não sobra byte que outro leitor pudesse ler como conteúdo.
+   */
+  private void requireEndOfObject() throws IOException {
+    skipSpaces();
+    long end = source.getPosition();
+    if (readString().startsWith("endobj")) {
+      return;
+    }
+    source.seek(end);
+    COSObjectKey next = objectAt(end);
+    if (next != null) {
+      requireObjectHeader(next);
+    } else if (!sectionOffsets.contains(end) || !readString().equals("xref")) {
+      throw malformed();
+    }
+  }
+
+  private @Nullable COSObjectKey objectAt(long position) {
+    if (objectOffsets == null) {
+      Map<Long, COSObjectKey> offsets = new HashMap<>();
+      document
+          .getXrefTable()
+          .forEach((key, offset) -> {
+            if (offset > 0) {
+              offsets.put(offset, key);
+            }
+          });
+      objectOffsets = offsets;
+    }
+    return objectOffsets.get(position);
+  }
+
   /**
    * Lê o fluxo de objetos inteiro com o mesmo contador. O parser que a biblioteca usaria aqui é de
    * outra classe e não passaria pelos métodos acima.
@@ -190,23 +319,67 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected @Nullable COSBase parseObjectStreamObject(long number, COSObjectKey key)
       throws IOException {
+    return objectStream(number).remove(key);
+  }
+
+  private Map<COSObjectKey, @Nullable COSBase> objectStream(long number) throws IOException {
     Map<COSObjectKey, @Nullable COSBase> content = objectStreams.get(number);
     if (content == null) {
       COSBase container = document.getObjectFromPool(getObjectKey(number, 0)).getObject();
       if (!(container instanceof COSStream stream)
-          || !GENERAL_FILTERS.containsAll(filtersOf(stream))) {
+          || !GENERAL_FILTERS.containsAll(filtersOf(stream))
+          || stream.getInt(COSName.N) > length) {
         throw malformed();
       }
-      content = new ObjectStreamParser(stream, document).parseAllObjects();
+      ObjectStreamParser parser = new ObjectStreamParser(stream, document);
+      content = parser.parseAllObjects();
       objectStreams.put(number, content);
+      compressedNumbers.put(number, parser.numbers);
     }
-    return content.remove(key);
+    return content;
+  }
+
+  /**
+   * Recusa o número de objeto que está em dois fluxos de objetos da mesma revisão: cada leitor
+   * escolhe um. O fluxo que uma revisão mais nova substituiu fica fora, porque o conteúdo de antes
+   * não está mais ao alcance desta leitura.
+   */
+  synchronized void requireEachCompressedNumberOnce() throws IOException {
+    for (int section = 0; section < containers.size(); section++) {
+      Set<Long> seen = new HashSet<>();
+      for (long container : containers.get(section)) {
+        Integer definedIn = objects.get(getObjectKey(container, 0));
+        if (definedIn == null || definedIn < section) {
+          continue;
+        }
+        objectStream(container);
+        for (long number : compressedNumbers.get(container)) {
+          countValue();
+          if (!seen.add(number)) {
+            throw malformed();
+          }
+        }
+      }
+    }
   }
 
   private final class ObjectStreamParser extends PDFObjectStreamParser {
 
+    private final Set<Long> numbers = new HashSet<>();
+
     ObjectStreamParser(COSStream stream, COSDocument document) throws IOException {
       super(stream, document);
+    }
+
+    /** O PDFBox só chama este método aqui para o cabeçalho do fluxo. */
+    @Override
+    protected long readObjectNumber() throws IOException {
+      countValue();
+      long number = super.readObjectNumber();
+      if (!numbers.add(number)) {
+        throw malformed();
+      }
+      return number;
     }
 
     @Override
@@ -220,7 +393,7 @@ final class BoundedPdfParser extends PDFParser {
       countValue();
       long start = source.getPosition();
       COSName name = super.parseCOSName();
-      ParsedNames.SHARED.read(1, source.getPosition() - start);
+      countName(name, source.getPosition() - start);
       return name;
     }
 
@@ -245,6 +418,24 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
+  /**
+   * Do último {@code startxref} em diante só há o número, {@code %%EOF} e espaço. Com outra coisa
+   * ali, alguns leitores partem de outra revisão do arquivo.
+   */
+  @Override
+  protected COSDictionary retrieveTrailer() throws IOException {
+    byte[] tail = new byte[(int) Math.min(length, TAIL)];
+    source.seek(length - tail.length);
+    source.readFully(tail);
+    source.seek(0);
+    String end = new String(tail, StandardCharsets.ISO_8859_1);
+    int start = end.lastIndexOf("startxref");
+    if (start < 0 || !END_OF_FILE.matcher(end.substring(start)).matches()) {
+      throw malformed();
+    }
+    return super.retrieveTrailer();
+  }
+
   /** Recusa qualquer {@code /Encrypt}, sem tentar senha, nem a vazia. */
   @Override
   protected void prepareDecryption() {
@@ -257,11 +448,21 @@ final class BoundedPdfParser extends PDFParser {
 
   /**
    * Mede o fluxo antes de entregá-lo. Todo fluxo do arquivo nasce aqui, inclusive o da tabela de
-   * referências, o único lido fora de um objeto.
+   * referências, o único lido fora de um objeto. Com o {@code /Length} errado, o PDFBox procura o
+   * fim do fluxo no conteúdo e troca o valor, mesmo no modo estrito; aqui o arquivo é recusado.
    */
   @Override
   protected COSStream parseCOSStream(COSDictionary dictionary) throws IOException {
+    long start = source.getPosition();
+    long declared =
+        dictionary.getDictionaryObject(COSName.LENGTH) instanceof COSNumber number
+            ? number.longValue()
+            : -1;
+    source.seek(start);
     COSStream stream = super.parseCOSStream(dictionary);
+    if (stream.getLong(COSName.LENGTH) != declared) {
+      throw malformed();
+    }
     long position = source.getPosition();
     List<COSName> filters = filtersOf(stream);
     if (resolving == 0) {
@@ -272,14 +473,35 @@ final class BoundedPdfParser extends PDFParser {
     return stream;
   }
 
-  /** Entrada de largura zero não consome byte, e a quantidade viria só do número no arquivo. */
-  private static void requireReferenceStream(COSStream stream, List<COSName> filters) {
+  /**
+   * Os números da tabela em fluxo cabem entre si e no arquivo. A largura do segundo campo, que diz
+   * onde está o objeto, é obrigatória: sem byte por entrada, a quantidade viria só do {@code
+   * /Index}. O PDFBox recusa a soma das larguras acima de 20.
+   */
+  private void requireReferenceStream(COSStream stream, List<COSName> filters) {
     COSArray widths = stream.getCOSArray(COSName.W);
     if (!GENERAL_FILTERS.containsAll(filters)
         || widths == null
-        || widths.toCOSNumberIntegerList().stream()
-            .allMatch(width -> width == null || width <= 0)) {
+        || widths.size() != 3
+        || widths.getInt(1) < 1) {
       throw malformed();
+    }
+    long size = stream.getInt(COSName.SIZE);
+    COSArray index = stream.getCOSArray(COSName.INDEX);
+    if (index == null) {
+      return;
+    }
+    long counted = 0;
+    for (int i = 0; i + 1 < index.size(); i += 2) {
+      long first = index.getInt(i);
+      long count = index.getInt(i + 1);
+      counted += count;
+      if (first < 0 || count < 0 || first + count > size) {
+        throw malformed();
+      }
+      if (counted > length) {
+        throw exceeded();
+      }
     }
   }
 

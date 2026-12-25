@@ -1,0 +1,209 @@
+package io.github.okeimind.shared.pdf;
+
+import static io.github.okeimind.shared.pdf.HostilePdfs.ascii;
+import static io.github.okeimind.shared.pdf.HostilePdfs.deflate;
+import static io.github.okeimind.shared.pdf.TestPdfs.LIMITS;
+import static io.github.okeimind.shared.pdf.TestPdfs.STREAM;
+import static io.github.okeimind.shared.pdf.TestPdfs.pdf;
+import static io.github.okeimind.shared.pdf.TestPdfs.refusal;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Map;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.Timeout;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+
+/** Cada limite, com o arquivo logo acima dele e o logo abaixo. */
+@Timeout(60)
+class PdfStructuralLimitsTest {
+
+  static Stream<Arguments> bombs() {
+    return Stream.of(
+        Arguments.of("reference stream", HostilePdfs.referenceStreamBomb(STREAM)),
+        Arguments.of("object stream", HostilePdfs.objectStreamBomb(STREAM)),
+        Arguments.of("object stream of arrays", HostilePdfs.objectStreamOfArrays(500)),
+        Arguments.of("predictor row", HostilePdfs.predictorRow(STREAM + 1)),
+        Arguments.of("predictor row overflow", HostilePdfs.predictorRow(Integer.MAX_VALUE)),
+        Arguments.of("references", HostilePdfs.manyReferences(100)),
+        Arguments.of("arrays", HostilePdfs.manyArrays(500)),
+        Arguments.of("page content", HostilePdfs.pageContentBomb(STREAM + 1)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("bombs")
+  void aBombIsRefusedAsLimitExceeded(String name, byte[] pdf) throws IOException {
+    assertThat(refusal(pdf, LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  static Stream<Arguments> justBelow() {
+    return Stream.of(
+        Arguments.of("reference stream", HostilePdfs.referenceStreamBomb(STREAM - 100)),
+        Arguments.of("object stream", HostilePdfs.objectStreamBomb(STREAM - 200)),
+        Arguments.of("object stream of arrays", HostilePdfs.objectStreamOfArrays(200)),
+        Arguments.of("arrays", HostilePdfs.manyArrays(200)),
+        Arguments.of("page content", HostilePdfs.pageContentBomb(STREAM)));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("justBelow")
+  void theSameFileBelowTheLimitOpens(String name, byte[] pdf) throws IOException {
+    assertThat(refusal(pdf, LIMITS)).isNull();
+  }
+
+  static Stream<Arguments> incoherentReferences() {
+    return Stream.of(
+        Arguments.of("offset of zero width", "/W[1 0 2]/Size 5"),
+        Arguments.of("two widths", "/W[1 4]/Size 5"),
+        Arguments.of("negative width", "/W[1 -4 2]/Size 5"),
+        Arguments.of("entry wider than 20 bytes", "/W[1 18 2]/Size 5"),
+        Arguments.of("index beyond the size", "/W[1 4 2]/Size 5/Index[0 6]"),
+        Arguments.of("negative index", "/W[1 4 2]/Size 5/Index[-1 5]"),
+        Arguments.of("negative count", "/W[1 4 2]/Size 5/Index[0 -5]"));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("incoherentReferences")
+  void referencesThatDoNotAddUpAreMalformed(String name, String entries) throws IOException {
+    HostilePdfs.Writer pdf = pdf().body();
+    assertThat(refusal(pdf.references(4, entries, pdf.rows(4, Map.of())), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /** Com o limite de objetos frouxo, vale o tamanho do arquivo: cada entrada ocupa algum byte. */
+  @Test
+  void moreReferencesThanBytesInTheFileAreRefused() throws IOException {
+    PdfLimits loose = new PdfLimits(3, 1_000_000, 1_000_000, 1 << 20, 1 << 20, 4, 8);
+    assertThat(refusal(HostilePdfs.manyReferences(100), loose))
+        .isNotEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+    assertThat(refusal(HostilePdfs.manyReferences(50_000), loose))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  @Test
+  void anObjectStreamWithMoreObjectsThanBytesInTheFileIsMalformed() throws IOException {
+    for (String entries : List.of("/N 99999/First 4", "/N -1/First 4", "/N 1/First -4", "/N 1")) {
+      HostilePdfs.Writer pdf = pdf().body().stream(5, "/Type/ObjStm" + entries, ascii("6 0 [1]"));
+      byte[] rows = pdf.rows(7, Map.of(6, new int[] {5, 0}));
+      assertThat(refusal(pdf.references(7, "/W[1 4 2]/Size 8", rows), LIMITS))
+          .as(entries)
+          .isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  @Test
+  void referencesOfZeroWidthAreRefusedBeforeBeingRead() throws IOException {
+    assertThat(refusal(HostilePdfs.zeroWidthReferences(5), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  @Test
+  void decodedBytesOfAllStreamsAreSummed() throws IOException {
+    byte[] data = deflate(new byte[0], " ", 17_000);
+    assertThat(refusal(streams(2, data), LIMITS)).isNull();
+    assertThat(refusal(streams(3, data), LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  private static byte[] streams(int count, byte[] data) {
+    HostilePdfs.Writer pdf = pdf().body();
+    for (int i = 0; i < count; i++) {
+      pdf.stream(4 + i, "/Filter/FlateDecode", data);
+    }
+    return pdf.table();
+  }
+
+  /** A bomba também não pode ficar no meio da cadeia, com um último filtro que a encolhe. */
+  @Test
+  void everyFilterOfTheChainIsMeasured() throws IOException {
+    byte[] spaces = deflate(new byte[0], " ", STREAM + 1);
+    assertThat(
+            refusal(
+                pdf().body().stream(4, "/Filter[/FlateDecode/ASCIIHexDecode]", spaces).table(),
+                LIMITS))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+    byte[] few = deflate(new byte[0], " ", 100);
+    assertThat(
+            refusal(
+                pdf().body().stream(4, "/Filter[/FlateDecode/ASCIIHexDecode]", few).table(),
+                LIMITS))
+        .isNull();
+  }
+
+  @Test
+  void chainedFiltersAreLimited() throws IOException {
+    byte[] four = hexOf(deflate(new byte[0], "", 0));
+    String chain = "/ASCIIHexDecode/FlateDecode/ASCII85Decode/RunLengthDecode";
+    assertThat(refusal(pdf().body().stream(4, "/Filter[" + chain + "]", four).table(), LIMITS))
+        .isNull();
+    assertThat(
+            refusal(
+                pdf().body().stream(4, "/Filter[" + chain + "/LZWDecode]", four).table(), LIMITS))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  private static byte[] hexOf(byte[] data) {
+    return ascii(HexFormat.of().formatHex(data) + ">");
+  }
+
+  @Test
+  void aRepeatedFilterIsRefused() throws IOException {
+    byte[] twice = deflate(deflate(ascii("x"), "", 0), "", 0);
+    assertThat(
+            refusal(
+                pdf().body().stream(4, "/Filter[/FlateDecode/FlateDecode]", twice).table(), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /** Imagem não é decodificada, mas também não esconde outro filtro nem a tabela de referências. */
+  @Test
+  void imageFiltersAreAcceptedOnlyLastAndNeverInTheStructure() throws IOException {
+    byte[] data = ascii("not an image");
+    assertThat(refusal(pdf().body().stream(4, "/Filter/DCTDecode", data).table(), LIMITS)).isNull();
+    assertThat(
+            refusal(
+                pdf().body().stream(4, "/Filter[/DCTDecode/FlateDecode]", data).table(), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+    assertThat(
+            refusal(pdf().body().references(4, "/W[1 4 2]/Size 5/Filter/DCTDecode", data), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  @Test
+  void indirectObjectsAreLimited() throws IOException {
+    assertThat(refusal(objects(20), LIMITS)).isNull();
+    assertThat(refusal(objects(21), LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  private static byte[] objects(int count) {
+    HostilePdfs.Writer pdf = pdf().body();
+    for (int i = 4; i <= count; i++) {
+      pdf.object(i, "null");
+    }
+    return pdf.table();
+  }
+
+  @Test
+  void nestingIsLimited() throws IOException {
+    assertThat(refusal(pdf().body().object(4, nested(8)).table(), LIMITS)).isNull();
+    assertThat(refusal(pdf().body().object(4, nested(9)).table(), LIMITS))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  private static String nested(int depth) {
+    return "[".repeat(depth) + "]".repeat(depth);
+  }
+
+  /** O tamanho de um fluxo aponta para outro fluxo, cujo tamanho aponta para outro, e assim vai. */
+  @Test
+  void aChainOfReferencesNeededToReadAnObjectIsLimited() throws IOException {
+    HostilePdfs.Writer pdf = pdf().body();
+    for (int i = 4; i < 19; i++) {
+      pdf.object(i, "<</Length " + (i + 1) + " 0 R>>\nstream\nx\nendstream");
+    }
+    assertThat(refusal(pdf.object(19, "1").table(), LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+}

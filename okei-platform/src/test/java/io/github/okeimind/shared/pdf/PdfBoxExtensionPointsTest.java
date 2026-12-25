@@ -99,7 +99,10 @@ class PdfBoxExtensionPointsTest {
   private static boolean open(byte[] pdf, PdfLimits limits) throws IOException {
     try (BoundedPdf opened =
         BoundedPdf.open(
-            new RandomAccessReadBuffer(pdf), limits, IOUtils.createMemoryOnlyStreamCache())) {
+            new RandomAccessReadBuffer(pdf),
+            limits,
+            IOUtils.createMemoryOnlyStreamCache(),
+            HostilePdfs.CLEANUP)) {
       opened.checkWholeFile();
       return opened.pages().size() == 1
           && COSName.CATALOG.equals(

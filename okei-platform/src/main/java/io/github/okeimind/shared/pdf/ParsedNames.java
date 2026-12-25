@@ -1,6 +1,5 @@
 package io.github.okeimind.shared.pdf;
 
-import java.time.Duration;
 import org.apache.pdfbox.cos.COSName;
 
 /**
@@ -18,19 +17,15 @@ final class ParsedNames {
   /** Custo de um nome no mapa além dos bytes dele, medido em cerca de 150 bytes. */
   private static final int NAME_OVERHEAD = 150;
 
-  static final ParsedNames SHARED =
-      new ParsedNames(64L << 20, Duration.ofSeconds(5), ParsedNames::clearPdfBoxNames);
+  static final ParsedNames SHARED = new ParsedNames(ParsedNames::clearPdfBoxNames);
 
-  private final long pendingAbove;
-  private final Duration longestWait;
   private final Runnable clear;
 
   private int open;
   private long retained;
+  private long cleanups;
 
-  ParsedNames(long pendingAbove, Duration longestWait, Runnable clear) {
-    this.pendingAbove = pendingAbove;
-    this.longestWait = longestWait;
+  ParsedNames(Runnable clear) {
     this.clear = clear;
   }
 
@@ -39,12 +34,12 @@ final class ParsedNames {
    *
    * @throws PdfBusyException se os documentos abertos não fecharem dentro do prazo
    */
-  synchronized void open() {
-    long deadline = System.nanoTime() + longestWait.toNanos();
-    while (open > 0 && retained > pendingAbove) {
+  synchronized void open(NameCleanup cleanup) {
+    long deadline = System.nanoTime() + cleanup.longestWait().toNanos();
+    while (open > 0 && retained > cleanup.pendingAbove()) {
       long left = deadline - System.nanoTime();
       if (left <= 0) {
-        throw new PdfBusyException();
+        throw new PdfBusyException(PdfBusyException.Reason.CLEANUP);
       }
       try {
         wait(Math.max(1, left / 1_000_000));
@@ -56,7 +51,21 @@ final class ParsedNames {
     open++;
   }
 
-  /** Soma o que os nomes lidos ocupam no mapa. Nome repetido conta de novo: o valor é um teto. */
+  /**
+   * Registra um documento aberto enquanto outro do mesmo uso segue aberto. Não espera: a limpeza
+   * pendente depende do fechamento do primeiro, e os dois ficariam parados até o prazo.
+   */
+  synchronized void openInside() {
+    if (open == 0) {
+      throw new IllegalStateException("No PDF is open");
+    }
+    open++;
+  }
+
+  /**
+   * Soma o que os nomes lidos ocupam no mapa. O nome que está em dois documentos conta duas vezes:
+   * o valor é um teto.
+   */
   synchronized void read(long names, long bytes) {
     retained += names * NAME_OVERHEAD + bytes;
   }
@@ -67,12 +76,13 @@ final class ParsedNames {
     if (open == 0) {
       clear.run();
       retained = 0;
+      cleanups++;
       notifyAll();
     }
   }
 
-  synchronized long retainedBytes() {
-    return retained;
+  synchronized NameMemory memory() {
+    return new NameMemory(open, retained, cleanups);
   }
 
   /** O método do PDFBox está marcado para sair na versão 4. */

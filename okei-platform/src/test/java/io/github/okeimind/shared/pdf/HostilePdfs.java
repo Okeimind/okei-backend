@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Map;
 import java.util.TreeMap;
@@ -17,6 +18,9 @@ import java.util.zip.DeflaterOutputStream;
 public final class HostilePdfs {
 
   private static final String PAGE = "<</Type/Page/Parent 2 0 R/MediaBox[0 0 100 100]>>";
+
+  /** Os valores de produção. */
+  public static final NameCleanup CLEANUP = new NameCleanup(64L << 20, Duration.ofSeconds(5));
 
   private HostilePdfs() {}
 
@@ -177,6 +181,29 @@ public final class HostilePdfs {
       out.writeBytes(data);
       out.writeBytes(ascii("\nendstream\nendobj\n"));
       return this;
+    }
+
+    /** Um objeto da tabela, sem o {@code endobj}. */
+    Writer unended(int number, String content) {
+      offsets.put(number, out.size());
+      return raw(number + " 0 obj\n" + content);
+    }
+
+    /** O objeto continua no corpo e a tabela diz que o número está livre. */
+    Writer free(int number) {
+      offsets.remove(number);
+      return this;
+    }
+
+    /** Fecha o arquivo e acrescenta uma revisão que redefine um objeto. */
+    byte[] update(int number, String content) {
+      int previous = out.size();
+      table();
+      object(number, content);
+      int start = out.size();
+      raw("xref\n" + number + " 1\n" + "%010d 00000 n \n".formatted(offsets.get(number)));
+      raw("trailer\n<</Size " + (offsets.lastKey() + 1) + "/Root 1 0 R/Prev " + previous + ">>\n");
+      return end(start);
     }
 
     /** Escreve bytes que nenhuma tabela aponta. */

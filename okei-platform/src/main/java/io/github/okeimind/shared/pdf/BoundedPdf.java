@@ -33,12 +33,15 @@ import org.jspecify.annotations.Nullable;
  */
 public final class BoundedPdf implements AutoCloseable {
 
+  private final BoundedPdfParser parser;
   private final PDDocument document;
   private final RandomAccessRead content;
   private final PdfLimits limits;
   private final AtomicBoolean closed = new AtomicBoolean();
 
-  private BoundedPdf(PDDocument document, RandomAccessRead content, PdfLimits limits) {
+  private BoundedPdf(
+      BoundedPdfParser parser, PDDocument document, RandomAccessRead content, PdfLimits limits) {
+    this.parser = parser;
     this.document = document;
     this.content = content;
     this.limits = limits;
@@ -53,20 +56,51 @@ public final class BoundedPdf implements AutoCloseable {
    * @throws IOException se o começo do conteúdo não puder ser lido
    */
   public static BoundedPdf open(
+      RandomAccessRead content,
+      PdfLimits limits,
+      StreamCacheCreateFunction cache,
+      NameCleanup cleanup)
+      throws IOException {
+    return open(content, limits, cache, () -> ParsedNames.SHARED.open(cleanup));
+  }
+
+  /**
+   * Abre outro PDF enquanto este segue aberto, sem esperar a limpeza da memória dos nomes, que
+   * depende do fechamento deste. Vale para uma revisão do mesmo arquivo.
+   *
+   * @throws PdfRefusedException se o arquivo for recusado
+   * @throws IOException se o começo do conteúdo não puder ser lido
+   */
+  public BoundedPdf openInside(
       RandomAccessRead content, PdfLimits limits, StreamCacheCreateFunction cache)
+      throws IOException {
+    return open(
+        content,
+        limits,
+        cache,
+        () -> {
+          if (closed.get()) {
+            throw new IllegalStateException("The outer PDF is closed");
+          }
+          ParsedNames.SHARED.openInside();
+        });
+  }
+
+  private static BoundedPdf open(
+      RandomAccessRead content, PdfLimits limits, StreamCacheCreateFunction cache, Runnable count)
       throws IOException {
     boolean opened = false;
     try {
-      ParsedNames.SHARED.open();
+      count.run();
     } catch (RuntimeException e) {
       content.close();
       throw e;
     }
     try {
       requireHeader(content);
-      PDDocument document = parse(content, limits, cache);
+      BoundedPdf pdf = parse(content, limits, cache);
       opened = true;
-      return new BoundedPdf(document, content, limits);
+      return pdf;
     } finally {
       if (!opened) {
         try {
@@ -78,10 +112,11 @@ public final class BoundedPdf implements AutoCloseable {
     }
   }
 
-  private static PDDocument parse(
+  private static BoundedPdf parse(
       RandomAccessRead content, PdfLimits limits, StreamCacheCreateFunction cache) {
     try {
-      return new BoundedPdfParser(content, limits, cache).parse(false);
+      BoundedPdfParser parser = new BoundedPdfParser(content, limits, cache);
+      return new BoundedPdf(parser, parser.parse(false), content, limits);
     } catch (PdfRefusedException e) {
       throw e;
     } catch (IOException | RuntimeException e) {
@@ -105,7 +140,8 @@ public final class BoundedPdf implements AutoCloseable {
    *
    * <p>Uma referência a objeto que não existe vale nulo, como manda o formato. Se o objeto está no
    * corpo do arquivo e só falta na tabela, o arquivo é recusado: um leitor que procura objetos no
-   * corpo mostraria conteúdo que esta leitura não viu.
+   * corpo mostraria conteúdo que esta leitura não viu. Também é recusado o número de objeto que
+   * está em dois fluxos de objetos da mesma revisão.
    *
    * @throws PdfRefusedException se o arquivo for recusado
    * @throws IOException se o conteúdo não puder ser lido
@@ -115,8 +151,18 @@ public final class BoundedPdf implements AutoCloseable {
     for (COSObjectKey key : List.copyOf(objects.getXrefTable().keySet())) {
       objects.getObjectFromPool(key).getObject();
     }
+    requireEachCompressedNumberOnce();
     if (ObjectHeaders.anyIn(content, unlistedReferences(objects))) {
       throw new PdfRefusedException(PdfRefusal.HIDDEN_OBJECT);
+    }
+  }
+
+  /** Aqui a {@link IOException} é do arquivo, e não da leitura dele. */
+  private void requireEachCompressedNumberOnce() {
+    try {
+      parser.requireEachCompressedNumberOnce();
+    } catch (IOException e) {
+      throw new PdfRefusedException(PdfRefusal.MALFORMED);
     }
   }
 
@@ -221,6 +267,11 @@ public final class BoundedPdf implements AutoCloseable {
     throw new PdfRefusedException(PdfRefusal.MALFORMED);
   }
 
+  /** Se o documento ainda não foi fechado. */
+  public boolean isOpen() {
+    return !closed.get();
+  }
+
   /** Fecha o documento e o conteúdo, e devolve a memória dos nomes lidos. */
   @Override
   public void close() throws IOException {
@@ -234,12 +285,9 @@ public final class BoundedPdf implements AutoCloseable {
     }
   }
 
-  /**
-   * Teto do que os nomes lidos ainda ocupam no processo, em bytes. Volta a zero quando o último
-   * documento aberto fecha; um valor que só cresce mostra um documento que não fecha.
-   */
-  public static long retainedNameBytes() {
-    return ParsedNames.SHARED.retainedBytes();
+  /** Memória dos nomes lidos por todos os documentos do processo. */
+  public static NameMemory nameMemory() {
+    return ParsedNames.SHARED.memory();
   }
 
   private record Node(COSDictionary dictionary, int depth) {}
