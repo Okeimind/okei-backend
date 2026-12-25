@@ -55,7 +55,8 @@ class SignerHandshakeBudgetIT {
   void prepare() {
     rig = new SignerRig(SealEnvironment.PRODUCTION, temp);
     rig.properties.put("okei.signer.seal-networks", "10.20.0.0/24");
-    rig.connector = real -> new SealSignerServer.Connector(real.threads(), sources);
+    rig.connector =
+        real -> new SealSignerServer.Connector(real.threads(), sources, real.listeners());
     seal = SignerRig.clientContext(rig.sealClient());
   }
 

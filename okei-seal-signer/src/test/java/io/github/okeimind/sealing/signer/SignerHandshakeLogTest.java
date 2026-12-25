@@ -182,7 +182,8 @@ class SignerHandshakeLogTest {
     try (SignerRig rig = new SignerRig(SealEnvironment.PRODUCTION, temp)) {
       rig.properties.put("okei.signer.max-handshakes-per-address", "1");
       rig.properties.put("okei.signer.handshake-timeout-ms", "20000");
-      rig.connector = real -> new SealSignerServer.Connector(real.threads(), sources);
+      rig.connector =
+          real -> new SealSignerServer.Connector(real.threads(), sources, real.listeners());
       rig.start();
       try (var first = sources.connect("198.51.100.77", rig.port())) {
         for (int i = 0; i < 300; i++) {

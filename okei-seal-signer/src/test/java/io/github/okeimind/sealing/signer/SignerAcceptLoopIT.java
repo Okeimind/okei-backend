@@ -63,7 +63,8 @@ class SignerAcceptLoopIT {
     try (SignerRig rig = rig()) {
       rig.connector =
           real ->
-              new SealSignerServer.Connector(new Failing(real.threads(), failures), real.source());
+              new SealSignerServer.Connector(
+                  new Failing(real.threads(), failures), real.source(), real.listeners());
       rig.start();
       SSLContext seal = SignerRig.clientContext(rig.sealClient());
 

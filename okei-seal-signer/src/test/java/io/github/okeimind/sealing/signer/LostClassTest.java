@@ -9,6 +9,7 @@ import io.github.okeimind.sealing.protocol.SignRequest;
 import io.github.okeimind.sealing.protocol.SignRequestCodec;
 import io.github.okeimind.sealing.protocol.SignResponseCodec;
 import io.github.okeimind.sealing.protocol.SignResult;
+import java.io.IOException;
 import java.security.ProviderException;
 import java.time.Clock;
 import java.util.List;
@@ -64,6 +65,17 @@ class LostClassTest {
         .isEqualTo(SignResult.UNAVAILABLE);
     assertThat(SignResponseCodec.decode(handle(null, common)).result())
         .isEqualTo(SignResult.UNAVAILABLE);
+  }
+
+  /** O {@code close} de um try-with-resources que falha depois de outro erro. */
+  @Test
+  void aSuppressedErrorIsSeen() {
+    NoClassDefFoundError error = new NoClassDefFoundError("Exemplo");
+    IOException first = new IOException("conexão perdida");
+    first.addSuppressed(new IOException("fechamento", error));
+
+    assertThat(LostClass.in(first)).containsSame(error);
+    assertThat(LostClass.in(new IllegalStateException(first))).containsSame(error);
   }
 
   /** Uma exceção que é causa dela mesma, em volta, não prende a busca. */

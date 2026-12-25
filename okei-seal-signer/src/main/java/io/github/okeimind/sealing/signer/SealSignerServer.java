@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.Function;
+import javax.net.ServerSocketFactory;
 import javax.net.ssl.SSLException;
 import javax.net.ssl.SSLSocket;
 
@@ -85,10 +86,7 @@ final class SealSignerServer implements AutoCloseable {
     this.handshakes = new HandshakeBudget(limits, seal);
     this.refusals =
         new HandshakeRefusals(
-            events,
-            (interval, task) ->
-                deadlines.schedule(task, interval.toMillis(), TimeUnit.MILLISECONDS),
-            System::nanoTime);
+            events, (interval, task) -> schedule(task, interval.toMillis()), System::nanoTime);
     this.requests = new Semaphore(limits.maxConnections());
     this.deadlines.setRemoveOnCancelPolicy(true);
     // Os prazos não podem depender de o sistema dar uma thread no meio de um ataque.
@@ -104,7 +102,7 @@ final class SealSignerServer implements AutoCloseable {
       SealNetworks seal,
       Connector connector)
       throws IOException {
-    ServerSocket listener = new ServerSocket();
+    ServerSocket listener = connector.listeners().createServerSocket();
     try {
       listener.bind(address, BACKLOG);
     } catch (IOException e) {
@@ -118,18 +116,22 @@ final class SealSignerServer implements AutoCloseable {
   }
 
   /**
-   * De onde vêm as threads e o endereço de origem das conexões. O teste troca os dois.
+   * De onde vêm as threads, o endereço de origem das conexões e os sockets. O teste troca os três.
    *
    * @param threads uma thread por conexão; é encerrado com o servidor
    */
-  record Connector(ExecutorService threads, Function<Socket, InetAddress> source) {
+  record Connector(
+      ExecutorService threads,
+      Function<Socket, InetAddress> source,
+      ServerSocketFactory listeners) {
 
     /** Threads de plataforma e o endereço que o sistema informa. */
     static Connector standard() {
       return new Connector(
           Executors.newThreadPerTaskExecutor(
               Thread.ofPlatform().name("seal-signer-connection-", 0).factory()),
-          Socket::getInetAddress);
+          Socket::getInetAddress,
+          ServerSocketFactory.getDefault());
     }
   }
 
@@ -179,7 +181,7 @@ final class SealSignerServer implements AutoCloseable {
           // Também Error, como a falta de threads do sistema: perde-se a conexão, e não o laço.
           if (!listener.isClosed()) {
             noticeLostClass(e);
-            report(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
+            attempt(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
             LockSupport.parkNanos(PAUSE_AFTER_FAILURE_NANOS);
           }
         }
@@ -191,14 +193,21 @@ final class SealSignerServer implements AutoCloseable {
     }
   }
 
-  /** O log também pode falhar quando falta memória, e isso não derruba quem chama. */
-  private void report(Runnable line) {
+  /**
+   * Roda sem derrubar quem chama, para o que não tem quem trate a falha: uma linha de log com a
+   * memória no fim, ou o fechamento de um socket. Uma classe perdida ainda é vista.
+   */
+  private void attempt(Runnable step) {
     try {
-      line.run();
+      step.run();
     } catch (Throwable e) {
-      // Sem onde registrar.
       noticeLostClass(e);
     }
+  }
+
+  /** Sem isto, o que a tarefa lança ficaria no {@code ScheduledFuture}, que ninguém lê. */
+  private ScheduledFuture<?> schedule(Runnable task, long millis) {
+    return deadlines.schedule(() -> attempt(task), millis, TimeUnit.MILLISECONDS);
   }
 
   private void accept(Socket socket) {
@@ -210,12 +219,13 @@ final class SealSignerServer implements AutoCloseable {
         refusals.count(refusal.get());
         return;
       }
-      Connection connection = new Connection(socket, source);
-      open.add(socket);
       try {
-        connector.threads().execute(connection);
+        open.add(socket);
+        connector.threads().execute(new Connection(socket, source));
       } catch (Throwable e) {
-        connection.release();
+        // A conexão não chegou a rodar, então a vaga é devolvida aqui.
+        open.remove(socket);
+        handshakes.leave(source);
         throw e;
       }
     } catch (Throwable e) {
@@ -248,7 +258,7 @@ final class SealSignerServer implements AutoCloseable {
         }
       } catch (Throwable e) {
         noticeLostClass(e);
-        report(() -> events.refused(SignerEvents.Reason.INTERNAL_ERROR));
+        attempt(() -> events.refused(SignerEvents.Reason.INTERNAL_ERROR));
       } finally {
         release();
       }
@@ -270,7 +280,7 @@ final class SealSignerServer implements AutoCloseable {
         }
       } catch (Throwable e) {
         noticeLostClass(e);
-        report(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
+        attempt(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
       }
       return Optional.empty();
     }
@@ -310,13 +320,17 @@ final class SealSignerServer implements AutoCloseable {
       }
     }
 
-    void release() {
-      closeQuietly(socket);
-      open.remove(socket);
-      if (authenticated) {
-        requests.release();
-      } else {
-        handshakes.leave(source);
+    /** A vaga volta mesmo que o fechamento falhe. */
+    private void release() {
+      try {
+        attempt(() -> closeQuietly(socket));
+        open.remove(socket);
+      } finally {
+        if (authenticated) {
+          requests.release();
+        } else {
+          handshakes.leave(source);
+        }
       }
     }
   }
@@ -362,6 +376,10 @@ final class SealSignerServer implements AutoCloseable {
     }
   }
 
+  private void closeOpen() {
+    open.forEach(socket -> attempt(() -> closeQuietly(socket)));
+  }
+
   /** Para de aceitar, espera os pedidos em curso e fecha o que sobrar. */
   @Override
   public void close() {
@@ -374,10 +392,10 @@ final class SealSignerServer implements AutoCloseable {
     connector.threads().shutdown();
     try {
       if (!connector.threads().awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)) {
-        open.forEach(SealSignerServer::closeQuietly);
+        closeOpen();
       }
     } catch (InterruptedException e) {
-      open.forEach(SealSignerServer::closeQuietly);
+      closeOpen();
       Thread.currentThread().interrupt();
     }
     deadlines.shutdownNow();
@@ -392,13 +410,12 @@ final class SealSignerServer implements AutoCloseable {
 
     Deadline(Socket socket, int millis) {
       this.task =
-          deadlines.schedule(
+          schedule(
               () -> {
                 expired.set(true);
                 closeQuietly(socket);
               },
-              millis,
-              TimeUnit.MILLISECONDS);
+              millis);
     }
 
     boolean expired() {
