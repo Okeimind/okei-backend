@@ -1,0 +1,74 @@
+package io.github.okeimind.ops.internal.guard;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.Test;
+
+/** O guia dos gatilhos do banco principal diz o que é conferido, como mudar e o que escapa. */
+class MainTriggerGuardDocsTest {
+
+  private static String read(String file) throws IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    return Files.readString(
+        module.toAbsolutePath().getParent().resolve(file), StandardCharsets.UTF_8);
+  }
+
+  private static String section(String title) throws IOException {
+    String guide = read("docs/dev/gatilhos-do-banco.md");
+    int start = guide.indexOf("\n## " + title + "\n");
+    assertThat(start).as("seção " + title).isNotNegative();
+    int end = guide.indexOf("\n## ", start + 1);
+    return end < 0 ? guide.substring(start) : guide.substring(start, end);
+  }
+
+  @Test
+  void whatIsChecked() throws IOException {
+    assertThat(section("O que é conferido"))
+        .contains("25 gatilhos em 14 tabelas", "16 funções", "`MainTriggers`", "`pg_trigger`")
+        .contains("`trigger`", "`trigger_function`", "SHA-256 do `prosrc`", "`proconfig`")
+        .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
+        .contains(MainTriggerExpectations.TABLES.stream().map(name -> "`" + name + "`").toList());
+  }
+
+  @Test
+  void whenItRunsAndWhatItPublishes() throws IOException {
+    assertThat(section("Quando roda e o que publica"))
+        .contains("na subida do `worker`", "`okei.main-trigger-guard.interval`", "24 h")
+        .contains("abaixo de 1 h ou acima de 1 dia", "`main-trigger-guard`", "ShedLock")
+        .contains("`okei.main.trigger.guard.findings`", "`okei.main.trigger.guard.failures`")
+        .contains("`okei.main.trigger.guard.last.success`", "`main_trigger_changed")
+        .contains("ainda não está configurada");
+  }
+
+  @Test
+  void howToChangeAFunctionOfTheList() throws IOException {
+    assertThat(section("Como mudar um gatilho ou uma função da lista"))
+        .contains("no mesmo commit", "`MainTriggers`", "`MainTriggerExpectations`")
+        .contains("`MainTriggerCatalogIT`", "lista de exceção", "com o motivo por escrito");
+  }
+
+  @Test
+  void whatItDoesNotSee() throws IOException {
+    assertThat(section("O que ela não vê"))
+        .contains("enquanto um gatilho esteve desligado e foi religado")
+        .contains("A janela entre duas rodadas")
+        .contains("superusuário", "`session_replication_role = replica`")
+        .contains("`status_transition_allowed`", "`CREATE RULE`");
+  }
+
+  /** O comentário da migração admite que o dono desliga o gatilho; os guias apontam para cá. */
+  @Test
+  void theCommentOfTheMigrationNowHasACheckAtRuntime() throws IOException {
+    assertThat(read("docs/dev/gatilhos-do-banco.md"))
+        .contains("`V23__control_run.sql` diz isso no comentário")
+        .contains("O `worker` confere em execução");
+    for (String file : new String[] {"docs/dev/anchor.md", "docs/dev/audit.md", "README.md"}) {
+      assertThat(read(file)).as(file).contains("docs/dev/gatilhos-do-banco.md");
+    }
+    assertThat(read("docs/dev/anchor.md")).doesNotContain("Nada acusa, em execução");
+  }
+}

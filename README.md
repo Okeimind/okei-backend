@@ -473,6 +473,8 @@ A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da p
 
 A `V23__control_run.sql` cria a tabela `control_run`, sem tenant, com a última conclusão da conferência diária da âncora, por ambiente, e do verificador de destruição de chave. O instante é da hora do banco, posto por um gatilho que recusa o de quem grava; só o `app_worker` a lê e grava. Na subida, o `worker` tira dela a idade dos dois controles e agenda a primeira rodada pelo tempo que falta. O guia está em `docs/dev/anchor.md`.
 
+O `worker` confere na subida e uma vez por dia se os 25 gatilhos de `public` e as funções deles ainda são os das migrações, contra uma lista fixa, só pelo catálogo. O desvio sai no log e na métrica com a tabela e o item. A migração que cria ou muda um gatilho muda a lista no mesmo commit. O que é conferido, como mudar a lista e o que escapa estão em `docs/dev/gatilhos-do-banco.md`.
+
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
 Os testes com banco abaixo guardam o isolamento:

@@ -507,7 +507,9 @@ class ProfilesHealthTest {
               "okei.security.control.clock.anomaly",
               "okei.keystore.rewrite.overdue.flag",
               "okei.keystore.wal.cycle.overdue.flag",
-              "okei.privacy.destruction.verifier.findings");
+              "okei.privacy.destruction.verifier.findings",
+              "okei.main.trigger.guard.findings",
+              "okei.main.trigger.guard.failures");
       if (profile.equals("worker")) {
         assertThat(meters).containsAll(controls);
       } else {

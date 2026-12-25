@@ -37,6 +37,7 @@ Um intervalo de anos, uma trava longa ou um `cron` desligado parariam um control
 | `okei.audit.verify.max-stamp-delay` | a resolução do `genTime` mais a diferença de relógio (`docs/dev/audit-verify.md`) | 5 min |
 | `okei.keystore.rewrite.retry-interval` | 1 min | 1 h |
 | `okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |
+| `okei.main-trigger-guard.interval` | 1 h | 1 dia |
 | `okei.keystore.rewrite.cron` | nenhum | 1 h entre dois disparos |
 | `okei.privacy.destruction-verifier.cron` | nenhum | 1 dia entre dois disparos |
 
@@ -192,6 +193,8 @@ Os alertas acima saem do próprio job, e um job que não roda não emite nada. P
 | Ciclo de WAL do keystore | `okei.keystore.wal.cycle.last.success` | nenhum | Na conclusão do ciclo | O `succeeded_at` gravado no keystore |
 | Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação agendada que lê todas as fontes, com ou sem achado | O `concluded_at` na `control_run` |
 
+A conferência dos gatilhos do banco principal publica o `okei.main.trigger.guard.last.success`, sem rótulo. Ela roda em toda subida, não grava na `control_run` e não entra no contador de relógio desta seção (`docs/dev/gatilhos-do-banco.md`).
+
 Execução que falha, para, é interrompida ou não tem nada a fazer não mexe no valor. A rodada do checkpoint que termina em `IDLE` também não: com cabeça nova ou com o batimento, um checkpoint sai pelo menos de hora em hora, e é a gravação que se mede. O checkpoint achado no banco e conferido com a WORM, gravado por outra instância ou regravado depois de uma queda, conta com o `created_at` dele. Um `created_at` no futuro não é publicado: até ele passar nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
 
 Nenhuma dessas séries publica um instante no futuro. Uma conclusão marcada com o relógio adiantado guarda também a idade pelo relógio monotônico, e depois da correção a série mostra o instante verdadeiro dela. A conclusão seguinte volta a contar. O contador `okei.security.control.clock.anomaly`, com o rótulo `control` (`checkpoint`, `conference`, `keystore_rewrite`, `keystore_wal_cycle` ou `destruction_verifier`), soma um a cada execução que acha um instante gravado mais de 1 minuto no futuro, com uma linha de log sem o instante. Na reescrita e no ciclo de WAL, esse instante conta como prazo vencido, e o controle roda (`docs/dev/keystore.md`).
@@ -224,7 +227,7 @@ A conferência diária e o verificador de destruição rodam uma vez por dia e n
 
 O `worker` só diz qual controle concluiu. Quem põe o instante é o gatilho `control_run_database_time`, com a hora do banco, e ele recusa, também do dono e do administrador, um instante trazido por quem grava (`CR001`) e uma contagem que não avance de um em um (`CR002`). O `control_run_no_removal` recusa apagar ou esvaziar a tabela (`CR003`). Um `worker` com a hora errada não grava uma conclusão no futuro. Se o relógio do próprio banco estava adiantado e foi corrigido, a linha é lida como vencida, conta uma anomalia, e a conclusão seguinte a corrige. Essa conclusão só acontece se a trava da tarefa deixar: gravada com o mesmo relógio adiantado, ela segura o controle até a data errada, e o operador precisa cortá-la (seção "Trava presa e o pior tempo sem rodar").
 
-Nada acusa, em execução, a troca do gatilho da `control_run`. Quem tem a credencial do administrador desliga o gatilho ou troca o corpo da função dele e grava uma conclusão no futuro; só os testes da compilação conhecem a definição certa. A conferência em execução ainda não existe e fica para uma entrega futura.
+Quem tem a credencial do administrador desliga o gatilho da `control_run` ou troca o corpo da função dele e grava uma conclusão no futuro. O `worker` confere em execução a definição dos dois gatilhos, na subida e uma vez por dia, e aponta a troca (`docs/dev/gatilhos-do-banco.md`). A conclusão gravada com o gatilho desligado e religado entre duas rodadas não é apontada.
 
 - A conferência grava a linha do ambiente dela quando chega ao fim, com ou sem alerta. Com a WORM fora do ar ou com erro, não grava.
 - O verificador grava quando a tarefa agendada termina, com ou sem achado. A verificação rodada à mão, no fim de um lote do expurgo ou no runbook, não grava nem mexe na série: ela não prova que o agendador está vivo.

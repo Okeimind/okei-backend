@@ -137,6 +137,7 @@ class AnchorDocsTest {
                 assertThat(line).contains("`okei.keystore.rewrite.retry-interval` | 1 min | 1 h |"),
             line ->
                 assertThat(line).contains("`okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |"),
+            line -> assertThat(line).contains("`okei.main-trigger-guard.interval` | 1 h | 1 dia |"),
             line ->
                 assertThat(line)
                     .contains("`okei.keystore.rewrite.cron`")
@@ -413,7 +414,7 @@ class AnchorDocsTest {
         .contains("duas subidas juntas dão uma execução só")
         .contains("não segura nem derruba a subida", "é tentada uma vez só")
         .contains("espera por até 10 segundos", "é uma queda")
-        .contains("Nada acusa, em execução, a troca do gatilho da `control_run`")
+        .contains("confere em execução a definição dos dois gatilhos", "não é apontada")
         .contains("Não há propriedade que desligue a rodada da subida");
     assertThat(section(guide, "Tabelas e papéis")).contains("| `control_run` | `SELECT`");
     assertThat(subsection(guide, "Última execução concluída de cada controle"))

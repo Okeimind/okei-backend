@@ -17,7 +17,8 @@ import org.springframework.scheduling.support.CronExpression;
 /**
  * Pisos e tetos das propriedades que espaçam ou travam os controles periódicos de segurança do
  * {@code worker}. Fora deles, um intervalo de anos ou um {@code cron} desligado pararia a âncora, a
- * conferência diária, a reescrita do keystore ou o verificador de destruição sem nenhum aviso.
+ * conferência diária, a reescrita do keystore, o verificador de destruição ou a conferência dos
+ * gatilhos do banco principal sem nenhum aviso.
  *
  * <p>Os valores vêm do {@link Environment} como texto, o mesmo que as anotações {@link Scheduled}
  * leem, e são interpretados como na ligação das propriedades: número sem unidade conta em
@@ -57,7 +58,9 @@ final class SecurityScheduleLimits {
               "okei.keystore.rewrite.retry-interval", Duration.ofMinutes(1), Duration.ofHours(1)),
           // O servidor recebe milissegundos inteiros, e zero desliga o prazo da trava
           new DurationLimit(
-              "okei.keystore.rewrite.lock-timeout", Duration.ofMillis(1), Duration.ofSeconds(5)));
+              "okei.keystore.rewrite.lock-timeout", Duration.ofMillis(1), Duration.ofSeconds(5)),
+          new DurationLimit(
+              "okei.main-trigger-guard.interval", Duration.ofHours(1), Duration.ofDays(1)));
 
   static final List<CronLimit> CRONS =
       List.of(
