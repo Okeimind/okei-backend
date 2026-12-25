@@ -106,6 +106,15 @@ class JobPhasesDocsTest {
         .contains("também acontece sem queda", "pode chegar antes do que não vale");
   }
 
+  /** O pior caso, com o limite, e a entrega repetida pela resposta que se perdeu. */
+  @Test
+  void everyAttemptMayDeliverAnotherValue() {
+    assertThat(section(guide, "O que acontece depois de uma queda"))
+        .contains("tantas entregas quantas tentativas", "Só o último valor vale")
+        .contains("o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar")
+        .contains("a resposta do serviço se perder depois de ele aceitar a chamada");
+  }
+
   @Test
   void valueStaysInMemory() {
     assertThat(section(guide, "O valor que só existe em memória"))

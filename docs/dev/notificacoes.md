@@ -43,6 +43,16 @@ O código e o destino em claro existem só na memória, da primeira à terceira 
 
 Quem pede o envio implementa `NotificationContentSource`, com o limite de tentativas. A montagem da fonte vem antes da `NotificationSendAutoConfiguration`.
 
+### Mais de uma mensagem para o mesmo envio
+
+No pior caso sai uma mensagem por tentativa do job, cada uma com um código, e só o último código vale. O limite é o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar, e o `maxAttempts()` da fonte. A tentativa que falha depois de a mensagem sair é repetida. Isso acontece quando:
+
+- a resposta se perde depois que o texto foi enviado: o servidor aceitou, mas o envio conta como indisponível;
+- o worker cai, ou o lease vence, antes de a terceira fase gravar;
+- a terceira fase falha.
+
+Só o identificador repetido, descrito abaixo, encerra o job sem outro envio.
+
 ### A tabela `notification`
 
 A `V24__notification.sql` cria a tabela. Cada linha é um envio com resultado do provedor, gravada na transação que conclui o job.

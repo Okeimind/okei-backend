@@ -86,7 +86,9 @@ O job de um worker que morreu fica com o lease. Quando o lease vence, outra exec
 
 No último caso o serviço recebe duas chamadas. Com um código de uso único, o destinatário recebe dois valores e só o último vale, porque o HMAC guardado é o do último. O modo não evita a segunda entrega: este é um limite declarado, e o tratador o contém com o limite de tentativas.
 
-A segunda entrega também acontece sem queda, quando o lease vence com a tentativa ainda na chamada e outro worker pega o job. O último valor é o da última tentativa que gravou o HMAC, e a ordem de chegada pode ser outra: o código que vale pode chegar antes do que não vale.
+Se a falha se repete, cada tentativa pode entregar mais um valor. No pior caso são tantas entregas quantas tentativas, até o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar, e o limite do tratador. Só o último valor vale.
+
+A segunda entrega também acontece sem queda. Uma forma é a resposta do serviço se perder depois de ele aceitar a chamada: para o `JobRunner` isso é falha técnica, e o job é repetido. Outra é o lease vencer com a tentativa ainda na chamada e outro worker pegar o job. O último valor é o da última tentativa que gravou o HMAC, e a ordem de chegada pode ser outra: o código que vale pode chegar antes do que não vale.
 
 `prepare` só sobrescreve o registro enquanto ele estiver pendente (`UPDATE ... WHERE status = 'pending'`). Se nenhuma linha mudou, alguém já o fechou, e o tratador encerra com `PermanentJobFailureException`.
 

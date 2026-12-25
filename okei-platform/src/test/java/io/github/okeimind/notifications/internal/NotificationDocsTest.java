@@ -69,6 +69,17 @@ class NotificationDocsTest {
         .contains("a caixa de outra pessoa", "dois pontos seguidos");
   }
 
+  /** O pior caso, com o número e o limite, e as três formas de chegar a ele. */
+  @Test
+  void saysHowManyMessagesOneSendMayProduce() {
+    assertThat(section("O envio"))
+        .contains("uma mensagem por tentativa do job", "só o último código vale")
+        .contains("o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar")
+        .contains("`maxAttempts()` da fonte")
+        .contains("- a resposta se perde depois que o texto foi enviado")
+        .contains("- o worker cai, ou o lease vence", "- a terceira fase falha");
+  }
+
   @Test
   void describesTheThreePhasesOfTheSend() {
     assertThat(section("O envio"))
