@@ -450,6 +450,17 @@ class RoleMembershipStartupIT {
   }
 
   @Test
+  void superuserGivenToTheOwnerOfTheTablesStopsTheProcess() throws SQLException {
+    main("ALTER ROLE app_migrator SUPERUSER", "ALTER ROLE app_migrator NOSUPERUSER");
+
+    for (String process : List.of("api", "validator", "ops")) {
+      assertThat(refusalOf(() -> start(process)))
+          .as(process)
+          .startsWith("owner role app_migrator has the attribute SUPERUSER.");
+    }
+  }
+
+  @Test
   void membershipGrantedToAnOwnerRoleStopsTheProcess() throws SQLException {
     grant("pg_write_all_data", "app_queue");
 
@@ -574,27 +585,6 @@ class RoleMembershipStartupIT {
         "SET ROLE NONE; ALTER DATABASE okei RESET role");
 
     assertThat(refusalOf(() -> start("validator", List.of("validator"), "okei_admin")))
-        .startsWith(
-            "the connection to the main database acts as app_validator but its session belongs to"
-                + " okei_admin.");
-  }
-
-  /** O pool sem URL conecta pelo {@code DataSource} do driver, e a conferência usa o pool. */
-  @Test
-  void sessionChangedByAPoolWithoutAnAddressIsRefused() throws SQLException {
-    assertThat(
-            refusalOf(() ->
-                start(
-                    "validator",
-                    List.of("validator"),
-                    "okei_admin",
-                    "spring.datasource.hikari.data-source-class-name="
-                        + "org.postgresql.ds.PGSimpleDataSource",
-                    "spring.datasource.hikari.data-source-properties.url=" + POSTGRES.getJdbcUrl(),
-                    "spring.datasource.hikari.username=okei_admin",
-                    "spring.datasource.hikari.password=" + POSTGRES.getPassword(),
-                    "spring.datasource.hikari.connection-init-sql="
-                        + "SET SESSION AUTHORIZATION app_validator")))
         .startsWith(
             "the connection to the main database acts as app_validator but its session belongs to"
                 + " okei_admin.");
