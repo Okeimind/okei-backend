@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.function.BinaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -98,6 +99,19 @@ class TenantSqlScanTest {
 
   private static final Map<String, Pattern> CATALOG_TABLE =
       Map.of("pg_trigger", Pattern.compile("\\bFROM pg_catalog\\.pg_trigger\\b"));
+
+  private static final Pattern UNICODE_ESCAPE = Pattern.compile("\\\\(?:\\\\|u+([0-9a-fA-F]{4}))");
+  private static final Pattern OCTAL_ESCAPE =
+      Pattern.compile("\\\\(?:\\\\|([0-3][0-7]{2}|[0-7]{1,2}))");
+
+  private static final String BETWEEN_LITERALS = "(?:[\\s()]++|//[^\\n]*+|/\\*(?s:.*?)\\*/)*+";
+  private static final Pattern JOINED_LITERALS =
+      Pattern.compile(
+          "(?:\"\"\"|\")"
+              + BETWEEN_LITERALS
+              + "\\+"
+              + BETWEEN_LITERALS
+              + "(?:\"\"\"[ \\t]*\\n\\s*|\")");
 
   private static Path module;
 
@@ -189,7 +203,9 @@ class TenantSqlScanTest {
     assertThat(lockBait("repeated", ".java")).containsExactly(source);
 
     // O texto alterado em execução não aparece na classe compilada: só o fonte o acusa.
-    for (String altered : List.of("replaced", "variable", "readbyanother")) {
+    for (String altered :
+        List.of(
+            "replaced", "variable", "readbyanother", "split", "escaped", "splitreadbyanother")) {
       assertThat(lockBait(altered, ".java")).as(altered).containsExactly(source);
     }
   }
@@ -211,6 +227,12 @@ class TenantSqlScanTest {
           .containsExactly("ops/internal/guard/MainTriggerGuard" + extension + ": SET LOCAL");
       assertThat(bait("catalogsettings/otherclass", extension))
           .containsExactly("ops/internal/guard/OtherGuard" + extension + ": SET LOCAL");
+    }
+    // O compilador junta os pedaços e traduz o escape: na classe sobra o texto permitido.
+    for (String altered : List.of("split", "escaped", "splitreadbyanother")) {
+      assertThat(bait("catalogsettings/" + altered, ".java"))
+          .as(altered)
+          .containsExactly("ops/internal/guard/MainTriggerGuard.java: SET LOCAL");
     }
   }
 
@@ -373,7 +395,28 @@ class TenantSqlScanTest {
         rest = rest.substring(0, found) + ' ' + rest.substring(found + literal.length());
       }
     }
-    return rest;
+    return file.endsWith(".java") ? asCompiled(rest) : rest;
+  }
+
+  /**
+   * O fonte com as strings como o compilador as guarda: os pedaços somados viram um só, com quebra
+   * de linha, parêntese ou comentário entre eles, e os escapes viram o caractere. Sem isso, o texto
+   * partido some do fonte e aparece na classe como o permitido.
+   */
+  private static String asCompiled(String source) {
+    String joined = JOINED_LITERALS.matcher(translated(UNICODE_ESCAPE, 16, source)).replaceAll("");
+    return translated(OCTAL_ESCAPE, 8, joined).replace("\\s", " ");
+  }
+
+  /** A barra dupla é consumida junto, porque a segunda barra não começa um escape. */
+  private static String translated(Pattern escape, int radix, String text) {
+    return escape
+        .matcher(text)
+        .replaceAll(found ->
+            Matcher.quoteReplacement(
+                found.group(1) == null
+                    ? found.group()
+                    : String.valueOf((char) Integer.parseInt(found.group(1), radix))));
   }
 
   private static List<String> scan(
