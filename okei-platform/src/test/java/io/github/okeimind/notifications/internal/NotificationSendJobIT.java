@@ -125,7 +125,7 @@ class NotificationSendJobIT {
     String received;
 
     try (FakeSmtpServer server = FakeSmtpServer.start(Recipient.ACCEPTED);
-        DebugLogs logs = DebugLogs.startWithTheRootAtTrace()) {
+        DebugLogs logs = DebugLogs.startWithTheLevelsOfTheApplication()) {
       NotificationPort real = Sinks.local(channel, server.port());
       run(
           port(
@@ -160,6 +160,29 @@ class NotificationSendJobIT {
     assertNowhere(logged);
   }
 
+  /**
+   * Controle da varredura: sem os níveis do {@code application.yml}, o cliente SMTP escreve o
+   * endereço e o código, e o driver do banco, o destino mascarado. A captura vê os dois.
+   */
+  @Test
+  void theCaptureSeesTheSmtpClientAndTheDatabaseDriver() throws Exception {
+    enqueue();
+    List<String> logged;
+
+    try (FakeSmtpServer server = FakeSmtpServer.start(Recipient.ACCEPTED);
+        DebugLogs logs = DebugLogs.startWithTheLevelsOfTheApplication()) {
+      logs.lower("org.eclipse.angus.mail");
+      logs.lower("org.postgresql");
+      run(Sinks.local(NotificationChannel.EMAIL, server.port()));
+      logged = logs.events();
+    }
+
+    assertThat(notifications()).isEqualTo(1);
+    assertThat(logged).anyMatch(event -> event.contains(source.destination.reveal()));
+    assertThat(String.join("", logged)).contains(source.code);
+    assertThat(logged).anyMatch(event -> event.contains(source.destination.masked()));
+  }
+
   @ParameterizedTest
   @EnumSource(NotificationChannel.class)
   void theRefusedDestinationEndsTheJobWithAFailedNotification(NotificationChannel channel)
@@ -168,7 +191,7 @@ class NotificationSendJobIT {
     source.channel = channel;
 
     try (FakeSmtpServer server = FakeSmtpServer.start(Recipient.REFUSED);
-        DebugLogs logs = DebugLogs.startWithTheRootAtTrace()) {
+        DebugLogs logs = DebugLogs.startWithTheLevelsOfTheApplication()) {
       run(Sinks.local(channel, server.port()));
       assertNowhere(logs.events());
     }
@@ -187,7 +210,7 @@ class NotificationSendJobIT {
     UUID job = enqueue();
     int closed = FakeSmtpServer.closedPort();
 
-    try (DebugLogs logs = DebugLogs.startWithTheRootAtTrace()) {
+    try (DebugLogs logs = DebugLogs.startWithTheLevelsOfTheApplication()) {
       run(Sinks.local(NotificationChannel.EMAIL, closed));
       assertNowhere(logs.events());
     }
@@ -234,7 +257,7 @@ class NotificationSendJobIT {
     UUID second = enqueue();
     List<String> logged;
 
-    try (DebugLogs logs = DebugLogs.startWithTheRootAtTrace()) {
+    try (DebugLogs logs = DebugLogs.startWithTheLevelsOfTheApplication()) {
       run(port);
       run(port);
       logged = logs.events();

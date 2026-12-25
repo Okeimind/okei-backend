@@ -390,6 +390,12 @@ class ProfilesHealthTest {
       assertThat(LoggerFactory.getLogger("org.eclipse.angus.mail.smtp").isInfoEnabled()).isFalse();
     }
 
+    /** Em TRACE, o driver do banco grava o valor de cada parâmetro. */
+    @Test
+    void databaseDriverLoggersStayAtWarnOrAbove() {
+      assertThat(LoggerFactory.getLogger("org.postgresql.core").isInfoEnabled()).isFalse();
+    }
+
     @Test
     void keyServiceAndKeystoreExistOnlyInApiWorkerAndSeal() {
       int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;

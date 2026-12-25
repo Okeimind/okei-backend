@@ -103,6 +103,8 @@ class NotificationDocsTest {
     assertThat(section("Log e métrica"))
         .contains("a classe da falha", "traz o destino, nem mascarado, o código")
         .contains("`org.eclipse.angus.mail`", "fica em `WARN`", "Não baixe esse nível")
+        .contains("`org.postgresql`", "o valor de cada parâmetro")
+        .contains("sai antes do `COMMIT` da terceira fase", "O que vale é a tabela")
         .contains("`okei.notifications.sent`", "`accepted`, `rejected`, `unavailable`");
   }
 

@@ -74,7 +74,9 @@ Os papéis `api`, `validator` e `seal` não têm o tratador, o aviso nem o gauge
 
 O log do envio traz o id da notificação, o canal, o tipo, o estado, o adaptador e a classe da falha. Nenhum log, métrica ou exceção traz o destino, nem mascarado, o código, o texto da mensagem ou o identificador da mensagem no provedor.
 
-O logger do cliente SMTP (`org.eclipse.angus.mail`) fica em `WARN` no `application.yml`. Não baixe esse nível: em `TRACE`, ele grava a conversa com o servidor, com o endereço e o código.
+A linha com `status sent` ou `status failed` sai antes do `COMMIT` da terceira fase. Se o `COMMIT` falhar, ela fica no log sem que a notificação exista, e o job é repetido. O que vale é a tabela: o id que está no log e não está nela é de uma tentativa desfeita.
+
+O logger do cliente SMTP (`org.eclipse.angus.mail`) fica em `WARN` no `application.yml`. Não baixe esse nível: em `TRACE`, ele grava a conversa com o servidor, com o endereço e o código. O do driver do PostgreSQL (`org.postgresql`) também fica em `WARN`: em `TRACE`, ele grava o valor de cada parâmetro, com o destino mascarado e o identificador do provedor.
 
 O contador `okei.notifications.sent` tem dois rótulos: `channel` (`email`, `sms`) e `result` (`accepted`, `rejected`, `unavailable`).
 
