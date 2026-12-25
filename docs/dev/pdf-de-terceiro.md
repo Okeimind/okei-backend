@@ -28,6 +28,8 @@ Um `PdfUse` ocupa uma vaga até fechar e abre um documento por vez. `PdfUse`, `C
 
 O conteúdo fica num arquivo temporário só do dono, que perde o nome no disco logo ao ser criado e some no fechamento ou na queda do processo. `PdfIntake.inMemory` é só para o envio público do `validator`, que já chega na memória, e para o PDF que o `seal` produz. `CheckedPdf.source` lê trechos dos bytes, para copiar ou resumir, e nunca devolve o arquivo inteiro.
 
+O `PdfGateRuleTest` recusa quem abre PDF por outro caminho, quem usa `reopen`, `openProduced` ou a memória fora da lista, quem abre sem `try` e o tratador do `worker` que chega ao PDFBox.
+
 O pacote `shared.pdf` abaixo da porta depende só do JDK e do PDFBox e não escreve log, para poder rodar num processo filho. Na aplicação, os loggers do PDFBox e do FontBox ficam desligados, porque citam trechos do arquivo.
 
 ## Configuração

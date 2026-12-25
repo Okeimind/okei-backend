@@ -1190,7 +1190,7 @@ class ArchitectureTest {
     return Optional.of(dot < 0 ? rest : rest.substring(0, dot));
   }
 
-  private static boolean isUnder(String root, String packageName) {
+  static boolean isUnder(String root, String packageName) {
     return packageName.equals(root) || packageName.startsWith(root + ".");
   }
 
@@ -1853,7 +1853,7 @@ class ArchitectureTest {
     return found;
   }
 
-  private static boolean isSubtypeOf(JavaClass type, String supertype) {
+  static boolean isSubtypeOf(JavaClass type, String supertype) {
     return type.getAllClassesSelfIsAssignableTo().stream()
         .anyMatch(candidate -> candidate.getName().equals(supertype));
   }
@@ -1963,7 +1963,7 @@ class ArchitectureTest {
    * O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. De um
    * tipo aceito por {@code descend}, segue também para os subtipos.
    */
-  private static void forEachReachedClass(
+  static void forEachReachedClass(
       String root,
       JavaClass origin,
       java.util.function.Predicate<JavaClass> stop,
