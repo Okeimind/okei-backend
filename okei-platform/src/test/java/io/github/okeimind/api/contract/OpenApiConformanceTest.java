@@ -488,7 +488,8 @@ class OpenApiConformanceTest {
                 "      operationId: getEvent\n      x-scopes: [envelopes:write]\n");
 
     assertThat(repeated).isNotEqualTo(contract.text());
-    assertThatThrownBy(() -> OpenApiContract.parse(repeated)).hasMessageContaining("Duplicate");
+    assertThatThrownBy(() -> OpenApiContract.parse(repeated))
+        .hasMessageContaining("duplicate key x-scopes");
   }
 
   @Test

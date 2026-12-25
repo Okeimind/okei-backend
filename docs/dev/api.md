@@ -126,12 +126,87 @@ OpenAPI: 36 planned operations out of 36
 
 O contrato só é publicado quando não sobra nenhuma operação `planned`.
 
+## Mudança no contrato e changelog
+
+O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. No pull request, o CI passa a branch de destino.
+
+No push para a `main`, a referência é o último commit que o CI comparou e deixou verde. O `scripts/contract-baseline.sh` anda pelos primeiros pais do commit enviado e para no primeiro cuja execução do `ci.yml`, a do push na `main`, terminou em `success` com os jobs `Build, licenças e segredos` e `Referência do contrato` também em `success`. Commit vermelho, cancelado, pulado por `[skip ci]` ou com a execução em andamento não serve, e a busca segue para trás. Assim, a quebra de um push que reprovou continua aparecendo no seguinte.
+
+A busca não passa do commit fixado em `CONTRACT_COMPARED_SINCE`, no `ci.yml`, de onde saiu a mudança que ligou a comparação. Antes dele nada foi comparado; sem nenhum verde depois, ele é a referência. Push forçado na `main` também reprova, porque um commit verde pode ter saído da história e o que só existia nele não seria comparado. Antes de outro push, traga o commit que a mensagem mostra com `git merge` e envie sem forçar. O push seguinte sem esse merge não acusa mais nada.
+
+Se a API do GitHub falha ou responde pela metade, o job reprova e basta rodá-lo de novo. O merge na `main` precisa manter esse commit entre os primeiros pais: se ele sair dali, o job reprova.
+
+Para mudar o contrato:
+
+1. Mude o `docs/api/openapi.yaml`.
+2. Ponha uma entrada nova no topo do `docs/api/CHANGELOG.md`, com a data do dia, acima de todas as outras, mesmo que já exista uma com essa data:
+
+   ```markdown
+   ## 2026-12-24
+
+   - Adicionado: `getUsage` devolve também o total de páginas.
+   - Alterado: `Timestamp` tem outro exemplo.
+   ```
+
+3. Rode os testes. Toda mudança pede entrada, inclusive a de descrição e a de exemplo, e a falha diz os nomes que faltam: o `operationId` de cada operação e o nome de cada componente que mudou, ou a seção (`info`, `servers`, `tags`). A operação que só usa um componente alterado não precisa aparecer.
+
+O histórico só cresce. Mudar, apagar ou reordenar uma entrada que a referência já tem reprova o build, e pôr linha nova dentro ou embaixo dela também. Se a `main` ganhou entradas enquanto você trabalhava, a sua vai para cima delas no merge, com a data desse dia.
+
+### Mudança incompatível
+
+O teste olha a mudança do lado de quem já integra. No pedido, o contrato só pode ficar mais frouxo; na resposta, só pode prometer mais.
+
+| Reprova | Passa |
+|---|---|
+| Operação removida, método, caminho ou caminho-base alterado | Operação nova |
+| Campo removido da resposta, ou que deixa de ser obrigatório; tipo, formato ou nulo alterado; valor novo em enum | Campo opcional novo na resposta |
+| Campo removido do pedido (o corpo estrito passaria a recusá-lo); campo, parâmetro ou cabeçalho obrigatório novo, ou que passa a obrigatório | Campo ou parâmetro opcional novo |
+| Parâmetro removido ou renomeado; valor retirado de enum; restrição mais estreita; `default` alterado | Restrição mais larga no pedido |
+| Status de sucesso alterado; cabeçalho de resposta removido; resposta de erro removida | Resposta de erro nova |
+| Escopo a mais em `x-scopes` | Escopo a menos |
+| Forma de autenticar retirada, credencial pedida em operação pública, ou operação que passa a aceitar pedido sem credencial (`security: []` ou a alternativa `{}`) | Forma de autenticar a mais |
+| Alternativa retirada do `oneOf` ou do `anyOf` do pedido; no `oneOf`, a nova que pode casar com o mesmo valor que outra, porque ele seria recusado | Alternativas em outra ordem; alternativa a mais |
+| Alternativa a mais ou a menos no `oneOf` ou no `anyOf` da resposta, ou uma que muda | Alternativas da resposta em outra ordem |
+| Campo perdido ao passar para dentro de um `allOf` | Os mesmos campos dentro ou fora do `allOf` |
+| Extensão `x-` da operação alterada ou retirada | Extensão `x-` nova na operação, menos `x-target-account` |
+| Código removido do catálogo de erros, ou com outro status | Código novo |
+
+A operação `planned` conta como as outras, porque o integrador já desenvolve contra ela. Uma diferença que nenhuma regra conhece também reprova; a regra que falta entra no `ContractCompatibility`, com um caso na tabela do teste.
+
+Até a primeira publicação do contrato, a mudança incompatível passa com uma linha `Incompatível` nova, que nomeia a operação ou o componente e traz a data em que o integrador foi avisado:
+
+```markdown
+- Incompatível: `Envelope` perde o `signing_order`.
+  Aviso ao integrador: 2026-12-24
+```
+
+A data do aviso vai da primeira entrada do changelog até a da própria entrada, e nunca fica no futuro. A data de uma entrada pode ser, no máximo, a de amanhã em UTC. Uma entrada mais à frente travaria as seguintes, que não podem ter data menor.
+
+Quem avisa o integrador e escreve essa data é o responsável pelo produto. Quem muda o código para nesse ponto e pede o aviso. Cada linha `Incompatível` leva o seu.
+
+Depois da publicação, a referência passa a ser a versão publicada e essa saída fecha: dentro da `/v1`, mudança incompatível reprova sempre, e só uma nova versão no caminho a admite.
+
+### O que o integrador pode esperar
+
+- Dentro da mesma versão, podem aparecer campo novo na resposta e código novo de erro. O integrador ignora o campo que não conhece e trata o código desconhecido pelo status.
+- Não mudam: as rotas, os campos que já existem, os tipos deles, os parâmetros aceitos, os escopos exigidos e os códigos de erro do catálogo.
+- O texto de `error.message` e as descrições podem mudar.
+
+### Conteúdo público
+
+O `PublicDocsHygieneTest` recusa, no contrato e no changelog, identificador interno, chave de API, token, e-mail fora de `example.com` e `.test`, IP fora das faixas de documentação, tag HTML, valor em moeda e travessão. Um marcador como `<chave>` só passa dentro de crases. Nome de pessoa ou de empresa e os outros termos da lista proibida não têm conferência no CI, porque a lista não está no repositório: quem os procura é o hook local e a varredura feita antes do push.
+
 ## Testes do contrato
 
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. Na operação de listagem, compara o conjunto de parâmetros de consulta do contrato com o que o método declara no `@Listing` e em `@RequestParam`, e os valores de paginação do contrato com as constantes do código. |
 | `OpenApiLintTest` | Convenções (datas, paginação, conta-alvo, respostas 409, 413 e 429 e esquema `Error`), nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
+| `ContractCompatibilityTest` | O contrato contra o da versão de referência, pelo documento com os `$ref` resolvidos; a tabela do que reprova e do que passa, cada caso com um controle; a linha `Incompatível` com e sem o aviso; chave repetida e alias no YAML. |
+| `ContractBaselineTest` | A referência é um commit: branch, tag, hash e branch do remoto; a que não existe reprova, e o primeiro contrato passa. |
+| `ChangelogFormatTest` | O formato do changelog, com uma isca por regra. |
+| `ChangelogRuleTest` | Entrada nova com o nome de tudo o que mudou e histórico só de acréscimo. |
+| `PublicDocsHygieneTest` | Conteúdo que não pode sair no contrato nem no changelog. |
 | `ContractErrorModelTest` | Sondas de erro pelo servidor real contra o esquema `Error`, e o catálogo de códigos contra o código, nos dois sentidos, com iscas. |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato, aplicado por um validador de JSON Schema, e o `RequestId` e o `RequestIdFilter` reais dão o mesmo resultado num corpus fixo: UUID minúsculo, maiúsculo, versões 1, 4 e 7 e o nil são aceitos; ULID, 32 hexadecimais sem hífen, com chaves, com `urn:uuid:`, com espaço no fim, 37 caracteres, vazio, texto livre e valor com cara de chave são trocados. |
 | `StrictBodyTest` | Corpo estrito pela aplicação real, descrito abaixo. |
@@ -162,7 +237,7 @@ Qualquer outra rota fora de `/v1` também reprova o teste.
 
 O meta-esquema do OpenAPI 3.1 fica em `okei-platform/src/test/resources/openapi/oas-3.1/`, copiado de `spec.openapis.org` (OpenAPI Initiative, licença Apache-2.0): `schema-base/2025-11-23`, `schema/2025-11-23`, `dialect/2024-11-10` e `meta/2024-11-10`. O teste mapeia esses endereços para os arquivos locais, e o validador não busca nada na rede.
 
-A leitura do YAML usa o `jackson-dataformat-yaml` (versão do BOM do Spring Boot) e a validação usa o `com.networknt:json-schema-validator`, os dois em escopo `test`.
+A leitura do YAML passa primeiro pelo SnakeYAML, que recusa chave repetida e excesso de aliases com os limites padrão, e depois pelo `jackson-dataformat-yaml` (versão do BOM do Spring Boot), que monta a árvore. O contrato não usa alias nenhum: o Jackson o leria como texto, e o que se repete entra por `$ref`. A validação usa o `com.networknt:json-schema-validator`, os dois em escopo `test`.
 
 ## Corpo estrito
 
@@ -213,6 +288,16 @@ Sob a `/v1`, o corpo só entra por `@Valid @RequestBody` de um DTO (record ou cl
 
 Sem anotação de ligação, só passam `PageRequest`, `HttpServletRequest` e `HttpServletResponse`; o tipo novo resolvido por argumento próprio entra na lista fixa do teste.
 
+Nenhum tipo lido do corpo de uma operação da `/v1` (o DTO, os tipos dos campos dele e as superclasses) usa estas anotações do Jackson, e o `StrictBodyAnnotationsRuleTest` recusa o build com elas:
+
+| Anotação | Por que é recusada |
+|---|---|
+| `@JsonTypeInfo`, `@JsonSubTypes` | Em corpo polimórfico, o campo desconhecido sai como `[].campo`, sem o nome do campo de fora |
+| `@JsonIgnoreType`, `@JsonIgnoreProperties` na classe | O 422 mostra o nome Java do campo, e não o do JSON |
+| `@JsonUnwrapped` | A leitura estrita não a aceita: os campos de dentro são recusados com `unknown_field` |
+
+A mudança que precisar de um corpo assim corrige antes o caminho do campo no 422 e só depois tira da regra a anotação que usar.
+
 O corpo (`@RequestBody` ou `BinaryBody`) é o último parâmetro ligado à requisição: o Spring lê os argumentos na ordem do método, e o corpo declarado antes seria recusado antes do parâmetro ausente. Depois dele só podem vir `HttpServletRequest` e `HttpServletResponse`. O `PageRequest` vem antes, porque recusa cursor, filtro e `limit` inválidos.
 
 O método `@ModelAttribute` sem rota, num controller ou num `@ControllerAdvice`, roda antes da rota e também não recebe `InputStream`, `Reader`, `HttpEntity` nem `RequestEntity`, em caminho nenhum.
@@ -252,6 +337,7 @@ Regras de formato que dependem do domínio, como e-mail e telefone, ficam nas ro
 | `FieldReasonsTest` | A tabela de restrição para motivo, por lista fixa, com o valor vazio, o motivo próprio, a restrição fora da tabela e um item por campo; a varredura das restrições dos controllers de produção, com iscas em `archfixtures.fieldreasons`. |
 | `ValidationGuideTest` | Este guia cita os motivos, o `@JsonProperty` e a ordem do esquema, e não volta a derivar o motivo do nome da restrição. |
 | `ValidRequestBodyRuleTest` | `@RequestBody`, `@RequestPart` e `@ModelAttribute` sem `@Valid` ou `@Validated`, `@Validated` com grupos sem o `Default` e corpo por `HttpEntity` ou `RequestEntity`; sob a `/v1`, o corpo fora do DTO, o multipart, o objeto sem anotação e o parâmetro declarado depois do corpo; a leitura do corpo da requisição fora da lista fechada de classes; com iscas em `archfixtures.validbody`; o código de produção e os controllers de teste com corpo validado passam. |
+| `StrictBodyAnnotationsRuleTest` | As anotações do Jackson recusadas nos tipos lidos do corpo, uma isca por anotação em `archfixtures.strictbody`; os corpos de produção e os dos controllers de teste passam. |
 | `RequestBodyRoutesTest` | As regras do corpo sobre as rotas registradas no papel `api`, com iscas; a lista de operações binárias contra as rotas nos dois sentidos, a mesma lista no filtro e a recusa na subida. |
 | `LogPiiScanTest` | O corpo recusado pela validação com um segredo no valor: o segredo não aparece no log nem na resposta. |
 
@@ -261,11 +347,13 @@ Toda rota de controller começa por um segmento de texto fixo, como `/v1/...` ou
 
 Só método de controller atende uma rota, porque as regras do corpo, da idempotência, do escopo e do caminho partem dele. O `ArchitectureTest` recusa a classe que implementa ou devolve `RouterFunction`, `HandlerFunction`, `HttpRequestHandler` ou o `Controller` antigo do Spring MVC. Na subida do papel `api`, o `ControllerRoutesOnly` confere os mapeamentos registrados: havendo rota funcional, em qualquer caminho, ou outro mapeamento que possa atender a `/v1`, a aplicação não sobe, e a mensagem traz só o nome do mapeamento. O mapeamento de arquivos estáticos do Spring atende `/**`, e por isso fica desligado no papel `api` (`spring.web.resources.add-mappings`).
 
+Um servlet próprio responderia antes do `DispatcherServlet`, também sem passar pelas regras. O `ServletRegistrationRuleTest` recusa a classe da aplicação com `ServletRegistrationBean`, `@WebServlet`, `ServletContextInitializer` ou que implementa `Servlet`, e o método que devolve um desses tipos. Recusa também a criação de qualquer `Servlet`, inclusive de biblioteca, o registro pelo `ServletContext` (`addServlet`, `addJspFile`, `createServlet`) e a API do Tomcat que registra servlet: `Tomcat`, `TomcatWebServer`, `Wrapper` e todo método do `Context` que não seja o `getParent`, usado para trocar as válvulas do host. Por ali um servlet entraria depois da conferência da subida. O registro por reflexão não aparece no bytecode, e a regra não o vê. A lista de exceções é fixa no teste e está vazia. O registro de filtro (`FilterRegistrationBean`) passa. Na subida do papel `api`, o `DispatcherServletOnly` lê os servlets registrados no contêiner: se outro, além do `DispatcherServlet` da aplicação, tiver mapeamento que alcance a `/v1` (`/v1/...`, `/*`, `/` ou por extensão), a aplicação não sobe, e a mensagem traz só o nome dele.
+
 ## Comandos
 
 ```sh
 ./mvnw -B -pl okei-platform -am test \
-  -Dtest='OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,IdempotentPostRoutesTest'
+  -Dtest='ContractCompatibilityTest,ContractBaselineTest,ChangelogRuleTest,ChangelogFormatTest,PublicDocsHygieneTest,OpenApiConformanceTest,OpenApiLintTest,ContractErrorModelTest,StrictBodyTest,RequestIdContractTest,TomcatRefusalTest,ErrorEndpointDirectCallTest,RequestBodyLimitTest,RequestBodyLimitFilterTest,RequestContentTypeTest,BinaryUploadRoutesTest,ControllerRoutesOnlyTest,JsonDocumentLimitTest,ErrorFieldsLimitTest,StrictJsonNestingTest,NestingCeilingDocsTest,BeanValidationContextTest,FieldPathsTest,FieldReasonsTest,ValidationGuideTest,ValidRequestBodyRuleTest,StrictBodyAnnotationsRuleTest,RequestBodyRoutesTest,LiteralFirstSegmentRuleTest,ServletRegistrationRuleTest,ApiServletMappingStartupTest,IdempotentPostRoutesTest'
 ```
 
 Com `OKEI_FORBIDDEN_TERMS_FILE` apontando a lista de termos proibidos, o `OpenApiLintTest` também varre o contrato por ela; sem a variável, esse teste é pulado e a varredura fica com o hook de pre-commit e com `scripts/scan-forbidden-terms.sh`.

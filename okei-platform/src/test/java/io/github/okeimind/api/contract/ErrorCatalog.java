@@ -22,7 +22,10 @@ import tools.jackson.databind.JsonNode;
  */
 final class ErrorCatalog {
 
-  private static final String CATALOG = "/components/schemas/Error/x-error-codes";
+  /** Campo do esquema {@code Error} com o catálogo. */
+  static final String KEY = "x-error-codes";
+
+  private static final String CATALOG = "/components/schemas/Error/" + KEY;
 
   private ErrorCatalog() {}
 
@@ -32,8 +35,12 @@ final class ErrorCatalog {
   record Entry(int status, String code, String reserved) {}
 
   static List<Entry> entries(OpenApiContract contract) {
+    return entries(contract.root());
+  }
+
+  static List<Entry> entries(JsonNode contract) {
     List<Entry> entries = new ArrayList<>();
-    for (JsonNode entry : contract.root().at(CATALOG)) {
+    for (JsonNode entry : contract.at(CATALOG)) {
       entries.add(
           new Entry(
               entry.path("status").asInt(0),
