@@ -47,8 +47,9 @@ record ConnectionRole(
 
   /**
    * A primeira coluna é o papel com que a conexão age, e cada uma das outras, uma fonte de quem
-   * entrou. O {@code session_user} mostra a troca por {@code SET ROLE}, mas {@code SET SESSION
-   * AUTHORIZATION} o troca também; o {@code usename} da atividade continua sendo quem entrou.
+   * entrou. O {@code session_user} mostra a troca por {@code SET ROLE}, mas um superusuário troca a
+   * autorização da sessão, e ele muda junto; o {@code usename} da atividade continua sendo quem
+   * entrou.
    */
   private static final String IDENTITY =
       """
