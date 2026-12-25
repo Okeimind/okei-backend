@@ -2,7 +2,7 @@ package archfixtures.triggerguard.ops.internal.guard;
 
 import archfixtures.triggerguard.shared.LastSuccessGauge;
 
-/** Conforme: lê só o catálogo e publica o gauge. */
+/** Conforme: lê só o catálogo, compara com a lista fixa e publica o gauge. */
 public class CatalogGuard {
 
   static final String SQL =
@@ -12,6 +12,6 @@ public class CatalogGuard {
 
   public String verify() {
     gauge.concluded();
-    return SQL;
+    return MainTriggers.TRIGGERS.isEmpty() ? "" : SQL;
   }
 }

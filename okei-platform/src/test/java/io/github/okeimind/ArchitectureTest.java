@@ -2313,6 +2313,27 @@ class ArchitectureTest {
                 }));
   }
 
+  /**
+   * Regra 27: só a conferência usa a lista fixa dos gatilhos ({@code MainTriggers}). A lista traz o
+   * nome de tabelas que uma regra reserva a um repositório, e passa por ela por não chegar ao JDBC;
+   * outra classe que a lesse abriria esse caminho.
+   */
+  static ArchRule onlyTheTriggerGuardUsesTheListOfTriggers(String root) {
+    String guard = root + ".ops.internal.guard";
+    String list = guard + ".MainTriggers";
+    return noClasses()
+        .that()
+        .resideOutsideOfPackage(guard)
+        .should()
+        .dependOnClassesThat(
+            describe(
+                "are the list of the trigger guard",
+                (JavaClass type) -> {
+                  String name = type.getBaseComponentType().getName();
+                  return name.equals(list) || name.startsWith(list + "$");
+                }));
+  }
+
   static Stream<Named<ArchRule>> productionRules() {
     return Stream.of(
         Named.of("module boundaries", modulesUseOnlyThePublicInterfaceOfOtherModules(ROOT)),
@@ -2364,6 +2385,7 @@ class ArchitectureTest {
         Named.of("no transactional application listener", noTransactionalApplicationListener(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of("trigger guard only on the catalog", triggerGuardUsesNothingThatReadsTables(ROOT)),
+        Named.of("trigger list only in the guard", onlyTheTriggerGuardUsesTheListOfTriggers(ROOT)),
         Named.of(
             "ops.cli actor only through the operator identity",
             opsToolDeclaresNoActorAndAppendsOnlyThroughTheOperatorIdentity(ROOT)));
@@ -2705,6 +2727,16 @@ class ArchitectureTest {
         fixtures("triggerguard"),
         List.of(base + "ConclusionReadingGuard", base + "QueueReadingGuard"),
         List.of(base + "CatalogGuard"));
+  }
+
+  @Test
+  void readingTheListOfTriggersOutsideTheGuardIsRejected() {
+    String base = FIXTURES + ".triggerguard.ops.internal.";
+    assertViolations(
+        onlyTheTriggerGuardUsesTheListOfTriggers(FIXTURES + ".triggerguard"),
+        fixtures("triggerguard"),
+        List.of(base + "jobs.TriggerListReader", base + "jobs.TriggerRowsReader"),
+        List.of(base + "guard.CatalogGuard"));
   }
 
   @Test
