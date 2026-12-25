@@ -89,9 +89,38 @@ class DeploymentDocsTest {
     assertThat(section(guide, "## Quem pode criar os papéis"))
         .contains("Só o administrador que migra ou um superusuário cria os papéis")
         .contains("com `ADMIN`, e não consegue desfazer", "nenhum processo daquele banco sobe")
-        .contains("A troca do administrador que migra ainda não está descrita")
         .contains("GRANT app_migrator, app_bootstrap, app_queue TO", "GRANT ks_migrator TO");
     assertThat(guide).doesNotContain("outro administrador que criou", "outro administrador criou");
+  }
+
+  /** O recomendado é a senha. A troca do papel é de superusuário e passa todos os papéis donos. */
+  @Test
+  void guideRecommendsChangingOnlyThePasswordOfTheAdministrator() throws IOException {
+    String guide = read(GUIDE);
+    String section = section(guide, "## Troca do administrador que migra");
+
+    assertThat(section)
+        .contains("O recomendado é manter o papel e trocar só a senha")
+        .contains("Num banco gerenciado sem superusuário, só a senha se troca")
+        .contains("Trocar o papel é operação de superusuário")
+        .contains("ainda não está provado até o fim", "sem implantação no meio")
+        .contains("A subida dos processos não acusa")
+        .containsSubsequence(
+            "GRANT app_migrator, app_bootstrap, app_queue TO administrador_novo",
+            "ALTER DATABASE nome_do_banco OWNER TO administrador_novo",
+            "ALTER TABLE public.flyway_schema_history OWNER TO administrador_novo",
+            "DROP ROLE administrador_antigo",
+            "confira que ele assume cada papel dono");
+    for (RoleDatabase database : RoleDatabase.values()) {
+      assertThat(section).contains(database.migrationRoleProperty());
+      for (String owner : ExpectedRoleMemberships.ownerRoles(database)) {
+        assertThat(section)
+            .contains("SET ROLE " + owner + ";")
+            .containsPattern("GRANT [^;]*" + owner + "[^;]* TO administrador_novo WITH SET TRUE");
+      }
+    }
+    assertThat(section(guide, "## Quando a migração falha"))
+        .contains("permission denied to set role", "GRANT <papel> TO <administrador> WITH SET");
   }
 
   /** A consulta e o comando rodam no {@code RoleMembershipStartupIT}; aqui, o texto e a lista. */

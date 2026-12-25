@@ -194,8 +194,6 @@ Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administ
 
 Só o administrador que migra ou um superusuário cria os papéis da aplicação. Um administrador sem superusuário que cria um papel vira membro dele, com `ADMIN`, e não consegue desfazer essa filiação. Se ele não for o administrador que migra, um papel dono criado por ele fica com um membro a mais, e nenhum processo daquele banco sobe.
 
-A troca do administrador que migra ainda não está descrita neste guia.
-
 Um papel que um superusuário criou com os atributos certos passa na migração, mesmo que quem migra não tenha `ADMIN` sobre ele. O superusuário faz antes o que a migração não pode fazer:
 
 ```sql
@@ -208,6 +206,49 @@ GRANT ks_app TO okei_keystore_admin WITH ADMIN TRUE, SET FALSE, INHERIT FALSE;
 
 O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajustes de sessão nesse papel. Sem uma dessas concessões, a migração falha com a mensagem do PostgreSQL, que nomeia o papel (`permission denied to grant role` ou `permission denied to alter role`).
 
+## Troca do administrador que migra
+
+O recomendado é manter o papel e trocar só a senha, com `ALTER ROLE <administrador> PASSWORD`. Se a troca é por suspeita de vazamento, siga "Suspeita de vazamento da credencial". Num banco gerenciado sem superusuário, só a senha se troca: o administrador antigo não consegue passar a posse do banco ao novo.
+
+Trocar o papel é operação de superusuário. O administrador novo precisa antes dos atributos e direitos das pré-condições do banco dele. Faça a troca sem implantação no meio: até o fim, os papéis donos têm dois membros, e um processo que reinicia não sobe. Os que já rodam continuam.
+
+1. No banco principal, como superusuário:
+
+   ```sql
+   GRANT app_migrator, app_bootstrap, app_queue TO administrador_novo WITH SET TRUE, INHERIT TRUE;
+   ALTER DATABASE nome_do_banco OWNER TO administrador_novo;
+   ALTER TABLE public.flyway_schema_history OWNER TO administrador_novo;
+   DROP ROLE administrador_antigo;
+   ```
+
+   No keystore, o mesmo, com o papel dono dele:
+
+   ```sql
+   GRANT ks_migrator TO administrador_novo WITH SET TRUE, INHERIT TRUE;
+   ALTER DATABASE nome_do_banco OWNER TO administrador_novo;
+   ALTER TABLE public.flyway_schema_history OWNER TO administrador_novo;
+   DROP ROLE administrador_antigo;
+   ```
+
+   O `DROP ROLE` falha enquanto algum banco do cluster ainda depender do papel antigo, e a mensagem diz do quê.
+2. Ponha o nome novo em `okei.database.migration-role` ou em `okei.keystore.migration-role`.
+3. Conectado como o administrador novo, confira que ele assume cada papel dono:
+
+   ```sql
+   -- banco principal
+   SET ROLE app_migrator;
+   SET ROLE app_bootstrap;
+   SET ROLE app_queue;
+   RESET ROLE;
+   -- keystore
+   SET ROLE ks_migrator;
+   RESET ROLE;
+   ```
+
+Este procedimento ainda não está provado até o fim: falta aplicar uma migração nova depois da troca. Até lá, prefira trocar só a senha.
+
+A subida dos processos não acusa um administrador que deixou de assumir os papéis donos. Quem acusa é a próxima migração, com `permission denied to set role`.
+
 ## Quando a migração falha
 
 | Mensagem | O que fazer |
@@ -217,6 +258,7 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 | `tuple concurrently updated` | Bancos do mesmo cluster migraram ao mesmo tempo e alteraram o mesmo papel. A migração volta inteira: aplicar de novo, ou migrar um banco por vez. |
 | `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
 | `permission denied to alter role` | Falta um atributo num papel que um superusuário criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como superusuário. |
+| `permission denied to set role "<papel>"` | Quem migra não assume mais esse papel dono, em geral depois de uma troca de administrador. A migração volta inteira, sem mudar nada. Um superusuário concede de novo, com `GRANT <papel> TO <administrador> WITH SET TRUE, INHERIT TRUE`, e a migração roda outra vez. |
 | `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la como em "Quem concedeu uma filiação". |
 | `role ks_maintainer lacks <direito>; the WAL cycle of the keystore cannot run without it` | Ver abaixo. |
 
