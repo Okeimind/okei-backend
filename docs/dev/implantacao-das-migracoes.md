@@ -245,6 +245,8 @@ Trocar o papel é operação de superusuário, em todos os passos. Se quem conce
    RESET ROLE;
    ```
 
+Confira também os membros do administrador novo, com a consulta de "Quem concedeu uma filiação".
+
 A subida dos processos não acusa um administrador que deixou de assumir os papéis donos. Quem acusa é a próxima migração, com `permission denied to set role`.
 
 ## Quando a migração falha
@@ -302,7 +304,7 @@ A conferência abre uma conexão própria, que fecha em seguida, antes do servid
 
 No modo local, a troca de papel na sessão, o limitador e o papel da lista são conferidos do mesmo jeito. O papel fora da lista e o banco fora do ar só escrevem um aviso no log, e sem a propriedade do administrador vale um membro só por papel dono.
 
-Ela não confere privilégio em tabela ou função, configuração por papel, se o papel é o do perfil do processo (só a ferramenta de operação exige o `app_ops`) nem quem é membro do próprio administrador. Uma concessão feita com o processo de pé só aparece na próxima subida.
+Ela não confere privilégio em tabela ou função, configuração por papel, se o papel é o do perfil do processo (só a ferramenta de operação exige o `app_ops`) nem quem é membro do próprio administrador, que se vê pela consulta de "Quem concedeu uma filiação". Uma concessão feita com o processo de pé só aparece na próxima subida.
 
 ### Quando um processo recusa a subida
 
@@ -322,7 +324,7 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 
 ### Quem concedeu uma filiação
 
-O mesmo papel pode receber a mesma filiação de mais de uma pessoa, e o PostgreSQL guarda cada concessão com quem a fez. O `REVOKE <outro> FROM <papel>` só tira a concessão de quem o roda, e a de outra pessoa continua lá. Rodado por um superusuário, ele tira a do superusuário que inicializou o cluster. Esta consulta mostra cada concessão e quem a fez, com qualquer papel que conecte:
+O mesmo papel pode receber a mesma filiação de mais de uma pessoa, e o PostgreSQL guarda cada concessão com quem a fez. O `REVOKE <outro> FROM <papel>` só tira a concessão de quem o roda, e a de outra pessoa continua lá. Rodado por um superusuário, ele tira a do superusuário que inicializou o cluster. Esta consulta mostra cada concessão e quem a fez, com qualquer papel que conecte. Troque `administrador_que_migra` pelo nome do administrador daquele banco:
 
 ```sql
 SELECT papel.rolname AS papel,
@@ -334,13 +336,14 @@ SELECT papel.rolname AS papel,
   JOIN pg_roles membro ON membro.oid = m.member
   JOIN pg_roles quem ON quem.oid = m.grantor
  WHERE papel.rolname IN ('app_migrator', 'app_bootstrap', 'app_queue', 'ks_migrator')
+    OR papel.rolname = 'administrador_que_migra'
     OR membro.rolname IN (
          'app_migrator', 'app_api', 'app_worker', 'app_seal', 'app_validator',
          'app_bootstrap', 'app_queue', 'app_ops', 'ks_migrator', 'ks_app', 'ks_maintainer')
  ORDER BY papel, membro, concedido_por;
 ```
 
-Depois das migrações, só aparecem o administrador que migra, como membro de cada papel dono, e o `ks_maintainer`, como membro do `pg_checkpoint`. Qualquer outra linha impede a subida. Para tirá-la, use o nome da coluna `concedido_por`:
+Depois das migrações, só aparecem o administrador que migra, como membro de cada papel dono, e o `ks_maintainer`, como membro do `pg_checkpoint`. Qualquer outra linha impede a subida, menos a que tem o administrador na coluna `papel`. Para tirar uma linha, use o nome da coluna `concedido_por`:
 
 ```sql
 REVOKE papel_concedido FROM papel_membro GRANTED BY quem_concedeu CASCADE;
@@ -350,7 +353,9 @@ Quem roda o comando precisa ter os privilégios de `quem_concedeu`, ou ser super
 
 O comando não tira a filiação automática de quem criou o papel sem ser superusuário. Quem a concede é o superusuário que inicializou o cluster, e o criador não tem os privilégios dele. Ela aparece na consulta com `admin_option` verdadeiro e as outras duas opções falsas. No administrador que migra, ela é esperada.
 
-O membro também pode ser um papel interno do ambiente, que ninguém da equipe criou. A conferência não abre exceção para ele: os processos não sobem, e a escolha do ambiente de banco precisa ser revista. Por isso a consulta roda antes dessa escolha.
+Quem é membro do administrador que migra alcança por ele os papéis donos, e a subida não recusa por isso. Quem está nessa lista administra o banco, e num banco gerenciado pode haver um papel legítimo do ambiente nela. Um papel de runtime é a exceção: a filiação dele ao administrador, direta ou por outro papel, impede a subida do processo que o usa. Confira os membros do administrador antes de escolher o ambiente de banco e a cada troca de administrador, e saiba explicar cada um. A consulta só mostra a filiação direta. Para ver quem é membro de um desses membros, rode de novo com o nome dele.
+
+O membro de um papel dono também pode ser um papel interno do ambiente, que ninguém da equipe criou. A conferência não abre exceção para ele: os processos não sobem, e a escolha do ambiente de banco precisa ser revista. Por isso a consulta roda antes dessa escolha.
 
 ## Migração publicada não muda
 

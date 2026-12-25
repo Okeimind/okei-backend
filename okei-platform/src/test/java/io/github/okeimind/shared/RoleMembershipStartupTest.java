@@ -133,6 +133,17 @@ class RoleMembershipStartupTest {
     assertThat(log.list).isEmpty();
   }
 
+  /** O papel no meio do caminho até o administrador já é uma filiação a mais. */
+  @ParameterizedTest
+  @ValueSource(strings = {"okei_admin", "group_of_the_administrator"})
+  void runtimeRoleThatReachesTheAdministratorIsRefused(String granted) {
+    assertThat(
+            new Process("api")
+                .main("app_api", "memberOf=" + granted + "&member=app_migrator/okei_admin")
+                .refusal())
+        .startsWith("role app_api is a member of " + granted + ".");
+  }
+
   @ParameterizedTest
   @ValueSource(strings = {"api", "worker", "seal"})
   void keystoreRoleIsCheckedInTheProfilesThatHaveTheKeystore(String profile) {

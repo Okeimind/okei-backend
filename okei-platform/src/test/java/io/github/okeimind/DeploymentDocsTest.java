@@ -106,6 +106,7 @@ class DeploymentDocsTest {
         .contains("em todos os passos", "o `DROP ROLE` dele apaga as concessões")
         .contains("sem implantação no meio")
         .contains("A subida dos processos não acusa")
+        .contains("Confira também os membros do administrador novo")
         .containsSubsequence(
             "GRANT app_migrator, app_bootstrap, app_queue TO administrador_novo",
             "ALTER DATABASE nome_do_banco OWNER TO administrador_novo",
@@ -134,7 +135,12 @@ class DeploymentDocsTest {
         .contains("só tira a concessão de quem o roda", "quem.oid = m.grantor")
         .contains("REVOKE papel_concedido FROM papel_membro GRANTED BY quem_concedeu CASCADE;")
         .contains("não tira a filiação automática de quem criou o papel")
-        .contains("papel interno do ambiente", "Por isso a consulta roda antes dessa escolha");
+        .contains("papel interno do ambiente", "Por isso a consulta roda antes dessa escolha")
+        .contains("OR papel.rolname = 'administrador_que_migra'")
+        .contains("alcança por ele os papéis donos, e a subida não recusa por isso")
+        .contains(
+            "Confira os membros do administrador antes de escolher o ambiente de banco e a cada")
+        .contains("direta ou por outro papel, impede a subida");
     assertThat(quoted(section, "papel.rolname IN \\(([^)]*)\\)"))
         .containsExactlyInAnyOrderElementsOf(
             Stream.of(RoleDatabase.values())

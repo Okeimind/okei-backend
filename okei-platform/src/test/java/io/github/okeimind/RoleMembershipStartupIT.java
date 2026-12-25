@@ -284,6 +284,25 @@ class RoleMembershipStartupIT {
     assertThat(refusalOf(() -> start("api"))).startsWith("role app_api is a member of empty_role.");
   }
 
+  /** Quem é membro do administrador chega aos papéis donos por ele. */
+  @Test
+  void runtimeRoleThatIsAMemberOfTheAdministratorStopsTheProcess() throws SQLException {
+    grant("okei_admin", "app_api");
+
+    assertThat(refusalOf(() -> start("api"))).startsWith("role app_api is a member of okei_admin.");
+  }
+
+  @Test
+  void runtimeRoleThatReachesTheAdministratorByAnotherRoleStopsTheProcess() throws SQLException {
+    main("CREATE ROLE administrators NOLOGIN", "DROP ROLE administrators");
+    main("GRANT okei_admin TO administrators", "REVOKE okei_admin FROM administrators");
+    assertStarts(() -> start("api"));
+
+    grant("administrators", "app_api");
+    assertThat(refusalOf(() -> start("api")))
+        .startsWith("role app_api is a member of administrators.");
+  }
+
   @ParameterizedTest
   @CsvSource({"app_api, worker, api", "app_worker, api, worker"})
   void processOnlyChecksTheMembershipsOfItsOwnRole(String member, String other, String own)
@@ -653,10 +672,12 @@ class RoleMembershipStartupIT {
   }
 
   /** Papel, membro e quem concedeu, pela consulta do guia. */
-  private static List<String> grants(Connection connection) throws IOException, SQLException {
+  private static List<String> grants(Connection connection, String administrator)
+      throws IOException, SQLException {
     List<String> grants = new ArrayList<>();
+    String query = guideCommands().getFirst().replace("administrador_que_migra", administrator);
     try (Statement statement = connection.createStatement();
-        ResultSet result = statement.executeQuery(guideCommands().getFirst())) {
+        ResultSet result = statement.executeQuery(query)) {
       while (result.next()) {
         grants.add(result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
       }
@@ -668,15 +689,25 @@ class RoleMembershipStartupIT {
   void queryOfTheGuideOnlyShowsTheAdministratorAndTheCheckpointRole() throws Exception {
     try (Connection runtime = database.connectAs("app_validator");
         Connection keys = keystore.app()) {
-      assertThat(grants(runtime))
+      assertThat(grants(runtime, "okei_admin"))
           .containsExactly(
               "app_bootstrap okei_admin okei_admin",
               "app_migrator okei_admin okei_admin",
               "app_queue okei_admin okei_admin");
-      assertThat(grants(keys))
+      assertThat(grants(keys, "okei_keystore_admin"))
           .containsExactly(
               "ks_migrator okei_keystore_admin okei_keystore_admin",
               "pg_checkpoint ks_maintainer okei_keystore_admin");
+    }
+  }
+
+  @Test
+  void queryOfTheGuideShowsTheMembersOfTheAdministrator() throws Exception {
+    main("CREATE ROLE administrators NOLOGIN", "DROP ROLE administrators");
+    main("GRANT okei_admin TO administrators", "REVOKE okei_admin FROM administrators");
+
+    try (Connection runtime = database.connectAs("app_validator")) {
+      assertThat(grants(runtime, "okei_admin")).contains("okei_admin administrators okei_admin");
     }
   }
 
@@ -694,7 +725,7 @@ class RoleMembershipStartupIT {
     inMain("REVOKE pg_monitor FROM app_api");
     assertThat(refusalOf(() -> start("api"))).startsWith("role app_api is a member of pg_monitor.");
     try (Connection runtime = database.connectAs("app_validator")) {
-      assertThat(grants(runtime)).contains("pg_monitor app_api second_admin");
+      assertThat(grants(runtime, "okei_admin")).contains("pg_monitor app_api second_admin");
     }
 
     String revoke =
@@ -713,7 +744,7 @@ class RoleMembershipStartupIT {
 
     inMain(revoke);
     try (Connection runtime = database.connectAs("app_validator")) {
-      assertThat(grants(runtime)).noneMatch(grant -> grant.startsWith("pg_monitor"));
+      assertThat(grants(runtime, "okei_admin")).noneMatch(grant -> grant.startsWith("pg_monitor"));
     }
     assertStarts(() -> start("api"));
   }
