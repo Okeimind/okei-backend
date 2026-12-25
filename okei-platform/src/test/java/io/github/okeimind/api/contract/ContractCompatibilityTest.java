@@ -412,6 +412,18 @@ class ContractCompatibilityTest {
                 + " as another",
             c -> kinds(c, order, "c", "b", "a")),
         new Case(
+            "alternativas do pedido em outra ordem e com outro texto",
+            c -> kinds(c, order, "a", "b"),
+            c -> {
+              kinds(c, order, "b", "c");
+              array(c, order + "/oneOf").forEach(m -> ((ObjectNode) m).put("description", "Tipo."));
+            },
+            create + "EnvelopeCreate.signing_order oneOf no longer accepts one of its members",
+            c -> {
+              kinds(c, order, "b", "a");
+              array(c, order + "/oneOf").forEach(m -> ((ObjectNode) m).put("description", "Tipo."));
+            }),
+        new Case(
             "anyOf do pedido, em que duas alternativas podem casar",
             members(order, "anyOf", "string", "integer"),
             members(order, "anyOf", "string"),
@@ -687,6 +699,34 @@ class ContractCompatibilityTest {
             ContractCompatibility.breaks(new ResolvedContract(given), new ResolvedContract(after)))
         .hasSize(3)
         .allSatisfy(found -> assertThat(found.names()).contains("Envelope", "Base"));
+  }
+
+  /** Sai o trecho do {@code allOf}: o nome dele só existe na referência, ou só no atual. */
+  @Test
+  void aComponentThatLeavesOrEntersAllOfIsNamed() {
+    Consumer<OpenApiContract> extra =
+        c -> {
+          node(c, "/components/schemas").putObject("Extra").putArray("required").add("deadline");
+          wrap(c);
+          array(c, ENVELOPE + "/allOf").addObject().put("$ref", "#/components/schemas/Extra");
+          ObjectNode create = node(c, "/components/schemas");
+          ObjectNode content = (ObjectNode) create.remove("EnvelopeCreate");
+          create.putObject("EnvelopeCreate").putArray("allOf").add(content);
+        };
+    OpenApiContract given = changed(CONTRACT, extra);
+    OpenApiContract left = changed(given, c -> array(c, ENVELOPE + "/allOf").remove(1));
+    OpenApiContract entered =
+        changed(
+            given,
+            c -> array(c, CREATE + "/allOf").addObject().put("$ref", "#/components/schemas/Extra"));
+
+    for (OpenApiContract after : List.of(left, entered)) {
+      assertThat(
+              ContractCompatibility.breaks(
+                  new ResolvedContract(given), new ResolvedContract(after)))
+          .isNotEmpty()
+          .allSatisfy(found -> assertThat(found.names()).contains("Extra"));
+    }
   }
 
   /** O esquema de erro aparece em várias respostas da mesma operação e conta uma vez. */
