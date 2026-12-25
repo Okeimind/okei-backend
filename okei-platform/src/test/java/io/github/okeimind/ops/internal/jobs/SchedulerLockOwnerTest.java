@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.UUID;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.ClockProvider;
 import net.javacrumbs.shedlock.core.LockConfiguration;
@@ -27,6 +28,8 @@ import net.javacrumbs.shedlock.core.SimpleLock;
 import net.javacrumbs.shedlock.support.Utils;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** O dono gravado na trava, um por tomada, com a resposta do banco simulada. */
 class SchedulerLockOwnerTest {
@@ -103,5 +106,16 @@ class SchedulerLockOwnerTest {
 
     assertThat(SchedulerLocks.owner(longest)).hasSize(SchedulerLocks.OWNER_LENGTH);
     assertThat(SchedulerLocks.owner(longest)).isNotEqualTo(SchedulerLocks.owner(longest));
+  }
+
+  /** Um sufixo encurtado ainda seria aleatório, mas dois donos coincidiriam com mais facilidade. */
+  @ParameterizedTest
+  @ValueSource(ints = {1, 12, 400})
+  void theSuffixIsAWholeRandomUuid(int length) {
+    String owner = SchedulerLocks.owner("h".repeat(length));
+    String suffix = owner.substring(owner.length() - 36);
+
+    assertThat(UUID.fromString(suffix)).hasToString(suffix);
+    assertThat(UUID.fromString(suffix).version()).as("aleatório").isEqualTo(4);
   }
 }
