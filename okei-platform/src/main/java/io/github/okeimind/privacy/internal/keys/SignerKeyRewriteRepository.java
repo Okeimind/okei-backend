@@ -21,8 +21,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>A transação do sucesso também pede o ciclo de WAL ({@link KeystoreWalCycle}) quando a partição
  * gravada era a última pendente do dia: nenhum resto fica sem reescrita bem-sucedida nas últimas 23
- * h. Ela põe {@code pending_since} na linha {@code wal_cycle} da {@code maintenance_run}, só se
- * estiver nulo, e uma queda entre as duas gravações não perde o pedido.
+ * h. Ela soma um em {@code requests} na linha {@code wal_cycle} da {@code maintenance_run}, só se
+ * não houver pedido pendente, e o gatilho da tabela põe em {@code pending_since} a hora do banco.
+ * Uma queda entre as duas gravações não perde o pedido.
  */
 public final class SignerKeyRewriteRepository {
 
@@ -102,19 +103,18 @@ public final class SignerKeyRewriteRepository {
   }
 
   /**
-   * Põe {@code pending_since} na linha {@code wal_cycle} quando nenhum resto ficou sem reescrita
-   * bem-sucedida nas últimas 23 h. Um pedido que já existe não é adiantado.
+   * Pede o ciclo na linha {@code wal_cycle} quando nenhum resto ficou sem reescrita bem-sucedida
+   * nas últimas 23 h. Um pedido que já existe não é adiantado.
    */
   private static void requestWalCycle(Connection connection, Instant at) throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
-            "UPDATE public.maintenance_run SET pending_since = ?"
+            "UPDATE public.maintenance_run SET requests = requests + 1"
                 + " WHERE task = ? AND pending_since IS NULL"
                 + " AND NOT EXISTS (SELECT 1 FROM public.signer_key_rewrite"
                 + " WHERE last_success_at IS NULL OR last_success_at <= ?)")) {
-      statement.setTimestamp(1, Timestamp.from(at));
-      statement.setString(2, KeystoreWalCycle.TASK);
-      statement.setTimestamp(3, Timestamp.from(at.minus(KeystoreRewrite.MIN_INTERVAL)));
+      statement.setString(1, KeystoreWalCycle.TASK);
+      statement.setTimestamp(2, Timestamp.from(at.minus(KeystoreRewrite.MIN_INTERVAL)));
       statement.executeUpdate();
     }
   }

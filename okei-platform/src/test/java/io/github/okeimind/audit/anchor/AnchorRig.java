@@ -7,6 +7,7 @@ import io.github.okeimind.audit.verify.TestStamps;
 import io.github.okeimind.audit.verify.VerificationReport;
 import io.github.okeimind.audit.verify.VerifierOptions;
 import io.github.okeimind.audit.verify.VerifyDatabase;
+import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.tsa.StoredTimestampVerifier;
@@ -133,6 +134,7 @@ public final class AnchorRig implements AutoCloseable {
         statement.execute("DELETE FROM public.audit_checkpoint_leaf");
         statement.execute("DELETE FROM public.audit_checkpoint");
         statement.execute("DELETE FROM public.audit_event");
+        statement.execute("DELETE FROM public.control_run");
         statement.execute("DELETE FROM public.audit_chain");
       }
       return null;
@@ -184,7 +186,8 @@ public final class AnchorRig implements AutoCloseable {
         compliance,
         VerifierOptions.defaults().gapLimit(),
         db.clock,
-        metrics);
+        metrics,
+        new ControlRuns(worker, db.clock));
   }
 
   public Checkpointer checkpointer() {

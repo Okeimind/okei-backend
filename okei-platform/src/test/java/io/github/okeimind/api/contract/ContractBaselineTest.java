@@ -82,6 +82,22 @@ class ContractBaselineTest {
         .hasMessageContaining(ContractBaseline.PROPERTY);
   }
 
+  /**
+   * Com enxertos no repositório, o git avisa na saída de erro a cada commit lido, e termina bem.
+   */
+  @Test
+  void aWarningFromGitDoesNotEnterTheReference() throws Exception {
+    String commit = repository.git("rev-parse", "HEAD");
+    repository.write(".git/info/grafts", commit);
+    String quiet = repository.git("rev-parse", "--verify", "--quiet", "HEAD^{commit}");
+    assertThat(quiet).endsWith(commit).isNotEqualTo(commit);
+
+    ContractBaseline read = ContractBaseline.read(repository.dir(), "main");
+
+    assertThat(read.commit()).isEqualTo(commit.strip());
+    assertThat(read.contract()).contains(OpenApiContract.load().text());
+  }
+
   @Test
   void theFirstContractPassesAndSaysThatThereIsNoEarlierVersion() throws Exception {
     ContractRepository first =

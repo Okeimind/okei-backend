@@ -8,15 +8,14 @@ import static io.github.okeimind.WorkflowFiles.steps;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.CappedCommand.Result;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
@@ -239,13 +238,10 @@ class CiWorkflowTest {
     assertThat(results).doesNotContain("${{");
     ProcessBuilder builder = new ProcessBuilder("bash", "-e", "-c", runs(ci, "result").getFirst());
     builder.environment().put("RESULTS", results);
-    builder.redirectErrorStream(true);
 
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
+    Result result = CappedCommand.run(builder);
 
-    assertThat(process.exitValue()).as(output).isEqualTo(exitCode);
+    assertThat(result.exitCode()).as(result.output()).isEqualTo(exitCode);
   }
 
   private static String results(Map<Object, Object> ci) {

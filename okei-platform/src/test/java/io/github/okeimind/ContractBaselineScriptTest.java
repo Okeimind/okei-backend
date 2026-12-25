@@ -2,7 +2,7 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,7 +13,6 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -181,7 +180,6 @@ class ContractBaselineScriptTest {
 
   private Result run(List<String> command, Map<String, String> extra) throws Exception {
     ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile());
-    builder.redirectErrorStream(true);
     Map<String, String> env = builder.environment();
     env.keySet().removeIf(name -> name.startsWith("GIT_") || name.startsWith("GITHUB_"));
     env.put("GIT_CONFIG_GLOBAL", temporary.resolve("gitconfig-vazio").toString());
@@ -194,10 +192,7 @@ class ContractBaselineScriptTest {
     env.put("FAKE_CANARY", canary);
     env.merge("PATH", answers.toString(), (path, fake) -> fake + File.pathSeparator + path);
     env.putAll(extra);
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
-    return new Result(process.exitValue(), output);
+    return CappedCommand.run(builder);
   }
 
   private void assertChosen(String sha) throws Exception {

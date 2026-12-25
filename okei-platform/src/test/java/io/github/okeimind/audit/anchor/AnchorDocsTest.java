@@ -367,7 +367,7 @@ class AnchorDocsTest {
             line ->
                 assertThat(line)
                     .contains("`okei.anchor.conference.last.success` | `environment` |")
-                    .endsWith("Ausente até a primeira conclusão |"),
+                    .endsWith("O `concluded_at` do ambiente na `control_run` |"),
             line ->
                 assertThat(line)
                     .contains("`okei.keystore.rewrite.round.last.success` | nenhum |")
@@ -379,7 +379,8 @@ class AnchorDocsTest {
             line ->
                 assertThat(line)
                     .contains("`okei.privacy.destruction.verifier.last.success` | nenhum |")
-                    .endsWith("Ausente até a primeira conclusão |"));
+                    .contains("verificação agendada")
+                    .endsWith("O `concluded_at` na `control_run` |"));
     assertThat(controls)
         .contains("`security_control_stale`", "`control`", "`environment`", "fora do `worker`")
         .contains("`process.start.time`", "`worker_restart_loop`", "mais de 3 mudanças")
@@ -390,7 +391,52 @@ class AnchorDocsTest {
         .contains(
             "`okei.security.control.clock.anomaly`", "Nenhuma dessas séries publica um instante")
         .contains("`keystore_rewrite`", "`keystore_wal_cycle`", "`destruction_verifier`")
-        .contains("A âncora não grava outro checkpoint até a data", "`lock_until`");
+        .contains("a âncora não grava outro checkpoint até a data")
+        .contains("A tolerância é de 1 minuto, fixa no código", "até 1 minuto à frente vale agora")
+        .contains("conferida e solta com a hora do banco, com a sessão em UTC")
+        .contains("a tabela `shedlock` não recebe instante da aplicação");
+    assertThat(readme).contains("A trava do ShedLock usa a hora do banco");
+  }
+
+  /** A tabela, quem põe o instante, quem não grava e a regra da primeira rodada da subida. */
+  @Test
+  void recordedConclusionAndTheFirstRunAfterTheStart() {
+    String runs = subsection(guide, "Conclusão gravada e primeira rodada depois da subida");
+    assertThat(runs)
+        .contains("| `control` |", "| `environment` |", "| `concluded_at` |", "| `conclusions` |")
+        .contains("`anchor_conference`", "`destruction_verifier`", "`all`", "sem tenant")
+        .contains("`control_run_database_time`", "com a hora do banco", "`CR001`", "`CR002`")
+        .contains("`control_run_no_removal`", "`CR003`", "a conclusão seguinte a corrige")
+        .contains("A verificação rodada à mão", "não grava nem mexe na série")
+        .contains("sem conclusão gravada", "roda na hora", "espera só o que falta do intervalo")
+        .contains("O tempo decorrido é calculado pelo banco", "mesma trava do ShedLock")
+        .contains("duas subidas juntas dão uma execução só")
+        .contains("não segura nem derruba a subida", "é tentada uma vez só")
+        .contains("espera por até 10 segundos", "é uma queda")
+        .contains("Nada acusa, em execução, a troca do gatilho da `control_run`")
+        .contains("Não há propriedade que desligue a rodada da subida");
+    assertThat(section(guide, "Tabelas e papéis")).contains("| `control_run` | `SELECT`");
+    assertThat(subsection(guide, "Última execução concluída de cada controle"))
+        .contains("a idade é a da conclusão gravada, que atravessa o reinício")
+        .doesNotContain("Há um caso que nem a série", "faltam depois de toda subida");
+    assertThat(section(keystore, "Verificador de destruição"))
+        .contains("`control_run`", "não grava conclusão nem mexe no gauge");
+    assertThat(readme).contains("`V23__control_run.sql`");
+  }
+
+  /** Os dois casos de trava presa, o pior tempo de cada um e o corte pelo operador. */
+  @Test
+  void stuckLockAndTheWorstTimeWithoutRunning() {
+    assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
+        .contains("cerca de 48 horas", "Uma subida depois do prazo roda na hora")
+        .contains("Relógio do banco adiantado e depois corrigido", "Não há teto")
+        .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
+        .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")
+        .contains("`okei.audit.anchor.conference-lock-at-most-for`", "e não até agora")
+        .contains("`UPDATE 1`", "`UPDATE 0`", "reinicie o `worker`");
+    assertThat(guide)
+        .contains("O relógio do próprio banco adiantado prende")
+        .doesNotContain("A trava das tarefas agendadas não para com isso");
   }
 
   @Test

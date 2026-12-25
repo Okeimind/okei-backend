@@ -1,5 +1,7 @@
 package io.github.okeimind.audit.anchor;
 
+import io.github.okeimind.shared.ControlRuns;
+import io.github.okeimind.shared.ControlRuns.Control;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormException;
 import io.github.okeimind.shared.WormPort;
@@ -42,7 +44,9 @@ import org.slf4j.LoggerFactory;
  * parada não é gravada de novo enquanto houver uma igual sem reconhecimento. A versão extra e a
  * versão fora do modo compliance não seguram a marca: elas não têm parada nem reconhecimento.
  *
- * <p>Cada leitura do banco é uma transação curta; nenhuma fica aberta durante a WORM.
+ * <p>Cada leitura do banco é uma transação curta; nenhuma fica aberta durante a WORM. A conferência
+ * que chega ao fim grava a conclusão do ambiente ({@link ControlRuns}), depois da última chamada à
+ * WORM; a que não chega não grava nada.
  */
 public final class AnchorConference {
 
@@ -84,6 +88,7 @@ public final class AnchorConference {
   private final Duration gapLimit;
   private final Clock clock;
   private final AnchorMetrics metrics;
+  private final ControlRuns runs;
   private final Map<String, Mark> marks = new ConcurrentHashMap<>();
 
   AnchorConference(
@@ -92,13 +97,15 @@ public final class AnchorConference {
       WormCompliance compliance,
       Duration gapLimit,
       Clock clock,
-      AnchorMetrics metrics) {
+      AnchorMetrics metrics,
+      ControlRuns runs) {
     this.store = Objects.requireNonNull(store, "store");
     this.worm = new CheckpointWorm(worm);
     this.compliance = Objects.requireNonNull(compliance, "compliance");
     this.gapLimit = Objects.requireNonNull(gapLimit, "gapLimit");
     this.clock = Objects.requireNonNull(clock, "clock");
     this.metrics = Objects.requireNonNull(metrics, "metrics");
+    this.runs = Objects.requireNonNull(runs, "runs");
   }
 
   /** Confere o ambiente ({@code production} ou {@code sandbox}). */
@@ -129,7 +136,7 @@ public final class AnchorConference {
         Outcome.CONFERRED,
         through,
         alerts.size());
-    metrics.conferred(environment, clock.instant());
+    metrics.conferred(environment, runs.concluded(Control.ANCHOR_CONFERENCE, environment));
     return new Result(environment, Outcome.CONFERRED, alerts, through);
   }
 

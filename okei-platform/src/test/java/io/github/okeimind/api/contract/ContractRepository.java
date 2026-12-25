@@ -2,6 +2,8 @@ package io.github.okeimind.api.contract;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.CappedCommand;
+import io.github.okeimind.CappedCommand.Result;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -9,7 +11,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.function.Consumer;
 
 /**
@@ -105,7 +106,6 @@ final class ContractRepository {
     List<String> command = new ArrayList<>(List.of("git", "-c", "core.hooksPath="));
     command.addAll(List.of(arguments));
     ProcessBuilder builder = new ProcessBuilder(command).directory(dir.toFile());
-    builder.redirectErrorStream(true);
     Map<String, String> env = builder.environment();
     env.keySet().removeIf(name -> name.startsWith("GIT_"));
     env.put("GIT_CONFIG_GLOBAL", dir.resolveSibling("gitconfig-vazio").toString());
@@ -114,10 +114,8 @@ final class ContractRepository {
     env.put("GIT_AUTHOR_EMAIL", "teste@example.com");
     env.put("GIT_COMMITTER_NAME", "Teste");
     env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
-    assertThat(process.exitValue()).as(output).isZero();
-    return output;
+    Result result = CappedCommand.run(builder);
+    assertThat(result.exitCode()).as(result.output()).isZero();
+    return result.output();
   }
 }

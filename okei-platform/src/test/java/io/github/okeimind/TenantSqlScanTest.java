@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.function.BinaryOperator;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -24,6 +26,11 @@ import org.junit.jupiter.api.Test;
  * ao commit: nenhuma classe, fonte ou recurso SQL abre cursor com essa opção, e nenhuma fonte usa a
  * constante de holdability do JDBC, que o compilador copia como número e a regra do {@code
  * ArchitectureTest} não enxerga.
+ *
+ * <p>Única exceção do contexto: a classe da trava do agendador põe a transação dela em UTC, com o
+ * texto exato de {@link #LOCK_TIME_ZONE} na própria chamada que o executa, uma vez. Outro valor,
+ * outra classe, uma repetição, outro comando na mesma string ou o texto alterado antes de executar
+ * continuam reprovando.
  *
  * <p>Localização da credencial de API: só o módulo {@code iam} chama a função {@code
  * resolve_credential}.
@@ -45,6 +52,14 @@ class TenantSqlScanTest {
           "SET SESSION", Pattern.compile("(?i)\\bset\\s+session\\b"),
           "SET app.", Pattern.compile("(?i)\\b(re)?set\\s+(session\\s+|local\\s+)?app\\."),
           "pg_settings", Pattern.compile("(?i)\\bpg_settings\\b"));
+
+  private static final String LOCK_TIME_ZONE = "SET LOCAL TIME ZONE 'UTC'";
+
+  /** O fonte da trava e a classe aninhada que guarda o texto depois de compilada. */
+  private static final Set<String> LOCK_FILES =
+      Set.of(
+          "ops/internal/jobs/SchedulerLocks.java",
+          "ops/internal/jobs/SchedulerLocks$UtcTransactions.class");
 
   private static final Map<String, Pattern> CREDENTIAL_LOOKUP =
       Map.of("resolve_credential", Pattern.compile("(?i)\\bresolve_credential\\b"));
@@ -81,8 +96,13 @@ class TenantSqlScanTest {
     Path sources = module.resolve("src/main/java/io/github/okeimind");
     Path classes = module.resolve("target/classes/io/github/okeimind");
 
-    assertThat(scan(sources, ".java", CONTEXT_SQL, "tenancy")).isEmpty();
-    assertThat(scan(classes, ".class", CONTEXT_SQL, "tenancy")).isEmpty();
+    assertThat(scanContext(sources, ".java")).isEmpty();
+    assertThat(scanContext(classes, ".class")).isEmpty();
+    // Sem a exceção aparece só a trava: ela não esconde outro uso e ainda é necessária.
+    assertThat(scan(sources, ".java", CONTEXT_SQL, "tenancy"))
+        .containsExactly("ops/internal/jobs/SchedulerLocks.java: SET LOCAL");
+    assertThat(scan(classes, ".class", CONTEXT_SQL, "tenancy"))
+        .containsExactly("ops/internal/jobs/SchedulerLocks$UtcTransactions.class: SET LOCAL");
     // A varredura enxerga o tenancy, que precisa da função.
     assertThat(scan(sources.resolve("tenancy"), ".java", CONTEXT_SQL, null))
         .anyMatch(finding -> finding.contains("open_tenant_context"));
@@ -96,7 +116,7 @@ class TenantSqlScanTest {
               ? module.resolve("src/test/java/archfixtures/contextsql")
               : module.resolve("target/test-classes/archfixtures/contextsql");
 
-      List<String> findings = scan(root, extension, CONTEXT_SQL, "tenancy");
+      List<String> findings = scanContext(root, extension);
 
       assertThat(findings)
           .as(extension)
@@ -112,6 +132,50 @@ class TenantSqlScanTest {
               "envelopes/RoleSettingCaller" + extension + ": SET app.",
               "envelopes/PgSettingsCaller" + extension + ": pg_settings");
     }
+  }
+
+  @Test
+  void onlyTheExactTimeZoneOfTheSchedulerLockIsPermitted() throws IOException {
+    String lock = "ops/internal/jobs/SchedulerLocks";
+    String compiled = lock + "$UtcTransactions.class: SET LOCAL";
+    String source = lock + ".java: SET LOCAL";
+
+    assertThat(lockBait("permitted", ".java")).isEmpty();
+    assertThat(lockBait("permitted", ".class")).isEmpty();
+
+    assertThat(lockBait("othervalue", ".java")).containsExactly(source);
+    assertThat(lockBait("othervalue", ".class")).containsExactly(compiled);
+
+    assertThat(lockBait("otherclass", ".java"))
+        .containsExactlyInAnyOrder(
+            "ops/internal/jobs/OtherLocks.java: SET LOCAL",
+            "sealing/SchedulerLocks.java: SET LOCAL");
+    assertThat(lockBait("otherclass", ".class"))
+        .containsExactlyInAnyOrder(
+            "ops/internal/jobs/OtherLocks$UtcTransactions.class: SET LOCAL",
+            "sealing/SchedulerLocks$UtcTransactions.class: SET LOCAL");
+    assertThat(lockBait("othernested", ".class"))
+        .containsExactly(lock + "$OtherTransactions.class: SET LOCAL");
+
+    assertThat(lockBait("followed", ".java")).containsExactly(source);
+    assertThat(lockBait("followed", ".class")).containsExactly(compiled);
+    assertThat(lockBait("concatenated", ".java")).containsExactly(source);
+    assertThat(lockBait("concatenated", ".class")).containsExactly(compiled);
+
+    assertThat(lockBait("followedbyreset", ".java")).containsExactly(source);
+    assertThat(lockBait("followedbyreset", ".class")).containsExactly(compiled);
+
+    assertThat(lockBait("repeated", ".java")).containsExactly(source);
+
+    // O texto alterado em execução não aparece na classe compilada: só o fonte o acusa.
+    for (String altered : List.of("replaced", "variable", "readbyanother")) {
+      assertThat(lockBait(altered, ".java")).as(altered).containsExactly(source);
+    }
+  }
+
+  private static List<String> lockBait(String name, String extension) throws IOException {
+    String base = extension.equals(".java") ? "src/test/java" : "target/test-classes";
+    return scanContext(module.resolve(base + "/archfixtures/locktimezone/" + name), extension);
   }
 
   // Localização da credencial de API
@@ -224,6 +288,41 @@ class TenantSqlScanTest {
   private static List<String> scan(
       Path root, String extension, Map<String, Pattern> patterns, String exempt)
       throws IOException {
+    return scan(root, extension, patterns, exempt, (file, text) -> text);
+  }
+
+  /** Varredura do contexto de tenant, com a exceção da trava do agendador. */
+  private static List<String> scanContext(Path root, String extension) throws IOException {
+    return scan(root, extension, CONTEXT_SQL, "tenancy", TenantSqlScanTest::withoutTheLockTimeZone);
+  }
+
+  /**
+   * O texto do arquivo da trava sem o primeiro uso do fuso; o que sobrar passa pela varredura. No
+   * fonte vale só a chamada inteira, porque a string solta pode virar outro comando antes de
+   * executar. Na classe vale a constante com o tamanho dela, que muda se o compilador juntar outro
+   * trecho.
+   */
+  private static String withoutTheLockTimeZone(String file, String text) {
+    if (!LOCK_FILES.contains(file)) {
+      return text;
+    }
+    String literal =
+        file.endsWith(".java")
+            ? " statement.execute(\"" + LOCK_TIME_ZONE + "\");"
+            : "\1\0" + (char) LOCK_TIME_ZONE.length() + LOCK_TIME_ZONE;
+    int found = text.indexOf(literal);
+    return found < 0
+        ? text
+        : text.substring(0, found) + ' ' + text.substring(found + literal.length());
+  }
+
+  private static List<String> scan(
+      Path root,
+      String extension,
+      Map<String, Pattern> patterns,
+      String exempt,
+      BinaryOperator<String> permitted)
+      throws IOException {
     assertThat(root).as("diretório da varredura").isDirectory();
     List<String> findings = new ArrayList<>();
     try (Stream<Path> files = Files.walk(root)) {
@@ -232,10 +331,11 @@ class TenantSqlScanTest {
         if (exempt != null && relative.startsWith(exempt)) {
           continue;
         }
-        String text = read(file, extension);
+        String path = relative.toString().replace('\\', '/');
+        String text = permitted.apply(path, read(file, extension));
         patterns.forEach((name, pattern) -> {
           if (pattern.matcher(text).find()) {
-            findings.add(relative.toString().replace('\\', '/') + ": " + name);
+            findings.add(path + ": " + name);
           }
         });
       }

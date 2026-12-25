@@ -15,6 +15,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -46,8 +47,10 @@ import org.slf4j.LoggerFactory;
  *
  * <p>O estado fica no keystore e sobrevive à queda do {@code worker}: {@code pending_since} é o fim
  * da rodada que pediu o ciclo, gravado na transação do sucesso da última partição pendente, e só
- * volta a nulo na conclusão, que grava {@code succeeded_at}. O alerta {@value #OVERDUE_ALERT} sai
- * quando {@code pending_since} tem 24 h ou mais. {@value #LAST_SUCCESS_METRIC} sai de {@code
+ * volta a nulo na conclusão, que grava {@code succeeded_at}. Os dois instantes são do relógio do
+ * banco: aqui só se soma um em {@code requests} ou em {@code completions}, o gatilho da tabela os
+ * grava, e o tempo decorrido sai calculado da consulta que os lê. O alerta {@value #OVERDUE_ALERT}
+ * sai quando {@code pending_since} tem 24 h ou mais. {@value #LAST_SUCCESS_METRIC} sai de {@code
  * succeeded_at} e não existe antes do primeiro ciclo concluído. As métricas não têm rótulo, e
  * nenhum log, exceção ou métrica traz LSN, nome de segmento nem nome de arquivo do {@code pg_wal}.
  */
@@ -71,6 +74,9 @@ public final class KeystoreWalCycle {
 
   private static final Logger LOG = LoggerFactory.getLogger(KeystoreWalCycle.class);
 
+  /** SQLSTATE do gatilho para uma conclusão sem pedido pendente. */
+  private static final String NOTHING_PENDING = "MR002";
+
   private static final Pattern SEGMENT = Pattern.compile("[0-9A-F]{24}");
   private static final Pattern UNIT = Pattern.compile("(\\d*)\\s*([A-Za-z]*)");
 
@@ -81,6 +87,8 @@ public final class KeystoreWalCycle {
     /** Pendente, mas a última tentativa desta instância falhou há menos que o intervalo. */
     WAITING_RETRY,
     COMPLETED,
+    /** Outra instância concluiu o mesmo pedido enquanto esta fazia o ciclo. Não é falha. */
+    ALREADY_COMPLETED,
     /** Um arquivo até o segmento do começo do ciclo continua no {@code pg_wal}. */
     RETAINED,
     /** O {@code pg_switch_wal()} parou de mudar de segmento. */
@@ -109,7 +117,7 @@ public final class KeystoreWalCycle {
   private final ClockAnomaly clockAnomaly;
   private final AtomicLong overdueGauge = new AtomicLong();
   private volatile @Nullable Instant lastFailure;
-  private volatile Optional<Instant> lastKnownPending = Optional.empty();
+  private volatile @Nullable Pending lastKnownPending;
 
   public KeystoreWalCycle(
       DataSource maintainer,
@@ -140,21 +148,24 @@ public final class KeystoreWalCycle {
     publish(state());
   }
 
-  /** Publica o último ciclo concluído. Um instante do estado no futuro conta como anomalia. */
+  /** Publica o último ciclo concluído. Um instante no futuro além da tolerância é anomalia. */
   private void publish(State state) {
-    Instant now = clock.instant();
+    Success success = state.success();
+    Pending pending = state.pending();
     Instant failure = lastFailure;
-    if (state.succeededAt().filter(at -> at.isAfter(now)).isPresent()
-        || (state.pendingSince() != null && state.pendingSince().toInstant().isAfter(now))
-        || (failure != null && failure.isAfter(now))) {
+    if ((success != null && ClockAnomaly.ahead(success.elapsed()))
+        || (pending != null && ClockAnomaly.ahead(pending.elapsed()))
+        || (failure != null && ClockAnomaly.ahead(failure, clock.instant()))) {
       clockAnomaly.record();
     }
-    state.succeededAt().ifPresent(lastSuccessGauge::restored);
+    if (success != null) {
+      lastSuccessGauge.restored(success.at(), success.elapsed());
+    }
   }
 
   /**
-   * Faz o ciclo se há pedido pendente e confere o atraso. Um instante no futuro conta como prazo
-   * vencido, na espera da nova tentativa e no atraso.
+   * Faz o ciclo se há pedido pendente e confere o atraso. Um instante no futuro além da tolerância
+   * conta como prazo vencido, na espera da nova tentativa e no atraso.
    */
   public Result run() {
     State state;
@@ -167,16 +178,16 @@ public final class KeystoreWalCycle {
       return finish(Outcome.FAILED, 0, 0, lastKnownPending);
     }
     publish(state);
-    if (state.pendingSince() == null) {
+    Pending pending = state.pending();
+    if (pending == null) {
       lastFailure = null;
-      return finish(Outcome.NOT_PENDING, 0, 0, Optional.empty());
+      return finish(Outcome.NOT_PENDING, 0, 0, null);
     }
-    Instant pending = state.pendingSince().toInstant();
     Instant failure = lastFailure;
     if (failure != null && !ClockAnomaly.elapsed(failure, clock.instant(), retryInterval)) {
-      return finish(Outcome.WAITING_RETRY, 0, 0, Optional.of(pending));
+      return finish(Outcome.WAITING_RETRY, 0, 0, pending);
     }
-    Attempt attempt = cycle(state.pendingSince());
+    Attempt attempt = cycle(pending);
     if (attempt.outcome() == Outcome.COMPLETED) {
       lastFailure = null;
       lastSuccessGauge.concluded(attempt.completedAt());
@@ -184,7 +195,13 @@ public final class KeystoreWalCycle {
           .addKeyValue("switches", attempt.switches())
           .addKeyValue("ring", attempt.ring())
           .log("keystore WAL cycle completed with {} switches", attempt.switches());
-      return finish(Outcome.COMPLETED, attempt.switches(), attempt.ring(), Optional.empty());
+      return finish(Outcome.COMPLETED, attempt.switches(), attempt.ring(), null);
+    }
+    if (attempt.outcome() == Outcome.ALREADY_COMPLETED) {
+      lastFailure = null;
+      LOG.info("keystore WAL cycle was already completed by another instance");
+      return finish(
+          Outcome.ALREADY_COMPLETED, attempt.switches(), attempt.ring(), pendingAfterAnother());
     }
     lastFailure = clock.instant();
     registry.counter(FAILURES_METRIC).increment();
@@ -197,14 +214,27 @@ public final class KeystoreWalCycle {
             attempt.outcome().name(),
             attempt.switches(),
             attempt.sqlState());
-    return finish(attempt.outcome(), attempt.switches(), attempt.ring(), Optional.of(pending));
+    return finish(attempt.outcome(), attempt.switches(), attempt.ring(), pending);
+  }
+
+  /** O pedido que existe depois que outra instância concluiu: nenhum, ou um novo. */
+  private @Nullable Pending pendingAfterAnother() {
+    try {
+      State state = state();
+      publish(state);
+      return state.pending();
+    } catch (SQLException e) {
+      LOG.atWarn()
+          .addKeyValue("sql_state", sqlState(e))
+          .log("keystore WAL cycle state could not be read: SQLSTATE {}", sqlState(e));
+      return null;
+    }
   }
 
   /** Atualiza o atraso e o último pedido conhecido, e devolve o resultado. */
-  private Result finish(Outcome outcome, long switches, long ring, Optional<Instant> pending) {
+  private Result finish(Outcome outcome, long switches, long ring, @Nullable Pending pending) {
     lastKnownPending = pending;
-    boolean overdue =
-        pending.isPresent() && ClockAnomaly.elapsed(pending.get(), clock.instant(), OVERDUE_AFTER);
+    boolean overdue = pending != null && ClockAnomaly.elapsed(pending.elapsed(), OVERDUE_AFTER);
     overdueGauge.set(overdue ? 1 : 0);
     if (overdue) {
       registry.counter(OVERDUE_METRIC).increment();
@@ -212,10 +242,25 @@ public final class KeystoreWalCycle {
           .addKeyValue("alert", OVERDUE_ALERT)
           .log("{}: keystore WAL cycle pending for 24 h or more", OVERDUE_ALERT);
     }
-    return new Result(outcome, switches, ring, pending, overdue);
+    return new Result(
+        outcome, switches, ring, Optional.ofNullable(pending).map(Pending::since), overdue);
   }
 
-  private record State(@Nullable Timestamp pendingSince, Optional<Instant> succeededAt) {}
+  /**
+   * Um pedido pendente: o instante gravado, o tempo decorrido que o banco calculou e a leitura do
+   * relógio monotônico na hora, para a idade seguir contando entre a leitura e o uso.
+   */
+  private record Pending(Instant since, Duration elapsedAtRead, long readAt) {
+
+    Duration elapsed() {
+      return elapsedAtRead.plusNanos(System.nanoTime() - readAt);
+    }
+  }
+
+  /** A última conclusão gravada e o tempo decorrido que o banco calculou. */
+  private record Success(Instant at, Duration elapsed) {}
+
+  private record State(@Nullable Pending pending, @Nullable Success success) {}
 
   private record Attempt(
       Outcome outcome, long switches, long ring, String sqlState, Instant completedAt) {}
@@ -224,22 +269,38 @@ public final class KeystoreWalCycle {
     try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout);
         PreparedStatement statement =
             connection.prepareStatement(
-                "SELECT pending_since, succeeded_at FROM public.maintenance_run WHERE task = ?")) {
+                "SELECT pending_since, "
+                    + elapsedMicros("pending_since")
+                    + ", succeeded_at, "
+                    + elapsedMicros("succeeded_at")
+                    + " FROM public.maintenance_run WHERE task = ?")) {
       statement.setString(1, TASK);
       try (ResultSet result = statement.executeQuery()) {
         if (!result.next()) {
           throw new SQLException("keystore WAL cycle state row is missing", "02000");
         }
-        Timestamp succeeded = result.getTimestamp(2);
+        Timestamp pending = result.getTimestamp(1);
+        Duration pendingFor = Duration.of(result.getLong(2), ChronoUnit.MICROS);
+        Timestamp succeeded = result.getTimestamp(3);
+        Duration succeededFor = Duration.of(result.getLong(4), ChronoUnit.MICROS);
         return new State(
-            result.getTimestamp(1),
-            succeeded == null ? Optional.empty() : Optional.of(succeeded.toInstant()));
+            pending == null
+                ? null
+                : new Pending(pending.toInstant(), pendingFor, System.nanoTime()),
+            succeeded == null ? null : new Success(succeeded.toInstant(), succeededFor));
       }
     }
   }
 
+  /** Microssegundos desde o instante da coluna, pelo relógio do banco. */
+  private static String elapsedMicros(String column) {
+    return "(EXTRACT(EPOCH FROM pg_catalog.statement_timestamp() - "
+        + column
+        + ") * 1000000)::bigint";
+  }
+
   /** Uma tentativa do ciclo numa conexão própria, em autocommit. */
-  private Attempt cycle(Timestamp pendingSince) {
+  private Attempt cycle(Pending pending) {
     long switches = 0;
     long ring = 0;
     try (Connection connection = KeystoreSessions.open(maintainer, lockTimeout)) {
@@ -277,9 +338,13 @@ public final class KeystoreWalCycle {
           horizon = files.stream().max(String::compareTo).orElse(after);
         }
         if (switches >= ring && after.compareTo(horizon) > 0) {
-          Instant at = clock.instant();
-          complete(connection, pendingSince, at);
-          return new Attempt(Outcome.COMPLETED, switches, ring, "none", at);
+          Optional<Instant> at = complete(connection, pending.since());
+          return new Attempt(
+              at.isPresent() ? Outcome.COMPLETED : Outcome.ALREADY_COMPLETED,
+              switches,
+              ring,
+              "none",
+              at.orElse(Instant.EPOCH));
         }
       }
       return new Attempt(Outcome.RING_NOT_PASSED, switches, ring, "none", Instant.EPOCH);
@@ -394,17 +459,26 @@ public final class KeystoreWalCycle {
     return files;
   }
 
-  /** Conclusão numa transação própria: só o pedido que este ciclo atendeu sai. */
-  private static void complete(Connection connection, Timestamp pendingSince, Instant at)
+  /**
+   * Conclusão numa transação própria: só o pedido que este ciclo atendeu sai. Devolve o instante
+   * que o banco gravou, ou vazio se outra instância já o concluiu.
+   */
+  private static Optional<Instant> complete(Connection connection, Instant pendingSince)
       throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
-            "UPDATE public.maintenance_run SET succeeded_at = ?, pending_since = NULL"
-                + " WHERE task = ? AND pending_since = ?")) {
-      statement.setTimestamp(1, Timestamp.from(at));
-      statement.setString(2, TASK);
-      statement.setTimestamp(3, pendingSince);
-      statement.executeUpdate();
+            "UPDATE public.maintenance_run SET completions = completions + 1"
+                + " WHERE task = ? AND pending_since = ? RETURNING succeeded_at")) {
+      statement.setString(1, TASK);
+      statement.setTimestamp(2, Timestamp.from(pendingSince));
+      try (ResultSet result = statement.executeQuery()) {
+        return result.next() ? Optional.of(result.getTimestamp(1).toInstant()) : Optional.empty();
+      }
+    } catch (SQLException e) {
+      if (NOTHING_PENDING.equals(e.getSQLState())) {
+        return Optional.empty();
+      }
+      throw e;
     }
   }
 

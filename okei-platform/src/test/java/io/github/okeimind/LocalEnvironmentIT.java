@@ -2,9 +2,13 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.db.TenantFixtures;
 import io.github.okeimind.files.DataClass;
 import io.github.okeimind.files.StorageEnvironment;
 import io.github.okeimind.files.StoragePort;
+import io.github.okeimind.ops.Job;
+import io.github.okeimind.ops.JobHandler;
+import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.privacy.KeyEnvironment;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.SignerSubkeys;
@@ -36,14 +40,18 @@ import java.security.cert.X509CRL;
 import java.security.cert.X509Certificate;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import org.bouncycastle.asn1.cmp.PKIStatus;
 import org.bouncycastle.tsp.TSPAlgorithms;
@@ -54,10 +62,15 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.Environment;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.mail.SimpleMailMessage;
 import org.springframework.mail.javamail.JavaMailSender;
 import org.springframework.test.context.ActiveProfiles;
@@ -139,7 +152,14 @@ class LocalEnvironmentIT {
         repositoryRoot(),
         PORTS,
         List.of(Port.values()),
-        List.of("compose.env", "pki/pki.properties", "kms/master.key"),
+        List.of(
+            "roles/api.env",
+            "roles/worker.env",
+            "roles/seal.env",
+            "roles/validator.env",
+            "roles/ops.env",
+            "pki/pki.properties",
+            "kms/master.key"),
         true);
     http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
   }
@@ -172,9 +192,159 @@ class LocalEnvironmentIT {
     }
   }
 
+  /** A aplicação inteira no perfil {@code local} e no papel dado, com o servidor web. */
+  private static ConfigurableApplicationContext start(String role, Class<?>... extra) {
+    List<String> arguments =
+        new java.util.ArrayList<>(
+            List.of(
+                "--" + TestEnvironments.LOCAL,
+                "--server.address=127.0.0.1",
+                "--server.port=0",
+                "--okei.jobs.poll-interval=1h"));
+    if (Set.of("worker", "seal").contains(role)) {
+      // A TSA do Compose fica no loopback, e só estes dois papéis falam com ela
+      arguments.add("--okei.outbound.allow-loopback=true");
+    }
+    PORTS.asVariables().forEach((name, value) -> arguments.add("--" + name + "=" + value));
+    return new SpringApplicationBuilder(OkeiApplication.class)
+        .sources(extra)
+        .profiles("local", role)
+        .run(arguments.toArray(String[]::new));
+  }
+
+  /**
+   * Cada papel sobe de verdade, com o arquivo de credenciais dele, responde UP no health, que
+   * consulta o banco, e está no banco principal com o próprio usuário.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal", "validator"})
+  void eachRoleStartsAndIsConnectedAsItsOwnDatabaseUser(String role) throws Exception {
+    try (ConfigurableApplicationContext context = start(role);
+        Connection connection = context.getBean(DataSource.class).getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery("SELECT current_user, session_user")) {
+      assertThat(result.next()).isTrue();
+      assertThat(result.getString(1)).isEqualTo("app_" + role);
+      assertThat(result.getString(2)).isEqualTo("app_" + role);
+
+      String port = context.getEnvironment().getRequiredProperty("local.server.port");
+      HttpResponse<String> health =
+          http.send(
+              HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
+                  .build(),
+              HttpResponse.BodyHandlers.ofString());
+      assertThat(health.statusCode()).as(health.body()).isEqualTo(200);
+      assertThat(health.body()).contains("\"status\":\"UP\"");
+    }
+  }
+
+  /** Tratador de um tipo próprio do teste: guarda o usuário do banco que rodou o job. */
+  static final class CurrentUserHandler implements JobHandler {
+
+    static final String TYPE = "test.local-current-user";
+
+    private final JdbcTemplate jdbc;
+    private final Map<UUID, String> users = new ConcurrentHashMap<>();
+
+    CurrentUserHandler(JdbcTemplate jdbc) {
+      this.jdbc = jdbc;
+    }
+
+    @Override
+    public String type() {
+      return TYPE;
+    }
+
+    @Override
+    public void handle(Job job) {
+      users.put(job.id(), jdbc.queryForObject("SELECT current_user", String.class));
+    }
+  }
+
+  /**
+   * O {@code worker} reivindica, roda e conclui um job enfileirado pelo {@code app_api}, o único
+   * papel que grava na fila, sem nenhuma troca de usuário no teste. O laço da fila roda já na
+   * subida, em outra thread, e pode pegar o job antes do {@code drain} daqui: o teste espera o job
+   * terminar.
+   */
+  @Test
+  void workerProcessesAJobAsItsOwnDatabaseUser() throws Exception {
+    UUID organization = UUID.randomUUID();
+    UUID account = UUID.randomUUID();
+    UUID job = UUID.randomUUID();
+    try (Connection admin = admin()) {
+      TenantFixtures.createOrganization(admin, organization, "worker", clock.instant());
+      TenantFixtures.createAccount(
+          admin, account, organization, "sandbox", "worker", clock.instant());
+    }
+    enqueueAsTheApi(job, organization, account);
+
+    try (ConfigurableApplicationContext worker = start("worker", CurrentUserHandler.class)) {
+      worker.getBean(JobRunner.class).drain();
+
+      assertThat(finalStatus(job)).isEqualTo("done");
+      assertThat(worker.getBean(CurrentUserHandler.class).users).containsEntry(job, "app_worker");
+    }
+  }
+
+  /** Estado do job quando ele termina, ou o último lido depois de 30 segundos. */
+  private String finalStatus(UUID job) throws Exception {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    try (Connection admin = admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT status FROM public.job WHERE id = ?")) {
+      statement.setObject(1, job);
+      while (true) {
+        try (ResultSet result = statement.executeQuery()) {
+          assertThat(result.next()).isTrue();
+          String status = result.getString(1);
+          if (Set.of("done", "failed").contains(status) || System.nanoTime() > deadline) {
+            return status;
+          }
+        }
+        Thread.sleep(50);
+      }
+    }
+  }
+
+  private Connection admin() throws SQLException {
+    return DriverManager.getConnection(
+        environment.getRequiredProperty("spring.datasource.url"),
+        environment.getRequiredProperty("spring.flyway.user"),
+        environment.getRequiredProperty("spring.flyway.password"));
+  }
+
+  /** Grava o job no contexto da conta, com a conexão do papel {@code api} deste contexto. */
+  private void enqueueAsTheApi(UUID job, UUID organization, UUID account) throws SQLException {
+    try (Connection connection = dataSource.getConnection()) {
+      connection.setAutoCommit(false);
+      try (PreparedStatement open =
+              connection.prepareStatement(
+                  "SELECT public.open_tenant_context('account', 'sandbox', ?, ?)");
+          PreparedStatement insert =
+              connection.prepareStatement(
+                  "INSERT INTO public.job (id, organization_id, account_id, environment, type,"
+                      + " payload, max_attempts, run_at, created_at) VALUES (?, ?, ?, 'sandbox', ?,"
+                      + " '{}'::jsonb, 1, clock_timestamp(), clock_timestamp())")) {
+        open.setObject(1, organization);
+        open.setObject(2, account);
+        open.execute();
+        insert.setObject(1, job);
+        insert.setObject(2, organization);
+        insert.setObject(3, account);
+        insert.setString(4, CurrentUserHandler.TYPE);
+        assertThat(insert.executeUpdate()).isEqualTo(1);
+        connection.commit();
+      } catch (SQLException error) {
+        connection.rollback();
+        throw error;
+      }
+    }
+  }
+
   /**
    * A ferramenta de operação no ambiente local: perfis {@code local} e {@code ops}, a senha do
-   * {@code app_ops} do {@code compose.env}, a conexão como {@code app_ops} e o provisionamento de
+   * {@code app_ops} do {@code roles/ops.env}, a conexão como {@code app_ops} e o provisionamento de
    * uma organização de sandbox, que nasce ativa.
    */
   @Test
@@ -305,12 +475,7 @@ class LocalEnvironmentIT {
   @Nested
   @ActiveProfiles("worker")
   @org.springframework.test.context.TestPropertySource(
-      properties = {
-        "spring.datasource.username=app_worker",
-        "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
-        "okei.jobs.poll-interval=1h",
-        "okei.outbound.allow-loopback=true"
-      })
+      properties = {"okei.jobs.poll-interval=1h", "okei.outbound.allow-loopback=true"})
   class DestructionWithTheWorkerRole {
 
     @Autowired private KeyService keys;
@@ -404,12 +569,7 @@ class LocalEnvironmentIT {
   @Nested
   @ActiveProfiles("worker")
   @org.springframework.test.context.TestPropertySource(
-      properties = {
-        "spring.datasource.username=app_worker",
-        "spring.datasource.password=${OKEI_DB_WORKER_PASSWORD}",
-        "okei.jobs.poll-interval=1h",
-        "okei.outbound.allow-loopback=true"
-      })
+      properties = {"okei.jobs.poll-interval=1h", "okei.outbound.allow-loopback=true"})
   class AnchorWithTheWorkerRole {
 
     @Autowired private io.github.okeimind.audit.anchor.Checkpointer checkpointer;

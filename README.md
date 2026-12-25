@@ -424,7 +424,7 @@ export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
 scripts/install-hooks.sh
 ```
 
-O gitleaks usado é o 8.30.1, o mesmo do CI.
+O gitleaks usado é o 8.30.1, o mesmo do CI. Sem ele, os testes dos hooks que fazem commit são pulados; com `CI=true`, reprovam.
 
 ## Perfis
 
@@ -446,7 +446,7 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
 | `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
+Cada processo roda um papel: `api`, `worker`, `seal` e `validator` ativos dois a dois são recusados na subida, em qualquer ambiente. Os quatro expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
@@ -479,6 +479,8 @@ A suíte de prova da trilha ataca a cadeia, a âncora e as chaves de ponta a pon
 A `V19__outbox_event.sql` cria a tabela `outbox_event`, de tenant, com RLS forçada, `envelope_id` obrigatório, o trio de tenant preso ao do envelope por chave composta, os ids do `payload` iguais às colunas e um gatilho que recusa a linha sem o evento de trilha do mesmo `seq` e tipo. O `OutboxWriter` do módulo `webhooks` grava nela, na transação do negócio e logo depois da trilha, todo evento de tipo de webhook do catálogo, com o `seq` da trilha como `sequence`, um `event_id` UUIDv7 e o payload só com ids, status, canal, destino mascarado e as referências do integrador do envelope e do signatário. Os papéis de runtime só leem e inserem. O guia é `docs/dev/outbox.md`.
 
 A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da plataforma, sem tenant e sem RLS, com o nome de exibição sem estatística do planejador, e o papel `app_ops` da ferramenta de operação, sem `BYPASSRLS` e com grant por coluna em `organization`, `api_credential`, `operator` e na trilha. Os papéis de runtime leem só `id` e `status` de `operator`. O cadastro, a identidade e a ferramenta estão em `docs/dev/operador.md`; a matriz do `app_ops`, em `docs/dev/tenant-isolation.md`.
+
+A `V23__control_run.sql` cria a tabela `control_run`, sem tenant, com a última conclusão da conferência diária da âncora, por ambiente, e do verificador de destruição de chave. O instante é da hora do banco, posto por um gatilho que recusa o de quem grava; só o `app_worker` a lê e grava. Na subida, o `worker` tira dela a idade dos dois controles e agenda a primeira rodada pelo tempo que falta. O guia está em `docs/dev/anchor.md`.
 
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
@@ -514,7 +516,7 @@ Toda migração que cria tabela de tenant precisa manter o `RlsCatalogIT` verde.
 
 A `V2__jobs.sql` cria a tabela `job`, de tenant, a tabela `shedlock` e a função de bootstrap `claim_jobs`. Os módulos enfileiram pela interface `JobQueue` do módulo `ops`, na transação que o `TenantContext` abriu com o escopo que cobre a conta do job; o payload aceita só ids, inteiros, booleanos, instantes e constantes de enum. Cada tipo de job tem um bean `JobHandler` ou, quando chama serviço externo, `PhasedJobHandler`. A entrega é pelo menos uma vez: o tratador pode rodar mais de uma vez para o mesmo job (lease vencido, worker morto depois do efeito) e precisa ser idempotente no que faz fora da transação do job.
 
-O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), sem contexto de tenant, e roda cada job no `TenantContext` com o escopo `account` do próprio job: chama o tratador e conclui o job na mesma transação. Um job cujo tenant não fecha não chega ao tratador. A reivindicação devolve um token de lease, que o worker passa às funções `complete_job`, `reschedule_job` e `fail_job`; os papéis de runtime não têm `UPDATE` em `job` nem leem a coluna do token. Cada reivindicação gera outro token: depois que outro worker reivindica o job de lease vencido, o worker anterior não o muda mais. O token não vai para log, `last_error` nem mensagem de exceção. A `V6__bootstrap_and_queue_functions.sql` se aplica com os workers e o selo parados e a fila drenada: ela devolve à fila o job em execução com lease vencido, recusa rodar com lease ainda válido e desiste em 5 segundos se outra sessão segura a tabela `job` (detalhes em `docs/dev/tenant-isolation.md`). Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. O tratador que lança `PermanentJobFailureException` leva o job a `failed` na hora, sem nova tentativa, com a classe da causa. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster. O laço da fila roda num agendador próprio, de um thread, e as tarefas recorrentes ficam no agendador do Spring; com a fila cheia, elas não esperam o laço. O ShedLock lê a hora pelo `Clock` injetado.
+O laço de execução reivindica um lote por tipo com `claim_jobs` (`FOR UPDATE SKIP LOCKED`), sem contexto de tenant, e roda cada job no `TenantContext` com o escopo `account` do próprio job: chama o tratador e conclui o job na mesma transação. Um job cujo tenant não fecha não chega ao tratador. A reivindicação devolve um token de lease, que o worker passa às funções `complete_job`, `reschedule_job` e `fail_job`; os papéis de runtime não têm `UPDATE` em `job` nem leem a coluna do token. Cada reivindicação gera outro token: depois que outro worker reivindica o job de lease vencido, o worker anterior não o muda mais. O token não vai para log, `last_error` nem mensagem de exceção. A `V6__bootstrap_and_queue_functions.sql` se aplica com os workers e o selo parados e a fila drenada: ela devolve à fila o job em execução com lease vencido, recusa rodar com lease ainda válido e desiste em 5 segundos se outra sessão segura a tabela `job` (detalhes em `docs/dev/tenant-isolation.md`). Um job cujo worker morre volta à fila quando o lease vence. O lease e o `run_at` seguem o relógio do banco: a `claim_jobs` lê o `clock_timestamp()` e não recebe o instante de quem chama, e o desvio de relógio entre instâncias não decide qual worker fica com o job. Em falha, o job é reagendado com backoff exponencial e jitter; esgotadas as tentativas, fica em `failed` com a classe do último erro. O tratador que lança `PermanentJobFailureException` leva o job a `failed` na hora, sem nova tentativa, com a classe da causa. As tarefas recorrentes usam `@Scheduled` com `@SchedulerLock` do ShedLock e rodam uma vez por janela no cluster. O laço da fila roda num agendador próprio, de um thread, e as tarefas recorrentes ficam no agendador do Spring; com a fila cheia, elas não esperam o laço. A trava do ShedLock usa a hora do banco: a tabela `shedlock` não recebe instante da aplicação, e um relógio adiantado não prende a trava.
 
 O `PhasedJobHandler` roda em três fases, para a chamada externa não segurar conexão do banco: uma transação curta que grava o registro da tentativa, a chamada sem transação e sem conexão, e uma transação nova que conclui o job com o token de lease e grava o resultado. O valor gerado na primeira fase, como um código de uso único, só existe na memória da execução. Esse modo existe só no perfil `worker`, e a aplicação não sobe se `okei.jobs.lease` não for maior que a soma dos prazos do tratador. O guia é `docs/dev/jobs.md`.
 
@@ -631,7 +633,7 @@ Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.
 O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
 
 ```sh
-scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço e por papel
 scripts/dev-ports.sh           # nome do projeto e portas em .okei-local/ports.env
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose --env-file .okei-local/ports.env up -d --wait
@@ -644,7 +646,11 @@ OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSH
 docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. No perfil `local`, os papéis `api`, `worker`, `seal`, `validator` e `ops` leem cada um só as credenciais deles e conectam ao banco com o próprio usuário; `local` sem papel vale como `api`. A `OKEI_DB_OPS_PASSWORD` só chega ao `ops`. A lista por papel está no guia.
+
+As senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida, que são todos menos o `ops`; o `validator` recebe só a do banco principal. Fora do modo local, as credenciais vêm do ambiente de cada processo.
+
+Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
 
 | Serviço | Variável | Padrão |
 |---|---|---|

@@ -104,7 +104,12 @@ class EnvironmentStorageIT {
   @BeforeAll
   static void requireTheComposeEnvironment() {
     LocalProjectOwnership.requireComposeEnvironment(
-        "EnvironmentStorageIT", repositoryRoot(), PORTS, USED_PORTS, List.of("compose.env"), false);
+        "EnvironmentStorageIT",
+        repositoryRoot(),
+        PORTS,
+        USED_PORTS,
+        List.of("roles/api.env"),
+        false);
     http = HttpClient.newHttpClient();
   }
 

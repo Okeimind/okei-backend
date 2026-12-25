@@ -2,14 +2,12 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -62,14 +60,7 @@ class CiItReportsScriptTest {
     command.add("bash");
     command.add(HookTestRepository.scripts().resolve("check-it-reports.sh").toString());
     command.addAll(List.of(arguments));
-    Process process =
-        new ProcessBuilder(command)
-            .directory(repository.toFile())
-            .redirectErrorStream(true)
-            .start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(30, TimeUnit.SECONDS)).isTrue();
-    return new Result(process.exitValue(), output);
+    return CappedCommand.run(new ProcessBuilder(command).directory(repository.toFile()));
   }
 
   private void assertBuild(int exitCode, String... messages) throws Exception {
@@ -132,7 +123,11 @@ class CiItReportsScriptTest {
         "class DeltaIT extends AbstractBase {}",
         "/* abstract */ class DeltaIT {}",
         "class DeltaIT {\n  abstract static class Inner {}\n  interface DeltaITPort {}\n}",
-        "@Tag(\"x\") class DeltaIT {}"
+        "@Tag(\"x\") class DeltaIT {}",
+        "class DeltaIT { // sem base abstract aqui",
+        "class DeltaIT { abstract static class Inner {} }",
+        "public final class DeltaIT { interface Port {} }",
+        "class DeltaIT /* nem interface nem abstract */ {}"
       })
   void aConcreteClassIsAlwaysExpected(String declaration) throws Exception {
     source("okei-one", "DeltaIT", declaration);
@@ -186,6 +181,46 @@ class CiItReportsScriptTest {
     Files.writeString(reportFile("okei-one", "AlphaIT"), content);
 
     assertBuild(1, "não dá para ler");
+  }
+
+  /** O processo do teste morreu no meio da escrita, em qualquer ponto do arquivo. */
+  @ParameterizedTest
+  @CsvSource({
+    "failsafe-reports, AlphaIT, ' errors='",
+    "failsafe-reports, AlphaIT, ' skipped='",
+    "failsafe-reports, AlphaIT, ' failures='",
+    "failsafe-reports, AlphaIT, '  <properties/>'",
+    "failsafe-reports, AlphaIT, </testsuite>",
+    "surefire-reports, GammaTest, ' failures='",
+    "surefire-reports, GammaTest, </testsuite>"
+  })
+  void aReportCutShortFails(String directory, String name, String cut) throws Exception {
+    String whole = Files.readString(reportFile("okei-one", "AlphaIT"));
+    Path report =
+        Files.createDirectories(repository.resolve("okei-one/target").resolve(directory))
+            .resolve("TEST-a.b." + name + ".xml");
+    Files.writeString(report, whole.substring(0, whole.indexOf(cut)));
+
+    assertBuild(1, "não dá para ler", "TEST-a.b." + name + ".xml");
+  }
+
+  /** O fechamento impresso por um teste não serve de fim do arquivo. */
+  @Test
+  void aClosingTagInTheOutputOfATestDoesNotCount() throws Exception {
+    Path report = reportFile("okei-one", "AlphaIT");
+    Files.writeString(report, Files.readString(report) + "<system-out>cortado");
+
+    assertBuild(1, "não dá para ler", "TEST-a.b.AlphaIT.xml");
+  }
+
+  /** Sem o atributo, uma falha não apareceria na conta. */
+  @ParameterizedTest
+  @ValueSource(strings = {"tests", "errors", "skipped", "failures"})
+  void aReportWithoutOneOfTheCountsFails(String count) throws Exception {
+    Path report = reportFile("okei-one", "AlphaIT");
+    Files.writeString(report, Files.readString(report).replaceFirst(" " + count + "=\"\\d+\"", ""));
+
+    assertBuild(1, "não dá para ler", "TEST-a.b.AlphaIT.xml");
   }
 
   @Test
