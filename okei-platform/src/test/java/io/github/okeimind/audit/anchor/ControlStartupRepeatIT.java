@@ -9,12 +9,15 @@ import io.github.okeimind.db.ControlRunFixture;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.junit.jupiter.api.BeforeAll;
@@ -88,6 +91,20 @@ class ControlStartupRepeatIT {
         statement.setString(1, name);
         statement.setString(2, fromNow);
         statement.executeUpdate();
+      }
+    }
+  }
+
+  private static double secondsLeft(String lock) throws SQLException {
+    try (Connection admin = main.admin();
+        PreparedStatement statement =
+            admin.prepareStatement(
+                "SELECT EXTRACT(EPOCH FROM lock_until - now()) FROM public.shedlock"
+                    + " WHERE name = ?")) {
+      statement.setString(1, lock);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        return result.getDouble(1);
       }
     }
   }
@@ -227,5 +244,39 @@ class ControlStartupRepeatIT {
       case FixedDelayTask delay -> delay.getIntervalDuration().toString();
       default -> task.toString();
     };
+  }
+
+  /**
+   * As travas ficaram 30 dias no futuro. Na primeira tentativa, o {@code worker} as corta para o
+   * prazo de cada tarefa e conta a anomalia, e a repetição roda quando elas vencem.
+   */
+  @Test
+  void theWorkerCutsALockFromTheFutureAndTheRepetitionRunsWhenItEnds() throws Exception {
+    lockedByAnotherInstance("30 days");
+    try (ControlWorker worker = worker(HoldingWorm.open(), EVERY_SECOND)) {
+      awaitRetries(worker, true);
+
+      for (Map.Entry<String, Double> term :
+          Map.of(CONFERENCE_LOCK, 3600.0, VERIFIER_LOCK, 1800.0).entrySet()) {
+        assertThat(secondsLeft(term.getKey()))
+            .as(term.getKey())
+            .isBetween(term.getValue() - 120, term.getValue());
+        assertThat(
+                worker
+                    .context
+                    .getBean(MeterRegistry.class)
+                    .get("okei.scheduler.lock.clock.anomaly")
+                    .tag("task", term.getKey())
+                    .counter()
+                    .count())
+            .as(term.getKey())
+            .isEqualTo(1);
+      }
+      assertThat(conclusions()).as("o corte não solta a trava").containsOnly(0L);
+
+      // O prazo passou
+      lockedByAnotherInstance("0 seconds");
+      awaitOneConclusionEach();
+    }
   }
 }

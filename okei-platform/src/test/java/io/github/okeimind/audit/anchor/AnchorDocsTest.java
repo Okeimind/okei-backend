@@ -418,7 +418,7 @@ class AnchorDocsTest {
         .contains("`okei.security.control.startup-retry-interval`", "`result=retry_scheduled`")
         .contains("até a contagem `conclusions` passar da que a subida leu", "para sem rodar")
         .contains("O agendamento normal não muda com a repetição")
-        .doesNotContain("é tentada uma vez só")
+        .doesNotContain("é tentada uma vez só", "o operador precisa cortá-la")
         .contains("espera por até 10 segundos", "é uma queda")
         .contains("Nada acusa, em execução, a troca do gatilho da `control_run`")
         .contains("Não há propriedade que desligue a rodada da subida");
@@ -431,19 +431,21 @@ class AnchorDocsTest {
     assertThat(readme).contains("`V23__control_run.sql`");
   }
 
-  /** Os dois casos de trava presa, o pior tempo de cada um e o corte pelo operador. */
+  /** Os casos de trava presa, o pior tempo de cada um e o corte à mão, só para defeito. */
   @Test
   void stuckLockAndTheWorstTimeWithoutRunning() {
     assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
-        .contains("a repetição a faz em até 15 minutos depois dele")
-        .contains("Uma subida depois do prazo roda na hora")
-        .contains("Relógio do banco adiantado e depois corrigido", "Não há teto")
+        .contains("em até 1 h 15 min na conferência e 45 min no verificador")
+        .contains("Relógio do banco adiantado e depois corrigido", "cerca de 48 horas")
+        .contains("para o caso de um defeito impedir o corte", "scheduler lock limit failed")
+        .doesNotContain("Não há teto")
         .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
         .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")
         .contains("`okei.audit.anchor.conference-lock-at-most-for`", "e não até agora")
         .contains("`UPDATE 1`", "`UPDATE 0`", "reinicie o `worker`");
     assertThat(guide)
-        .contains("O relógio do próprio banco adiantado prende")
+        .contains("a tentativa seguinte corta para o prazo máximo da tarefa")
+        .doesNotContain("O relógio do próprio banco adiantado prende")
         .doesNotContain("A trava das tarefas agendadas não para com isso");
   }
 

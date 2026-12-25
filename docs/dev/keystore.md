@@ -203,6 +203,15 @@ Acima de 1 h, as novas tentativas de uma partição não cabem no dia; abaixo de
 
 A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora e a conta da janela estão em `docs/dev/anchor.md`.
 
+### Trava das tarefas
+
+A reescrita (`keystore-rewrite`) e o verificador de destruição (`destruction-verifier`) rodam com uma trava do ShedLock no banco principal, de prazo máximo 30 minutos cada. Antes de cada tentativa, o `worker` corta para agora mais 30 minutos, com a hora do banco, a trava gravada além disso por um relógio adiantado, e soma um em `okei.scheduler.lock.clock.anomaly`. O pior tempo que a trava fica presa é esse prazo:
+
+- a reescrita volta em até 1 hora depois de corrigido o relógio, porque a primeira rodada corta a trava e as seguintes vêm de 15 em 15 minutos;
+- o verificador roda uma vez por dia. Com o `worker` reiniciado depois da correção, a rodada da subida se repete a cada 15 minutos até haver uma conclusão nova, e ele volta em até 45 minutos. Sem reiniciar, a tentativa do dia só corta a trava, e o pior tempo sem rodar é de cerca de 48 horas.
+
+Com o relógio do banco atrasado e depois corrigido, a trava vence antes da hora, e duas instâncias podem rodar a mesma tarefa juntas, uma vez só. As duas toleram: a reescrita disputa a trava de cada partição, e a que perde a tenta de novo depois; o verificador só lê e grava a conclusão. O corte à mão fica só para o caso de um defeito no do `worker`. Os comandos e a tabela de todas as tarefas estão em `docs/dev/anchor.md`, seção "Trava presa e o pior tempo sem rodar".
+
 ### Estado da rodada
 
 O estado de cada partição fica na tabela `signer_key_rewrite` do keystore, uma linha por resto: `last_success_at`, `last_attempt_at`, `consecutive_failures` e `last_error_code` (código fixo: `lock_timeout`, `dead_rows_kept`, `secret_statistics`, `not_rewritten` ou `failed`, nunca a mensagem do servidor). Como o `VACUUM FULL` não roda em transação, o estado é gravado numa transação própria logo depois de cada partição. Se o `worker` cai no meio da rodada, a execução seguinte, no mesmo dia, reescreve só as partições que faltam; uma queda entre a reescrita e a gravação faz a partição ser reescrita de novo, o que é inofensivo. Se o servidor derruba a sessão do `VACUUM FULL`, a partição fica intacta (mesmo arquivo e mesmas linhas) e a nova tentativa conclui. Partição que o catálogo lista sem linha na tabela é tratada como nunca reescrita. O `ks_maintainer` lê a tabela e atualiza só as quatro colunas de estado; não insere, não apaga e não muda o resto. O `ks_app` não tem acesso.

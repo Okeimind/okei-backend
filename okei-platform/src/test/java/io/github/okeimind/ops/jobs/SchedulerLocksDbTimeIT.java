@@ -6,6 +6,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.internal.jobs.SchedulerLocks;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -77,8 +78,8 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void theLockIsWrittenWithTheDatabaseTime(int days) throws SQLException {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application);
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application);
+    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
+    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
     String task = "test-" + UUID.randomUUID();
 
     Instant before = databaseNow();
@@ -101,8 +102,8 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void theMinimumTermIsCountedFromTheDatabaseTime(int days) throws SQLException {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application);
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application);
+    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
+    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
     String task = "test-" + UUID.randomUUID();
 
     first.lock(configuration(task, TERM.multipliedBy(2), TERM)).orElseThrow().unlock();
@@ -117,8 +118,8 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void anotherInstanceTakesTheLockWhenTheTermEndsInTheDatabase(int days) throws Exception {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application);
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application);
+    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
+    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
     String task = "test-" + UUID.randomUUID();
     assertThat(first.lock(configuration(task, SHORT_TERM, Duration.ZERO))).isPresent();
     Instant expires = row(task).lockUntil();

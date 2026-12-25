@@ -193,6 +193,9 @@ class ArchitectureTest {
               "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
               "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant"),
           Map.entry(
+              "io.github.okeimind.ops.internal.jobs.SchedulerLocks$LimitedLocks",
+              "corte do prazo da trava na mesma tabela shedlock, sem dado de tenant"),
+          Map.entry(
               "io.github.okeimind.shared.ControlRuns",
               "tabela sem tenant: última conclusão dos controles periódicos em control_run, só o"
                   + " controle, o ambiente, o instante do banco e a contagem"),
