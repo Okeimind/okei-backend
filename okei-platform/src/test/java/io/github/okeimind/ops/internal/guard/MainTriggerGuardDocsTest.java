@@ -41,7 +41,9 @@ class MainTriggerGuardDocsTest {
         .contains("abaixo de 1 h ou acima de 1 dia", "`main-trigger-guard`", "ShedLock")
         .contains("`okei.main.trigger.guard.findings`", "`okei.main.trigger.guard.failures`")
         .contains("`okei.main.trigger.guard.last.success`", "`main_trigger_changed")
-        .contains("ainda não está configurada");
+        .contains("ainda não está configurada")
+        .contains("Fora do modo local, o `worker` não sobe sem a conferência")
+        .contains("`spring.autoconfigure.exclude` não a tira", "`MainTriggerGuardJob`");
   }
 
   @Test

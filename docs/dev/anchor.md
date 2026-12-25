@@ -17,7 +17,7 @@ A conferência fica no `WorkerStartupCheck`, criado pela `WorkerStartupConfigura
 1. a `WormPort`;
 2. a `TimestampPort`;
 3. o modo compliance dos buckets de `production` e de `sandbox` (seção "Modo compliance");
-4. os beans da âncora (`AnchorJob` e `AnchorConferenceJob`) e das lápides (`KeyDestruction`, `TombstoneUnion`, `DestructionVerifier` e `KeyMaintenanceSchedules`).
+4. os beans da âncora (`AnchorJob` e `AnchorConferenceJob`) e das lápides (`KeyDestruction`, `TombstoneUnion`, `DestructionVerifier` e `KeyMaintenanceSchedules`) e a conferência dos gatilhos do banco principal (`MainTriggerGuardJob`, em `docs/dev/gatilhos-do-banco.md`).
 
 A mensagem nomeia o que falta, sem valor. Os beans do item 4 precisam do banco principal e do laço de tarefas recorrentes: sem o `DataSource` ou com `okei.jobs.enabled=false`, o `worker` fora do modo local também não sobe.
 

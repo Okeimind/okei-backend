@@ -19,8 +19,9 @@ import org.springframework.util.ClassUtils;
 
 /**
  * Recusa a subida do {@code worker} fora do modo local sem o que a âncora e a destruição de chaves
- * precisam, com o bucket da WORM de um dos dois ambientes fora do modo compliance, ou com o
- * agendamento de um controle periódico de segurança fora dos limites.
+ * precisam, sem a conferência dos gatilhos do banco principal, com o bucket da WORM de um dos dois
+ * ambientes fora do modo compliance, ou com o agendamento de um controle periódico de segurança
+ * fora dos limites.
  *
  * <p>Os beans da âncora e das lápides só nascem com a {@link WormPort}, a {@link TimestampPort}, o
  * banco e o laço de tarefas recorrentes. Sem qualquer um deles, o {@code worker} subiria gravando
@@ -46,8 +47,9 @@ final class WorkerStartupCheck implements BeanFactoryPostProcessor, SmartInitial
       List.of("okei.worm.provider.production.bucket", "okei.worm.provider.sandbox.bucket");
 
   /**
-   * Beans da âncora e das lápides, pelo nome da classe: a raiz da aplicação não depende dos pacotes
-   * internos dos módulos. Um nome que não existe conta como bean que falta.
+   * Beans da âncora, das lápides e da conferência dos gatilhos, pelo nome da classe: a raiz da
+   * aplicação não depende dos pacotes internos dos módulos. Um nome que não existe conta como bean
+   * que falta.
    */
   static final List<String> REQUIRED_BEANS =
       List.of(
@@ -56,7 +58,8 @@ final class WorkerStartupCheck implements BeanFactoryPostProcessor, SmartInitial
           "io.github.okeimind.privacy.KeyDestruction",
           "io.github.okeimind.privacy.TombstoneUnion",
           "io.github.okeimind.privacy.DestructionVerifier",
-          "io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules");
+          "io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules",
+          "io.github.okeimind.ops.internal.guard.MainTriggerGuardJob");
 
   private final ListableBeanFactory beans;
   private final Environment environment;
@@ -125,8 +128,8 @@ final class WorkerStartupCheck implements BeanFactoryPostProcessor, SmartInitial
         "Refusing to start: the worker profile needs "
             + String.join(", ", names)
             + " outside the local mode. Check the main database, okei.jobs.enabled and"
-            + " spring.autoconfigure.exclude. Neither the audit anchor nor the key destruction can"
-            + " be turned off.");
+            + " spring.autoconfigure.exclude. The audit anchor, the key destruction and the check of"
+            + " the main database triggers cannot be turned off.");
   }
 
   private String missingPort() {

@@ -27,6 +27,8 @@ A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só t
 
 A conferência roda na subida do `worker` e depois a cada `okei.main-trigger-guard.interval`, uma instância por vez, com a trava `main-trigger-guard` do ShedLock por até 10 minutos. O padrão é 24 h. Fora do modo local, o `worker` não sobe com o intervalo abaixo de 1 h ou acima de 1 dia (`docs/dev/anchor.md`, seção "Limites dos agendamentos de segurança"). Se outra instância está com a trava, a rodada é pulada e vale a seguinte.
 
+Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configuração automática, e `spring.autoconfigure.exclude` não a tira. Se faltar o banco ou o laço de tarefas de que ela precisa, com `okei.jobs.enabled=false` por exemplo, o `WorkerStartupCheck` recusa a subida e cita o `MainTriggerGuardJob`. A recusa é pela falta da conferência. Um achado não impede a subida: sai na métrica e no log.
+
 | Métrica | Tipo | Rótulos |
 |---|---|---|
 | `okei.main.trigger.guard.findings` | gauge | `table`, uma das 14 tabelas, e `item`, `trigger` ou `trigger_function`; 1 com desvio na última conferência, 0 sem ele |
@@ -72,4 +74,5 @@ Para a trilha, a detecção de dado alterado é do verificador e da WORM (`docs/
 - `MainTriggerGuardIT`: o banco migrado passa; gatilho desligado, só em réplica, trocado, removido e função alterada, com o dano mostrado antes, pelo administrador sem superusuário.
 - `MainTriggerCatalogIT`: todo gatilho de `public` está numa das listas, e nenhuma entrada sobra.
 - `MainTriggerGuardJobIT`: a rodada da subida com o `app_worker`, a trava entre duas instâncias, a falha e a rodada seguinte.
+- `MainTriggerGuardRequiredIT`: a aplicação inteira no `worker`, com a conferência, sem ela e no modo local.
 - `MainTriggerGuardConfigTest` e `MainTriggerGuardMetricsTest`: onde existe, a cadência, os limites e as séries.

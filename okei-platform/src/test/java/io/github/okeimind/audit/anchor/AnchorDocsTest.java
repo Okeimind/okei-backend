@@ -103,7 +103,8 @@ class AnchorDocsTest {
             "`KeyDestruction`",
             "`TombstoneUnion`",
             "`DestructionVerifier`",
-            "`KeyMaintenanceSchedules`")
+            "`KeyMaintenanceSchedules`",
+            "`MainTriggerGuardJob`")
         .contains("parar o `worker` ou trocar o artefato", "lacuna e alerta, sem ser impedido");
   }
 

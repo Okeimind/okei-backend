@@ -388,6 +388,17 @@ class ProfilesHealthTest {
       }
     }
 
+    /** Fora do modo local, o worker não sobe sem ela; os outros papéis nem a têm. */
+    @Test
+    void theCheckOfTheMainTriggersExistsOnlyInTheWorker() {
+      assertThat(context.getBeanDefinitionNames())
+          .filteredOn(name -> {
+            Class<?> type = context.getType(name);
+            return type != null && type.getName().contains(".ops.internal.guard.MainTriggerGuard");
+          })
+          .hasSize(profile.equals("worker") ? 3 : 0);
+    }
+
     @Test
     void trailHmacAndFieldAndImageCryptoExistOnlyInApiWorkerAndSeal() {
       int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;

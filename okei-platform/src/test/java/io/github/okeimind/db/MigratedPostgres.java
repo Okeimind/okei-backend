@@ -68,7 +68,7 @@ public final class MigratedPostgres {
    * posse do banco do contêiner. {@link #admin()} continua sendo o superusuário, para o apoio dos
    * testes.
    */
-  static MigratedPostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
+  public static MigratedPostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
       throws SQLException {
     ManagedAdministrator administrator =
         ManagedAdministrator.create(container, ManagedAdministrator.MAIN_ATTRIBUTES);

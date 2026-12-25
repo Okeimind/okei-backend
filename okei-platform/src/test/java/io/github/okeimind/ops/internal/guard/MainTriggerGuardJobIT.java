@@ -49,7 +49,7 @@ class MainTriggerGuardJobIT {
 
   @BeforeAll
   static void start() throws SQLException {
-    database = MigratedPostgres.migrate(POSTGRES);
+    database = MigratedPostgres.migrateAsManagedAdministrator(POSTGRES);
     pool = new HikariDataSource();
     pool.setJdbcUrl(POSTGRES.getJdbcUrl());
     pool.setUsername("app_worker");
@@ -132,7 +132,7 @@ class MainTriggerGuardJobIT {
       context.registerBean(DataSource.class, () -> connections);
       context.registerBean(LockProvider.class, () -> SchedulerLocks.jdbc(pool, clock));
       context.registerBean(MeterRegistry.class, () -> registry);
-      context.register(Scheduling.class, MainTriggerGuardAutoConfiguration.class);
+      context.register(Scheduling.class, MainTriggerGuardConfiguration.class);
       context.refresh();
     }
 
