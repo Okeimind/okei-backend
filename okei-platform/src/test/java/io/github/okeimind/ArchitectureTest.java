@@ -354,12 +354,18 @@ class ArchitectureTest {
    * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. A
    * identidade e o cadastro dos operadores ficam em {@code iam.operator}, usados pela ferramenta de
    * operação e pelas ferramentas internas futuras. O cliente HTTP de saída e a leitura da URL ficam
-   * em {@code shared.outbound}, usados pelos webhooks. Só o pacote exato: os pacotes abaixo dele
+   * em {@code shared.outbound}, usados pelos webhooks. A abertura de PDF com limites fica em {@code
+   * shared.pdf}, usada por quem lê arquivo de terceiro. Só o pacote exato: os pacotes abaixo dele
    * continuam fora da interface.
    */
   static final Set<String> PUBLIC_SUBPACKAGES =
       Set.of(
-          "tenancy.environment", "privacy.crypto", "api.paging", "iam.operator", "shared.outbound");
+          "tenancy.environment",
+          "privacy.crypto",
+          "api.paging",
+          "iam.operator",
+          "shared.outbound",
+          "shared.pdf");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
