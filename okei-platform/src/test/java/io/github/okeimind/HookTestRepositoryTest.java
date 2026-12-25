@@ -15,6 +15,9 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.TestAbortedException;
 
@@ -105,17 +108,53 @@ class HookTestRepositoryTest {
             "O comando não começou: [" + MISSING + ", argumento]: No such file");
   }
 
-  /** Sem o locale do ambiente, o perl avisa na mesma saída, antes de o comando começar. */
   @Test
-  void aWarningFromPerlDoesNotHideTheCommandThatDoesNotStart() throws Exception {
-    assertThat(CappedCommand.run(withoutLocale("echo", "saída")).output())
-        .startsWith("perl: warning")
-        .endsWith("saída\n");
+  void aWarningBeforeTheFailureToStartDoesNotHideIt() throws Exception {
+    Files.writeString(outside.resolve("Aviso.pm"), "print STDERR qq(aviso\\n);\n1;\n");
+    ProcessBuilder builder = new ProcessBuilder(MISSING, "argumento");
+    builder.environment().put("PERL5LIB", outside.toString());
+    builder.environment().put("PERL5OPT", "-MAviso");
 
-    assertThatThrownBy(() -> CappedCommand.run(withoutLocale(MISSING, "argumento")))
+    assertThatThrownBy(() -> CappedCommand.run(builder))
         .isInstanceOf(IOException.class)
         .hasMessageStartingWith(
             "O comando não começou: [" + MISSING + ", argumento]: No such file");
+  }
+
+  /** O ps mostra os argumentos do líder, e a marca do comando que não começou é um deles. */
+  @Test
+  void aCommandThatListsTheLeaderIsNotAFailureToStart() throws Exception {
+    CappedCommand.Result listed =
+        CappedCommand.run(new ProcessBuilder("sh", "-c", "ps -ww -o command= -p $PPID"));
+
+    assertThat(listed.exitCode()).isZero();
+    assertThat(listed.output()).contains("setpgrp");
+  }
+
+  @Test
+  void aMissingLocaleDoesNotEnterTheOutput() throws Exception {
+    ProcessBuilder builder = new ProcessBuilder("echo", "saída");
+    builder.environment().remove("PERL_BADLANG");
+    builder.environment().put("LC_ALL", "xx_YY.UTF-8");
+
+    assertThat(CappedCommand.run(builder)).isEqualTo(new CappedCommand.Result(0, "saída\n"));
+  }
+
+  /** O comando pode rodar um perl, e o aviso dele não é do líder. */
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"", "0", "1"})
+  void theCommandAndTheBuilderKeepTheirEnvironment(String localeWarning) throws Exception {
+    ProcessBuilder builder = new ProcessBuilder("sh", "-c", "echo \"[${PERL_BADLANG-ausente}]\"");
+    builder.environment().remove("PERL_BADLANG");
+    if (localeWarning != null) {
+      builder.environment().put("PERL_BADLANG", localeWarning);
+    }
+    Map<String, String> before = Map.copyOf(builder.environment());
+
+    assertThat(CappedCommand.run(builder).output())
+        .isEqualTo("[" + (localeWarning == null ? "ausente" : localeWarning) + "]\n");
+    assertThat(builder.environment()).isEqualTo(before);
   }
 
   @Test
@@ -140,17 +179,6 @@ class HookTestRepositoryTest {
     assertThatThrownBy(() -> CappedCommand.run(builder)).isInstanceOf(IOException.class);
 
     assertThat(builder.command()).isEqualTo(command);
-  }
-
-  private static ProcessBuilder withoutLocale(String... command) {
-    ProcessBuilder builder = new ProcessBuilder(command);
-    builder
-        .environment()
-        .keySet()
-        .removeIf(name -> name.equals("LC_ALL") || name.equals("PERL_BADLANG"));
-    builder.environment().put("LANG", "xx_YY.UTF-8");
-    builder.environment().put("LC_CTYPE", "xx_YY.UTF-8");
-    return builder;
   }
 
   /** Faz um commit que passa pelo hook dado e confere que o teto o encerrou. */
