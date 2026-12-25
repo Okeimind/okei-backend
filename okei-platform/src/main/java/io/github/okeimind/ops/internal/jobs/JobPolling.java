@@ -15,9 +15,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * tarefas recorrentes. Com a fila cheia o {@link JobRunner#drain} emenda lotes, e as tarefas
  * recorrentes não esperam por ele.
  *
- * <p>Na parada, o laço para de reivindicar e tem o prazo da fase do ciclo de vida para terminar o
- * que já reivindicou. O job que passa do prazo é interrompido, e o lease o devolve à fila. O que
- * não começou volta à fila pela mão da parada, sem gastar a tentativa.
+ * <p>Na parada, o laço para de reivindicar e tem o prazo da fase do ciclo de vida, menos uma
+ * reserva, para terminar o que já reivindicou. O job que passa disso é interrompido, e o lease o
+ * devolve à fila. Na reserva, a parada devolve o que não começou, sem gastar a tentativa. A
+ * devolução acaba antes de a fase seguir: depois das fases, o pool de conexões fecha.
  *
  * <p>O agendador não é bean: um {@code TaskScheduler} no contexto tomaria o lugar do agendador das
  * tarefas {@code @Scheduled}.
@@ -30,25 +31,33 @@ public class JobPolling implements SmartLifecycle {
 
   private final JobRunner runner;
   private final Duration pollInterval;
-  private final Duration stopDeadline;
+  private final Duration batchDeadline;
+  private final Duration releaseReserve;
   private final LongSupplier nanoTime;
   private @Nullable Loop loop;
 
   /**
-   * @param stopDeadline prazo da parada, o mesmo da fase do ciclo de vida
+   * @param phaseDeadline prazo da fase do ciclo de vida, que cobre a parada inteira
+   * @param releaseReserve fim desse prazo guardado para a devolução
    */
-  public JobPolling(JobRunner runner, Duration pollInterval, Duration stopDeadline) {
-    this(runner, pollInterval, stopDeadline, System::nanoTime);
+  public JobPolling(
+      JobRunner runner, Duration pollInterval, Duration phaseDeadline, Duration releaseReserve) {
+    this(runner, pollInterval, phaseDeadline, releaseReserve, System::nanoTime);
   }
 
   /**
    * @param nanoTime relógio monotônico que decide se um job do lote ainda começa
    */
   public JobPolling(
-      JobRunner runner, Duration pollInterval, Duration stopDeadline, LongSupplier nanoTime) {
+      JobRunner runner,
+      Duration pollInterval,
+      Duration phaseDeadline,
+      Duration releaseReserve,
+      LongSupplier nanoTime) {
     this.runner = runner;
     this.pollInterval = pollInterval;
-    this.stopDeadline = stopDeadline;
+    this.batchDeadline = phaseDeadline.minus(releaseReserve);
+    this.releaseReserve = releaseReserve;
     this.nanoTime = nanoTime;
   }
 
@@ -59,7 +68,7 @@ public class JobPolling implements SmartLifecycle {
     if (loop != null) {
       return;
     }
-    JobStop stop = new JobStop(stopDeadline, nanoTime);
+    JobStop stop = new JobStop(batchDeadline, nanoTime);
     ThreadPoolTaskScheduler created = new ThreadPoolTaskScheduler();
     created.setPoolSize(1);
     created.setThreadNamePrefix(THREAD_PREFIX);
@@ -101,8 +110,12 @@ public class JobPolling implements SmartLifecycle {
     return loop != null;
   }
 
-  Duration stopDeadline() {
-    return stopDeadline;
+  Duration batchDeadline() {
+    return batchDeadline;
+  }
+
+  Duration releaseReserve() {
+    return releaseReserve;
   }
 
   private synchronized @Nullable Loop requestStop() {
@@ -119,7 +132,7 @@ public class JobPolling implements SmartLifecycle {
   private void awaitEnd(Loop stopping) {
     boolean interrupted = false;
     try {
-      if (!stopping.executor().awaitTermination(stopDeadline.toMillis(), TimeUnit.MILLISECONDS)) {
+      if (!stopping.executor().awaitTermination(batchDeadline.toMillis(), TimeUnit.MILLISECONDS)) {
         LOG.warn("job polling did not finish within the shutdown deadline");
         stopping.executor().shutdownNow();
       }
@@ -128,7 +141,7 @@ public class JobPolling implements SmartLifecycle {
       interrupted = true;
     }
     // Só depois da espera: antes dela, o job que ainda cabe no prazo não começaria.
-    runner.releaseNotStarted(stopping.stop());
+    runner.releaseNotStarted(stopping.stop(), releaseReserve);
     if (interrupted) {
       Thread.currentThread().interrupt();
     }

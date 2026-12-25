@@ -32,6 +32,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
+import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -47,6 +48,7 @@ class JobReleaseTest {
 
   private static final String TYPE = "tests.single";
   private static final Duration DEADLINE = Duration.ofSeconds(60);
+  private static final Duration RESERVE = Duration.ofSeconds(5);
 
   private final JobStore store = mock(JobStore.class);
   private final RecordingTenants tenants = new RecordingTenants();
@@ -101,8 +103,8 @@ class JobReleaseTest {
 
     runner.drain(stop);
     tenants.scopes.clear();
-    runner.releaseNotStarted(stop);
-    runner.releaseNotStarted(stop);
+    runner.releaseNotStarted(stop, RESERVE);
+    runner.releaseNotStarted(stop, RESERVE);
 
     assertThat(handled).containsExactly(batch.get(0).id(), batch.get(1).id());
     for (ClaimedJob job : batch.subList(0, 2)) {
@@ -122,7 +124,7 @@ class JobReleaseTest {
   void theLoopSkipsTheJobAlreadyReleased() {
     List<ClaimedJob> batch = batch(3);
     JobRunner[] runner = new JobRunner[1];
-    runner[0] = runner(job -> runner[0].releaseNotStarted(stop));
+    runner[0] = runner(job -> runner[0].releaseNotStarted(stop, RESERVE));
 
     runner[0].drain(stop);
 
@@ -145,7 +147,7 @@ class JobReleaseTest {
 
     List<String> lines;
     try (RunnerLogs captured = RunnerLogs.start()) {
-      runner.releaseNotStarted(stop);
+      runner.releaseNotStarted(stop, RESERVE);
       lines = captured.lines();
     }
 
@@ -186,6 +188,30 @@ class JobReleaseTest {
                 .containsExactly("result", "type"));
   }
 
+  /** Com a reserva gasta, o banco nem é chamado: a parada não passa do prazo da fase. */
+  @Test
+  void whatDoesNotFitInTheReserveIsNotTried() {
+    List<ClaimedJob> batch = batch(4);
+    AtomicLong clock = new AtomicLong();
+    when(store.release(any()))
+        .thenAnswer(invocation -> {
+          clock.addAndGet(Duration.ofSeconds(2).toNanos());
+          return true;
+        });
+    JobRunner runner = runner(job -> {}, clock::get);
+    stop.batch(batch.stream().map(JobClaim::new).toList());
+
+    runner.releaseNotStarted(stop, Duration.ofSeconds(3));
+
+    verify(store).release(batch.get(0));
+    verify(store).release(batch.get(1));
+    verify(store, never()).release(batch.get(2));
+    verify(store, never()).release(batch.get(3));
+    assertThat(tenants.timeouts).containsExactly(2, 1);
+    assertThat(releases("released")).isEqualTo(2);
+    assertThat(releases("failed")).isEqualTo(2);
+  }
+
   private double releases(String result) {
     Counter counter =
         registry.find(JobRunner.RELEASES_METRIC).tags("type", TYPE, "result", result).counter();
@@ -222,6 +248,10 @@ class JobReleaseTest {
   }
 
   private JobRunner runner(Consumer<Job> work) {
+    return runner(work, System::nanoTime);
+  }
+
+  private JobRunner runner(Consumer<Job> work, LongSupplier nanoTime) {
     JobHandler handler =
         new JobHandler() {
           @Override
@@ -243,6 +273,7 @@ class JobReleaseTest {
         new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
         10,
         Duration.ofMinutes(1),
+        nanoTime,
         registry);
   }
 

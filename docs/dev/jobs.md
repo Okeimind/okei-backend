@@ -49,24 +49,24 @@ A ordem vale entre passadas. O envio que chega com um job longo já em execuçã
 
 ## A parada do worker
 
-No pedido de parada, o laço não reivindica mais nada, nos dois modos. O que ele já reivindicou tem o prazo da fase do ciclo de vida, `spring.lifecycle.timeout-per-shutdown-phase`, que no `worker` é de 60 s (`application-worker.yml`).
+No pedido de parada, o laço não reivindica mais nada, nos dois modos. O que ele já reivindicou tem o prazo da fase do ciclo de vida, `spring.lifecycle.timeout-per-shutdown-phase`, que no `worker` é de 60 s (`application-worker.yml`), menos a reserva da devolução, `okei.jobs.release-reserve`, de 5 s se nada a mudar. Ficam 55 s para o lote ou para o job de três fases em curso.
 
 | Modo | O que termina | O que não começa |
 |---|---|---|
-| Uma transação | O job em curso e os outros do lote, enquanto houver prazo | Os jobs do lote que sobram no fim do prazo. A parada os devolve à fila sem gastar a tentativa, e outra instância os pega logo |
+| Uma transação | O job em curso e os outros do lote, até a reserva começar | Os jobs do lote que sobram. A parada os devolve à fila sem gastar a tentativa, e outra instância os pega logo |
 | Três fases | O job em curso | Nenhum outro foi reivindicado: os seguintes continuam `pending`, sem lease, e outra instância os pega logo |
 
-O job que ainda roda no fim do prazo é interrompido. A transação dele é desfeita, e ele volta à fila com o backoff ou, se a falha não puder ser gravada, quando o lease vencer. Num job de três fases, a interrupção pode vir depois de a mensagem sair; vale o que está em "O que acontece depois de uma queda".
+O job que ainda roda quando a reserva começa é interrompido. A transação dele é desfeita, e ele volta à fila com o backoff ou, se a falha não puder ser gravada, quando o lease vencer. Num job de três fases, a interrupção pode vir depois de a mensagem sair; vale o que está em "O que acontece depois de uma queda".
 
 ### A devolução do job que não começou
 
 A devolução vale para o modo de uma transação, que reivindica o lote inteiro de uma vez. O de três fases reivindica um job por vez, e não sobra job reivindicado sem começar.
 
-Depois da espera, a parada chama a função de transição `release_job` com o token do lease de cada job que não começou, no escopo da conta dele, numa transação por job, com prazo de 2 segundos. O job volta a `pending`, sem lease, com a contagem de tentativas de antes da reivindicação e na mesma vez da fila.
+A devolução acontece na reserva, no fim do prazo da fase, com o pool de conexões aberto: ele fecha depois das fases, e a parada só avisa o Spring de que acabou quando termina de devolver. Nela, a parada chama a função de transição `release_job` com o token do lease de cada job que não começou, no escopo da conta dele, numa transação por job, com prazo de até 2 segundos. O job volta a `pending`, sem lease, com a contagem de tentativas de antes da reivindicação e na mesma vez da fila.
 
 O job já começado nunca é devolvido. Cada job do lote sai de reivindicado uma vez só, para começado ou para devolvido, numa troca atômica na memória do processo: o laço só chama o tratador do job que ele mesmo passou a começado, e a parada só devolve o que ela mesma passou a devolvido. Por trás disso há o token: a devolução o apaga, e um job devolvido por engano com o tratador em curso não conclui, porque a `complete_job` recusa o token antigo e a transação é desfeita.
 
-A devolução que falha, com o banco fora do ar ou a linha travada, não impede as outras. O job dela fica como numa queda bruta, em que o processo morre sem parada: o lease vence, a tentativa fica gasta e o job volta à fila ou, na última tentativa, vai a `failed` com `lease expired`. O mesmo acontece se a própria reivindicação ainda não tiver voltado do banco no fim do prazo.
+A devolução que falha, com o banco fora do ar ou a linha travada, não impede as outras. A que não cabe na reserva, com o banco lento ou o pool sem conexão, não é tentada e conta como falha. Nos dois casos o job fica como numa queda bruta, em que o processo morre sem parada: o lease vence, a tentativa fica gasta e o job volta à fila ou, na última tentativa, vai a `failed` com `lease expired`. O mesmo acontece se a própria reivindicação ainda não tiver voltado do banco quando a reserva começa. O contador abaixo, com o resultado `failed`, mostra as devoluções que não deram certo.
 
 Cada devolução gera uma linha de log com o id, o tipo e o resultado, e soma no contador `okei.jobs.releases`, com as etiquetas `type` e `result`. O resultado é `released`, `refused`, quando o lease já é de outra reivindicação, ou `failed`, com a classe do erro só no log.
 

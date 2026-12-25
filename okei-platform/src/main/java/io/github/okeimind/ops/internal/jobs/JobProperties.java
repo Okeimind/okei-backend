@@ -11,6 +11,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param lease tempo que um job reivindicado fica reservado ao worker; vencido, volta à fila
  * @param batchSize jobs reivindicados por vez, por tipo
  * @param pollInterval intervalo entre duas buscas quando a fila esvazia
+ * @param releaseReserve fim do prazo da parada guardado para devolver à fila os jobs que não
+ *     começaram; o lote em curso tem o prazo menos ela
  * @param backoffBase espera depois da primeira falha; dobra a cada nova falha
  * @param backoffMax teto da espera entre tentativas, de até 1 dia, o teto de atraso que a função
  *     {@code reschedule_job} aceita
@@ -23,6 +25,7 @@ public record JobProperties(
     @DefaultValue("5m") Duration lease,
     @DefaultValue("10") int batchSize,
     @DefaultValue("1s") Duration pollInterval,
+    @DefaultValue("5s") Duration releaseReserve,
     @DefaultValue("10s") Duration backoffBase,
     @DefaultValue("1h") Duration backoffMax,
     @DefaultValue("0.2") double backoffJitter,

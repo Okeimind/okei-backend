@@ -36,6 +36,14 @@ class JobReleaseDocsTest {
   }
 
   @Test
+  void theReleaseHasAReserveAtTheEndOfThePhaseAndALimit() {
+    assertThat(stop)
+        .contains(
+            "`okei.jobs.release-reserve`", "55 s para o lote", "com o pool de conexões aberto")
+        .contains("A que não cabe na reserva", "banco lento", "pool sem conexão");
+  }
+
+  @Test
   void aCrashStillWaitsForTheLeaseAndSpendsTheAttempt() {
     assertThat(stop)
         .contains("queda bruta", "o lease vence, a tentativa fica gasta", "`lease expired`");

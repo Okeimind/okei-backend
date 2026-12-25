@@ -14,8 +14,17 @@ public final class JobLoops {
   private JobLoops() {}
 
   public static JobPolling polling(
-      JobRunner runner, Duration pollInterval, Duration stopDeadline, LongSupplier nanoTime) {
-    return new JobPolling(runner, pollInterval, stopDeadline, nanoTime);
+      JobRunner runner, Duration pollInterval, Duration phaseDeadline, LongSupplier nanoTime) {
+    return polling(runner, pollInterval, phaseDeadline, Duration.ofSeconds(5), nanoTime);
+  }
+
+  public static JobPolling polling(
+      JobRunner runner,
+      Duration pollInterval,
+      Duration phaseDeadline,
+      Duration releaseReserve,
+      LongSupplier nanoTime) {
+    return new JobPolling(runner, pollInterval, phaseDeadline, releaseReserve, nanoTime);
   }
 
   /**
@@ -28,7 +37,7 @@ public final class JobLoops {
     Future<?> releasing =
         other.submit(() -> {
           claimed.await(30, TimeUnit.SECONDS);
-          runner.releaseNotStarted(raced);
+          runner.releaseNotStarted(raced, Duration.ofMinutes(1));
           return null;
         });
     runner.drain(raced);

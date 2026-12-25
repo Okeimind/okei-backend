@@ -37,6 +37,9 @@ public class JobsBackgroundAutoConfiguration {
   @Bean
   JobPolling jobPolling(JobRunner runner, JobProperties properties, LifecycleProperties lifecycle) {
     return new JobPolling(
-        runner, properties.pollInterval(), lifecycle.getTimeoutPerShutdownPhase());
+        runner,
+        properties.pollInterval(),
+        lifecycle.getTimeoutPerShutdownPhase(),
+        properties.releaseReserve());
   }
 }

@@ -58,7 +58,7 @@ public class JobRunner {
   /** Devoluções na parada, por tipo de job e resultado. */
   public static final String RELEASES_METRIC = "okei.jobs.releases";
 
-  /** Prazo da transação de cada devolução, em segundos: uma linha travada não segura as outras. */
+  /** Teto da transação de cada devolução, em segundos: uma linha travada não segura as outras. */
   private static final int RELEASE_TIMEOUT_SECONDS = 2;
 
   private final JobStore store;
@@ -235,22 +235,27 @@ public class JobRunner {
 
   /**
    * Devolve à fila, sem gastar a tentativa, os jobs do lote que não começaram. Cada um vai numa
-   * transação própria, no escopo da conta dele. Se a devolução falhar, o job fica como numa queda:
-   * o lease vence e ele volta à fila com a tentativa gasta.
+   * transação própria, no escopo da conta dele. Se a devolução falhar, ou se o tempo {@code within}
+   * acabar antes dela, o job fica como numa queda: o lease vence e ele volta à fila com a tentativa
+   * gasta.
    */
-  void releaseNotStarted(JobStop stop) {
+  void releaseNotStarted(JobStop stop, Duration within) {
+    long startedAt = nanoTime.getAsLong();
     for (JobClaim claim : stop.batch()) {
       if (claim.release()) {
-        release(claim.job());
+        release(claim.job(), within.minusNanos(nanoTime.getAsLong() - startedAt));
       }
     }
   }
 
-  private void release(ClaimedJob job) {
+  private void release(ClaimedJob job, Duration left) {
     ReleaseResult result;
     try {
+      if (!left.isPositive()) {
+        throw new ReleaseReserveSpentException();
+      }
       var transaction = new DefaultTransactionDefinition();
-      transaction.setTimeout(RELEASE_TIMEOUT_SECONDS);
+      transaction.setTimeout(Math.clamp(left.toSeconds(), 1, RELEASE_TIMEOUT_SECONDS));
       boolean released = tenants.call(job.scope(), transaction, status -> store.release(job));
       result = released ? ReleaseResult.RELEASED : ReleaseResult.REFUSED;
       LOG.info("job {} of type {} did not start: {}", job.id(), job.type(), result.label);
@@ -264,6 +269,13 @@ public class JobRunner {
           e.getClass().getName());
     }
     registry.counter(RELEASES_METRIC, "type", job.type(), "result", result.label).increment();
+  }
+
+  /** A reserva acabou: o banco nem é chamado, para a parada não passar do prazo. */
+  static final class ReleaseReserveSpentException extends RuntimeException {
+    ReleaseReserveSpentException() {
+      super("release reserve spent", null, false, false);
+    }
   }
 
   private enum ReleaseResult {

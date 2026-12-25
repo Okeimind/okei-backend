@@ -20,12 +20,18 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
+import org.springframework.context.support.AbstractApplicationContext;
+import org.springframework.context.support.DefaultLifecycleProcessor;
+import org.springframework.context.support.GenericApplicationContext;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -168,7 +174,7 @@ class JobReleaseStopIT {
                       never.await(30, TimeUnit.SECONDS);
                     }))),
             Duration.ofMillis(20),
-            Duration.ofMillis(500),
+            Duration.ofMillis(5_500),
             System::nanoTime);
     polling.start();
     assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
@@ -180,6 +186,78 @@ class JobReleaseStopIT {
     assertThat(store.releases()).containsExactlyInAnyOrderElementsOf(left);
     for (UUID job : left) {
       assertState(job, "pending", 0);
+    }
+  }
+
+  /**
+   * O contexto do Spring fechando de verdade: a fase tem prazo, e depois dela o pool fecha. A linha
+   * travada por meio segundo faz a devolução durar; sem a reserva, o pool fecharia no meio dela.
+   */
+  @Test
+  void theReleaseEndsBeforeTheContextClosesThePool() throws Exception {
+    List<Enqueued> batch = enqueue(3);
+    HikariDataSource own = jobs.workerPool(2);
+    CountingStore ownStore = new CountingStore(own);
+    CountDownLatch never = new CountDownLatch(1);
+    JobHandler outliving =
+        new JobHandler() {
+          @Override
+          public String type() {
+            return type;
+          }
+
+          @Override
+          public void handle(Job job) throws Exception {
+            handled.add(job.id());
+            working.countDown();
+            never.await(30, TimeUnit.SECONDS);
+          }
+        };
+    Duration phase = Duration.ofSeconds(4);
+    JobPolling polling =
+        JobLoops.polling(
+            PhasedJobs.runner(ownStore, own, List.of(outliving)),
+            Duration.ofMillis(20),
+            phase,
+            Duration.ofSeconds(3),
+            System::nanoTime);
+    DefaultLifecycleProcessor lifecycle = new DefaultLifecycleProcessor();
+    lifecycle.setTimeoutPerShutdownPhase(phase.toMillis());
+    try (Connection blocking = jobs.admin();
+        Statement statement = blocking.createStatement();
+        GenericApplicationContext context = new GenericApplicationContext();
+        ExecutorService closing = Executors.newSingleThreadExecutor()) {
+      context.registerBean(
+          AbstractApplicationContext.LIFECYCLE_PROCESSOR_BEAN_NAME,
+          DefaultLifecycleProcessor.class,
+          () -> lifecycle);
+      context.registerBean("pool", HikariDataSource.class, () -> own);
+      context.registerBean("polling", JobPolling.class, () -> polling);
+      context.refresh();
+      assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
+      List<UUID> left = left(batch);
+      blocking.setAutoCommit(false);
+      statement.execute(
+          "SELECT 1 FROM public.job WHERE id IN ('"
+              + left.get(0)
+              + "', '"
+              + left.get(1)
+              + "') FOR UPDATE");
+
+      Future<?> closed = closing.submit(context::close);
+      long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+      while (ownStore.releases().isEmpty() && System.nanoTime() < giveUp) {
+        Thread.sleep(10);
+      }
+      Thread.sleep(500);
+      blocking.rollback();
+      closed.get(30, TimeUnit.SECONDS);
+
+      assertThat(own.isClosed()).isTrue();
+      assertThat(ownStore.releases()).containsExactlyInAnyOrderElementsOf(left);
+      for (UUID job : left) {
+        assertState(job, "pending", 0);
+      }
     }
   }
 

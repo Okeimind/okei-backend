@@ -2,6 +2,7 @@ package io.github.okeimind.ops.internal.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
@@ -25,6 +26,8 @@ import org.springframework.boot.autoconfigure.context.LifecycleProperties;
 
 class JobPollingTest {
 
+  private static final Duration RESERVE = Duration.ofMillis(100);
+
   @Test
   void drainsOnItsOwnThreadAndKeepsGoingAfterAFailure() {
     JobRunner runner = mock(JobRunner.class);
@@ -40,7 +43,8 @@ class JobPollingTest {
             })
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30), RESERVE);
 
     polling.start();
     try {
@@ -57,7 +61,8 @@ class JobPollingTest {
   @Test
   void startAndStopAreIdempotent() {
     JobPolling polling =
-        new JobPolling(mock(JobRunner.class), Duration.ofSeconds(1), Duration.ofSeconds(30));
+        new JobPolling(
+            mock(JobRunner.class), Duration.ofSeconds(1), Duration.ofSeconds(30), RESERVE);
 
     polling.stop();
     polling.start();
@@ -101,7 +106,8 @@ class JobPollingTest {
             })
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30), RESERVE);
     polling.start();
     try {
       assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
@@ -121,7 +127,7 @@ class JobPollingTest {
     CountDownLatch release = new CountDownLatch(1);
     AtomicBoolean interrupted = new AtomicBoolean();
     CountDownLatch stopped = new CountDownLatch(1);
-    JobPolling polling = blockedOn(release, interrupted, Duration.ofMillis(200));
+    JobPolling polling = blockedOn(release, interrupted, Duration.ofMillis(300));
 
     polling.stop(stopped::countDown);
 
@@ -143,18 +149,19 @@ class JobPollingTest {
             })
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30), RESERVE);
     polling.start();
     try {
       assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
       polling.stop(stopped::countDown);
-      verify(runner, after(300).never()).releaseNotStarted(any());
+      verify(runner, after(300).never()).releaseNotStarted(any(), any());
     } finally {
       release.countDown();
     }
     assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
 
-    verify(runner).releaseNotStarted(any());
+    verify(runner).releaseNotStarted(any(), any());
   }
 
   /** O job que passa do prazo não impede a devolução dos que nem começaram. */
@@ -171,12 +178,13 @@ class JobPollingTest {
             })
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofMillis(200));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), Duration.ofMillis(300), RESERVE);
     polling.start();
     try {
       assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
       polling.stop();
-      verify(runner).releaseNotStarted(any());
+      verify(runner).releaseNotStarted(any(), any());
     } finally {
       release.countDown();
     }
@@ -194,17 +202,53 @@ class JobPollingTest {
   }
 
   @Test
-  void theDeadlineIsTheOneOfTheLifecyclePhase() {
+  void theBatchHasTheDeadlineOfTheLifecyclePhaseLessTheReserve() {
     LifecycleProperties lifecycle = new LifecycleProperties();
     lifecycle.setTimeoutPerShutdownPhase(Duration.ofSeconds(47));
     JobProperties properties = mock(JobProperties.class);
     when(properties.pollInterval()).thenReturn(Duration.ofSeconds(1));
+    when(properties.releaseReserve()).thenReturn(Duration.ofSeconds(7));
 
     JobPolling polling =
         new JobsBackgroundAutoConfiguration()
             .jobPolling(mock(JobRunner.class), properties, lifecycle);
 
-    assertThat(polling.stopDeadline()).isEqualTo(Duration.ofSeconds(47));
+    assertThat(polling.batchDeadline()).isEqualTo(Duration.ofSeconds(40));
+    assertThat(polling.releaseReserve()).isEqualTo(Duration.ofSeconds(7));
+  }
+
+  /** O Spring só segue para o fechamento do pool depois da devolução, e ela não espera a fase. */
+  @Test
+  void theReleaseHappensInTheReserveBeforeThePhaseGoesOn() throws Exception {
+    JobRunner runner = mock(JobRunner.class);
+    Duration reserve = Duration.ofSeconds(60);
+    List<String> order = new CopyOnWriteArrayList<>();
+    CountDownLatch working = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              working.countDown();
+              awaitIgnoringInterruption(release);
+              return null;
+            })
+        .when(runner)
+        .drain(any());
+    doAnswer(invocation -> order.add("release")).when(runner).releaseNotStarted(any(), eq(reserve));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), reserve.plusMillis(200), reserve);
+    polling.start();
+    try {
+      assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
+      polling.stop(() -> {
+        order.add("phase");
+        stopped.countDown();
+      });
+      assertThat(stopped.await(30, TimeUnit.SECONDS)).as("bem antes do fim da fase").isTrue();
+    } finally {
+      release.countDown();
+    }
+    assertThat(order).containsExactly("release", "phase");
   }
 
   /** O contexto pode parar e voltar: cada partida tem um pedido de parada novo. */
@@ -215,7 +259,8 @@ class JobPollingTest {
     doAnswer(invocation -> requested.add(invocation.<JobStop>getArgument(0).requested()))
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30), RESERVE);
     polling.start();
     verify(runner, timeout(5000).atLeast(1)).drain(any());
     polling.stop();
@@ -248,7 +293,7 @@ class JobPollingTest {
             })
         .when(runner)
         .drain(any());
-    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), deadline);
+    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), deadline, RESERVE);
     polling.start();
     assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
     return polling;
