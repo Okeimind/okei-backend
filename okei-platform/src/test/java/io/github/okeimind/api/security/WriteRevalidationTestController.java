@@ -4,6 +4,7 @@ import io.github.okeimind.idempotency.Idempotent;
 import io.github.okeimind.idempotency.IdempotentResource;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.springframework.boot.test.context.TestComponent;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.DeleteMapping;
@@ -15,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /** Controller só de teste: gravações e leituras com cada escopo que administra acesso. */
+@TestComponent
 @RestController
 @RequestMapping(WriteRevalidationTestController.PATH)
 class WriteRevalidationTestController {
