@@ -22,6 +22,7 @@ import java.util.function.Supplier;
 import javax.sql.DataSource;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 
 /**
  * {@link SignerKeyRepository} sobre o banco do keystore, com o papel {@code ks_app}. Cada leitura e
@@ -33,6 +34,19 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * sem a causa: o detalhe do servidor numa violação de restrição traz a linha inteira.
  */
 public final class JdbcSignerKeyRepository implements SignerKeyRepository {
+
+  /**
+   * Chaves por consulta nas duas leituras em massa. O tempo de uma consulta só cresceria com o
+   * número de chaves, até passar do {@code statement_timeout} do {@code ks_app}.
+   */
+  static final int PAGE = 10_000;
+
+  /**
+   * Tentativas de cada página com a trava ocupada. Uma página de chaves toca todas as partições, e
+   * com a rodada da reescrita em curso uma delas está sempre presa. Cada tentativa já espera o
+   * {@code lock_timeout} do {@code ks_app}, e por isso não há pausa entre elas.
+   */
+  static final int PAGE_ATTEMPTS = 30;
 
   private final DataSource dataSource;
   private final JdbcTemplate jdbc;
@@ -152,7 +166,7 @@ public final class JdbcSignerKeyRepository implements SignerKeyRepository {
       }
     } catch (SQLException e) {
       throw new KeystoreAccessException(
-          "destroy", e.getSQLState() == null ? "unknown" : e.getSQLState());
+          "destroy", e.getSQLState() == null ? KeystoreAccessException.UNKNOWN : e.getSQLState());
     }
   }
 
@@ -167,49 +181,70 @@ public final class JdbcSignerKeyRepository implements SignerKeyRepository {
   @Override
   public Map<UUID, Tombstone> tombstoneLog() {
     Map<UUID, Tombstone> tombstones = new LinkedHashMap<>();
-    guarded(
-        "read",
-        () -> {
-          jdbc.query(
-              "SELECT key_ref, destroyed_at, reason FROM tombstone_log ORDER BY key_ref",
-              row -> {
-                Tombstone tombstone =
-                    new Tombstone(
-                        row.getObject(1, UUID.class),
-                        row.getTimestamp(2).toInstant(),
-                        DestructionReason.fromValue(row.getString(3)));
-                tombstones.put(tombstone.keyRef(), tombstone);
-              });
-          return tombstones;
-        });
-    return tombstones;
+    RowMapper<Tombstone> tombstone =
+        (row, n) ->
+            new Tombstone(
+                row.getObject(1, UUID.class),
+                row.getTimestamp(2).toInstant(),
+                DestructionReason.fromValue(row.getString(3)));
+    List<Tombstone> page =
+        page(() ->
+            jdbc.query(
+                "SELECT key_ref, destroyed_at, reason FROM tombstone_log"
+                    + " ORDER BY key_ref LIMIT ?",
+                tombstone,
+                PAGE));
+    while (true) {
+      page.forEach(read -> tombstones.put(read.keyRef(), read));
+      if (page.size() < PAGE) {
+        return tombstones;
+      }
+      UUID last = page.getLast().keyRef();
+      page =
+          page(() ->
+              jdbc.query(
+                  "SELECT key_ref, destroyed_at, reason FROM tombstone_log"
+                      + " WHERE key_ref > ? ORDER BY key_ref LIMIT ?",
+                  tombstone,
+                  last,
+                  PAGE));
+    }
   }
 
   @Override
   public Map<UUID, KeyEnvironment> presentKeys(Collection<UUID> keyRefs) {
     Map<UUID, KeyEnvironment> present = new LinkedHashMap<>();
-    if (keyRefs.isEmpty()) {
-      return present;
+    List<UUID> refs = List.copyOf(keyRefs);
+    for (int from = 0; from < refs.size(); from += PAGE) {
+      UUID[] page = refs.subList(from, Math.min(from + PAGE, refs.size())).toArray(UUID[]::new);
+      page(() -> {
+        jdbc.query(
+            connection -> {
+              PreparedStatement statement =
+                  connection.prepareStatement(
+                      "SELECT key_ref, environment FROM signer_key WHERE key_ref = ANY (?)");
+              statement.setArray(1, connection.createArrayOf("uuid", page));
+              return statement;
+            },
+            row -> {
+              present.put(row.getObject(1, UUID.class), KeyEnvironment.fromValue(row.getString(2)));
+            });
+        return present;
+      });
     }
-    UUID[] refs = keyRefs.toArray(UUID[]::new);
-    guarded(
-        "read",
-        () -> {
-          jdbc.query(
-              connection -> {
-                PreparedStatement statement =
-                    connection.prepareStatement(
-                        "SELECT key_ref, environment FROM signer_key WHERE key_ref = ANY (?)");
-                statement.setArray(1, connection.createArrayOf("uuid", refs));
-                return statement;
-              },
-              row -> {
-                present.put(
-                    row.getObject(1, UUID.class), KeyEnvironment.fromValue(row.getString(2)));
-              });
-          return present;
-        });
     return present;
+  }
+
+  private static <T> T page(Supplier<T> read) {
+    for (int attempt = 1; ; attempt++) {
+      try {
+        return guarded("read", read);
+      } catch (KeystoreAccessException e) {
+        if (!e.isLockNotAvailable() || attempt == PAGE_ATTEMPTS) {
+          throw e;
+        }
+      }
+    }
   }
 
   private static <T> T guarded(String operation, Supplier<T> action) {
@@ -220,7 +255,7 @@ public final class JdbcSignerKeyRepository implements SignerKeyRepository {
       String state =
           cause instanceof SQLException sql && sql.getSQLState() != null
               ? sql.getSQLState()
-              : "unknown";
+              : KeystoreAccessException.UNKNOWN;
       throw new KeystoreAccessException(operation, state);
     }
   }
