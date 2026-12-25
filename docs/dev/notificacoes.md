@@ -41,6 +41,24 @@ O código e o destino em claro existem só na memória, da primeira à terceira 
 
 Quem pede o envio implementa `NotificationContentSource`, com o limite de tentativas. A montagem da fonte vem antes da `NotificationSendAutoConfiguration`.
 
+### A tabela `notification`
+
+A `V24__notification.sql` cria a tabela. Cada linha é um envio com resultado do provedor, gravada na transação que conclui o job.
+
+| Estado | Quando |
+|---|---|
+| `sent` | O provedor aceitou a mensagem. A linha tem `provider_message_id` |
+| `failed` | O provedor recusou em definitivo |
+| `delivered` | O provedor confirmou a entrega. Nada grava este estado nesta versão |
+
+Não existe estado pendente: enquanto o envio não tem resultado, quem o representa é o job. A linha guarda o canal, o tipo, o destino mascarado, o nome do adaptador e o instante do estado. O destino em claro, o código, o texto e a mensagem de erro do provedor não têm coluna.
+
+O par de `provider` e `provider_message_id` não se repete. Se o provedor devolver um identificador já gravado, a mensagem já saiu: o job termina em `failed`, sem outro envio e sem linha, e o log traz só a classe da falha.
+
+`purged_at` marca a linha expurgada, com o destino mascarado e o identificador do provedor nulos. Nenhum papel faz esse expurgo nesta versão.
+
+Os grants, a RLS e o gatilho estão em `docs/dev/tenant-isolation.md`.
+
 ### Worker sem o tratador
 
 O tratador só existe no papel `worker`, e só com a porta e a fonte de conteúdo. Sem uma delas, a aplicação sobe, os jobs ficam na fila, e o `worker` diz isso:

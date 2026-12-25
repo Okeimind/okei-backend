@@ -71,6 +71,18 @@ class NotificationDocsTest {
   }
 
   @Test
+  void describesTheTableAndTheRepeatedIdentifier() {
+    assertThat(section("O envio"))
+        .contains("`V24__notification.sql`", "gravada na transação que conclui o job")
+        .contains("| `sent` | O provedor aceitou a mensagem. A linha tem `provider_message_id` |")
+        .contains("| `failed` | O provedor recusou em definitivo |")
+        .contains("Nada grava este estado nesta versão", "Não existe estado pendente")
+        .contains("o código, o texto e a mensagem de erro do provedor não têm coluna")
+        .contains("o job termina em `failed`, sem outro envio e sem linha");
+    assertThat(readme).contains("`V24__notification.sql`");
+  }
+
+  @Test
   void describesTheWorkerWithoutTheHandler() {
     assertThat(section("O envio"))
         .contains("os jobs ficam na fila", "`WARN` na subida")

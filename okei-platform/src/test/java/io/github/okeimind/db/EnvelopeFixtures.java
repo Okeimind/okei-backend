@@ -269,6 +269,26 @@ public final class EnvelopeFixtures {
     return created.envelope();
   }
 
+  /** Grava um envelope com um signatário na conexão do administrador e devolve o id dele. */
+  public static UUID signerRow(Connection admin, Tenant tenant, Instant now) throws SQLException {
+    Ids created =
+        newIds(
+            new UuidV7Generator(Clock.fixed(now, ZoneOffset.UTC)),
+            storageLocation(admin, tenant.environment()));
+    // O conteúdo só entra na transação que criou o envelope.
+    admin.setAutoCommit(false);
+    try {
+      for (String table : List.of("file", "envelope", "document", "signer")) {
+        insert(admin, table, defaults(table, created, tenant, now));
+      }
+      admin.commit();
+    } finally {
+      admin.rollback();
+      admin.setAutoCommit(true);
+    }
+    return created.signer();
+  }
+
   /** {@code INSERT} com as colunas do mapa. */
   static int insert(Connection connection, String table, Map<String, @Nullable Object> columns)
       throws SQLException {
