@@ -12,6 +12,7 @@ import java.util.Base64;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -32,6 +33,9 @@ public final class KeystorePartitions {
   public static final List<String> NAMES = names();
 
   private static final long GATE_KEY = 515_100_301L;
+
+  /** Código de saída da leitura de um arquivo que não existe. */
+  static final int ABSENT = 44;
 
   private final KeystorePostgres keystore;
 
@@ -148,10 +152,10 @@ public final class KeystorePartitions {
     return file(query("SELECT pg_relation_filepath('" + relation + "'::regclass)"));
   }
 
-  /** Conteúdo do arquivo de um {@code relfilenode} antigo da relação; vazio se já saiu. */
-  public byte[] fileOf(String relation, long relfilenode) throws Exception {
+  /** Diz se o arquivo de um {@code relfilenode} antigo da relação já saiu do disco. */
+  public boolean oldFileIsGone(String relation, long relfilenode) throws Exception {
     String current = query("SELECT pg_relation_filepath('" + relation + "'::regclass)");
-    return file(current.substring(0, current.lastIndexOf('/') + 1) + relfilenode);
+    return read(current.substring(0, current.lastIndexOf('/') + 1) + relfilenode).isEmpty();
   }
 
   /** Partições cujo arquivo atual traz os bytes. */
@@ -294,16 +298,76 @@ public final class KeystorePartitions {
     }
   }
 
-  /** Conteúdo de um arquivo do banco, relativo ao diretório de dados; vazio se não existe. */
+  /**
+   * Conteúdo de um arquivo do banco, relativo ao diretório de dados. O arquivo que não existe é uma
+   * falha: devolvê-lo vazio faria a busca dizer que os bytes não estão lá.
+   */
   public byte[] file(String relative) throws Exception {
-    String dataDirectory = query("SHOW data_directory");
+    return read(relative)
+        .orElseThrow(() -> new IllegalStateException("database file does not exist: " + relative));
+  }
+
+  private Optional<byte[]> read(String relative) throws Exception {
+    String path = query("SHOW data_directory") + "/" + relative;
     var result =
         keystore
             .container()
             .execInContainer(
-                "sh", "-c", "cat '" + dataDirectory + "/" + relative + "' 2>/dev/null | base64");
-    String encoded = result.getStdout().replaceAll("\\s", "");
-    return Base64.getDecoder().decode(encoded.getBytes(StandardCharsets.US_ASCII));
+                "sh",
+                "-c",
+                "test -f '" + path + "' || exit " + ABSENT + "; base64 < '" + path + "'");
+    return content(result.getExitCode(), result.getStdout());
+  }
+
+  /** Vazio só para o arquivo que não existe; qualquer outra falha da leitura é um erro. */
+  static Optional<byte[]> content(int exitCode, String encoded) {
+    if (exitCode == ABSENT) {
+      return Optional.empty();
+    }
+    if (exitCode != 0) {
+      throw new IllegalStateException("database file could not be read: exit " + exitCode);
+    }
+    return Optional.of(
+        Base64.getDecoder()
+            .decode(encoded.replaceAll("\\s", "").getBytes(StandardCharsets.US_ASCII)));
+  }
+
+  /** Conclusão da busca de um segredo nos arquivos de uma tabela. */
+  public enum Search {
+    FOUND,
+    NOT_FOUND,
+    /** Não achou, e a tabela pode guardar o dado comprimido: a busca não prova a ausência. */
+    INCONCLUSIVE;
+
+    static Search of(boolean found, boolean compressible) {
+      if (found) {
+        return FOUND;
+      }
+      return compressible ? INCONCLUSIVE : NOT_FOUND;
+    }
+  }
+
+  /**
+   * Procura o segredo no arquivo de uma tabela e no do TOAST dela, com {@code CHECKPOINT} antes. A
+   * busca é por metades, porque o TOAST corta o valor em pedaços. A coluna com armazenamento {@code
+   * EXTENDED} ou {@code MAIN} pode ser comprimida, na própria linha ou no TOAST.
+   */
+  public Search searchWithToast(String table, byte[] secret) throws Exception {
+    boolean found = WalPages.contains(currentFile(table), secret);
+    String toast =
+        query(
+            "SELECT pg_relation_filepath(nullif(reltoastrelid, 0)) FROM pg_class WHERE oid = '"
+                + table
+                + "'::regclass");
+    if (toast != null) {
+      found |= WalPages.contains(file(toast), secret);
+    }
+    String compressible =
+        query(
+            "SELECT (count(*) > 0)::text FROM pg_attribute WHERE attrelid = '"
+                + table
+                + "'::regclass AND attnum > 0 AND attstorage IN ('x', 'm')");
+    return Search.of(found, Boolean.parseBoolean(compressible));
   }
 
   public static boolean contains(byte[] haystack, byte[] needle) {
