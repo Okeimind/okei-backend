@@ -221,14 +221,35 @@ Trocar o papel é operação de superusuário, em todos os passos. Se quem conce
    DROP ROLE administrador_antigo;
    ```
 
-   No keystore, o mesmo, com o papel dono dele:
+   No keystore, como superusuário e conectado ao banco dele, há mais um cuidado. O administrador antigo tem os três direitos de WAL das pré-condições, e foi ele quem os repassou ao `ks_maintainer` na V8. O `DROP ROLE` falha enquanto essas concessões existirem. Passe a posse e dê os três direitos ao novo:
 
    ```sql
    GRANT ks_migrator TO administrador_novo WITH SET TRUE, INHERIT TRUE;
    ALTER DATABASE nome_do_banco OWNER TO administrador_novo;
    ALTER TABLE public.flyway_schema_history OWNER TO administrador_novo;
+   GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() TO administrador_novo WITH GRANT OPTION;
+   GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_waldir() TO administrador_novo WITH GRANT OPTION;
+   GRANT pg_checkpoint TO administrador_novo WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;
+   ```
+
+   Se a V8 já foi aplicada, dê os três também ao `ks_maintainer`, para ele não os perder com o antigo. Se ela ainda não foi, pule este bloco: o administrador novo os repassa quando a aplicar.
+
+   ```sql
+   GRANT EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() TO ks_maintainer;
+   GRANT EXECUTE ON FUNCTION pg_catalog.pg_ls_waldir() TO ks_maintainer;
+   GRANT pg_checkpoint TO ks_maintainer;
+   ```
+
+   Só então tire os do antigo e remova o papel. O `CASCADE` leva junto o que ele tinha repassado:
+
+   ```sql
+   REVOKE EXECUTE ON FUNCTION pg_catalog.pg_switch_wal() FROM administrador_antigo CASCADE;
+   REVOKE EXECUTE ON FUNCTION pg_catalog.pg_ls_waldir() FROM administrador_antigo CASCADE;
+   REVOKE pg_checkpoint FROM administrador_antigo CASCADE;
    DROP ROLE administrador_antigo;
    ```
+
+   Se o `DROP ROLE` falhar, não use `DROP OWNED BY administrador_antigo` para destravá-lo. No keystore, ele tira os três direitos do `ks_maintainer`: o ciclo de WAL passa a falhar com `permission denied`, a subida dos processos não acusa, e aplicar as migrações de novo não os repõe. Se a posse ainda não tiver passado ao novo, ele também apaga a tabela `flyway_schema_history`.
 
    O `DROP ROLE` falha enquanto algum banco do cluster ainda depender do papel antigo, e a mensagem diz do quê.
 2. Ponha o nome novo em `okei.database.migration-role` ou em `okei.keystore.migration-role`.

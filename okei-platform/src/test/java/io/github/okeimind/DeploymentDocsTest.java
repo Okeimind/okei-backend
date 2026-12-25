@@ -125,6 +125,35 @@ class DeploymentDocsTest {
         .contains("permission denied to set role", "GRANT <papel> TO <administrador> WITH SET");
   }
 
+  /**
+   * No keystore, o administrador antigo só sai depois que os direitos de WAL passam ao novo e ao
+   * {@code ks_maintainer}, e o {@code DROP OWNED} os tiraria sem aviso.
+   */
+  @Test
+  void guideMovesTheWalRightsBeforeDroppingTheAdministratorOfTheKeystore() throws IOException {
+    String section = section(read(GUIDE), "## Troca do administrador que migra");
+    String keystore = section.substring(section.indexOf("No keystore, como superusuário"));
+
+    assertThat(keystore)
+        .containsSubsequence(
+            "GRANT ks_migrator TO administrador_novo",
+            "ALTER TABLE public.flyway_schema_history OWNER TO administrador_novo;",
+            "pg_switch_wal() TO administrador_novo WITH GRANT OPTION;",
+            "pg_ls_waldir() TO administrador_novo WITH GRANT OPTION;",
+            "GRANT pg_checkpoint TO administrador_novo WITH ADMIN TRUE, INHERIT FALSE, SET FALSE;",
+            "Se a V8 já foi aplicada",
+            "pg_switch_wal() TO ks_maintainer;",
+            "pg_ls_waldir() TO ks_maintainer;",
+            "GRANT pg_checkpoint TO ks_maintainer;",
+            "pg_switch_wal() FROM administrador_antigo CASCADE;",
+            "pg_ls_waldir() FROM administrador_antigo CASCADE;",
+            "REVOKE pg_checkpoint FROM administrador_antigo CASCADE;",
+            "DROP ROLE administrador_antigo;")
+        .contains("não use `DROP OWNED BY administrador_antigo`")
+        .contains("tira os três direitos do `ks_maintainer`", "a subida dos processos não acusa")
+        .contains("também apaga a tabela `flyway_schema_history`");
+  }
+
   /** A consulta e o comando rodam no {@code RoleMembershipStartupIT}; aqui, o texto e a lista. */
   @Test
   void guideShowsWhoGrantedAMembershipAndHowToRevokeIt() throws IOException {
