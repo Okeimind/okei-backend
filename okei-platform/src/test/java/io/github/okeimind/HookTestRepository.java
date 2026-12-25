@@ -12,6 +12,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.SecureRandom;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -141,15 +143,14 @@ final class HookTestRepository {
     assertThat(commit.exitCode()).as(commit.output()).isZero();
   }
 
-  /** Chave no formato de um access key id da AWS, gerada a cada execução. */
+  /**
+   * Chave no formato de um access key id da AWS, sorteada a cada execução. Os 16 caracteres não se
+   * repetem, porque o gitleaks ignora a chave de pouca variedade.
+   */
   static String fakeAwsKey() {
-    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    SecureRandom random = new SecureRandom();
-    StringBuilder key = new StringBuilder("AK").append("IA");
-    for (int i = 0; i < 16; i++) {
-      key.append(alphabet.charAt(random.nextInt(alphabet.length())));
-    }
-    return key.toString();
+    List<String> alphabet = new ArrayList<>(List.of("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".split("")));
+    Collections.shuffle(alphabet, new SecureRandom());
+    return "AK" + "IA" + String.join("", alphabet.subList(0, 16));
   }
 
   String lastCommitSubject() throws Exception {

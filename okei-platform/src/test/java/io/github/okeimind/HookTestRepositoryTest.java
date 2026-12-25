@@ -147,4 +147,14 @@ class HookTestRepositoryTest {
     }
     return alive;
   }
+
+  /** Com repetição, uma chave de pouca variedade passaria pelo gitleaks de vez em quando. */
+  @Test
+  void theFakeKeyNeverRepeatsACharacter() {
+    for (int i = 0; i < 20; i++) {
+      String key = HookTestRepository.fakeAwsKey();
+      assertThat(key).matches("AK" + "IA[A-Z2-7]{16}");
+      assertThat(key.substring(4).chars().distinct().count()).isEqualTo(16);
+    }
+  }
 }

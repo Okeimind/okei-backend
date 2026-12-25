@@ -103,6 +103,19 @@ class CiGitleaksHistoryTest {
     assertThat(scan.output()).contains("3 commits scanned", "leaks found: 1");
   }
 
+  /** Com o atributo, o diff do git diz só que o arquivo é binário e mudou. */
+  @Test
+  void aSecretInAFileMarkedAsBinaryIsFound() throws Exception {
+    Files.writeString(repo.resolve(".gitattributes"), "*.txt -diff\n");
+    assertThat(git.stageAndCommit(".gitattributes").exitCode()).isZero();
+    commitWithoutHooks(secret());
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).as(scan.output()).isEqualTo(1);
+    assertThat(scan.output()).contains("3 commits scanned", "leaks found: 1");
+  }
+
   /** O git log para no commit mais novo, antes do segredo, e o gitleaks sozinho sairia com 0. */
   @Test
   void aGitLogThatFailsStopsTheStep() throws Exception {

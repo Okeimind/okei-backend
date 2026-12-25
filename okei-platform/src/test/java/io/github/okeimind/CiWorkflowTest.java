@@ -48,7 +48,7 @@ class CiWorkflowTest {
   /** O git log vem antes, com as mesmas opções, porque o gitleaks não reprova quando ele falha. */
   private static final String GITLEAKS_COMMAND =
       """
-      log_opts="--full-history --all --diff-filter=uxdb --diff-merges=first-parent"
+      log_opts="--full-history --all --diff-filter=uxdb --diff-merges=first-parent --text"
       # shellcheck disable=SC2086 # uma opção por palavra
       git log -p -U0 $log_opts > /dev/null
       gitleaks git --redact --no-banner --verbose --log-opts="$log_opts" .\
