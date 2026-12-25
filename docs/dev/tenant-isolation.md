@@ -349,7 +349,7 @@ A `claim_jobs` usa o `clock_timestamp()` do banco e não recebe o instante de qu
 
 ## Funções de transição da fila
 
-O estado de `job` (`status`, `run_at`, `lease_until`, `lease_token`, `last_error`, `finished_at`) muda só por função. A V6 tirou de `app_worker` e `app_seal` o `SELECT` de tabela e todo `UPDATE` em `job` e devolveu o `SELECT` por coluna, sem o `lease_token`. `SELECT *` em `job` falha para esses papéis; o código lista as colunas. Um `REVOKE` de coluna não tira o privilégio que um `GRANT` de tabela deu, por isso o caminho é revogar o de tabela e conceder por coluna.
+O estado de `job` (`status`, `attempts`, `run_at`, `lease_until`, `lease_token`, `last_error`, `finished_at`) muda só por função. A V6 tirou de `app_worker` e `app_seal` o `SELECT` de tabela e todo `UPDATE` em `job` e devolveu o `SELECT` por coluna, sem o `lease_token`. `SELECT *` em `job` falha para esses papéis; o código lista as colunas. Um `REVOKE` de coluna não tira o privilégio que um `GRANT` de tabela deu, por isso o caminho é revogar o de tabela e conceder por coluna.
 
 Token de lease: cada reivindicação da `claim_jobs` grava em `job.lease_token` um uuid novo de `gen_random_uuid()` (versão 4, do gerador criptográfico do PostgreSQL) e o devolve só a quem reivindicou. Nunca UUIDv7, que é previsível em parte. Os papéis de runtime não leem a coluna. O token existe só com o job em execução, e toda transição o apaga. O código não o escreve em log, em `last_error`, em payload nem em mensagem de exceção.
 
@@ -358,12 +358,17 @@ Token de lease: cada reivindicação da `claim_jobs` grava em `job.lease_token` 
 | `complete_job(job, token, finished_at)` | `done` | `finished_at` vem do `Clock` da aplicação |
 | `reschedule_job(job, token, delay, error)` | `pending` | `run_at = clock_timestamp() + delay`; atraso nulo, ou `run_at` que não fique depois de agora e no máximo 24 horas depois, gera erro `JQ002` sem mudar a linha |
 | `fail_job(job, token, finished_at, error)` | `failed` | `error` com até 500 caracteres |
+| `release_job(job, token)` | `pending` | Tira de `attempts` a tentativa que a reivindicação somou, sem passar de zero para baixo; `run_at` e `last_error` não mudam |
 
-As três são `SECURITY DEFINER`, com dono `app_queue`, `SET search_path = pg_catalog, pg_temp`, nomes qualificados no corpo e `EXECUTE` só para `app_worker` e `app_seal`. Cada uma muda a linha só se `app.scope` for `account`, o job estiver `running` e o token conferir, e devolve se mudou. Token errado, nulo ou de uma reivindicação anterior devolve `false`. O `app_queue` não tem `BYPASSRLS` e a tabela é `FORCE`, então a política filtra pelo contexto que quem chama abriu: sem contexto, ou com o contexto de outra conta, de outra organização ou de outro ambiente, a função muda zero linhas. O escopo `org` veria a linha pela política, e a exigência de `app.scope = 'account'` na função o recusa. O `app_queue` tem `SELECT (id, status, lease_token)` e `UPDATE` só nas colunas de estado; a política não pede privilégio nas colunas de tenant. As mensagens de erro das funções são fixas, sem dado de tenant.
+As quatro são `SECURITY DEFINER`, com dono `app_queue`, `SET search_path = pg_catalog, pg_temp`, nomes qualificados no corpo e `EXECUTE` só para `app_worker` e `app_seal`. Cada uma muda a linha só se `app.scope` for `account`, o job estiver `running` e o token conferir, e devolve se mudou. Token errado, nulo ou de uma reivindicação anterior devolve `false`. O `app_queue` não tem `BYPASSRLS` e a tabela é `FORCE`, então a política filtra pelo contexto que quem chama abriu: sem contexto, ou com o contexto de outra conta, de outra organização ou de outro ambiente, a função muda zero linhas. O escopo `org` veria a linha pela política, e a exigência de `app.scope = 'account'` na função o recusa. O `app_queue` tem `SELECT (id, status, attempts, lease_token)` e `UPDATE` só nas colunas de estado; a política não pede privilégio nas colunas de tenant. As mensagens de erro das funções são fixas, sem dado de tenant.
 
 O teto de 1 dia do atraso é o mesmo do lease da `claim_jobs`, e as duas funções o conferem no instante resultante, nunca comparando intervalos. A comparação de intervalos do PostgreSQL conta o mês como 30 dias e o ano como 360, enquanto a soma a um `timestamptz` usa o calendário: `'-100 years 36001 days'` vale 1 dia na comparação e leva o instante a mais de 500 dias no passado. A configuração `okei.jobs.backoff-max` acima de 1 dia é recusada na subida.
 
-A `reschedule_job` trava a linha do job (`FOR UPDATE`) antes de ler o relógio que define o `run_at`. Se outra sessão segura a linha, a função espera, e o `run_at` gravado fica depois do instante em que a trava chegou. A `complete_job` e a `fail_job` não leem o relógio do banco.
+A `reschedule_job` trava a linha do job (`FOR UPDATE`) antes de ler o relógio que define o `run_at`. Se outra sessão segura a linha, a função espera, e o `run_at` gravado fica depois do instante em que a trava chegou. A `complete_job`, a `fail_job` e a `release_job` não leem o relógio do banco.
+
+A `release_job` desfaz a reivindicação de um job que não começou. O banco não sabe se o tratador começou, e quem garante isso é quem chama. Se um job começado for devolvido por engano, o token dele deixa de valer, a `complete_job` devolve `false` e a transação do tratador é desfeita. Duas devoluções simultâneas tiram uma tentativa só: a segunda espera a trava da linha e a relê já sem o token. Isso vale em `READ COMMITTED`, o isolamento que o worker usa; em `REPEATABLE READ` a segunda falharia com `40001`. O lease vencido que ninguém reivindicou de novo ainda é devolvido, porque o token continua na linha.
+
+O job devolvido fica com o `run_at` que tinha e volta à frente da fila do tipo. Para adiar um job que não pode rodar agora, use a `reschedule_job` com atraso: com a `release_job`, ele seria reivindicado e devolvido em laço, sem espera e sem gastar tentativa.
 
 Aplicação da V6: ela revoga o `UPDATE` de que o código anterior precisa e recria a `claim_jobs` na mesma transação, sem passo intermediário. Aplique com as instâncias de `worker` e de selo paradas e a fila drenada.
 
@@ -382,7 +387,7 @@ As únicas funções `SECURITY DEFINER` do banco estão em `okei-platform/src/te
 Para acrescentar uma função à lista:
 
 1. criar a função na migração como `app_migrator`, com `SECURITY DEFINER`, `SET search_path = pg_catalog, pg_temp` e nomes qualificados no corpo;
-2. depois do `RESET ROLE`, trocar o dono para o `app_bootstrap` ou o `app_queue`, revogar o `EXECUTE` de `PUBLIC` e concedê-lo só aos papéis que precisam;
+2. depois do `RESET ROLE`, revogar o `EXECUTE` de `PUBLIC`, concedê-lo só aos papéis que precisam e, por último, trocar o dono para o `app_bootstrap` ou o `app_queue`;
 3. acrescentar a linha ao arquivo da lista;
 4. acrescentar o cenário de ataque da função ao `BootstrapCatalogIT`, com o resultado esperado e o segundo nome do corpo que o ataque imita.
 
