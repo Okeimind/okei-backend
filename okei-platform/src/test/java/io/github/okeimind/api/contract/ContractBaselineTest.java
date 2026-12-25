@@ -112,6 +112,48 @@ class ContractBaselineTest {
     assertThat(history.description()).startsWith("Contract: no earlier version in ");
   }
 
+  /**
+   * O repositório que perdeu um objeto não é um commit sem contrato: a comparação passaria como a
+   * do primeiro contrato, sem comparar nada.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"docs", "docs/api", OpenApiContract.LOCATION, Changelog.LOCATION})
+  void aReferenceThatCannotBeReadFails(String lost) throws Exception {
+    String object = repository.git("rev-parse", "HEAD:" + lost).strip();
+    Files.delete(
+        repository
+            .dir()
+            .resolve(".git/objects")
+            .resolve(object.substring(0, 2))
+            .resolve(object.substring(2)));
+
+    assertThatThrownBy(() -> repository.against("main"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageStartingWith("cannot read docs/api/")
+        .hasMessageContaining("git exited with");
+  }
+
+  /** Um commit que tem a pasta e o changelog, mas ainda não o contrato, não é erro. */
+  @Test
+  void aCommitWithoutTheContractIsTheFirstVersion() throws Exception {
+    repository.git("rm", "-q", OpenApiContract.LOCATION);
+    repository.commit();
+
+    ContractBaseline read = ContractBaseline.read(repository.dir(), "main");
+
+    assertThat(read.contract()).isEmpty();
+    assertThat(read.changelog()).isPresent();
+  }
+
+  /** O caminho parte da raiz do commit, e não da pasta em que o git roda. */
+  @Test
+  void theContractIsFoundFromAFolderOfTheRepository() {
+    ContractBaseline read = ContractBaseline.read(repository.dir().resolve("docs"), "main");
+
+    assertThat(read.contract()).contains(OpenApiContract.load().text());
+    assertThat(read.changelog()).isPresent();
+  }
+
   /** O que o CI usa: a branch de destino no remoto e o commit anterior ao push. */
   @Test
   void branchHashTagAndRemoteBranchAreReferences() throws Exception {
