@@ -36,12 +36,16 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
     assertThat(refused.headers().firstValue("Retry-After")).contains("1");
     assertThat(served(route, network(ATTACKER, 0))).as("a network with a row").isFalse();
 
-    // Uma rede nova de outro bloco, sem linha, passa só com o balde do bloco dela.
+    // Uma rede nova de outro bloco, sem linha, tem a cota da classe, e o ataque não tira nada dela.
     int served = 0;
     for (int i = 0; i < VISITS; i++) {
       served += served(route, network(VISITOR, 0)) ? 1 : 0;
     }
-    assertThat(served).isEqualTo(VISITS);
+    assertThat(served).isEqualTo(route.perMinute);
+    HttpResponse<String> visitor = send(route, network(VISITOR, 0));
+    assertThat(visitor.statusCode()).isEqualTo(429);
+    assertThat(visitor.headers().firstValue("Retry-After")).contains("" + 60 / route.perMinute);
+    assertThat(served(route, network(VISITOR, 1))).as("its neighbor").isTrue();
 
     // Trezentos IPv4 novos, uma requisição de cada.
     for (int i = 0; i < VISITS; i++) {

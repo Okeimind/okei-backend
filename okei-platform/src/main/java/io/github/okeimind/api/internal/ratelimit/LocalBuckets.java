@@ -117,14 +117,19 @@ public final class LocalBuckets {
     }
   }
 
-  /** Espera da próxima ficha pelo que o mapa sabe da chave, sem consumir; zero se há ficha. */
+  /**
+   * Espera da próxima ficha pelo que o mapa sabe da chave, sem consumir; zero se há ficha. É no
+   * máximo o tempo de uma ficha: o saldo negativo é do que foi gasto só aqui, e o balde global, que
+   * não o conhece, não espera por ele. Quem gasta deste balde ({@link #decide}, {@link #reserve})
+   * recebe a espera inteira.
+   */
   public long knownWait(byte[] key) {
     Entry entry = entries.get(new Key(key));
     if (entry == null) {
       return 0;
     }
     synchronized (entry) {
-      return entry.waitFor(clock.currentTimeNanos());
+      return Math.min(entry.perToken, entry.waitFor(clock.currentTimeNanos()));
     }
   }
 

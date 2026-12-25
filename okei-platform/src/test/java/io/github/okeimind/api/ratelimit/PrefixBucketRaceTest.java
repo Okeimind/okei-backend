@@ -2,6 +2,7 @@ package io.github.okeimind.api.ratelimit;
 
 import static io.github.okeimind.api.ratelimit.MemoryLimiters.network;
 import static io.github.okeimind.api.ratelimit.MemoryLimiters.perMinute;
+import static io.github.okeimind.api.ratelimit.MemoryLimiters.property;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.ArrayList;
@@ -73,12 +74,41 @@ class PrefixBucketRaceTest {
     }
   }
 
+  /** Uma rede sem linha em todas as linhas de execução: a cota da classe, e nada mais do bloco. */
+  @Test
+  void aNetworkWithoutARowApprovesItsQuotaAndTheBlockKeepsTheRest() throws Exception {
+    try (limiters;
+        MemoryLimiters noRow =
+            new MemoryLimiters(
+                Map.of(
+                    "okei.ratelimit.prefix-bucket-factor",
+                    "" + FACTOR,
+                    property(SIGN, "max-new-buckets-per-minute.ipv6"),
+                    "1"))) {
+      assertThat(noRow.consume(SIGN, network("2001:db8:1", 0))).isEmpty();
+
+      int passed = race(noRow, (thread, i) -> network(BLOCK, 0), 15);
+
+      assertThat(passed).isEqualTo(perMinute(SIGN));
+      int after = 0;
+      for (int i = 0; i < quota; i++) {
+        after += noRow.consume(SIGN, network(BLOCK, 5_000 + i)).isEmpty() ? 1 : 0;
+      }
+      assertThat(after).isEqualTo(quota - perMinute(SIGN));
+      assertThat(noRow.rows).hasSize(1);
+    }
+  }
+
   private interface Address {
     String of(int thread, int i);
   }
 
   /** Quantas passam, com cada linha de execução fazendo {@code requests} requisições. */
   private int race(Address address, int requests) throws Exception {
+    return race(limiters, address, requests);
+  }
+
+  private static int race(MemoryLimiters limiters, Address address, int requests) throws Exception {
     CountDownLatch start = new CountDownLatch(1);
     try (ExecutorService threads = Executors.newFixedThreadPool(THREADS)) {
       List<Future<Integer>> results = new ArrayList<>();

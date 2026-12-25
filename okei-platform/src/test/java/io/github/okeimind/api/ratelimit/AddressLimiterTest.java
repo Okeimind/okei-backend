@@ -10,7 +10,7 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * O teto de linhas novas de cada família de endereço, com o balde local decidindo: sem lugar, o
- * IPv4 novo vai ao destino da classe, e o IPv6 novo, ao balde do bloco dele; o endereço novo da
+ * IPv4 novo vai ao destino da classe, e o IPv6 novo, aos baldes da memória; o endereço novo da
  * outra família tem o próprio balde.
  */
 class AddressLimiterTest {

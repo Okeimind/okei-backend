@@ -57,7 +57,10 @@ class RateLimitDocsTest {
 
     assertThat(section)
         .contains("toda requisição IPv6 precisa de duas fichas")
-        .contains("passa só com a ficha do bloco")
+        .contains("gasta de um balde local da rede, com a cota da classe, além da ficha do bloco")
+        .contains("O balde que não tem lugar no mapa dele é trocado pelo destino da classe")
+        .contains("Sem lugar em nenhum dos dois, vale só o destino")
+        .contains("a da rede contada até o tempo de uma ficha dela")
         .contains("No modo degradado")
         .contains("A recusa de um balde não gasta a ficha do outro")
         .contains("sem consultar o banco")
@@ -70,14 +73,14 @@ class RateLimitDocsTest {
         .contains("`result=prefix_bucket`")
         .contains("`result=prefix_refused`")
         .contains("`result=prefix_full`")
-        .contains("tem o destino da classe")
         .contains("`okei.ratelimit.prefix_networks`")
         .contains("os primeiros " + thousands(PrefixNetworks.MAX_BLOCKS) + " blocos")
         .contains(
             "acima de 60 bilhões por minuto, uma ficha por nanossegundo, a aplicação não sobe")
         .contains("O bloco é sempre o `/48`, qualquer que seja o `okei.ratelimit.ipv6-prefix`")
-        .contains("tem " + factor + " vezes a cota da classe no lugar de uma")
-        .contains("uma rede `/40` tem 256");
+        .contains(
+            "Com 48 ou menos nessa propriedade, a rede contém o bloco inteiro, e o balde dela, com"
+                + " uma cota da classe, recusa antes do balde do bloco");
     for (PublicRouteClass each : PublicRouteClass.values()) {
       long perMinute = defaults.policyOf(each).perMinute();
       assertThat(section).contains("| " + perMinute + " | " + factor * perMinute + " |");
@@ -94,7 +97,46 @@ class RateLimitDocsTest {
     assertThat(section)
         .contains("cerca de " + volume(defaults, PublicRouteClass.SIGN) + " mil requisições por")
         .contains(volume(defaults, PublicRouteClass.VALIDATE_BY_CODE) + " mil no validador por")
-        .contains(volume(defaults, PublicRouteClass.VALIDATE_BY_FILE) + " mil no envio de arquivo");
+        .contains(volume(defaults, PublicRouteClass.VALIDATE_BY_FILE) + " mil no envio de arquivo")
+        .contains(
+            "cerca de "
+                + localVolume(defaults, PublicRouteClass.SIGN)
+                + " requisições aprovadas por segundo em cada instância em assinar, na troca do"
+                + " token e nas falhas de autenticação")
+        .contains(
+            localVolume(defaults, PublicRouteClass.VALIDATE_BY_CODE) + " no validador por código")
+        .contains(localVolume(defaults, PublicRouteClass.VALIDATE_BY_FILE) + " no envio de arquivo")
+        .contains(
+            "com 6 instâncias e 100.000 redes com linha, são cerca de "
+                + volumeWithRows(defaults, PublicRouteClass.SIGN)
+                + " requisições por segundo em cada instância em assinar e "
+                + volumeWithRows(defaults, PublicRouteClass.VALIDATE_BY_FILE)
+                + " no envio de arquivo");
+    assertThat(localVolume(defaults, PublicRouteClass.TOKEN_AND_OTP))
+        .isEqualTo(localVolume(defaults, PublicRouteClass.SIGN));
+    AddressRateLimitProperties.IpFailures failures = defaults.authFailures().perIp();
+    assertThat(failures.perMinute())
+        .isEqualTo(defaults.policyOf(PublicRouteClass.SIGN).perMinute());
+    assertThat(failures.localMaxKeys()).isEqualTo(defaults.localMaxKeysOf(PublicRouteClass.SIGN));
+  }
+
+  /** O volume que mantém cheio o mapa dos baldes locais só com redes sem linha. */
+  private static String localVolume(
+      AddressRateLimitProperties defaults, PublicRouteClass routeClass) {
+    long perMinute = defaults.policyOf(routeClass).perMinute();
+    return thousands((int) (perMinute * defaults.localMaxKeysOf(routeClass) / 60));
+  }
+
+  /**
+   * O mesmo por instância, em centenas, com seis instâncias e redes com linha: por minuto, cada
+   * rede gasta a cota no banco, e cada uma das outras instâncias precisa ver o saldo zero.
+   */
+  private static String volumeWithRows(
+      AddressRateLimitProperties defaults, PublicRouteClass routeClass) {
+    int instances = 6;
+    long perMinute = defaults.policyOf(routeClass).perMinute() + instances - 1;
+    double perSecond = (double) perMinute * defaults.localMaxKeysOf(routeClass) / 60 / instances;
+    return thousands((int) Math.round(perSecond / 100) * 100);
   }
 
   private static long volume(AddressRateLimitProperties defaults, PublicRouteClass routeClass) {
@@ -126,7 +168,12 @@ class RateLimitDocsTest {
         .contains("só com o balde dela, sem o limite do bloco")
         .contains("Esses números são contas com os valores padrão, e não medidas")
         .contains("O alerta sobre `result=prefix_full` fica com a operação")
-        .contains("Cada instância tem o seu mapa")
+        .contains(
+            "64 redes diferentes, cada uma com a cota da classe, bastam para esvaziar o bloco")
+        .contains("Em assinar e na troca do token sobra então só o balde do bloco")
+        .contains("`result=local_full`")
+        .contains("Cada instância tem os seus mapas")
+        .contains("a rede sem linha, a K vezes a cota da classe")
         .contains(
             "Contra esse volume, muitos `/48` e com muitas instâncias, a proteção é a de borda");
     assertThat(section("## Teto de linhas novas por endereço")).contains("a proteção é a de borda");

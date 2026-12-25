@@ -61,7 +61,15 @@ final class ClassLimiter {
     return store.coalescer() != null;
   }
 
-  /** Espera do balde {@code key} pelo último saldo que a instância viu; zero se não sabe. */
+  /** Reserva uma ficha do balde local {@code key}, sem o banco. */
+  LocalBuckets.Attempt reserve(byte[] key, BucketPolicy policy) {
+    return local.reserve(key, policy.burst(), policy.perMinute());
+  }
+
+  /**
+   * Espera do balde {@code key} pelo último saldo que a instância viu, no máximo o tempo de uma
+   * ficha; zero se não sabe.
+   */
   long knownWait(byte[] key) {
     return local.knownWait(key);
   }

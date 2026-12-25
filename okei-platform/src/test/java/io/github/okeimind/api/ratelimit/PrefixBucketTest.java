@@ -254,6 +254,113 @@ class PrefixBucketTest {
     }
   }
 
+  /**
+   * A rede sem linha tem a cota da classe, e não a do bloco, e as recusas dela não gastam do bloco:
+   * o resto dele é das outras redes.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void aNetworkWithoutARowHasTheQuotaOfTheClass(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Duration token = Duration.ofMinutes(1).dividedBy(perMinute);
+    exhaustTheCeiling(bucketClass);
+    String single = network(BLOCK, 0);
+
+    assertThat(passedByOne(limiters, bucketClass, single, 300)).isEqualTo(perMinute);
+    assertThat(limiters.consume(bucketClass, single)).contains(token);
+
+    int others = 0;
+    for (int i = 1; i <= FACTOR * perMinute; i++) {
+      others += limiters.consume(bucketClass, network(BLOCK, i)).isEmpty() ? 1 : 0;
+    }
+    assertThat(others).isEqualTo((FACTOR - 1) * perMinute);
+    assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(FACTOR * perMinute);
+
+    limiters.clock.advance(token);
+    assertThat(limiters.consume(bucketClass, single)).isEmpty();
+    assertThat(limiters.consume(bucketClass, single)).contains(token);
+    assertThat(limiters.rows).hasSize(CEILING);
+  }
+
+  /**
+   * No fator padrão, um aparelho sem linha não tira nada do vizinho de bloco que tem linha. Já 64
+   * aparelhos, cada um com a cota da classe, esvaziam o bloco, e o vizinho é recusado.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void oneDeviceCannotEmptyTheBlockAndSixtyFourCan(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Map<String, String> oneRow =
+        Map.of(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "1");
+    for (int devices : new int[] {1, 64}) {
+      try (MemoryLimiters defaults = new MemoryLimiters(oneRow)) {
+        String neighbor = network(BLOCK, 0);
+        assertThat(defaults.consume(bucketClass, neighbor)).isEmpty();
+
+        int passed = 0;
+        for (int i = 1; i <= devices; i++) {
+          passed += passedByOne(defaults, bucketClass, network(BLOCK, i), 2_000 / devices);
+        }
+
+        assertThat(passed).isEqualTo(devices == 1 ? perMinute : 64 * perMinute - 1);
+        assertThat(passedByOne(defaults, bucketClass, neighbor, perMinute - 1))
+            .as("neighbor of %d devices", devices)
+            .isEqualTo(devices == 1 ? perMinute - 1 : 0);
+        assertThat(defaults.rows).hasSize(1);
+      }
+    }
+  }
+
+  /** As recusas do bloco não gastam a ficha que a rede sem linha ainda tem. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void refusalsOfTheBlockCostNothingToANetworkWithoutARow(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Duration token = Duration.ofMinutes(1).dividedBy(FACTOR * perMinute);
+    exhaustTheCeiling(bucketClass);
+    String single = network(BLOCK, 0);
+    assertThat(passedByOne(limiters, bucketClass, single, perMinute - 1)).isEqualTo(perMinute - 1);
+    for (int i = 1; i <= FACTOR * perMinute; i++) {
+      limiters.consume(bucketClass, network(BLOCK, i));
+    }
+
+    for (int i = 0; i < 50; i++) {
+      assertThat(limiters.consume(bucketClass, single)).contains(token);
+    }
+
+    limiters.clock.advance(token);
+    assertThat(limiters.consume(bucketClass, single)).as("the last token").isEmpty();
+    limiters.clock.advance(token);
+    assertThat(limiters.consume(bucketClass, single)).as("no token left").isPresent();
+  }
+
+  /**
+   * O que a rede gastou sem o banco não aumenta a espera do bloco depois que ele volta. Quando quem
+   * recusa é o balde local da rede, a espera é a dele, até a janela inteira.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void afterTheStoreReturnsTheWaitIsStillOneTokenOfTheNetwork(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String known = network(BLOCK, 0);
+    try (MemoryLimiters open = new MemoryLimiters(withFactor(Map.of()))) {
+      open.down = true;
+      assertThat(passedByOne(open, bucketClass, known, perMinute)).isEqualTo(perMinute);
+      open.down = false;
+      assertThat(passedByOne(open, bucketClass, known, perMinute)).isEqualTo(perMinute);
+      open.down = true;
+      assertThat(open.consume(bucketClass, known)).contains(Duration.ofMinutes(1));
+      open.down = false;
+      for (int i = 2; i < FACTOR; i++) {
+        passedByOne(open, bucketClass, network(BLOCK, i), perMinute);
+      }
+
+      assertThat(open.consume(bucketClass, known))
+          .contains(Duration.ofMinutes(1).dividedBy(perMinute));
+      assertThat(open.decisions(bucketClass, "prefix_refused")).isEqualTo(1);
+    }
+  }
+
   /** O IPv4 novo acima do teto dele segue no destino da classe, sem bloco. */
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
@@ -301,11 +408,14 @@ class PrefixBucketTest {
     }
   }
 
-  /** O bloco continua em 48 bits quando a rede do balde é igual a ele ou maior. */
+  /**
+   * O bloco continua em 48 bits quando a rede do balde é igual a ele ou maior. A rede sem linha tem
+   * então uma cota da classe para o bloco inteiro.
+   */
   @ParameterizedTest
   @ValueSource(ints = {40, 48})
   void theBlockDoesNotFollowTheNetworkPrefix(int ipv6Prefix) {
-    int quota = FACTOR * perMinute(BucketClass.PUBLIC_SIGN);
+    int perMinute = perMinute(BucketClass.PUBLIC_SIGN);
     try (MemoryLimiters wide =
         new MemoryLimiters(
             withFactor(
@@ -316,10 +426,12 @@ class PrefixBucketTest {
                     "1")))) {
       wide.consume(BucketClass.PUBLIC_SIGN, network("2001:db8:1000", 0));
 
+      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, BLOCK, perMinute + 1)).isEqualTo(perMinute);
       // O bloco e o vizinho são da mesma rede de 40 bits.
-      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, BLOCK, quota + 1)).isEqualTo(quota);
-      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, NEIGHBOR, quota + 1)).isEqualTo(quota);
+      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, NEIGHBOR, perMinute + 1))
+          .isEqualTo(ipv6Prefix == 40 ? 0 : perMinute);
       assertThat(wide.rows).hasSize(1);
+      assertThat(wide.blocksWithAtLeast(BucketClass.PUBLIC_SIGN, 1)).isEqualTo(3);
     }
   }
 

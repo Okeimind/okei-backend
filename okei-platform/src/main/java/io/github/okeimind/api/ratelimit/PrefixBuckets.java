@@ -77,10 +77,14 @@ final class PrefixBuckets {
     return ClassLimiter.fromLocal(policy, new LocalBuckets.Decision.Rejected(wait));
   }
 
-  /** Aprova a rede sem linha e sem lugar para uma, só com a ficha reservada do bloco. */
-  RateLimitDecision approve(LocalBuckets.Held held) {
-    signals.prefixBucket(bucketClass);
+  /** Gasta a ficha reservada e aprova com o saldo do bloco. */
+  RateLimitDecision spend(LocalBuckets.Held held) {
     return ClassLimiter.fromLocal(policy, held.spend());
+  }
+
+  /** Conta a rede sem linha que passou com a ficha do bloco. */
+  void passedWithoutRow() {
+    signals.prefixBucket(bucketClass);
   }
 
   /** Blocos no mapa agora. */

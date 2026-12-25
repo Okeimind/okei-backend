@@ -52,15 +52,15 @@ final class RateLimitSignals {
      */
     LOCAL_FULL("local_full"),
     /**
-     * A instância já tinha criado as linhas do minuto da classe em IPv6: só o balde do bloco de 48
-     * bits do endereço decidiu, e aprovou.
+     * A instância já tinha criado as linhas do minuto da classe em IPv6, e o endereço sem linha
+     * passou com os baldes da memória, entre eles o do bloco de 48 bits dele.
      */
     PREFIX_BUCKET("prefix_bucket"),
     /** O balde do bloco de 48 bits recusou: 429, sem consultar o balde do endereço. */
     PREFIX_REFUSED("prefix_refused"),
     /**
      * O mapa de blocos estava no teto: decidiu só o balde do endereço ou, sem linha para ele, o
-     * destino da classe. Não conta também em {@link #LOCAL_FULL}.
+     * balde local dele com o destino da classe. Sozinho, não conta em {@link #LOCAL_FULL}.
      */
     PREFIX_FULL("prefix_full");
 

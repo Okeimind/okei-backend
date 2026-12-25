@@ -16,6 +16,7 @@ import java.util.function.Consumer;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.FieldSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -24,13 +25,14 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * O teto do mapa de blocos: um bloco ocupa um lugar, qualquer que seja o número de redes dele; no
- * teto, o bloco novo não entra, e decide o balde da rede ou, sem linha para ela, o destino da
- * classe; o bloco que o tempo encheu de novo sai e abre lugar. O valor fora do limite recusa a
- * subida sem aparecer na mensagem.
+ * teto, o bloco novo não entra, e decide o balde da rede, com o destino da classe no lugar do bloco
+ * se ela não tem linha; o bloco que o tempo encheu de novo sai e abre lugar. O valor fora do limite
+ * recusa a subida sem aparecer na mensagem.
  */
 class PrefixBucketCeilingTest {
 
   private static final int CEILING = 50;
+  private static final int FACTOR = 4;
 
   @Test
   void networksOfABlockTakeOnePlace() {
@@ -112,6 +114,187 @@ class PrefixBucketCeilingTest {
       limiters.consume(bucketClass, network(block(2_000), 0));
       assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(5);
     }
+  }
+
+  /**
+   * A rede sem linha com cada mapa cheio, os dois ou nenhum. O balde sem lugar é trocado pelo
+   * destino da classe, uma vez só, e o outro continua valendo.
+   *
+   * @param byOne quantas de dez cotas da classe passam de uma rede só
+   * @param byMany quantas passam de redes diferentes do mesmo bloco
+   */
+  @ParameterizedTest(name = "{0}, local full {1}, blocks full {2}")
+  @CsvSource(
+      textBlock =
+          """
+          PUBLIC_TOKEN_OTP, false, false, 30, 120
+          PUBLIC_TOKEN_OTP, false, true, 30, 300
+          PUBLIC_TOKEN_OTP, true, false, 120, 120
+          PUBLIC_TOKEN_OTP, true, true, 300, 300
+          PUBLIC_SIGN, false, false, 30, 120
+          PUBLIC_SIGN, false, true, 30, 300
+          PUBLIC_SIGN, true, false, 120, 120
+          PUBLIC_SIGN, true, true, 300, 300
+          PUBLIC_VALIDATOR_CODE, false, false, 20, 80
+          PUBLIC_VALIDATOR_CODE, false, true, 20, 20
+          PUBLIC_VALIDATOR_CODE, true, false, 20, 20
+          PUBLIC_VALIDATOR_CODE, true, true, 20, 20
+          PUBLIC_VALIDATOR_FILE, false, false, 5, 20
+          PUBLIC_VALIDATOR_FILE, false, true, 5, 5
+          PUBLIC_VALIDATOR_FILE, true, false, 5, 5
+          PUBLIC_VALIDATOR_FILE, true, true, 5, 5
+          AUTH_FAILURE_IP, false, false, 30, 120
+          AUTH_FAILURE_IP, false, true, 30, 30
+          AUTH_FAILURE_IP, true, false, 30, 30
+          AUTH_FAILURE_IP, true, true, 30, 30
+          """)
+  void aBucketWithoutPlaceIsReplacedByTheDestinationOfTheClass(
+      BucketClass bucketClass, boolean localFull, boolean blocksFull, int byOne, int byMany) {
+    int requests = 10 * perMinute(bucketClass);
+    for (boolean many : new boolean[] {false, true}) {
+      try (MemoryLimiters limiters =
+          new MemoryLimiters(oneRow(bucketClass, localFull ? 1 : 1_000, blocksFull ? 1 : 100))) {
+        // A única linha do minuto ocupa um lugar em cada mapa.
+        limiters.consume(bucketClass, network(block(9), 0));
+
+        int passed = 0;
+        for (int i = 0; i < requests; i++) {
+          String address = network(block(0), many ? i : 0);
+          passed += limiters.consume(bucketClass, address).isEmpty() ? 1 : 0;
+        }
+
+        String each = "local full %s, blocks full %s, many %s";
+        int expected = many ? byMany : byOne;
+        assertThat(passed).as(each, localFull, blocksFull, many).isEqualTo(expected);
+        double refused = limiters.decisions(bucketClass, "prefix_refused");
+        assertThat(limiters.decisions(bucketClass, "local_full"))
+            .as(each, localFull, blocksFull, many)
+            .isEqualTo(localFull ? requests - refused : 0);
+        assertThat(limiters.decisions(bucketClass, "prefix_full"))
+            .isEqualTo(blocksFull ? requests : 0);
+        assertThat(limiters.decisions(bucketClass, "prefix_bucket"))
+            .isEqualTo(blocksFull ? 0 : passed);
+      }
+    }
+  }
+
+  private static Map<String, String> oneRow(BucketClass bucketClass, int localKeys, int blocks) {
+    return Map.of(
+        "okei.ratelimit.prefix-bucket-factor",
+        "" + FACTOR,
+        property(bucketClass, "max-new-buckets-per-minute.ipv6"),
+        "1",
+        property(bucketClass, "local-max-keys"),
+        "" + localKeys,
+        property(bucketClass, "prefix-bucket-max-keys"),
+        "" + blocks);
+  }
+
+  /**
+   * Com o mapa local cheio, o bloco quase vazio continua recusando a rede sem linha, e o que ele
+   * recusa não gasta do transbordo: outro bloco fica com o resto.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withTheLocalMapFullTheBlockStillHasToApprove(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Map<String, String> properties = new HashMap<>(oneRow(bucketClass, FACTOR, 100));
+    properties.put(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "" + FACTOR);
+    try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      // Quatro redes com linha enchem o mapa local e deixam duas fichas no bloco.
+      for (int i = 0; i < FACTOR * perMinute - 2; i++) {
+        assertThat(limiters.consume(bucketClass, network(block(0), i % FACTOR))).isEmpty();
+      }
+
+      assertThat(passed(limiters, bucketClass, block(0), 50)).isEqualTo(2);
+      assertThat(passed(limiters, bucketClass, block(1), 10 * perMinute))
+          .isEqualTo(
+              bucketClass.whenFull() == WhenFull.OVERFLOW ? perMinute - 2 : FACTOR * perMinute);
+    }
+  }
+
+  /** Com o mapa local cheio, a recusa do transbordo não gasta do bloco das redes com linha. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void refusalsOfTheOverflowCostNothingToTheBlock(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Map<String, String> properties = new HashMap<>(oneRow(bucketClass, FACTOR, 100));
+    properties.put(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "" + FACTOR);
+    try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      for (int i = 0; i < FACTOR; i++) {
+        assertThat(limiters.consume(bucketClass, network(block(0), i))).isEmpty();
+      }
+      int withoutRow = passed(limiters, bucketClass, block(0), 10 * perMinute);
+
+      int withRow = 0;
+      for (int i = 0; i < FACTOR * perMinute; i++) {
+        withRow += limiters.consume(bucketClass, network(block(0), i % FACTOR)).isEmpty() ? 1 : 0;
+      }
+      assertThat(withoutRow)
+          .isEqualTo(
+              bucketClass.whenFull() == WhenFull.OVERFLOW
+                  ? perMinute
+                  : FACTOR * perMinute - FACTOR);
+      assertThat(FACTOR + withoutRow + withRow).isEqualTo(FACTOR * perMinute);
+    }
+  }
+
+  /**
+   * Com o mapa de blocos cheio, o balde local da rede continua recusando, e o que ele recusa não
+   * gasta do transbordo: as outras redes ficam com o resto.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withTheBlockMapFullTheNetworkStillHasToApprove(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String single = network(block(0), 0);
+    try (MemoryLimiters limiters = new MemoryLimiters(oneRow(bucketClass, 1_000, 2))) {
+      limiters.consume(bucketClass, network(block(9), 0));
+      for (int i = 0; i < perMinute; i++) {
+        assertThat(limiters.consume(bucketClass, single)).isEmpty();
+      }
+      // O bloco já encheu e sai do mapa; a rede só tem um quarto da cota.
+      limiters.clock.advance(Duration.ofSeconds(60 / FACTOR));
+      limiters.consume(bucketClass, network(block(7), 0));
+      limiters.consume(bucketClass, network(block(8), 0));
+
+      int passed = 0;
+      for (int i = 0; i < 50; i++) {
+        passed += limiters.consume(bucketClass, single).isEmpty() ? 1 : 0;
+      }
+      assertThat(passed).isEqualTo(perMinute / FACTOR);
+      assertThat(limiters.decisions(bucketClass, "prefix_full")).isEqualTo(50);
+      assertThat(passed(limiters, bucketClass, block(0), 10 * perMinute))
+          .isEqualTo(
+              bucketClass.whenFull() == WhenFull.OVERFLOW ? perMinute - passed : 10 * perMinute);
+    }
+  }
+
+  /** O saldo zero visto no banco ocupa o lugar da rede no mapa local até o balde encher. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void anEmptyBalanceSeenInTheStoreKeepsThePlaceForAMinute(BucketClass bucketClass) {
+    String known = network(block(0), 0);
+    try (MemoryLimiters limiters = new MemoryLimiters(oneRow(bucketClass, 1, 100))) {
+      for (int i = 0; i < perMinute(bucketClass); i++) {
+        assertThat(limiters.consume(bucketClass, known)).isEmpty();
+      }
+      assertThat(limiters.consume(bucketClass, known)).isPresent();
+
+      limiters.clock.advance(Duration.ofMinutes(1).minusMillis(1));
+      assertThat(limiters.consume(bucketClass, network(block(1), 0))).isEmpty();
+      assertThat(limiters.decisions(bucketClass, "local_full")).isEqualTo(1);
+    }
+  }
+
+  /** Quantas de {@code requests} passam, cada uma de uma rede do bloco sem linha e sem balde. */
+  private static int passed(
+      MemoryLimiters limiters, BucketClass bucketClass, String block, int requests) {
+    int passed = 0;
+    for (int i = 0; i < requests; i++) {
+      passed += limiters.consume(bucketClass, network(block, 100 + i)).isEmpty() ? 1 : 0;
+    }
+    return passed;
   }
 
   /** Sem lugar para o bloco, a rede com linha segue só no balde dela. */

@@ -3,14 +3,15 @@ package io.github.okeimind.api.ratelimit;
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import java.util.Objects;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Limite de uma classe por endereço do cliente: o balde do endereço, com a política da classe e o
  * teto de linhas novas da família dele. O IPv6 gasta também do balde do bloco dele ({@link
  * PrefixBuckets}) e só passa com os dois, também quando o banco não decide. Acima do teto de
- * linhas, o IPv4 novo tem o destino da classe ({@link BucketClass#whenFull()}), e o IPv6 novo passa
- * só com o bloco. Sem lugar para o bloco no mapa, decide o balde do endereço ou, sem linha para
- * ele, o destino da classe. O {@link #toString()} não mostra nada.
+ * linhas, o IPv4 novo tem o destino da classe ({@link BucketClass#whenFull()}), e o IPv6 novo gasta
+ * do balde local do endereço no lugar da linha ({@link #withoutRow}). O {@link #toString()} não
+ * mostra nada.
  */
 final class AddressLimiter {
 
@@ -56,11 +57,11 @@ final class AddressLimiter {
     return switch (prefixes.reserve(address, key)) {
       case LocalBuckets.Refused refused -> prefixes.refuse(refused, limiter.knownWait(key));
       case LocalBuckets.NoPlace noPlace ->
-          limiter.consume(key, policy, deadlineNanos, admitted, () -> limiter.whenFull(policy));
+          limiter.consume(key, policy, deadlineNanos, admitted, () -> withoutRow(key, null));
       case LocalBuckets.Held held -> {
         try {
           RateLimitDecision decision =
-              limiter.consume(key, policy, deadlineNanos, admitted, () -> prefixes.approve(held));
+              limiter.consume(key, policy, deadlineNanos, admitted, () -> withoutRow(key, held));
           if (!(decision instanceof RateLimitDecision.Limited)) {
             held.spend();
           }
@@ -70,6 +71,44 @@ final class AddressLimiter {
         }
       }
     };
+  }
+
+  /**
+   * O IPv6 sem linha e sem lugar para uma: o balde local do endereço, com a cota da classe, e o do
+   * bloco precisam aprovar. O que não tem lugar no mapa dele é trocado pelo destino da classe, uma
+   * vez só, e o outro continua valendo. A recusa de um não gasta a ficha do outro.
+   *
+   * @param block a ficha reservada do bloco, que quem chama gasta ou devolve; {@code null} sem
+   *     lugar para ele
+   */
+  private RateLimitDecision withoutRow(byte[] key, LocalBuckets.@Nullable Held block) {
+    RateLimitDecision decision =
+        switch (limiter.reserve(key, policy)) {
+          case LocalBuckets.Refused refused ->
+              ClassLimiter.fromLocal(
+                  policy, new LocalBuckets.Decision.Rejected(refused.nanosToNextToken()));
+          case LocalBuckets.NoPlace noPlace -> {
+            RateLimitDecision destination = limiter.withoutRoom(policy);
+            yield block != null && destination instanceof RateLimitDecision.Unlimited
+                ? prefixes.spend(block)
+                : destination;
+          }
+          case LocalBuckets.Held own -> {
+            try {
+              RateLimitDecision destination =
+                  block == null ? limiter.whenFull(policy) : new RateLimitDecision.Unlimited();
+              yield destination instanceof RateLimitDecision.Limited
+                  ? destination
+                  : ClassLimiter.fromLocal(policy, own.spend());
+            } finally {
+              own.release();
+            }
+          }
+        };
+    if (block != null && !(decision instanceof RateLimitDecision.Limited)) {
+      prefixes.passedWithoutRow();
+    }
+    return decision;
   }
 
   @Override
