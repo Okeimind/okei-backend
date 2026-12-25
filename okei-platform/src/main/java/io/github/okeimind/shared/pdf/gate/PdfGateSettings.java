@@ -11,7 +11,7 @@ import org.springframework.util.unit.DataSize;
  * Configuração da porta, em {@code okei.pdf}. Fora do modo local toda propriedade é obrigatória, e
  * a recusa da subida diz o nome dela e a faixa, sem o valor.
  *
- * @param role papel do processo, para a mensagem da conferência de memória
+ * @param role papel do processo, que diz a heap de cada uso
  * @param maxValues valores lidos por arquivo; segura a memória de cada abertura
  * @param cleanup quando a memória dos nomes é limpa e quanto uma abertura espera por isso
  * @param openDocuments usos simultâneos da porta
@@ -26,8 +26,11 @@ record PdfGateSettings(
   static final String OPEN_DOCUMENTS = "okei.pdf.open-documents";
   static final String RESERVED_HEAP = "okei.pdf.reserved-heap";
 
-  /** Heap de cada uso. O pior arquivo aceito que foi medido abre com 192 MiB. */
-  static final DataSize HEAP_PER_DOCUMENT = DataSize.ofMegabytes(256);
+  /** Heap de cada uso no papel que só abre o documento. O pior aceito medido abre com 192 MiB. */
+  private static final DataSize HEAP_PER_DOCUMENT = DataSize.ofMegabytes(256);
+
+  /** Heap de cada uso em {@code seal} e {@code validator}, que abrem também uma revisão. */
+  private static final DataSize HEAP_WITH_REVISION = DataSize.ofMegabytes(384);
 
   /** Os nomes que esperam a limpeza cabem na folga entre o pior arquivo medido e o reservado. */
   private static final DataSize MAX_NAME_VOLUME = DataSize.ofMegabytes(64);
@@ -126,13 +129,17 @@ record PdfGateSettings(
     };
   }
 
+  private DataSize heapPerDocument() {
+    return role.equals("api") ? HEAP_PER_DOCUMENT : HEAP_WITH_REVISION;
+  }
+
   /**
    * Confere que a heap comporta a reserva do papel e todos os usos simultâneos.
    *
    * @throws IllegalStateException se não comportar
    */
   PdfGateSettings requireHeap(long maxHeap) {
-    long documents = openDocuments * HEAP_PER_DOCUMENT.toMegabytes();
+    long documents = openDocuments * heapPerDocument().toMegabytes();
     long needed = reservedHeap.toMegabytes() + documents;
     if (DataSize.ofBytes(maxHeap).toMegabytes() < needed) {
       throw new IllegalStateException(

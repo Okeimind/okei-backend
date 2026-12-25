@@ -47,7 +47,7 @@ class PdfThirdPartyDocsTest {
             PdfGateSettings.OPEN_DOCUMENTS,
             PdfGateSettings.RESERVED_HEAP)
         .contains("10.000 a 2.000.000", "1 MB a 64 MB", "1 ms a 5 s")
-        .contains("256 MiB", "`-Xmx`");
+        .contains("256 MiB em `api`", "384 MiB em `seal` e `validator`", "`-Xmx`");
   }
 
   @Test

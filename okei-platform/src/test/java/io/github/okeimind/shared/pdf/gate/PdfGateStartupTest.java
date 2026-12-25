@@ -8,6 +8,7 @@ import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.pdf.HostilePdfs;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
@@ -38,8 +39,8 @@ class PdfGateStartupTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"api", "seal", "validator"})
-  void theHeapOfTheProcessIsCheckedAndTheMessageNamesTheRole(String role) {
+  @CsvSource({"api, 1049088", "seal, 1049344", "validator, 1049344"})
+  void theHeapOfTheProcessIsCheckedAndTheMessageNamesTheRole(String role, String needed) {
     role(role)
         .withPropertyValues(TestEnvironments.OUTSIDE_LOCAL_MODE)
         .withPropertyValues(TestPdfGate.properties())
@@ -48,7 +49,7 @@ class PdfGateStartupTest {
             assertThat(context)
                 .getFailure()
                 .rootCause()
-                .hasMessageContaining("the " + role + " role needs 1049088 MB of heap"));
+                .hasMessageContaining("the " + role + " role needs " + needed + " MB of heap"));
   }
 
   @Test
@@ -65,16 +66,19 @@ class PdfGateStartupTest {
         .run(context -> assertThat(context).hasSingleBean(PdfGate.class));
   }
 
-  @Test
-  void theHeapHoldsTheReserveAndEveryOpenDocument() {
+  /** Em {@code seal} e {@code validator}, o documento fica aberto junto com uma revisão dele. */
+  @ParameterizedTest
+  @CsvSource({"api, 256, 1168, 768", "seal, 384, 1552, 1152", "validator, 384, 1552, 1152"})
+  void theHeapHoldsTheReserveAndEveryOpenDocument(
+      String role, int perDocument, String needed, String documents) {
     PdfGateSettings settings =
-        new PdfGateSettings("seal", 1_000_000, HostilePdfs.CLEANUP, 3, DataSize.ofMegabytes(400));
-    long enough = DataSize.ofMegabytes(400 + 3 * 256).toBytes();
+        new PdfGateSettings(role, 1_000_000, HostilePdfs.CLEANUP, 3, DataSize.ofMegabytes(400));
+    long enough = DataSize.ofMegabytes(400 + 3 * perDocument).toBytes();
 
     assertThatCode(() -> settings.requireHeap(enough)).doesNotThrowAnyException();
     assertThatIllegalStateException()
         .isThrownBy(() -> settings.requireHeap(enough - 1))
         .withMessageContainingAll(
-            "seal", "1168 MB", "400 MB", "768 MB", PdfGateSettings.OPEN_DOCUMENTS);
+            role, needed + " MB", "400 MB", documents + " MB", PdfGateSettings.OPEN_DOCUMENTS);
   }
 }

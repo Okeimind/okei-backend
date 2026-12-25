@@ -44,7 +44,7 @@ Fora do modo local todas são obrigatórias nos três papéis, sem valor padrão
 | `okei.pdf.open-documents` | 1 ou mais | Usos ao mesmo tempo. Use 2 em `api` e `validator`; em `seal`, o número de jobs de selo simultâneos |
 | `okei.pdf.reserved-heap` | 1 MB a 1 TB | Heap que o papel precisa para todo o resto |
 
-A subida também exige que a heap do processo (`-Xmx`) comporte `reserved-heap` mais 256 MiB por uso. Os outros limites do arquivo (`PdfCeilings`) vêm de quem chama.
+A subida também exige que a heap do processo (`-Xmx`) comporte `reserved-heap` mais a heap de cada uso: 256 MiB em `api` e 384 MiB em `seal` e `validator`, que abrem uma revisão junto com o documento. Os outros limites do arquivo (`PdfCeilings`) vêm de quem chama.
 
 ## Quando está ocupada
 
@@ -78,7 +78,7 @@ O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no h
 
 `PdfCeilings`, somado ao teto de valores da porta, dá o teto de páginas, de objetos indiretos, de valores lidos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
 
-Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. São 256 MiB de heap para cada uso: com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB.
+Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. Com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB. Com uma revisão dele aberta ao mesmo tempo, esgota 256 MiB e abre com 384 MiB.
 
 O que os limites não cobrem:
 

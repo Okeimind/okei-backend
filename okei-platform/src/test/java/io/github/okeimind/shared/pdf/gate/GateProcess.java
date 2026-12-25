@@ -82,6 +82,7 @@ public final class GateProcess {
             case "lenient" -> lenient(Path.of(args[1]));
             case "admit" -> admit(TestPdfGate.gate(1), Path.of(args[1]));
             case "reopen" -> reopen(Path.of(args[1]));
+            case "revision" -> revision(Path.of(args[1]), Long.parseLong(args[2]));
             case "callers" ->
                 callers(Integer.parseInt(args[1]), Integer.parseInt(args[2]), Path.of(args[3]));
             case "names" -> names(Integer.parseInt(args[1]));
@@ -139,6 +140,15 @@ public final class GateProcess {
             use.reopen(intake(file), HexFormat.of().formatHex(digest), TestPdfGate.CEILINGS)) {
       System.out.print("open ");
       return read(pdf.document());
+    }
+  }
+
+  /** O documento e uma revisão dele, abertos ao mesmo tempo. */
+  private static String revision(Path file, long length) throws IOException {
+    try (PdfUse use = TestPdfGate.gate(1).enter();
+        CheckedPdf pdf = use.admit(intake(file), TestPdfGate.CEILINGS);
+        BoundedPdf revision = pdf.openRevision(length)) {
+      return read(pdf.document()) + " and " + read(revision.document());
     }
   }
 
