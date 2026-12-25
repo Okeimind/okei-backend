@@ -130,7 +130,9 @@ class MainTriggerGuardJobIT {
               new MapPropertySource("test", Map.of("okei.main-trigger-guard.interval", interval)));
       context.registerBean(Clock.class, () -> clock);
       context.registerBean(DataSource.class, () -> connections);
-      context.registerBean(LockProvider.class, () -> SchedulerLocks.jdbc(pool, clock));
+      context.registerBean(
+          LockProvider.class,
+          () -> SchedulerLocks.jdbc(pool, clock, registry, (task, delay) -> {}));
       context.registerBean(MeterRegistry.class, () -> registry);
       context.register(Scheduling.class, MainTriggerGuardConfiguration.class);
       context.refresh();

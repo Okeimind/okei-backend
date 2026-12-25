@@ -3,10 +3,6 @@ package io.github.okeimind.privacy;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.SoftAssertions.assertSoftly;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.mock;
 
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
@@ -44,7 +40,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.mockito.AdditionalAnswers;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.scheduling.support.CronExpression;
 import org.testcontainers.junit.jupiter.Container;
@@ -319,6 +314,23 @@ class DestructionVerifierIT {
     }
   }
 
+  /** A recusa do provedor não vem: quem impede a segunda versão é a listagem antes de gravar. */
+  @Test
+  void aProviderThatIgnoresTheConditionStillKeepsOneVersionOfARepeatedDestruction()
+      throws Exception {
+    try (SimulatedWorm simulated = SimulatedWorm.start(CLOCK)) {
+      simulated.server.ignoringTheWriteCondition();
+      WormPort worm = simulated.conditional();
+      UUID keyRef = newKey();
+
+      DestructionReport first = destroy(worm, keyRef, DestructionReason.RETENTION);
+      DestructionReport second = destroy(worm, keyRef, DestructionReason.DATA_SUBJECT);
+
+      assertThat(second.tombstone()).isEqualTo(first.tombstone());
+      assertOneWriteAndNoAlert(simulated, worm, keyRef);
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(booleans = {false, true})
   void retryingADestructionWhoseWriteTimedOutAfterBeingAppliedWritesOneVersion(boolean conditional)
@@ -393,16 +405,10 @@ class DestructionVerifierIT {
       UUID keyRef = newKey();
       Tombstone rival = tombstone(keyRef);
       String key = TombstoneWormKeys.of(KeyEnvironment.PRODUCTION, keyRef);
-      WormPort raced = mock(WormPort.class, AdditionalAnswers.delegatesTo(worm));
-      doAnswer(
-              call -> {
-                simulated.server.write(simulated.production, key, WormTombstones.content(rival));
-                return worm.putIfAbsent(call.getArgument(0), call.getArgument(1));
-              })
-          .when(raced)
-          .putIfAbsent(eq(key), any());
+      simulated.server.beforeNextWrite(
+          () -> simulated.server.write(simulated.production, key, WormTombstones.content(rival)));
 
-      DestructionReport report = destroy(raced, keyRef, DestructionReason.RETENTION);
+      DestructionReport report = destroy(worm, keyRef, DestructionReason.RETENTION);
 
       assertThat(report.tombstone()).isEqualTo(rival);
       DestructionVerifier.Report verified = verifier(worm, new SimpleMeterRegistry()).verify();

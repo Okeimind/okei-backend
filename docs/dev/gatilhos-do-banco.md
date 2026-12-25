@@ -30,7 +30,7 @@ A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só t
 
 ## Quando roda e o que publica
 
-A conferência roda na subida do `worker` e depois a cada `okei.main-trigger-guard.interval`, uma instância por vez, com a trava `main-trigger-guard` do ShedLock por até 10 minutos. O padrão é 24 h. Fora do modo local, o `worker` não sobe com o intervalo abaixo de 1 h ou acima de 1 dia (`docs/dev/anchor.md`, seção "Limites dos agendamentos de segurança"). Se outra instância está com a trava, a rodada é pulada e vale a seguinte.
+A conferência roda na subida do `worker` e depois a cada `okei.main-trigger-guard.interval`, uma instância por vez, com a trava `main-trigger-guard` do ShedLock por até 10 minutos. O padrão é 24 h. Fora do modo local, o `worker` não sobe com o intervalo abaixo de 1 h ou acima de 1 dia (`docs/dev/anchor.md`, seção "Limites dos agendamentos de segurança"). Se outra instância está com a trava, a rodada é pulada e vale a seguinte. A trava gravada além dos 10 minutos, por um relógio do banco adiantado, é cortada na tentativa seguinte, e a rodada sai até 11 minutos depois (`docs/dev/anchor.md`, seção "Trava presa e o pior tempo sem rodar").
 
 Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configuração automática, e `spring.autoconfigure.exclude` não a tira. Se faltar o banco ou o laço de tarefas de que ela precisa, com `okei.jobs.enabled=false` por exemplo, o `WorkerStartupCheck` recusa a subida e cita o `MainTriggerGuardJob`. A recusa é pela falta da conferência. Um achado não impede a subida: sai na métrica e no log.
 
@@ -65,7 +65,7 @@ Os quatro itens são lidos cada um com a própria consulta e a própria conexão
 
 O 0 só sai de uma rodada que leu os quatro itens. Antes da primeira, e depois de uma que falhou, as séries sem desvio não existem: a ausência quer dizer que não há resposta. O desvio já apontado num item que a rodada não leu continua em 1.
 
-A rodada que nem começa não conta em `failures`: a trava presa numa data futura, o banco que não responde ao pedido da trava ou o agendador parado deixam o contador em 0 e as séries sem valor novo. Quem mostra isso é a idade do `last.success`, com teto de 27 h, como nos outros controles diários: o intervalo de 24 h mais 3 h de folga. Enquanto o processo não concluiu nenhuma, a série não existe, e a regra usa a idade da subida (`docs/dev/anchor.md`, seção "Última execução concluída de cada controle").
+A rodada que nem começa não conta em `failures`: a trava com outra instância, o banco que não responde ao pedido da trava ou o agendador parado deixam o contador em 0 e as séries sem valor novo. Quem mostra isso é a idade do `last.success`, com teto de 27 h, como nos outros controles diários: o intervalo de 24 h mais 3 h de folga. Enquanto o processo não concluiu nenhuma, a série não existe, e a regra usa a idade da subida (`docs/dev/anchor.md`, seção "Última execução concluída de cada controle").
 
 O `last.success` só existe depois da primeira conclusão do processo: a conferência não grava nada no banco, e por isso roda em toda subida. Com mais de uma instância, cada uma publica o que ela mesma viu, e basta uma com 1 para haver desvio. A regra do alerta fica no monitoramento, fora deste código, e ainda não está configurada.
 

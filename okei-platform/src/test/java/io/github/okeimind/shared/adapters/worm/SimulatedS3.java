@@ -173,6 +173,7 @@ public final class SimulatedS3 implements AutoCloseable {
   private boolean acceptShorterRetention;
   private boolean oldestFirst;
   private @Nullable Runnable beforeNextListing;
+  private @Nullable Runnable beforeNextWrite;
 
   private SimulatedS3(Clock clock) throws IOException {
     this.clock = clock;
@@ -340,6 +341,11 @@ public final class SimulatedS3 implements AutoCloseable {
     beforeNextListing = action;
   }
 
+  /** Roda uma vez, entre a chegada da próxima gravação de objeto e o efeito dela. */
+  public synchronized void beforeNextWrite(Runnable action) {
+    beforeNextWrite = action;
+  }
+
   // Falhas
 
   /** Toda requisição da operação, ou as próximas {@code times}, recebe o erro. */
@@ -386,15 +392,18 @@ public final class SimulatedS3 implements AutoCloseable {
   // Operações da API
 
   private Reply handle(Request request) {
-    if (request.operation().equals("ListObjectVersions")) {
-      Runnable action;
-      synchronized (this) {
+    Runnable action = null;
+    synchronized (this) {
+      if (request.operation().equals("ListObjectVersions")) {
         action = beforeNextListing;
         beforeNextListing = null;
+      } else if (request.operation().equals("PutObject")) {
+        action = beforeNextWrite;
+        beforeNextWrite = null;
       }
-      if (action != null) {
-        action.run();
-      }
+    }
+    if (action != null) {
+      action.run();
     }
     synchronized (this) {
       Bucket bucket = buckets.get(request.bucket());

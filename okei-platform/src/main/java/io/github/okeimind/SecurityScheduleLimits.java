@@ -1,5 +1,6 @@
 package io.github.okeimind;
 
+import io.github.okeimind.shared.ControlStartupRun;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.ZoneOffset;
@@ -60,7 +61,9 @@ final class SecurityScheduleLimits {
           new DurationLimit(
               "okei.keystore.rewrite.lock-timeout", Duration.ofMillis(1), Duration.ofSeconds(5)),
           new DurationLimit(
-              "okei.main-trigger-guard.interval", Duration.ofHours(1), Duration.ofDays(1)));
+              "okei.main-trigger-guard.interval", Duration.ofHours(1), Duration.ofDays(1)),
+          new DurationLimit(
+              ControlStartupRun.RETRY_INTERVAL, Duration.ofMinutes(1), Duration.ofHours(1)));
 
   static final List<CronLimit> CRONS =
       List.of(

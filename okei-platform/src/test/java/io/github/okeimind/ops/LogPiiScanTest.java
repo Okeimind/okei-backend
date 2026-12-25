@@ -774,6 +774,8 @@ class LogPiiScanTest {
                 + " failure=org.postgresql.util.PSQLException")
         .contains("control startup run: control=anchor_conference environment=sandbox result=now")
         .contains(
+            "control startup run: control=anchor_conference environment=sandbox"
+                + " result=retry_scheduled",
             "control startup run: control=anchor_conference environment=sandbox result=failed"
                 + " failure=java.lang.IllegalStateException")
         .contains(
@@ -1485,5 +1487,20 @@ class LogPiiScanTest {
       registration.addUrlPatterns(path);
       return registration;
     }
+  }
+
+  /**
+   * O corte da trava das tarefas agendadas, feito e com falha: sai só o nome da tarefa, sem o
+   * instante, o prazo nem a mensagem do banco.
+   */
+  @Test
+  void theLimitOfTheSchedulerLockLogsOnlyTheTask() {
+    SchedulerLockLogScan scan = SchedulerLockLogScan.run();
+
+    assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
+    assertThat(String.join("", scan.lines))
+        .contains("scheduler lock limited to the longest run of its task: task=audit-anchor")
+        .contains("scheduler lock limit failed: task=audit-anchor")
+        .doesNotContain(scan.canary, "lock_until", scan.instant, "PT37M", "2220000");
   }
 }

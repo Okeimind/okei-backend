@@ -133,6 +133,8 @@ class SecurityScheduleLimitsIT {
         Arguments.of("okei.keystore.rewrite.lock-timeout", "5001ms"),
         Arguments.of("okei.main-trigger-guard.interval", "3599999ms"),
         Arguments.of("okei.main-trigger-guard.interval", "86400001ms"),
+        Arguments.of("okei.security.control.startup-retry-interval", "59999ms"),
+        Arguments.of("okei.security.control.startup-retry-interval", "3600001ms"),
         Arguments.of("okei.keystore.rewrite.cron", "-"),
         Arguments.of("okei.keystore.rewrite.cron", "0 0 0 1 * *"),
         Arguments.of("okei.privacy.destruction-verifier.cron", "-"),

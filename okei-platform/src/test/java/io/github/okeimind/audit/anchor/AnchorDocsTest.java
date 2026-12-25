@@ -141,6 +141,9 @@ class AnchorDocsTest {
             line -> assertThat(line).contains("`okei.main-trigger-guard.interval` | 1 h | 1 dia |"),
             line ->
                 assertThat(line)
+                    .contains("`okei.security.control.startup-retry-interval` | 1 min | 1 h |"),
+            line ->
+                assertThat(line)
                     .contains("`okei.keystore.rewrite.cron`")
                     .endsWith("| 1 h entre dois disparos |"),
             line ->
@@ -185,10 +188,18 @@ class AnchorDocsTest {
   void providerAdapterWriteModesFailuresAndDeleteMarker() {
     assertThat(section(guide, "WORM do provedor"))
         .contains("escrita condicional", "`conditional`", "`unconditional`", "Não há valor padrão")
-        .contains("Nos dois modos, depois de gravar, o adaptador lista as versões")
+        .contains(
+            "Nos dois modos, depois de gravar, o adaptador lista as versões",
+            "Também nos dois modos")
         .contains("não é repetida automaticamente", "`anchor_restored_from_worm`", "sem ataque")
         .contains("marcador de exclusão", "sem a chave", "compliance")
-        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
+        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`")
+        .contains(
+            "depois do carimbo e logo antes da gravação",
+            "já aparece na listagem",
+            "ou que a aceita e a ignora em silêncio")
+        .contains("Se essa listagem falha, nada é gravado", "estreita a corrida sem fechá-la")
+        .contains("listam a chave vazia ao mesmo tempo gravam as duas");
   }
 
   /** Os textos valem para qualquer provedor S3: nem nome de provedor nem de região. */
@@ -334,6 +345,9 @@ class AnchorDocsTest {
         .contains("outra instância", "reinício", "não para o outro", "parada nova")
         .contains("duas paradas pendentes", "reconhece todas as paradas pendentes")
         .contains(
+            "Com mais de uma versão na última chave, o reconhecimento não destrava o ambiente",
+            "Nenhum comando de hoje libera a âncora desse ambiente")
+        .contains(
             "`checkpoint_differs`",
             "`checkpoints_missing`",
             "`database_ahead`",
@@ -386,7 +400,7 @@ class AnchorDocsTest {
     assertThat(controls)
         .contains("`security_control_stale`", "`control`", "`environment`", "fora do `worker`")
         .contains("`process.start.time`", "`worker_restart_loop`", "mais de 3 mudanças")
-        .contains("1 h 15 min para o checkpoint", "26 h para a conferência e o verificador")
+        .contains("1 h 15 min para o checkpoint", "27 h para a conferência e o verificador")
         .contains("24 h para a reescrita e o ciclo de WAL", "mais de 15 min")
         .contains("nunca vale zero", "ainda não está configurado", "o maior valor entre elas")
         .contains("`anchor_gap`", "`keystore_wal_cycle_overdue`", "continuam como estão")
@@ -413,7 +427,11 @@ class AnchorDocsTest {
         .contains("sem conclusão gravada", "roda na hora", "espera só o que falta do intervalo")
         .contains("O tempo decorrido é calculado pelo banco", "mesma trava do ShedLock")
         .contains("duas subidas juntas dão uma execução só")
-        .contains("não segura nem derruba a subida", "é tentada uma vez só")
+        .contains("não segura nem derruba a subida", "se repete a cada 15 minutos")
+        .contains("`okei.security.control.startup-retry-interval`", "`result=retry_scheduled`")
+        .contains("até a contagem `conclusions` passar da que a subida leu", "para sem rodar")
+        .contains("O agendamento normal não muda com a repetição")
+        .doesNotContain("é tentada uma vez só", "o operador precisa cortá-la")
         .contains("espera por até 10 segundos", "é uma queda")
         .contains("confere em execução a definição dos dois gatilhos", "não é apontada")
         .contains("Não há propriedade que desligue a rodada da subida");
@@ -426,18 +444,21 @@ class AnchorDocsTest {
     assertThat(readme).contains("`V23__control_run.sql`");
   }
 
-  /** Os dois casos de trava presa, o pior tempo de cada um e o corte pelo operador. */
+  /** Os casos de trava presa, o pior tempo de cada um e o corte à mão, só para defeito. */
   @Test
   void stuckLockAndTheWorstTimeWithoutRunning() {
     assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
-        .contains("cerca de 48 horas", "Uma subida depois do prazo roda na hora")
-        .contains("Relógio do banco adiantado e depois corrigido", "Não há teto")
+        .contains("em até 1 h 15 min na conferência e 45 min no verificador")
+        .contains("Relógio do banco adiantado e depois corrigido", "uma tentativa única")
+        .contains("para o caso de um defeito impedir o corte", "scheduler lock limit failed")
+        .doesNotContain("Não há teto", "48 horas", "Pare as antigas")
         .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
         .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")
         .contains("`okei.audit.anchor.conference-lock-at-most-for`", "e não até agora")
         .contains("`UPDATE 1`", "`UPDATE 0`", "reinicie o `worker`");
     assertThat(guide)
-        .contains("O relógio do próprio banco adiantado prende")
+        .contains("a tentativa seguinte corta para o teto da tarefa")
+        .doesNotContain("O relógio do próprio banco adiantado prende")
         .doesNotContain("A trava das tarefas agendadas não para com isso");
   }
 

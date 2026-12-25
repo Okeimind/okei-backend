@@ -108,8 +108,8 @@ class ControlLockProcedureIT {
   }
 
   @ParameterizedTest
-  @CsvSource({CONFERENCE + ",PT1H," + VERIFIER, VERIFIER + ",PT30M," + CONFERENCE})
-  void aLockInTheFutureIsCutToTheTermOfItsTaskOnly(String task, Duration term, String other)
+  @CsvSource({CONFERENCE + ",PT2H," + VERIFIER, VERIFIER + ",PT30M," + CONFERENCE})
+  void aLockInTheFutureIsCutToTheCeilingOfItsTaskOnly(String task, Duration term, String other)
       throws SQLException {
     lock(task, "30 days");
     lock(other, "30 days");

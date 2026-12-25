@@ -5,14 +5,22 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import io.github.okeimind.ops.internal.guard.MainTriggerGuardJob;
+import io.github.okeimind.ops.internal.jobs.SchedulerLocks;
+import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.shared.MutableClock;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -44,6 +52,7 @@ class SecurityScheduleLimitsTest {
   private static final String RETRY = "okei.keystore.rewrite.retry-interval";
   private static final String LOCK_TIMEOUT = "okei.keystore.rewrite.lock-timeout";
   private static final String TRIGGERS = "okei.main-trigger-guard.interval";
+  private static final String STARTUP_RETRY = "okei.security.control.startup-retry-interval";
   private static final String REWRITE = "okei.keystore.rewrite.cron";
   private static final String VERIFIER = "okei.privacy.destruction-verifier.cron";
 
@@ -101,7 +110,9 @@ class SecurityScheduleLimitsTest {
         Arguments.of(LOCK_TIMEOUT, "1ms", "999us", "between PT0.001S and PT5S"),
         Arguments.of(LOCK_TIMEOUT, "5s", "5001ms", "between PT0.001S and PT5S"),
         Arguments.of(TRIGGERS, "1h", "3599999ms", "between PT1H and PT24H"),
-        Arguments.of(TRIGGERS, "1d", "86400001ms", "between PT1H and PT24H"));
+        Arguments.of(TRIGGERS, "1d", "86400001ms", "between PT1H and PT24H"),
+        Arguments.of(STARTUP_RETRY, "1m", "59999ms", "between PT1M and PT1H"),
+        Arguments.of(STARTUP_RETRY, "1h", "3600001ms", "between PT1M and PT1H"));
   }
 
   @ParameterizedTest(name = "{0}: {1} sobe, {2} não")
@@ -130,7 +141,8 @@ class SecurityScheduleLimitsTest {
         STAMP_DELAY,
         RETRY,
         LOCK_TIMEOUT,
-        TRIGGERS
+        TRIGGERS,
+        STARTUP_RETRY
       })
   void noOddValueIsAcceptedOrCorrected(String property) {
     for (String value :
@@ -188,6 +200,7 @@ class SecurityScheduleLimitsTest {
     "OKEI_KEYSTORE_REWRITE_RETRYINTERVAL," + RETRY,
     "OKEI_KEYSTORE_REWRITE_LOCKTIMEOUT," + LOCK_TIMEOUT,
     "OKEI_MAINTRIGGERGUARD_INTERVAL," + TRIGGERS,
+    "OKEI_SECURITY_CONTROL_STARTUPRETRYINTERVAL," + STARTUP_RETRY,
     "OKEI_PRIVACY_DESTRUCTIONVERIFIER_CRON," + VERIFIER
   })
   void theValueIsReadFromTheEnvironmentVariableToo(String variable, String property) {
@@ -396,5 +409,38 @@ class SecurityScheduleLimitsTest {
     WorkerStartupCheck check = new WorkerStartupCheck(withoutClock, production(INTERVAL, "30s"));
 
     assertThatCode(() -> check.postProcessBeanFactory(withoutClock)).doesNotThrowAnyException();
+  }
+
+  /**
+   * O corte da trava de cada tarefa usa o teto que a subida cobra da propriedade dela, ou a
+   * constante da anotação. Menor que ele, o corte pegaria a trava legítima de outra instância.
+   */
+  @Test
+  void theLockOfEachTaskIsCutAtTheCeilingOfItsProperty() {
+    Map<String, Duration> ceilings =
+        SecurityScheduleLimits.DURATIONS.stream()
+            .collect(
+                Collectors.toMap(
+                    SecurityScheduleLimits.DurationLimit::property,
+                    SecurityScheduleLimits.DurationLimit::ceiling));
+    assertThat(SchedulerLocks.CEILINGS)
+        .containsEntry("audit-anchor", ceilings.get("okei.audit.anchor.lock-at-most-for"))
+        .containsEntry(
+            "audit-anchor-conference",
+            ceilings.get("okei.audit.anchor.conference-lock-at-most-for"));
+    Set<String> fixed = new TreeSet<>();
+    for (Method method :
+        Stream.of(KeyMaintenanceSchedules.class, MainTriggerGuardJob.class)
+            .flatMap(type -> Stream.of(type.getDeclaredMethods()))
+            .toList()) {
+      SchedulerLock lock = method.getAnnotation(SchedulerLock.class);
+      if (lock != null) {
+        fixed.add(lock.name());
+        assertThat(SchedulerLocks.CEILINGS)
+            .containsEntry(lock.name(), Duration.parse(lock.lockAtMostFor()));
+      }
+    }
+    assertThat(fixed)
+        .containsExactly("destruction-verifier", "keystore-rewrite", "main-trigger-guard");
   }
 }
