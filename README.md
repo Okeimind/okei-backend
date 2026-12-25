@@ -485,6 +485,7 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.lease` | `5m` | Reserva de um job reivindicado; vencida, o job volta à fila |
 | `okei.jobs.batch-size` | `10` | Jobs reivindicados por vez, por tipo; no modo de três fases, um por vez, até esse total por volta |
 | `okei.jobs.poll-interval` | `1s` | Espera entre buscas quando a fila esvazia |
+| `spring.lifecycle.timeout-per-shutdown-phase` | `60s` no `worker` | Prazo da parada: o laço não reivindica mais e termina nele o que já reivindicou |
 | `okei.jobs.backoff-base` | `10s` | Espera depois da primeira falha; dobra a cada nova falha |
 | `okei.jobs.backoff-max` | `1h` | Teto da espera, de até 1 dia (o teto da `reschedule_job`) |
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |

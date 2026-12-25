@@ -366,6 +366,14 @@ class ProfilesHealthTest {
           .isFalse();
     }
 
+    /** Só o {@code worker} declara o prazo da parada do laço da fila. */
+    @Test
+    void workerHasSixtySecondsToFinishTheClaimedJobs() {
+      assertThat(
+              context.getEnvironment().getProperty("spring.lifecycle.timeout-per-shutdown-phase"))
+          .isEqualTo(profile.equals("worker") ? "60s" : null);
+    }
+
     /** Abaixo de INFO, o cliente SMTP grava o destinatário e o texto de cada mensagem. */
     @Test
     void smtpClientLoggersStayAtWarnOrAbove() {

@@ -47,6 +47,19 @@ Cada passada do laço percorre os tipos numa ordem fixa, escrita em `JobTypeOrde
 
 A ordem vale entre passadas. O envio que chega com um job longo já em execução espera esse job e o resto do lote dele, porque a instância roda um job por vez. Não há concorrência por tipo.
 
+## A parada do worker
+
+No pedido de parada, o laço não reivindica mais nada, nos dois modos. O que ele já reivindicou tem o prazo da fase do ciclo de vida, `spring.lifecycle.timeout-per-shutdown-phase`, que no `worker` é de 60 s (`application-worker.yml`).
+
+| Modo | O que termina | O que não começa |
+|---|---|---|
+| Uma transação | O job em curso e os outros do lote, enquanto houver prazo | Os jobs do lote que sobram no fim do prazo. Eles ficam com o lease até vencer e perdem a tentativa, porque a reivindicação já a contou |
+| Três fases | O job em curso | Nenhum outro foi reivindicado: os seguintes continuam `pending`, sem lease, e outra instância os pega logo |
+
+O job que ainda roda no fim do prazo é interrompido. A transação dele é desfeita, e ele volta à fila com o backoff ou, se a falha não puder ser gravada, quando o lease vencer. Num job de três fases, a interrupção pode vir depois de a mensagem sair; vale o que está em "O que acontece depois de uma queda".
+
+A devolução do job que não começou sem gastar a tentativa não existe nesta versão.
+
 ## O valor que só existe em memória
 
 `prepare` devolve um `EphemeralValue<V>`, que o `JobRunner` guarda numa variável local, entrega a `call` e a `apply` e descarta quando a execução termina, com sucesso ou com falha. Serve ao segredo gerado para a chamada, como um código de uso único: `prepare` gera o código, grava só o HMAC dele e devolve o código no `EphemeralValue`; `call` o envia.

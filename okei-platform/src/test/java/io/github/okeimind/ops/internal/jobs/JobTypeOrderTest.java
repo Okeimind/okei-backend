@@ -54,7 +54,7 @@ class JobTypeOrderTest {
 
   @Test
   void drainFollowsTheSameOrder() {
-    runner(REGISTERED.reversed()).drain();
+    runner(REGISTERED.reversed()).drain(new JobStop(Duration.ofSeconds(1), System::nanoTime));
 
     assertThat(claimed).containsExactlyElementsOf(EXPECTED);
   }
