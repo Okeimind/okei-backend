@@ -171,6 +171,9 @@ class MainTriggerGuardJobIT {
     }
   }
 
+  /** Conexões de uma rodada: uma por item. */
+  private static final int PER_ROUND = 4;
+
   /** Com o intervalo de um dia, só a subida explica a primeira conferência. */
   @Test
   void theCheckRunsAtStartupWithTheRoleOfTheWorker() throws Exception {
@@ -180,7 +183,7 @@ class MainTriggerGuardJobIT {
     try (Worker worker = new Worker(connections, "PT24H")) {
       await(worker::concluded);
 
-      assertThat(connections.opened).hasValue(1);
+      assertThat(connections.opened).hasValue(PER_ROUND);
       assertThat(worker.findings()).isEqualTo(1);
       assertThat(worker.failures()).isZero();
     }
@@ -219,7 +222,7 @@ class MainTriggerGuardJobIT {
           second.verify();
           return second.concluded();
         });
-        assertThat(held.opened).hasValue(1);
+        assertThat(held.opened).hasValue(PER_ROUND);
       }
     } finally {
       held.gate.countDown();
@@ -234,6 +237,7 @@ class MainTriggerGuardJobIT {
     try (Worker worker = new Worker(connections, "PT0.2S")) {
       await(() -> worker.failures() >= 2);
       assertThat(worker.concluded()).isFalse();
+      assertThat(worker.registry.find("okei.main.trigger.guard.findings").gauges()).isEmpty();
       assertThat(worker.context.isRunning()).isTrue();
 
       connections.failing.set(false);

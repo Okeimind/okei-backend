@@ -20,8 +20,9 @@ import org.springframework.scheduling.annotation.Scheduled;
  * também confere. Cada instância conta o próprio intervalo, e por isso cada uma atualiza as
  * próprias métricas.
  *
- * <p>A falha da conferência conta na métrica e sai no log pela classe da exceção; a rodada seguinte
- * tenta de novo. A classe não é final porque o ShedLock a envolve num proxy.
+ * <p>A rodada em que alguma consulta falha conta uma vez na métrica e sai no log pela classe da
+ * primeira exceção; os desvios que as outras acharam já saíram, e a rodada seguinte tenta de novo.
+ * A classe não é final porque o ShedLock a envolve num proxy.
  */
 public class MainTriggerGuardJob {
 
@@ -31,7 +32,7 @@ public class MainTriggerGuardJob {
   static final String DEFAULT_INTERVAL = "PT24H";
   static final String LOCK_NAME = "main-trigger-guard";
 
-  /** Folga larga sobre os quatro prazos de consulta da conferência. */
+  /** Folga larga sobre as quatro consultas, cada uma com a espera da própria conexão. */
   static final String LOCK_AT_MOST_FOR = "PT10M";
 
   /** Conferências que não chegaram ao fim. */

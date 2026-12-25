@@ -35,13 +35,17 @@ Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configu
 
 | Métrica | Tipo | Rótulos |
 |---|---|---|
-| `okei.main.trigger.guard.findings` | gauge | `table` e `item`: `trigger`, `trigger_function` e `rule` em cada uma das 14 tabelas, `rule` em `other` e `role` em `none`; 1 com desvio na última conferência, 0 sem ele |
-| `okei.main.trigger.guard.failures` | contador | nenhum; conferências que não chegaram ao fim |
+| `okei.main.trigger.guard.findings` | gauge | `table` e `item`: `trigger`, `trigger_function` e `rule` em cada uma das 14 tabelas, `rule` em `other` e `role` em `none`; 1 com desvio, 0 sem ele; a série não existe antes da primeira conferência concluída |
+| `okei.main.trigger.guard.failures` | contador | nenhum; rodadas em que alguma leitura falhou |
 | `okei.main.trigger.guard.last.success` | gauge | nenhum; instante da última conferência concluída, com ou sem achado |
 
 Cada achado sai também numa linha de log `ERROR`, `main_trigger_changed: table <tabela> fails <item>`. Nem o log nem a métrica trazem a definição, o corpo, o hash ou o nome do objeto alterado, que é escolhido por quem altera. Para ver o que mudou, compare o catálogo (`\d+ <tabela>`, que mostra também as regras, e `\sf <função>` no `psql`) com a migração. Para as regras de tabelas fora da lista, consulte `pg_rules`; para os papéis, `\du` e `\dconfig+ session_replication_role`.
 
-A falha da conferência, como o banco fora do ar, conta em `failures`, sai no log pela classe da exceção e não derruba o `worker`. A rodada seguinte tenta de novo, e até lá os gauges ficam com o último resultado. O `last.success` só existe depois da primeira conclusão do processo: a conferência não grava nada no banco, e por isso roda em toda subida. Com mais de uma instância, cada uma publica o que ela mesma viu, e basta uma com 1 para haver desvio. A regra do alerta fica no monitoramento, fora deste código, e ainda não está configurada.
+Os quatro itens são lidos cada um com a própria consulta e a própria conexão. Se a leitura de um falha, os desvios dos outros saem do mesmo jeito, na métrica e no log, e a rodada conta uma vez em `failures`, sem avançar o `last.success`. A falha sai no log pela classe da exceção e não derruba o `worker`; a rodada seguinte tenta de novo.
+
+O 0 só sai de uma rodada que leu os quatro itens. Antes da primeira, e depois de uma que falhou, as séries sem desvio não existem: a ausência quer dizer que não há resposta. O desvio já apontado num item que a rodada não leu continua em 1.
+
+O `last.success` só existe depois da primeira conclusão do processo: a conferência não grava nada no banco, e por isso roda em toda subida. Com mais de uma instância, cada uma publica o que ela mesma viu, e basta uma com 1 para haver desvio. A regra do alerta fica no monitoramento, fora deste código, e ainda não está configurada.
 
 ## Como mudar um gatilho ou uma função da lista
 

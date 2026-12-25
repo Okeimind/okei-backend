@@ -17,6 +17,7 @@ import java.sql.SQLException;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -27,6 +28,7 @@ import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -59,7 +61,10 @@ public final class MainTriggerGuard {
   /** Alerta de um desvio, com a tabela e o item. */
   public static final String ALERT = "main_trigger_changed";
 
-  /** Gauge por {@code table} e {@code item}: 1 com desvio na última conferência, 0 sem ele. */
+  /**
+   * Gauge por {@code table} e {@code item}: 1 com desvio, 0 sem ele. A série não existe antes da
+   * primeira conferência concluída, salvo a de um desvio achado.
+   */
   public static final String METRIC = "okei.main.trigger.guard.findings";
 
   /** Prazo de cada consulta ao catálogo. */
@@ -110,89 +115,90 @@ public final class MainTriggerGuard {
    */
   public record Finding(String table, Item item) {}
 
-  /**
-   * O que a conferência leu do banco.
-   *
-   * @param tablesWithRule tabelas de {@code public} com regra
-   * @param replicaRole algum papel conferido pode pôr a sessão em réplica
-   */
-  record Catalog(
-      Set<Trigger> triggers,
-      Set<Function> functions,
-      Set<String> tablesWithRule,
-      boolean replicaRole) {}
+  /** Toda série que a conferência pode publicar. */
+  private static final List<Finding> SERIES =
+      Stream.concat(
+              MainTriggers.TABLES.stream()
+                  .flatMap(table ->
+                      Stream.of(Item.TRIGGER, Item.TRIGGER_FUNCTION, Item.RULE)
+                          .map(item -> new Finding(table, item))),
+              Stream.of(new Finding(OTHER_TABLE, Item.RULE), new Finding(NO_TABLE, Item.ROLE)))
+          .toList();
 
   private final DataSource dataSource;
-  private final Map<Finding, AtomicInteger> gauges = new HashMap<>();
+  private final MeterRegistry registry;
+  private final Map<Finding, Series> series = new HashMap<>();
+
+  /** Uma série publicada e o valor dela. */
+  private record Series(Gauge gauge, AtomicInteger value) {}
 
   public MainTriggerGuard(DataSource dataSource, MeterRegistry registry) {
     this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
-    for (String table : MainTriggers.TABLES) {
-      publish(new Finding(table, Item.TRIGGER), registry);
-      publish(new Finding(table, Item.TRIGGER_FUNCTION), registry);
-      publish(new Finding(table, Item.RULE), registry);
-    }
-    publish(new Finding(OTHER_TABLE, Item.RULE), registry);
-    publish(new Finding(NO_TABLE, Item.ROLE), registry);
-  }
-
-  private void publish(Finding finding, MeterRegistry registry) {
-    AtomicInteger value = new AtomicInteger();
-    gauges.put(finding, value);
-    Gauge.builder(METRIC, value, AtomicInteger::get)
-        .description("Main database triggers unlike the migrated definition")
-        .tags(Tags.of("table", finding.table(), "item", finding.item().value()))
-        .strongReference(true)
-        .register(registry);
+    this.registry = Objects.requireNonNull(registry, "registry");
   }
 
   /**
    * Confere os gatilhos, as funções, as regras e os papéis, publica o resultado e devolve os
-   * desvios, por tabela e item. Se a leitura do catálogo falha, o resultado publicado antes fica
-   * como está.
+   * desvios, por tabela e item. Cada item é lido com a própria consulta e a própria conexão: a
+   * falha de um não impede os outros, e os desvios deles são publicados antes de ela sair daqui.
+   *
+   * @throws SQLException se algum item não foi lido; é a primeira falha
    */
   public List<Finding> verify() throws SQLException {
-    Catalog catalog;
-    try (Connection connection = dataSource.getConnection()) {
-      catalog =
-          new Catalog(
-              triggers(connection),
-              functions(connection),
-              tablesWithRule(connection),
-              replicaRole(connection));
+    Set<Finding> findings = new HashSet<>();
+    Set<Item> unread = EnumSet.noneOf(Item.class);
+    Exception failure = null;
+    for (Item item : Item.values()) {
+      try (Connection connection = dataSource.getConnection()) {
+        findings.addAll(read(item, connection));
+      } catch (SQLException | RuntimeException e) {
+        unread.add(item);
+        failure = failure == null ? e : failure;
+      }
     }
-    List<Finding> findings = compare(catalog);
-    publish(findings);
-    return findings;
+    List<Finding> sorted =
+        findings.stream()
+            .sorted(Comparator.comparing(Finding::table).thenComparing(Finding::item))
+            .toList();
+    publish(sorted, unread);
+    if (failure instanceof SQLException e) {
+      throw e;
+    }
+    if (failure instanceof RuntimeException e) {
+      throw e;
+    }
+    return sorted;
   }
 
-  /** Os desvios entre o que o catálogo tem e a lista fixa. */
-  static List<Finding> compare(Catalog catalog) {
-    Set<Finding> findings = new HashSet<>();
-    for (Trigger found : catalog.triggers()) {
-      if (!MainTriggers.TRIGGERS.contains(found)) {
-        findings.add(new Finding(found.table(), Item.TRIGGER));
-      }
-    }
-    Set<String> changed = changedNames(catalog.functions());
-    for (Trigger expected : MainTriggers.TRIGGERS) {
-      if (!catalog.triggers().contains(expected)) {
-        findings.add(new Finding(expected.table(), Item.TRIGGER));
-      }
-      if (!Collections.disjoint(changed, MainTriggers.executedBy(expected))) {
-        findings.add(new Finding(expected.table(), Item.TRIGGER_FUNCTION));
-      }
-    }
-    for (String table : catalog.tablesWithRule()) {
-      String label = MainTriggers.TABLES.contains(table) ? table : OTHER_TABLE;
-      findings.add(new Finding(label, Item.RULE));
-    }
-    if (catalog.replicaRole()) {
-      findings.add(new Finding(NO_TABLE, Item.ROLE));
-    }
-    return findings.stream()
-        .sorted(Comparator.comparing(Finding::table).thenComparing(Finding::item))
-        .toList();
+  /** Os desvios de um item entre o que o catálogo tem e a lista fixa. */
+  private static Set<Finding> read(Item item, Connection connection) throws SQLException {
+    return switch (item) {
+      case TRIGGER -> changedTriggers(triggers(connection));
+      case TRIGGER_FUNCTION -> changedFunctions(functions(connection));
+      case RULE ->
+          tablesWithRule(connection).stream()
+              .map(table -> MainTriggers.TABLES.contains(table) ? table : OTHER_TABLE)
+              .map(label -> new Finding(label, Item.RULE))
+              .collect(Collectors.toSet());
+      case ROLE -> replicaRole(connection) ? Set.of(new Finding(NO_TABLE, Item.ROLE)) : Set.of();
+    };
+  }
+
+  private static Set<Finding> changedTriggers(Set<Trigger> found) {
+    return Stream.concat(
+            found.stream().filter(trigger -> !MainTriggers.TRIGGERS.contains(trigger)),
+            MainTriggers.TRIGGERS.stream().filter(expected -> !found.contains(expected)))
+        .map(trigger -> new Finding(trigger.table(), Item.TRIGGER))
+        .collect(Collectors.toSet());
+  }
+
+  /** A função alterada é desvio em toda tabela cujo gatilho a executa. */
+  private static Set<Finding> changedFunctions(Set<Function> found) {
+    Set<String> changed = changedNames(found);
+    return MainTriggers.TRIGGERS.stream()
+        .filter(trigger -> !Collections.disjoint(changed, MainTriggers.executedBy(trigger)))
+        .map(trigger -> new Finding(trigger.table(), Item.TRIGGER_FUNCTION))
+        .collect(Collectors.toSet());
   }
 
   /** Os nomes da lista em que as funções do banco não são exatamente as esperadas. */
@@ -208,8 +214,25 @@ public final class MainTriggerGuard {
     return functions.stream().collect(Collectors.groupingBy(Function::name, Collectors.toSet()));
   }
 
-  private void publish(List<Finding> findings) {
-    gauges.forEach((finding, value) -> value.set(findings.contains(finding) ? 1 : 0));
+  /**
+   * O 0 só sai de uma rodada que leu tudo. Na que falhou, o desvio achado sai com 1, o que já
+   * estava apontado num item que ela não leu continua, e as outras séries deixam de existir: um 0
+   * antigo pareceria uma conferência sem desvio.
+   */
+  private synchronized void publish(List<Finding> findings, Set<Item> unread) {
+    for (Finding finding : SERIES) {
+      Series current = series.get(finding);
+      boolean pending =
+          current != null && current.value().get() == 1 && unread.contains(finding.item());
+      if (findings.contains(finding) || pending) {
+        publish(finding, 1);
+      } else if (unread.isEmpty()) {
+        publish(finding, 0);
+      } else if (current != null) {
+        registry.remove(current.gauge());
+        series.remove(finding);
+      }
+    }
     for (Finding finding : findings) {
       LOG.atError()
           .addKeyValue("alert", ALERT)
@@ -217,6 +240,21 @@ public final class MainTriggerGuard {
           .addKeyValue("item", finding.item().value())
           .log("{}: table {} fails {}", ALERT, finding.table(), finding.item().value());
     }
+  }
+
+  private void publish(Finding finding, int value) {
+    series.computeIfAbsent(finding, this::register).value().set(value);
+  }
+
+  private Series register(Finding finding) {
+    AtomicInteger value = new AtomicInteger();
+    Gauge gauge =
+        Gauge.builder(METRIC, value, AtomicInteger::get)
+            .description("Main database triggers unlike the migrated definition")
+            .tags(Tags.of("table", finding.table(), "item", finding.item().value()))
+            .strongReference(true)
+            .register(registry);
+    return new Series(gauge, value);
   }
 
   /** Os gatilhos que não são internos do sistema nas tabelas da lista. */

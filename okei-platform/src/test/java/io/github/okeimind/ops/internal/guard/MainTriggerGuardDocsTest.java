@@ -48,6 +48,9 @@ class MainTriggerGuardDocsTest {
         .contains("`okei.main.trigger.guard.findings`", "`okei.main.trigger.guard.failures`")
         .contains("`okei.main.trigger.guard.last.success`", "`main_trigger_changed")
         .contains("ainda não está configurada")
+        .contains("a série não existe antes da primeira conferência concluída")
+        .contains("O 0 só sai de uma rodada que leu os quatro itens")
+        .contains("os desvios dos outros saem do mesmo jeito")
         .contains("Fora do modo local, o `worker` não sobe sem a conferência")
         .contains("`spring.autoconfigure.exclude` não a tira", "`MainTriggerGuardJob`");
   }

@@ -504,7 +504,8 @@ class ProfilesHealthTest {
 
     /**
      * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
-     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui, nem a série
+     * dos desvios dos gatilhos, que com 0 diria que a conferência passou.
      */
     @Test
     void securityControlMetersExistOnlyInTheWorker() {
@@ -519,14 +520,15 @@ class ProfilesHealthTest {
               "okei.keystore.rewrite.overdue.flag",
               "okei.keystore.wal.cycle.overdue.flag",
               "okei.privacy.destruction.verifier.findings",
-              "okei.main.trigger.guard.findings",
               "okei.main.trigger.guard.failures");
       if (profile.equals("worker")) {
         assertThat(meters).containsAll(controls);
       } else {
         assertThat(meters).doesNotContainAnyElementsOf(controls);
       }
-      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
+      assertThat(meters)
+          .noneMatch(name -> name.endsWith(".last.success"))
+          .doesNotContain("okei.main.trigger.guard.findings");
     }
 
     @Test
