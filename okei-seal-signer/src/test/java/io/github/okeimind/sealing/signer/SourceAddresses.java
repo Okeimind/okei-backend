@@ -15,6 +15,9 @@ import javax.net.ssl.SSLSocket;
 /**
  * Endereços de origem fictícios, pela porta local de quem se conecta. Um sistema só dá mais de um
  * endereço de loopback sem configuração em alguns casos, e o macOS não é um deles.
+ *
+ * <p>O fechamento é com RST. Um ataque abre dezenas de milhares de conexões, e com o fechamento
+ * comum cada uma deixaria uma porta presa em TIME_WAIT para o teste seguinte.
  */
 final class SourceAddresses implements Function<Socket, InetAddress> {
 
@@ -39,6 +42,7 @@ final class SourceAddresses implements Function<Socket, InetAddress> {
     try {
       socket.bind(new InetSocketAddress("127.0.0.1", 0));
       byPort.put(socket.getLocalPort(), InetAddress.ofLiteral(source));
+      socket.setSoLinger(true, 0);
       socket.setSoTimeout(20_000);
       socket.connect(new InetSocketAddress("127.0.0.1", port), 5_000);
       return socket;
@@ -48,9 +52,15 @@ final class SourceAddresses implements Function<Socket, InetAddress> {
     }
   }
 
-  SSLSocket connect(String source, int port, SSLContext context) throws IOException {
+  SSLSocket connect(String source, int port, SSLContext context, String... protocols)
+      throws IOException {
     Socket plain = connect(source, port);
-    return (SSLSocket) context.getSocketFactory().createSocket(plain, "127.0.0.1", port, true);
+    SSLSocket socket =
+        (SSLSocket) context.getSocketFactory().createSocket(plain, "127.0.0.1", port, true);
+    if (protocols.length > 0) {
+      socket.setEnabledProtocols(protocols);
+    }
+    return socket;
   }
 
   /** Um pedido inteiro; vazio se o servidor não respondeu. */

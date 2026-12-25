@@ -182,8 +182,12 @@ class SignerHandshakeBudgetIT {
             clients.submit(() -> {
               for (int n = 0; n < times; n++) {
                 together.await(60, TimeUnit.SECONDS);
-                if (signed(SEAL)) {
-                  served.incrementAndGet();
+                try {
+                  if (signed(SEAL)) {
+                    served.incrementAndGet();
+                  }
+                } catch (IOException e) {
+                  // Conta como pedido não atendido.
                 }
               }
               return null;
