@@ -23,7 +23,7 @@ De cada tabela, são lidos todos os gatilhos do `pg_trigger`, menos os internos 
 - `rule`: regra (`CREATE RULE`) em qualquer tabela de `public`, dentro ou fora da lista, comum, particionada ou partição. Uma regra troca ou acrescenta comandos antes de o gatilho agir, sem tocar nele. Só passa a `_RETURN` das visões. Numa tabela fora da lista, o rótulo é `other`.
 - `role`: papel que pode pôr a própria sessão em `session_replication_role = replica`, em que os gatilhos com `tgenabled` `O` não disparam. O rótulo da tabela é `none`.
 
-O item `role` olha os papéis da aplicação (`ExpectedRoleMemberships`), o dono do banco e os membros diretos do `app_migrator`, que são quem migra. Nenhum deles pode ser superusuário, nem ter `SET` ou `ALTER SYSTEM` no parâmetro, dado direto, a `PUBLIC` ou por filiação, em qualquer salto. Quem responde é a `has_parameter_privilege` do PostgreSQL, perguntada também de cada papel de que ele é membro: sozinha, ela só vê o que é herdado, e um membro sem herança chega ao privilégio com `SET ROLE`. O administrador do Compose local é superusuário, e por isso o `worker` local acusa esse item (`docs/dev/implantacao-das-migracoes.md`).
+O item `role` olha os papéis da aplicação (`ExpectedRoleMemberships`), o dono do banco e os membros diretos do `app_migrator`, que são quem migra. Nenhum deles pode ser superusuário, nem ter `SET` ou `ALTER SYSTEM` no parâmetro, dado direto, a `PUBLIC` ou por filiação, em qualquer salto. Quem responde é a `has_parameter_privilege` do PostgreSQL, perguntada também de cada papel de que ele é membro: sozinha, ela só vê o que é herdado, e um membro sem herança chega ao privilégio com `SET ROLE`. O administrador do Compose local é superusuário, e por isso o `worker` local acusa esse item (`docs/dev/implantacao-das-migracoes.md`). Ali o achado do administrador esconde o de qualquer outro papel, porque a série e a linha são as mesmas; quem confere papel por papel é o `MainTriggerCatalogIT`.
 
 A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só tabelas e funções de `pg_catalog`, que todo papel lê. Não há grant, migração nem dado de tenant envolvido.
 
@@ -74,17 +74,33 @@ Durante a implantação, um `worker` da versão anterior acusa a definição nov
 ## O que ela não vê
 
 - O dado gravado enquanto um gatilho esteve desligado e foi religado antes da rodada seguinte. A conferência olha a definição no momento da leitura, e não o que entrou na tabela.
+- A janela numa transação só. O dono das tabelas desliga o gatilho, ou troca a função, grava ou apaga e desfaz a mudança antes do `COMMIT`. Nenhuma outra sessão chega a ver o desvio, e rodar a conferência mais vezes não muda isso.
 - A janela entre duas rodadas, de até um dia no padrão. O desvio feito logo depois de uma rodada só aparece na seguinte.
+- `ALTER TABLE ... ALTER COLUMN ... TYPE ... USING`, que reescreve os dados da tabela por uma expressão sem disparar os gatilhos de linha nem os desligar.
+- A troca da tabela por uma cópia com o mesmo nome, outros dados e os mesmos gatilhos recriados. A conferência compara nomes e definições.
+- A herança (`INHERITS`), a definição das colunas e as políticas de RLS. A linha gravada direto numa tabela filha não passa pelos gatilhos da tabela mãe e aparece em quem lê a mãe sem `ONLY`, como fazem hoje as leituras da trilha. Esta conferência não lê nenhuma das três.
 - O que um superusuário de fora da lista de papéis faz sem mudar a definição. Com `session_replication_role = replica`, os gatilhos não disparam na sessão dele, e o catálogo continua igual. Ele também pode deixar o parâmetro gravado num papel ou no banco (`ALTER ROLE ... SET`, `ALTER DATABASE ... SET`) ou na configuração do servidor, e a conferência não lê essas configurações.
 - A função de outro esquema chamada por uma da lista. As da lista têm `search_path` fixo e hoje só chamam `public` e `pg_catalog`.
-- As outras defesas das mesmas tabelas: política de RLS, restrição e grant. Esta conferência não as lê; os testes da compilação conferem as das migrações.
+- As restrições e os grants das mesmas tabelas. Esta conferência não os lê; os testes da compilação conferem os das migrações, como fazem com as políticas de RLS.
 - O próprio `worker` parado ou trocado. A idade do `last.success` é o que mostra a conferência que deixou de rodar.
+
+### O que cobre esses casos
+
+Quem faz isso é o dono das tabelas ou o administrador, que também reescreve as linhas. Contra ele, a defesa é a que está fora do banco, e só a trilha tem uma.
+
+| Tabelas | O que acusa o dado alterado |
+|---|---|
+| `audit_event`, `audit_chain`, `audit_checkpoint`, `audit_checkpoint_leaf` | A verificação completa contra a WORM (`WormVerifier`, em `docs/dev/anchor.md`). Ela recalcula o hash de cada evento, compara com a folha do checkpoint e compara o checkpoint com o objeto da WORM. Vale para o evento coberto por um checkpoint. O gravado depois do último pode ser trocado sem deixar sinal até o checkpoint seguinte, e a janela é de até 5 minutos com a âncora funcionando |
+| `audit_anchor_halt`, `audit_anchor_halt_ack` | Nada acusa a parada apagada ou o reconhecimento falso. Enquanto a divergência de conteúdo existir, a conferência diária da âncora grava a parada de novo |
+| `envelope`, `document`, `signer`, `signing_link`, `signature_field`, `file` | Nada. Nenhum job compara o estado com a trilha |
+| `outbox_event` | Nada. A entrega que confere o evento da trilha antes de cada envio ainda não existe |
+| `control_run` | Nada. O dado falso só afeta o alerta de idade dos controles |
+
+A verificação completa não é agendada: alguém a roda. A conferência diária da âncora compara com a WORM só os checkpoints, e não relê os eventos.
 
 ### Por que não `ENABLE ALWAYS`
 
 Com `ENABLE ALWAYS`, os gatilhos disparariam também numa sessão em `replica`. Disparariam também quando a replicação lógica aplica as linhas, o que serviços gerenciados usam para atualizar o PostgreSQL ou trocar de instância, e a cópia pararia na regra de um dado que já passou por ela. Quem consegue pôr uma sessão em `replica` já é superusuário ou recebeu de um o privilégio, e por isso a conferência olha os papéis.
-
-Para a trilha, a detecção de dado alterado é do verificador e da WORM (`docs/dev/audit-verify.md`), que não dependem dos gatilhos.
 
 ## Testes
 

@@ -32,6 +32,7 @@ class MainTriggerGuardDocsTest {
         .contains(
             "`trigger`", "`trigger_function`", "SHA-256 da saída inteira do `pg_get_functiondef`")
         .contains("`proconfig`", "`p_from` e `p_to` trocados", "a definição não o traz")
+        .contains("esconde o de qualquer outro papel")
         .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
         .contains("`rule`", "`CREATE RULE`", "partição", "`_RETURN` das visões", "`other`")
         .contains("`status_transition_allowed`", "`role`", "`none`", "`has_parameter_privilege`")
@@ -71,9 +72,29 @@ class MainTriggerGuardDocsTest {
         .contains("enquanto um gatilho esteve desligado e foi religado")
         .contains("A janela entre duas rodadas")
         .contains("superusuário", "`session_replication_role = replica`")
-        .contains("política de RLS, restrição e grant", "outro esquema")
+        .contains("A janela numa transação só", "Nenhuma outra sessão chega a ver o desvio")
+        .contains("`ALTER TABLE ... ALTER COLUMN ... TYPE ... USING`")
+        .contains("A troca da tabela por uma cópia")
+        .contains("A herança (`INHERITS`), a definição das colunas e as políticas de RLS")
+        .contains("As restrições e os grants das mesmas tabelas", "outro esquema")
         .contains("### Por que não `ENABLE ALWAYS`", "replicação lógica")
         .contains("já é superusuário ou recebeu de um o privilégio");
+  }
+
+  /** Cada tabela da lista tem a resposta dela, inclusive as que não têm cobertura. */
+  @Test
+  void whatCoversEachTableAgainstTheOwnerOfTheDatabase() throws IOException {
+    String limits = section("O que ela não vê");
+    int start = limits.indexOf("### O que cobre esses casos");
+    assertThat(start).isNotNegative();
+    String coverage = limits.substring(start, limits.indexOf("\n### ", start));
+
+    assertThat(coverage)
+        .contains("`WormVerifier`", "Vale para o evento coberto por um checkpoint")
+        .contains("| `outbox_event` | Nada.", "| `control_run` | Nada.")
+        .contains("`signature_field`, `file` | Nada.", "`audit_anchor_halt_ack` | Nada acusa")
+        .contains("A verificação completa não é agendada")
+        .contains(MainTriggerExpectations.TABLES.stream().map(name -> "`" + name + "`").toList());
   }
 
   @Test
