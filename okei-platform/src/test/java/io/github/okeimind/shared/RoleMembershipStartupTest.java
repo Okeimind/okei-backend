@@ -431,12 +431,12 @@ class RoleMembershipStartupTest {
   }
 
   /** Sem o atributo, as funções que leem todos os tenants devolvem vazio, sem erro. */
-  @ParameterizedTest
-  @ValueSource(strings = {"ownerWithout=app_bootstrap/BYPASSRLS", "ownerAbsent=app_bootstrap"})
-  void bootstrapOwnerWithoutTheAttributeThatIgnoresTheRlsIsRefused(String catalog) {
+  @Test
+  void bootstrapOwnerWithoutTheAttributeThatIgnoresTheRlsIsRefused() {
     for (String role : List.of("api/app_api", "worker/app_worker", "ops/app_ops")) {
       String[] process = role.split("/");
-      Process started = new Process(process[0]).main(process[1], catalog);
+      Process started =
+          new Process(process[0]).main(process[1], "ownerWithout=app_bootstrap/BYPASSRLS");
 
       assertThat(started.refusal())
           .isEqualTo(
@@ -444,6 +444,29 @@ class RoleMembershipStartupTest {
                   + " Add it with ALTER ROLE and start again.");
       assertThat(started.local().refusal()).startsWith("owner role app_bootstrap lacks");
     }
+  }
+
+  /** O {@code ALTER ROLE} não serve para um papel que não existe. */
+  @Test
+  void bootstrapOwnerThatDoesNotExistIsRefusedWithItsOwnMessage() {
+    Process worker = new Process("worker").main("app_worker", "ownerAbsent=app_bootstrap");
+
+    assertThat(worker.refusal())
+        .isEqualTo(
+            "owner role app_bootstrap does not exist. Check the address of the database and apply"
+                + " its migrations before starting again.");
+    assertThat(worker.local().refusal()).startsWith("owner role app_bootstrap does not exist");
+  }
+
+  /** Só o papel dono de que a lista pede um atributo além do {@code LOGIN} precisa existir. */
+  @Test
+  void otherOwnerRolesThatDoNotExistStart() {
+    assertThatCode(() ->
+            new Process("api")
+                .main("app_api", "ownerAbsent=app_migrator&ownerAbsent=app_queue")
+                .keystore("ks_app", "ownerAbsent=ks_migrator")
+                .start())
+        .doesNotThrowAnyException();
   }
 
   /** Nenhum processo conecta com um papel dono, e a migração o assume sem {@code LOGIN}. */

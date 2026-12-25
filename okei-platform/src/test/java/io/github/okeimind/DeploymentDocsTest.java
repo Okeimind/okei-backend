@@ -264,6 +264,7 @@ class DeploymentDocsTest {
         .contains("the rate limiter connects to the main database as")
         .contains("`owner role app_bootstrap lacks the attribute BYPASSRLS`")
         .contains("Aplicar as migrações de novo não o repõe")
+        .contains("`owner role app_bootstrap does not exist`", "É a V1 que cria o papel")
         .contains("`CREATEROLE`, o próprio `BYPASSRLS` e `ADMIN` sobre o papel")
         .contains("has the attribute", "has the member", "is not a known runtime role")
         .contains("is required outside the local mode", "could not be checked");

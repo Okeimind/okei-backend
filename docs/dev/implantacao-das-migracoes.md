@@ -318,6 +318,7 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 | `role <papel> has the attribute <atributo>` | O mesmo, com `ALTER ROLE <papel> NO<atributo>`. |
 | `owner role <dono> is a member of <outro>` ou `owner role <dono> has the attribute <atributo>` | O mesmo das duas linhas acima, no papel dono. |
 | `owner role app_bootstrap lacks the attribute BYPASSRLS` | Descobrir quem o tirou e dar de novo, com `ALTER ROLE app_bootstrap BYPASSRLS`, por quem tem `CREATEROLE`, o próprio `BYPASSRLS` e `ADMIN` sobre o papel, ou por um superusuário. Aplicar as migrações de novo não o repõe. |
+| `owner role app_bootstrap does not exist` | Conferir se o endereço é o do banco certo e se ele já recebeu as migrações. É a V1 que cria o papel. |
 | `owner role <dono> has the member <papel>` | Revogar como em "Quem concedeu uma filiação", se o membro não é quem aplica as migrações. Se é, a propriedade do administrador tem outro nome. |
 | `the connection to the <banco> acts as <papel> but its session belongs to <outro>` | A conexão entra com um papel e troca para outro. Conectar direto com o papel de runtime e tirar a troca de onde ela está: a URL, o pool, o papel ou o banco. |
 | `spring.datasource.hikari.data-source-class-name and [...] are not supported` | Tirar as duas propriedades e conectar com `spring.datasource.url`, `username` e `password`. |

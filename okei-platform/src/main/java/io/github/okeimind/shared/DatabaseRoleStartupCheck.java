@@ -289,9 +289,10 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     }
     requireNothingExtra("role ", role.name(), role.power());
     for (String owner : new TreeSet<>(ExpectedRoleMemberships.ownerRoles(database))) {
-      ConnectionRole.Power power =
-          role.ownerPower().getOrDefault(owner, new ConnectionRole.Power());
-      requireNothingExtra("owner role ", owner, power);
+      ConnectionRole.Power power = role.ownerPower().get(owner);
+      if (power != null) {
+        requireNothingExtra("owner role ", owner, power);
+      }
       requireTheNeededAttributes(owner, power);
     }
     role.ownerMembers()
@@ -317,16 +318,27 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
   /**
    * As funções {@code SECURITY DEFINER} do papel dono rodam com os atributos dele. Sem o {@code
    * BYPASSRLS}, a RLS forçada esconde as linhas dos tenants sem erro, e a fila e a âncora parecem
-   * vazias. Nenhuma migração repõe o atributo num banco já migrado. O papel dono que não existe cai
-   * no mesmo caso.
+   * vazias. Nenhuma migração repõe o atributo num banco já migrado.
+   *
+   * <p>O papel dono ausente só recusa se a lista pede dele um atributo desses. Os outros passam:
+   * sem o papel não há objeto dele no banco, e a falta aparece no primeiro uso.
    *
    * <p>A falta do {@code LOGIN} passa: ela só impede de conectar com o papel dono, o que nenhum
    * processo faz. A migração o assume com {@code SET ROLE}, que não pede {@code LOGIN}.
    */
-  private static void requireTheNeededAttributes(String owner, ConnectionRole.Power actual) {
+  private static void requireTheNeededAttributes(
+      String owner, ConnectionRole.@Nullable Power actual) {
     SortedSet<String> missing = new TreeSet<>(ExpectedRoleMemberships.attributesOf(owner));
-    missing.removeAll(actual.attributes());
     missing.remove("LOGIN");
+    if (actual != null) {
+      missing.removeAll(actual.attributes());
+    } else if (!missing.isEmpty()) {
+      throw new DatabaseRoleRefusedException(
+          "owner role "
+              + owner
+              + " does not exist. Check the address of the database and apply its migrations"
+              + " before starting again.");
+    }
     if (!missing.isEmpty()) {
       throw new DatabaseRoleRefusedException(
           "owner role "
