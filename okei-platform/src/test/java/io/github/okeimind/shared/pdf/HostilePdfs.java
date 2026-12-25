@@ -131,12 +131,12 @@ public final class HostilePdfs {
     return pdf.references(9, "/W[1 4 2]/Size 10", rows);
   }
 
-  static byte[] ascii(String text) {
+  public static byte[] ascii(String text) {
     return text.getBytes(StandardCharsets.ISO_8859_1);
   }
 
   /** Comprime {@code head} seguido de {@code unit} repetido, sem montar o conteúdo na memória. */
-  static byte[] deflate(byte[] head, String unit, long times) {
+  public static byte[] deflate(byte[] head, String unit, long times) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     try (DeflaterOutputStream deflater =
         new DeflaterOutputStream(out, new Deflater(Deflater.BEST_COMPRESSION), 1 << 16)) {
@@ -152,29 +152,29 @@ public final class HostilePdfs {
   }
 
   /** Escreve os objetos na ordem e guarda a posição de cada um. */
-  static final class Writer {
+  public static final class Writer {
 
     private final ByteArrayOutputStream out = new ByteArrayOutputStream();
     private final TreeMap<Integer, Integer> offsets = new TreeMap<>();
     private String trailer = "";
 
-    Writer() {
+    public Writer() {
       out.writeBytes(ascii("%PDF-1.7\n"));
     }
 
-    Writer body() {
+    public Writer body() {
       return object(1, "<</Type/Catalog/Pages 2 0 R>>")
           .object(2, "<</Type/Pages/Kids[3 0 R]/Count 1>>")
           .object(3, PAGE);
     }
 
-    Writer object(int number, String content) {
+    public Writer object(int number, String content) {
       offsets.put(number, out.size());
       out.writeBytes(ascii(number + " 0 obj\n" + content + "\nendobj\n"));
       return this;
     }
 
-    Writer stream(int number, String entries, byte[] data) {
+    public Writer stream(int number, String entries, byte[] data) {
       offsets.put(number, out.size());
       out.writeBytes(
           ascii(number + " 0 obj\n<<" + entries + "/Length " + data.length + ">>\nstream\n"));
@@ -184,19 +184,19 @@ public final class HostilePdfs {
     }
 
     /** Um objeto da tabela, sem o {@code endobj}. */
-    Writer unended(int number, String content) {
+    public Writer unended(int number, String content) {
       offsets.put(number, out.size());
       return raw(number + " 0 obj\n" + content);
     }
 
     /** O objeto continua no corpo e a tabela diz que o número está livre. */
-    Writer free(int number) {
+    public Writer free(int number) {
       offsets.remove(number);
       return this;
     }
 
     /** Fecha o arquivo e acrescenta uma revisão que redefine um objeto. */
-    byte[] update(int number, String content) {
+    public byte[] update(int number, String content) {
       int previous = out.size();
       table();
       object(number, content);
@@ -207,17 +207,17 @@ public final class HostilePdfs {
     }
 
     /** Escreve bytes que nenhuma tabela aponta. */
-    Writer raw(String text) {
+    public Writer raw(String text) {
       out.writeBytes(ascii(text));
       return this;
     }
 
-    Writer trailer(String entries) {
+    public Writer trailer(String entries) {
       trailer = entries;
       return this;
     }
 
-    byte[] table() {
+    public byte[] table() {
       int start = out.size();
       int size = offsets.lastKey() + 1;
       raw("xref\n0 " + size + "\n0000000000 65535 f \n");
@@ -229,7 +229,7 @@ public final class HostilePdfs {
       return end(start);
     }
 
-    byte[] references(int number, String entries, byte[] data) {
+    public byte[] references(int number, String entries, byte[] data) {
       int start = out.size();
       stream(number, "/Type/XRef/Root 1 0 R" + entries, data);
       return end(start);
@@ -241,7 +241,7 @@ public final class HostilePdfs {
     }
 
     /** Entradas de sete bytes para a tabela em fluxo, que fica no objeto {@code self}. */
-    byte[] rows(int self, Map<Integer, int[]> compressed) {
+    public byte[] rows(int self, Map<Integer, int[]> compressed) {
       ByteArrayOutputStream rows = new ByteArrayOutputStream();
       for (int i = 0; i <= self; i++) {
         int[] entry = {0, 0, 0};
@@ -263,7 +263,7 @@ public final class HostilePdfs {
     }
   }
 
-  static byte[] concat(byte[] first, byte[] second) {
+  public static byte[] concat(byte[] first, byte[] second) {
     byte[] all = Arrays.copyOf(first, first.length + second.length);
     System.arraycopy(second, 0, all, first.length, second.length);
     return all;

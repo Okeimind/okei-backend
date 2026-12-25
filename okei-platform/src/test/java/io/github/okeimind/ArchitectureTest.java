@@ -355,8 +355,8 @@ class ArchitectureTest {
    * identidade e o cadastro dos operadores ficam em {@code iam.operator}, usados pela ferramenta de
    * operação e pelas ferramentas internas futuras. O cliente HTTP de saída e a leitura da URL ficam
    * em {@code shared.outbound}, usados pelos webhooks. A abertura de PDF com limites fica em {@code
-   * shared.pdf}, usada por quem lê arquivo de terceiro. Só o pacote exato: os pacotes abaixo dele
-   * continuam fora da interface.
+   * shared.pdf}, e a porta que abre o arquivo de terceiro, em {@code shared.pdf.gate}. Só o pacote
+   * exato: os pacotes abaixo dele continuam fora da interface.
    */
   static final Set<String> PUBLIC_SUBPACKAGES =
       Set.of(
@@ -365,7 +365,8 @@ class ArchitectureTest {
           "api.paging",
           "iam.operator",
           "shared.outbound",
-          "shared.pdf");
+          "shared.pdf",
+          "shared.pdf.gate");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));

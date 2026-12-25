@@ -1,0 +1,80 @@
+package io.github.okeimind.shared.pdf.gate;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
+
+/** O que o guia docs/dev/pdf-de-terceiro.md precisa dizer, na seção certa, sem fixar a frase. */
+class PdfThirdPartyDocsTest {
+
+  private static String guide;
+
+  @BeforeAll
+  static void readGuide() throws IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    guide =
+        Files.readString(
+            module.toAbsolutePath().getParent().resolve("docs/dev/pdf-de-terceiro.md"),
+            StandardCharsets.UTF_8);
+  }
+
+  private static String section(String title) {
+    int start = guide.indexOf("\n## " + title + "\n");
+    assertThat(start).as(title).isPositive();
+    int end = guide.indexOf("\n## ", start + 1);
+    return end < 0 ? guide.substring(start) : guide.substring(start, end);
+  }
+
+  @Test
+  void everyEntryOfTheGateIsExplained() {
+    assertThat(section("Como abrir"))
+        .contains("PdfGate", "`admit`", "`reopen`", "`openProduced`", "`CheckedPdf.openRevision`")
+        .contains("`PdfIntake.inMemory`", "arquivo temporário", "SHA-256", "`try` com recursos");
+  }
+
+  @Test
+  void everyPropertyIsListedWithItsRange() {
+    assertThat(section("Configuração"))
+        .contains(
+            PdfGateSettings.MAX_VALUES,
+            PdfGateSettings.NAME_VOLUME,
+            PdfGateSettings.LONGEST_WAIT,
+            PdfGateSettings.OPEN_DOCUMENTS,
+            PdfGateSettings.RESERVED_HEAP)
+        .contains("10.000 a 2.000.000", "1 MB a 64 MB", "1 ms a 5 s")
+        .contains("256 MiB", "`-Xmx`");
+  }
+
+  @Test
+  void theAnswerWhenBusyAndTheMetricsAreListed() {
+    assertThat(section("Quando está ocupada"))
+        .contains("`PdfBusyException`", "`503`", "`Retry-After`", "sem fila")
+        .contains(
+            PdfGateMetrics.OPEN_DOCUMENTS,
+            PdfGateMetrics.RETAINED_NAMES,
+            PdfGateMetrics.CLEANUP_PENDING,
+            PdfGateMetrics.CLEANUPS,
+            PdfGateMetrics.WAIT,
+            PdfGateMetrics.REFUSALS);
+  }
+
+  /** O que a porta não segura fica escrito. */
+  @Test
+  void theLimitsOfTheProtectionAreDeclared() {
+    assertThat(section("Limites"))
+        .contains("que ninguém conhece ainda", "derrubar a instância", "Nenhum dado se perde");
+  }
+
+  @Test
+  void theStrictReadingItsToleranceAndItsRefusalsAreExplained() {
+    assertThat(section("Um documento, uma abertura"))
+        .contains("modo tolerante", "falta na tabela", "vale nulo", "`endobj`")
+        .contains("`startxref`", "fluxo de objetos", "`/Length`");
+    assertThat(section("Memória dos nomes")).contains("pendente", "nunca segue sem a limpeza");
+  }
+}

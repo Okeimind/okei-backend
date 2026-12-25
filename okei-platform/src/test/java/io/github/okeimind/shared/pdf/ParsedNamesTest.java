@@ -91,6 +91,8 @@ class ParsedNamesTest {
           .isBetween(Duration.ofMillis(290), Duration.ofSeconds(5));
     }
     assertThat(cleanups).hasValue(0);
+    assertThat(names.memory().waits()).isEqualTo(2);
+    assertThat(names.memory().waited()).isGreaterThan(Duration.ofMillis(580));
 
     names.close();
     assertThat(cleanups).hasValue(1);
@@ -110,7 +112,7 @@ class ParsedNamesTest {
     assertThat(cleanups).hasValue(0);
     names.close();
     assertThat(cleanups).hasValue(1);
-    assertThat(names.memory()).isEqualTo(new NameMemory(0, 0, 1));
+    assertThat(names.memory()).isEqualTo(new NameMemory(0, 0, 1, 0, Duration.ZERO));
   }
 
   /** Um documento aberto por engano de dentro de outro, em outra thread: espera só até o prazo. */

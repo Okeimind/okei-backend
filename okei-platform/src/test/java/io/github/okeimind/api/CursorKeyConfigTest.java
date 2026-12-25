@@ -8,6 +8,7 @@ import io.github.okeimind.api.paging.PagingConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.security.SecureRandom;
 import java.util.List;
 import org.junit.jupiter.api.Test;
@@ -121,6 +122,7 @@ class CursorKeyConfigTest {
         new SpringApplicationBuilder(OkeiApplication.class)
             .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
             .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
+            .properties(TestPdfGate.properties())
             .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
             .initializers(KeystoreTestSupport.inMemoryKms())
             .profiles("api")

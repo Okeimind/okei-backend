@@ -4,9 +4,58 @@ Um PDF enviado por alguém de fora é entrada hostil. Aberto sem limite, um arqu
 
 ## Como abrir
 
-`BoundedPdf.open` recebe o conteúdo por leitura de acesso aleatório, os `PdfLimits` e o cache de fluxos do PDFBox e o `NameCleanup`, e devolve o documento aberto. `checkWholeFile` confere o arquivo inteiro e é a conferência de entrada. Use `try` com recursos: o documento aberto segura a limpeza descrita abaixo.
+Todo PDF de terceiro entra pela `PdfGate`, do pacote `shared.pdf.gate`, que existe nos papéis `api`, `seal` e `validator`. O arquivo é aberto uma vez, e quem precisa do conteúdo usa o documento que ela devolve.
 
-O pacote depende só do JDK e do PDFBox e não escreve log, para poder rodar num processo filho. Na aplicação, os loggers do PDFBox e do FontBox ficam desligados, porque citam trechos do arquivo.
+```java
+try (PdfIntake intake = PdfIntake.toTempFile(maxBytes)) {
+  storage.copyTo(intake.output());
+  try (PdfUse use = gate.enter();
+      CheckedPdf pdf = use.admit(intake, ceilings)) {
+    pdf.document(); // o PDDocument, com os limites valendo
+    pdf.sha256();
+  }
+}
+```
+
+| Entrada | Para | O que faz |
+|---|---|---|
+| `admit` | Todo arquivo que chega de fora | Abre e percorre o arquivo inteiro |
+| `reopen` | O arquivo que já passou por `admit` | Exige o mesmo SHA-256, abre com os mesmos limites e pula o percurso |
+| `openProduced` | O PDF que a plataforma gerou de um documento do mesmo uso | Abre com os mesmos limites e pula o percurso |
+| `CheckedPdf.openRevision` | A revisão que uma assinatura cobre | Abre os primeiros bytes do mesmo arquivo e os percorre inteiros, porque um objeto que só a revisão antiga usa não aparece no documento final |
+
+Um `PdfUse` ocupa uma vaga até fechar e abre um documento por vez. `PdfUse`, `CheckedPdf` e a revisão são abertos com `try` com recursos.
+
+O conteúdo fica num arquivo temporário só do dono, que perde o nome no disco logo ao ser criado e some no fechamento ou na queda do processo. `PdfIntake.inMemory` é só para o envio público do `validator`, que já chega na memória, e para o PDF que o `seal` produz. `CheckedPdf.source` lê trechos dos bytes, para copiar ou resumir, e nunca devolve o arquivo inteiro.
+
+O pacote `shared.pdf` abaixo da porta depende só do JDK e do PDFBox e não escreve log, para poder rodar num processo filho. Na aplicação, os loggers do PDFBox e do FontBox ficam desligados, porque citam trechos do arquivo.
+
+## Configuração
+
+Fora do modo local todas são obrigatórias nos três papéis, sem valor padrão, e a subida recusa a que faltar ou sair da faixa.
+
+| Propriedade | Faixa | O que é |
+|---|---|---|
+| `okei.pdf.max-values` | 10.000 a 2.000.000 | Valores lidos por arquivo. Use 1.000.000 em produção |
+| `okei.pdf.name-cleanup-volume` | 1 MB a 64 MB | Nomes lidos desde a última limpeza que a deixam pendente |
+| `okei.pdf.longest-wait` | 1 ms a 5 s | Quanto uma abertura espera a limpeza pendente |
+| `okei.pdf.open-documents` | 1 ou mais | Usos ao mesmo tempo. Use 2 em `api` e `validator`; em `seal`, o número de jobs de selo simultâneos |
+| `okei.pdf.reserved-heap` | 1 MB a 1 TB | Heap que o papel precisa para todo o resto |
+
+A subida também exige que a heap do processo (`-Xmx`) comporte `reserved-heap` mais 256 MiB por uso. Os outros limites do arquivo (`PdfCeilings`) vêm de quem chama.
+
+## Quando está ocupada
+
+`enter` recusa na hora, sem fila, se não há vaga. `admit` e as outras aberturas recusam se a limpeza dos nomes demorou mais que o prazo. Nos dois casos sai `PdfBusyException`, que não diz nada sobre o arquivo: a rota responde `503` com `Retry-After`, e o job tenta de novo.
+
+| Métrica | O que mostra |
+|---|---|
+| `okei.pdf.documents.open` | PDFs abertos no processo |
+| `okei.pdf.names.retained` | Volume dos nomes lidos desde a última limpeza |
+| `okei.pdf.names.cleanup.pending` | 1 enquanto a limpeza espera os PDFs abertos |
+| `okei.pdf.names.cleanups` | Limpezas feitas |
+| `okei.pdf.gate.wait` | Aberturas que esperaram a limpeza e por quanto tempo |
+| `okei.pdf.gate.refusals` | Recusas por ocupação, com `reason` igual a `permits` ou `cleanup` |
 
 ## O que é recusado
 
@@ -25,19 +74,19 @@ A `PdfRefusedException` leva só o motivo. A exceção do PDFBox nunca vai junto
 
 O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no heap, fora do cache limitado, e reserva a linha do preditor pelo número escrito no arquivo. Por isso cada fluxo é decodificado antes com a saída contada e descartada, e só depois chega à biblioteca.
 
-`PdfLimits` tem o teto de páginas, de objetos indiretos, de valores lidos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
+`PdfCeilings`, somado ao teto de valores da porta, dá o teto de páginas, de objetos indiretos, de valores lidos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
 
-Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. Reserve 256 MiB de heap para cada documento aberto ao mesmo tempo: com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB.
+Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. São 256 MiB de heap para cada uso: com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB.
 
 O que os limites não cobrem:
 
 - Os pixels das imagens DCT, JPX, JBIG2 e CCITT, que não são decodificadas aqui.
 - O trabalho repetido: um fluxo desenhado mil vezes conta uma vez. O limite de tempo é de quem usa o documento.
-- Um arquivo que explore um caminho do PDFBox que ninguém conhece ainda. Ele pode derrubar a instância.
+- Um arquivo que explore um caminho do PDFBox que ninguém conhece ainda. Ele pode derrubar a instância. Nenhum dado se perde, e o orquestrador a sobe de novo.
 
 ## Um documento, uma abertura
 
-A leitura é estrita e o arquivo é aberto uma vez só. O modo tolerante, padrão do `Loader` do PDFBox, procura no corpo do arquivo o objeto que falta na tabela. Um arquivo pode então passar limpo na leitura estrita e mostrar outro texto, um JavaScript ou um anexo num leitor tolerante. Conferir de um jeito e abrir de outro deixa essa porta aberta; por isso quem precisa do documento usa o que já foi aberto.
+A leitura é estrita e o arquivo é aberto uma vez só. O modo tolerante, padrão do `Loader` do PDFBox, procura no corpo do arquivo o objeto que falta na tabela. Um arquivo pode então passar limpo na leitura estrita e mostrar outro texto, um JavaScript ou um anexo num leitor tolerante. Conferir de um jeito e abrir de outro deixa essa porta aberta; por isso não existe "conferir e abrir de novo".
 
 Pela mesma razão, a referência a um objeto do corpo que falta na tabela é recusada. A referência a um objeto que não existe em lugar nenhum vale nulo, como manda o formato.
 
@@ -53,7 +102,7 @@ Há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arq
 
 O PDFBox guarda num mapa estático cada nome que lê e nunca o esvazia. Sem limpeza, 200 arquivos com 20 mil nomes próprios cada deixam 579 MiB presos, aceitos ou recusados.
 
-O mapa é limpo quando o último documento aberto fecha. Com carga contínua esse instante pode não chegar: passado o volume de nomes do `NameCleanup`, a limpeza fica pendente e as aberturas novas esperam os documentos em curso, até o prazo dele. O nome repetido num arquivo conta uma vez. Vencido o prazo, a abertura sai com `PdfBusyException`, que não diz nada sobre o arquivo: o chamador responde que está ocupado e o cliente tenta de novo. A abertura nunca segue sem a limpeza. `BoundedPdf.nameMemory` devolve os documentos abertos, o volume lido desde a última limpeza e quantas houve. A revisão de um arquivo já aberto entra por `openInside`, que não espera: a limpeza pendente depende do fechamento do primeiro documento.
+O mapa é limpo quando o último documento aberto fecha. Com carga contínua esse instante pode não chegar: passado o volume configurado, a limpeza fica pendente e as aberturas novas esperam os documentos em curso, até o prazo. O nome repetido num arquivo conta uma vez. Vencido o prazo, a abertura é recusada. Ela nunca segue sem a limpeza. A revisão de um arquivo já aberto não espera, porque a limpeza depende do fechamento dele.
 
 ## Trocar a versão do PDFBox
 

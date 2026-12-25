@@ -1,5 +1,6 @@
 package io.github.okeimind.shared.pdf;
 
+import java.time.Duration;
 import org.apache.pdfbox.cos.COSName;
 
 /**
@@ -24,6 +25,8 @@ final class ParsedNames {
   private int open;
   private long retained;
   private long cleanups;
+  private long waits;
+  private long waitedNanos;
 
   ParsedNames(Runnable clear) {
     this.clear = clear;
@@ -35,8 +38,24 @@ final class ParsedNames {
    * @throws PdfBusyException se os documentos abertos não fecharem dentro do prazo
    */
   synchronized void open(NameCleanup cleanup) {
-    long deadline = System.nanoTime() + cleanup.longestWait().toNanos();
-    while (open > 0 && retained > cleanup.pendingAbove()) {
+    if (isPending(cleanup)) {
+      long start = System.nanoTime();
+      waits++;
+      try {
+        waitForCleanup(cleanup, start + cleanup.longestWait().toNanos());
+      } finally {
+        waitedNanos += System.nanoTime() - start;
+      }
+    }
+    open++;
+  }
+
+  private boolean isPending(NameCleanup cleanup) {
+    return open > 0 && retained > cleanup.pendingAbove();
+  }
+
+  private void waitForCleanup(NameCleanup cleanup, long deadline) {
+    while (isPending(cleanup)) {
       long left = deadline - System.nanoTime();
       if (left <= 0) {
         throw new PdfBusyException(PdfBusyException.Reason.CLEANUP);
@@ -48,7 +67,6 @@ final class ParsedNames {
         throw new PdfRefusedException(PdfRefusal.INTERRUPTED);
       }
     }
-    open++;
   }
 
   /**
@@ -82,7 +100,7 @@ final class ParsedNames {
   }
 
   synchronized NameMemory memory() {
-    return new NameMemory(open, retained, cleanups);
+    return new NameMemory(open, retained, cleanups, waits, Duration.ofNanos(waitedNanos));
   }
 
   /** O método do PDFBox está marcado para sair na versão 4. */

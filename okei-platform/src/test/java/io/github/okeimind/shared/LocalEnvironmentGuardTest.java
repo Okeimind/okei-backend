@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.OkeiApplication;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,8 @@ class LocalEnvironmentGuardTest {
         .profiles(profiles)
         // Sem banco: a inicialização não pode depender do Compose
         .properties("spring.flyway.enabled=false")
-        .properties(TestEnvironments.UNUSED_LOCAL_CREDENTIALS);
+        .properties(TestEnvironments.UNUSED_LOCAL_CREDENTIALS)
+        .properties(TestPdfGate.properties());
   }
 
   private static SpringApplicationBuilder withLocalAdapter(SpringApplicationBuilder builder) {
