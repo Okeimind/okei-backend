@@ -409,6 +409,17 @@ class ProfilesHealthTest {
       }
     }
 
+    /** Fora do modo local, o worker não sobe sem ela; os outros papéis nem a têm. */
+    @Test
+    void theCheckOfTheMainTriggersExistsOnlyInTheWorker() {
+      assertThat(context.getBeanDefinitionNames())
+          .filteredOn(name -> {
+            Class<?> type = context.getType(name);
+            return type != null && type.getName().contains(".ops.internal.guard.MainTriggerGuard");
+          })
+          .hasSize(profile.equals("worker") ? 3 : 0);
+    }
+
     @Test
     void trailHmacAndFieldAndImageCryptoExistOnlyInApiWorkerAndSeal() {
       int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;
@@ -537,7 +548,8 @@ class ProfilesHealthTest {
 
     /**
      * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
-     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui, nem a série
+     * dos desvios dos gatilhos, que com 0 diria que a conferência passou.
      */
     @Test
     void securityControlMetersExistOnlyInTheWorker() {
@@ -551,13 +563,16 @@ class ProfilesHealthTest {
               "okei.security.control.clock.anomaly",
               "okei.keystore.rewrite.overdue.flag",
               "okei.keystore.wal.cycle.overdue.flag",
-              "okei.privacy.destruction.verifier.findings");
+              "okei.privacy.destruction.verifier.findings",
+              "okei.main.trigger.guard.failures");
       if (profile.equals("worker")) {
         assertThat(meters).containsAll(controls);
       } else {
         assertThat(meters).doesNotContainAnyElementsOf(controls);
       }
-      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
+      assertThat(meters)
+          .noneMatch(name -> name.endsWith(".last.success"))
+          .doesNotContain("okei.main.trigger.guard.findings");
     }
 
     @Test

@@ -68,7 +68,7 @@ public final class MigratedPostgres {
    * posse do banco do contêiner. {@link #admin()} continua sendo o superusuário, para o apoio dos
    * testes.
    */
-  static MigratedPostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
+  public static MigratedPostgres migrateAsManagedAdministrator(PostgreSQLContainer container)
       throws SQLException {
     ManagedAdministrator administrator =
         ManagedAdministrator.create(container, ManagedAdministrator.MAIN_ATTRIBUTES);
@@ -149,6 +149,11 @@ public final class MigratedPostgres {
   public Connection admin() throws SQLException {
     return DriverManager.getConnection(
         container.getJdbcUrl(), container.getUsername(), container.getPassword());
+  }
+
+  /** Conexão com quem aplicou as migrações, que herda o {@code app_migrator}, dono das tabelas. */
+  Connection migrationAdministrator() throws SQLException {
+    return DriverManager.getConnection(container.getJdbcUrl(), migrationUser, migrationPassword);
   }
 
   /** Conexão com um dos papéis da migração. A senha é definida por ALTER ROLE no primeiro uso. */

@@ -10,9 +10,11 @@ O banco principal e o keystore têm cada um a sua cadeia de migrações do Flywa
 | `CREATEROLE` | A V1, a V6 e a V22 criam os papéis da aplicação. |
 | `BYPASSRLS` | O `app_bootstrap` tem `BYPASSRLS`, e só quem tem o atributo o dá a outro papel. |
 
-`SUPERUSER` não é preciso. O administrador do Compose local e o dos contêineres de teste são superusuários, e a mesma cadeia passa com eles.
+`SUPERUSER` não é preciso, e fora do ambiente local o administrador não pode tê-lo, nem ter `SET` ou `ALTER SYSTEM` no parâmetro `session_replication_role`, direto ou por filiação. Com qualquer um deles, uma sessão grava sem disparar os gatilhos. O `worker` confere isso no dono do banco, nos membros diretos do `app_migrator` e nos papéis da aplicação, e acusa o desvio no item `role` (`docs/dev/gatilhos-do-banco.md`).
 
-Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco. Se um ambiente não os der, ele não serve sem uma revisão da arquitetura.
+O administrador do Compose local e o dos contêineres de teste são superusuários, e a mesma cadeia passa com eles. No ambiente local o `worker` sobe e registra `main_trigger_changed: table none fails role`, que ali é esperado.
+
+Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco, sem superusuário e sem o privilégio no `session_replication_role`, próprio ou de um papel do ambiente de que ele seja membro. Se um ambiente não os der, ele não serve sem uma revisão da arquitetura.
 
 ## Pré-condições do administrador do keystore
 

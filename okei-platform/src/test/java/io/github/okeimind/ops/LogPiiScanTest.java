@@ -950,6 +950,40 @@ class LogPiiScanTest {
   }
 
   /**
+   * Conferência dos gatilhos do banco principal com um gatilho a mais, um trocado, uma função
+   * alterada e a leitura do catálogo com erro. Quem altera o banco escolhe os nomes, o corpo e o
+   * dono: nada disso, nem o hash do corpo, chega ao log, à métrica ou ao resultado, que têm só a
+   * tabela e o item.
+   */
+  @Test
+  void mainTriggerGuardLeavesNoDefinitionBodyHashOrObjectNameInLogsOrMetrics() {
+    io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan scan =
+        io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan.run();
+
+    assertThat(scan.canaries).hasSize(9);
+    assertThat(String.join("", scan.read))
+        .as("controle: os canários chegam à conferência")
+        .contains(scan.canaries.values());
+    String output =
+        String.join("", scan.lines) + String.join("", scan.metrics) + String.join("", scan.results);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("database text found").isEmpty();
+    assertThat(output).doesNotContainPattern("[0-9a-f]{64}").doesNotContain("search_path");
+    assertThat(String.join("", scan.lines))
+        .contains("main_trigger_changed: table audit_event fails trigger")
+        .contains("main_trigger_changed: table outbox_event fails trigger")
+        .contains("main_trigger_changed: table control_run fails trigger_function")
+        .contains("main_trigger_changed: table other fails rule")
+        .contains("main_trigger_changed: table none fails role")
+        .contains("main trigger guard failed: failure=java.sql.SQLException");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
    * Job em três fases, com o valor da primeira fase na mensagem da exceção de cada fase: sucesso,
    * falha em cada uma, repetição, lease que não confere e falha que sobe do {@code COMMIT}. A fila
    * registra o id, o tipo, a tentativa e a classe do erro. O valor não chega ao log, ao erro

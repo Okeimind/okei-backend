@@ -2288,6 +2288,52 @@ class ArchitectureTest {
 
   // Código de produção
 
+  /**
+   * Regra 26: a conferência dos gatilhos do banco principal ({@code ops.internal.guard}) lê só o
+   * catálogo. Da aplicação, usa o próprio pacote, o gauge da última conclusão e a lista fixa dos
+   * papéis; nenhum repositório, módulo de negócio ou contexto de tenant. O SQL do próprio pacote
+   * fica com o {@code TenantSqlScanTest}.
+   */
+  static ArchRule triggerGuardUsesNothingThatReadsTables(String root) {
+    String guard = root + ".ops.internal.guard";
+    Set<String> allowed =
+        Set.of(root + ".shared.LastSuccessGauge", root + ".shared.ExpectedRoleMemberships");
+    return classes()
+        .that()
+        .resideInAPackage(guard)
+        .should()
+        .onlyDependOnClassesThat(
+            describe(
+                "are outside the application, in the guard package or in the fixed list",
+                (JavaClass type) -> {
+                  JavaClass target = type.getBaseComponentType();
+                  return !isUnder(root, target.getPackageName())
+                      || target.getPackageName().equals(guard)
+                      || allowed.contains(target.getName());
+                }));
+  }
+
+  /**
+   * Regra 27: só a conferência usa a lista fixa dos gatilhos ({@code MainTriggers}). A lista traz o
+   * nome de tabelas que uma regra reserva a um repositório, e passa por ela por não chegar ao JDBC;
+   * outra classe que a lesse abriria esse caminho.
+   */
+  static ArchRule onlyTheTriggerGuardUsesTheListOfTriggers(String root) {
+    String guard = root + ".ops.internal.guard";
+    String list = guard + ".MainTriggers";
+    return noClasses()
+        .that()
+        .resideOutsideOfPackage(guard)
+        .should()
+        .dependOnClassesThat(
+            describe(
+                "are the list of the trigger guard",
+                (JavaClass type) -> {
+                  String name = type.getName();
+                  return name.equals(list) || name.startsWith(list + "$");
+                }));
+  }
+
   static Stream<Named<ArchRule>> productionRules() {
     return Stream.of(
         Named.of("module boundaries", modulesUseOnlyThePublicInterfaceOfOtherModules(ROOT)),
@@ -2338,6 +2384,8 @@ class ArchitectureTest {
         Named.of("no transactional event listener", noTransactionalEventListener(ROOT)),
         Named.of("no transactional application listener", noTransactionalApplicationListener(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
+        Named.of("trigger guard only on the catalog", triggerGuardUsesNothingThatReadsTables(ROOT)),
+        Named.of("trigger list only in the guard", onlyTheTriggerGuardUsesTheListOfTriggers(ROOT)),
         Named.of(
             "ops.cli actor only through the operator identity",
             opsToolDeclaresNoActorAndAppendsOnlyThroughTheOperatorIdentity(ROOT)));
@@ -2553,10 +2601,21 @@ class ArchitectureTest {
             base + "webhooks.internal.outbox.OutboxRows"));
   }
 
+  /**
+   * Só o repositório acessa a tabela pelo nome. A lista dos gatilhos esperados também a cita, como
+   * rótulo do que lê no catálogo, e por isso não pode chegar ao JDBC.
+   */
   @Test
   void onlyTheOutboxRepositoryNamesTheOutboxTable() {
+    String triggerList = "io.github.okeimind.ops.internal.guard.MainTriggers";
     assertThat(classesNamingTheOutboxTable(production))
-        .containsExactly("io.github.okeimind.webhooks.internal.outbox.OutboxRepository");
+        .containsExactly(
+            triggerList, "io.github.okeimind.webhooks.internal.outbox.OutboxRepository");
+    assertThat(production.get(triggerList).getDirectDependenciesFromSelf())
+        .extracting(dependency -> dependency.getTargetClass().getPackageName())
+        .isNotEmpty()
+        .noneMatch(name -> name.startsWith("java.sql") || name.startsWith("javax.sql"))
+        .noneMatch(name -> name.startsWith("org.springframework"));
     String base = FIXTURES + ".outboxsql.";
     assertThat(classesNamingTheOutboxTable(fixtures("outboxsql")))
         .containsExactly(
@@ -2658,6 +2717,26 @@ class ArchitectureTest {
             base + "verify.WormComparingVerifier> via <" + base + "internal.WormLookup",
             base + "verify.RemoteVerifier> via <" + base + "internal.RemoteLookup"),
         List.of(base + "verify.OfflineVerifier"));
+  }
+
+  @Test
+  void triggerGuardUsingARepositoryOrTheQueueIsRejected() {
+    String base = FIXTURES + ".triggerguard.ops.internal.guard.";
+    assertViolations(
+        triggerGuardUsesNothingThatReadsTables(FIXTURES + ".triggerguard"),
+        fixtures("triggerguard"),
+        List.of(base + "ConclusionReadingGuard", base + "QueueReadingGuard"),
+        List.of(base + "CatalogGuard"));
+  }
+
+  @Test
+  void readingTheListOfTriggersOutsideTheGuardIsRejected() {
+    String base = FIXTURES + ".triggerguard.ops.internal.";
+    assertViolations(
+        onlyTheTriggerGuardUsesTheListOfTriggers(FIXTURES + ".triggerguard"),
+        fixtures("triggerguard"),
+        List.of(base + "jobs.TriggerListReader", base + "jobs.TriggerRowsReader"),
+        List.of(base + "guard.CatalogGuard"));
   }
 
   @Test
