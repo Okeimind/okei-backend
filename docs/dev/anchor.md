@@ -193,7 +193,7 @@ Os alertas acima saem do próprio job, e um job que não roda não emite nada. P
 | Ciclo de WAL do keystore | `okei.keystore.wal.cycle.last.success` | nenhum | Na conclusão do ciclo | O `succeeded_at` gravado no keystore |
 | Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação agendada que lê todas as fontes, com ou sem achado | O `concluded_at` na `control_run` |
 
-A conferência dos gatilhos do banco principal publica o `okei.main.trigger.guard.last.success`, sem rótulo. Ela roda em toda subida, não grava na `control_run` e não entra no contador de relógio desta seção (`docs/dev/gatilhos-do-banco.md`).
+A conferência dos gatilhos do banco principal publica o `okei.main.trigger.guard.last.success`, sem rótulo. Ela roda em toda subida, não grava na `control_run` e não entra no contador de relógio desta seção. No alerta de idade abaixo, o teto dela é de 27 h (`docs/dev/gatilhos-do-banco.md`).
 
 Execução que falha, para, é interrompida ou não tem nada a fazer não mexe no valor. A rodada do checkpoint que termina em `IDLE` também não: com cabeça nova ou com o batimento, um checkpoint sai pelo menos de hora em hora, e é a gravação que se mede. O checkpoint achado no banco e conferido com a WORM, gravado por outra instância ou regravado depois de uma queda, conta com o `created_at` dele. Um `created_at` no futuro não é publicado: até ele passar nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
 

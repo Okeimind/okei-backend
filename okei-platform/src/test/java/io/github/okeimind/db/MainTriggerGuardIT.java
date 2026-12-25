@@ -8,6 +8,9 @@ import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Finding;
 import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Item;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -18,6 +21,8 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -919,6 +924,106 @@ class MainTriggerGuardIT {
       superuser(List.of("DROP ROLE second_admin"));
     }
     assertThat(verify()).as("desfeito o desvio").isEmpty();
+  }
+
+  /** O dono do banco é conferido por ser o dono: aqui ele não migra e não está em lista nenhuma. */
+  @Test
+  void theOwnerOfTheDatabaseThatIsNotAMemberOfTheOwnerOfTheTablesIsFlagged() throws SQLException {
+    String owner = "ALTER DATABASE " + POSTGRES.getDatabaseName() + " OWNER TO ";
+    try {
+      superuser(
+          List.of(
+              "CREATE ROLE database_owner NOLOGIN",
+              "GRANT SET ON PARAMETER session_replication_role TO database_owner"));
+      assertThat(
+              asSuperuser("SELECT pg_has_role('database_owner', 'app_migrator', 'MEMBER')::text"))
+          .containsExactly("false");
+      assertThat(verify()).as("com o privilégio, antes de ser dono").isEmpty();
+
+      superuser(List.of(owner + "database_owner"));
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+    } finally {
+      superuser(
+          List.of(
+              owner + database.migrationUser(),
+              "REVOKE SET ON PARAMETER session_replication_role FROM database_owner",
+              "DROP ROLE database_owner"));
+    }
+    assertThat(verify()).as("desfeito o desvio").isEmpty();
+  }
+
+  private static List<String> asSuperuser(String sql) throws SQLException {
+    try (Connection superuser = database.admin()) {
+      return EnvelopeFixtures.strings(superuser, sql);
+    }
+  }
+
+  private static final List<String> PRIVILEGE_WITHOUT_INHERITANCE =
+      List.of(
+          "CREATE ROLE replica_holder NOLOGIN",
+          "GRANT SET ON PARAMETER session_replication_role TO replica_holder",
+          "GRANT replica_holder TO app_worker WITH INHERIT FALSE, SET TRUE");
+  private static final List<String> WITHOUT_THE_HOLDER =
+      List.of(
+          "REVOKE SET ON PARAMETER session_replication_role FROM replica_holder",
+          "DROP ROLE replica_holder");
+
+  /** O dano deste caminho está nos casos acima; aqui, o que o banco responde sobre o membro. */
+  @Test
+  void theMemberForWhichTheDatabaseAnswersNoIsFlaggedThroughTheRoleItCanTake() throws SQLException {
+    try {
+      superuser(PRIVILEGE_WITHOUT_INHERITANCE);
+      assertThat(
+              asSuperuser(
+                  "SELECT has_parameter_privilege('app_worker', 'session_replication_role',"
+                      + " 'SET')::text"))
+          .containsExactly("false");
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+    } finally {
+      superuser(WITHOUT_THE_HOLDER);
+    }
+  }
+
+  /** A consulta que o guia dá ao administrador para achar o papel, com o texto lido do guia. */
+  private static List<String> rolesFoundByTheGuide() throws SQLException, IOException {
+    Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
+    String guide =
+        Files.readString(
+            module.toAbsolutePath().getParent().resolve("docs/dev/gatilhos-do-banco.md"));
+    Matcher blocks = Pattern.compile("```sql\n(.*?);\n```", Pattern.DOTALL).matcher(guide);
+    List<String> queries =
+        blocks
+            .results()
+            .map(block -> block.group(1))
+            .filter(sql -> sql.contains("has_parameter_privilege"))
+            .toList();
+    assertThat(queries).hasSize(1);
+    try (Connection administrator = database.migrationAdministrator()) {
+      return EnvelopeFixtures.strings(
+          administrator,
+          "SELECT concat_ws(' ', papel, vem_de, superusuario, set, alter_system) FROM ("
+              + queries.getFirst()
+              + ") found");
+    }
+  }
+
+  @Test
+  void theQueryOfTheGuideNamesTheRoleAndWhereThePrivilegeComesFrom() throws Exception {
+    assertThat(rolesFoundByTheGuide()).as("sem desvio").isEmpty();
+    try {
+      superuser(PRIVILEGE_WITHOUT_INHERITANCE);
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+      assertThat(rolesFoundByTheGuide()).containsExactly("app_worker replica_holder f t f");
+    } finally {
+      superuser(WITHOUT_THE_HOLDER);
+    }
+    try {
+      superuser(List.of("ALTER ROLE app_api SUPERUSER"));
+      assertThat(rolesFoundByTheGuide()).contains("app_api app_api t t t");
+    } finally {
+      superuser(List.of("ALTER ROLE app_api NOSUPERUSER"));
+    }
+    assertThat(rolesFoundByTheGuide()).as("desfeito o desvio").isEmpty();
   }
 
   /** {@code ALTER SYSTEM} não vale na sessão, mas muda o padrão de todas. */

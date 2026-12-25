@@ -54,6 +54,8 @@ class MainTriggerGuardDocsTest {
         .contains("O 0 só sai de uma rodada que leu os quatro itens")
         .contains("os desvios dos outros saem do mesmo jeito")
         .contains("Fora do modo local, o `worker` não sobe sem a conferência")
+        .contains("A rodada que nem começa não conta em `failures`", "com teto de 27 h")
+        .contains("`papel` é o que a conferência acusa", "`vem_de`")
         .contains("`spring.autoconfigure.exclude` não a tira", "`MainTriggerGuardJob`");
   }
 
@@ -78,6 +80,7 @@ class MainTriggerGuardDocsTest {
         .contains("A troca da tabela por uma cópia")
         .contains("A herança (`INHERITS`), a definição das colunas e as políticas de RLS")
         .contains("As restrições e os grants das mesmas tabelas", "outro esquema")
+        .contains("chega ao `app_migrator` a dois saltos ou mais")
         .contains("### Por que não `ENABLE ALWAYS`", "replicação lógica")
         .contains("já é superusuário ou recebeu de um o privilégio");
   }
@@ -95,6 +98,7 @@ class MainTriggerGuardDocsTest {
         .contains("| `outbox_event` | Nada.", "| `control_run` | Nada.")
         .contains("`signature_field`, `file` | Nada.", "`audit_anchor_halt_ack` | Nada acusa")
         .contains("A verificação completa não é agendada")
+        .contains("mede pelo `genTime` da linha do banco, e não por uma data lida da WORM")
         .contains(MainTriggerExpectations.TABLES.stream().map(name -> "`" + name + "`").toList());
   }
 

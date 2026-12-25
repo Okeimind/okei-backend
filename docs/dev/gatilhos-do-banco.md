@@ -39,11 +39,32 @@ Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configu
 | `okei.main.trigger.guard.failures` | contador | nenhum; rodadas em que alguma leitura falhou |
 | `okei.main.trigger.guard.last.success` | gauge | nenhum; instante da última conferência concluída, com ou sem achado |
 
-Cada achado sai também numa linha de log `ERROR`, `main_trigger_changed: table <tabela> fails <item>`. Nem o log nem a métrica trazem a definição, o corpo, o hash ou o nome do objeto alterado, que é escolhido por quem altera. Para ver o que mudou, compare o catálogo (`\d+ <tabela>`, que mostra também as regras, e `\sf <função>` no `psql`) com a migração. Para as regras de tabelas fora da lista, consulte `pg_rules`; para os papéis, `\du` e `\dconfig+ session_replication_role`.
+Cada achado sai também numa linha de log `ERROR`, `main_trigger_changed: table <tabela> fails <item>`. Nem o log nem a métrica trazem a definição, o corpo, o hash ou o nome do objeto alterado, que é escolhido por quem altera. Para ver o que mudou, compare o catálogo (`\d+ <tabela>`, que mostra também as regras, e `\sf <função>` no `psql`) com a migração. Para as regras de tabelas fora da lista, consulte `pg_rules`.
+
+O achado do item `role` também não traz o nome do papel. Para saber qual é, o administrador roda no banco principal:
+
+```sql
+SELECT r.rolname AS papel, s.rolname AS vem_de, s.rolsuper AS superusuario,
+       has_parameter_privilege(s.oid, 'session_replication_role', 'SET') AS set,
+       has_parameter_privilege(s.oid, 'session_replication_role', 'ALTER SYSTEM') AS alter_system
+  FROM pg_roles r
+  JOIN pg_roles s ON pg_has_role(r.oid, s.oid, 'MEMBER')
+ WHERE (r.rolname LIKE 'app\_%'
+        OR r.oid = (SELECT datdba FROM pg_database WHERE datname = current_database())
+        OR EXISTS (SELECT 1 FROM pg_auth_members m
+                    WHERE m.member = r.oid AND m.roleid = 'app_migrator'::regrole))
+   AND (s.rolsuper
+        OR has_parameter_privilege(s.oid, 'session_replication_role', 'SET, ALTER SYSTEM'))
+ ORDER BY 1, 2;
+```
+
+`papel` é o que a conferência acusa, e `vem_de` é ele mesmo ou o papel de que ele é membro e que tem o privilégio. Um superusuário aparece como membro de todos, e a linha que importa é a dele com ele mesmo. O `MainTriggerGuardIT` roda esta consulta com o texto daqui.
 
 Os quatro itens são lidos cada um com a própria consulta e a própria conexão. Se a leitura de um falha, os desvios dos outros saem do mesmo jeito, na métrica e no log, e a rodada conta uma vez em `failures`, sem avançar o `last.success`. A falha sai no log pela classe da exceção e não derruba o `worker`; a rodada seguinte tenta de novo.
 
 O 0 só sai de uma rodada que leu os quatro itens. Antes da primeira, e depois de uma que falhou, as séries sem desvio não existem: a ausência quer dizer que não há resposta. O desvio já apontado num item que a rodada não leu continua em 1.
+
+A rodada que nem começa não conta em `failures`: a trava presa numa data futura, o banco que não responde ao pedido da trava ou o agendador parado deixam o contador em 0 e as séries sem valor novo. Quem mostra isso é a idade do `last.success`, com teto de 27 h, como nos outros controles diários: o intervalo de 24 h mais 3 h de folga. Enquanto o processo não concluiu nenhuma, a série não existe, e a regra usa a idade da subida (`docs/dev/anchor.md`, seção "Última execução concluída de cada controle").
 
 O `last.success` só existe depois da primeira conclusão do processo: a conferência não grava nada no banco, e por isso roda em toda subida. Com mais de uma instância, cada uma publica o que ela mesma viu, e basta uma com 1 para haver desvio. A regra do alerta fica no monitoramento, fora deste código, e ainda não está configurada.
 
@@ -80,6 +101,7 @@ Durante a implantação, um `worker` da versão anterior acusa a definição nov
 - A troca da tabela por uma cópia com o mesmo nome, outros dados e os mesmos gatilhos recriados. A conferência compara nomes e definições.
 - A herança (`INHERITS`), a definição das colunas e as políticas de RLS. A linha gravada direto numa tabela filha não passa pelos gatilhos da tabela mãe e aparece em quem lê a mãe sem `ONLY`, como fazem hoje as leituras da trilha. Esta conferência não lê nenhuma das três.
 - O que um superusuário de fora da lista de papéis faz sem mudar a definição. Com `session_replication_role = replica`, os gatilhos não disparam na sessão dele, e o catálogo continua igual. Ele também pode deixar o parâmetro gravado num papel ou no banco (`ALTER ROLE ... SET`, `ALTER DATABASE ... SET`) ou na configuração do servidor, e a conferência não lê essas configurações.
+- O papel de fora da lista que chega ao `app_migrator` a dois saltos ou mais. O item `role` olha os membros diretos. Com `SET` no `session_replication_role`, um papel desses põe a sessão em `replica` e grava ou apaga como dono das tabelas. O privilégio no parâmetro só um superusuário dá, antes.
 - A função de outro esquema chamada por uma da lista. As da lista têm `search_path` fixo e hoje só chamam `public` e `pg_catalog`.
 - As restrições e os grants das mesmas tabelas. Esta conferência não os lê; os testes da compilação conferem os das migrações, como fazem com as políticas de RLS.
 - O próprio `worker` parado ou trocado. A idade do `last.success` é o que mostra a conferência que deixou de rodar.
@@ -96,7 +118,7 @@ Quem faz isso é o dono das tabelas ou o administrador, que também reescreve as
 | `outbox_event` | Nada. A entrega que confere o evento da trilha antes de cada envio ainda não existe |
 | `control_run` | Nada. O dado falso só afeta o alerta de idade dos controles |
 
-A verificação completa não é agendada: alguém a roda. A conferência diária da âncora compara com a WORM só os checkpoints, e não relê os eventos.
+A verificação completa não é agendada: alguém a roda. A conferência diária da âncora compara com a WORM só o conteúdo dos checkpoints, e não relê os eventos. A lacuna entre eles ela mede pelo `genTime` da linha do banco, e não por uma data lida da WORM: quem altera a linha muda também essa medida, e o que acusa a alteração é a comparação do conteúdo.
 
 ### Por que não `ENABLE ALWAYS`
 
