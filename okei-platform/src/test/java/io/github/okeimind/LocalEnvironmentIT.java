@@ -21,6 +21,7 @@ import io.github.okeimind.shared.outbound.TestOutbound;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
 import io.github.okeimind.testing.LocalProjectOwnership;
+import io.github.okeimind.testing.MachineCredentialsFilter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.ByteArrayInputStream;
 import java.io.InputStream;
@@ -101,7 +102,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
-    properties = TestEnvironments.LOCAL)
+    properties = {TestEnvironments.LOCAL, MachineCredentialsFilter.USE_MACHINE_CREDENTIALS})
 @ActiveProfiles("local")
 class LocalEnvironmentIT {
 
@@ -198,6 +199,7 @@ class LocalEnvironmentIT {
         new java.util.ArrayList<>(
             List.of(
                 "--" + TestEnvironments.LOCAL,
+                "--" + MachineCredentialsFilter.USE_MACHINE_CREDENTIALS,
                 "--server.address=127.0.0.1",
                 "--server.port=0",
                 "--okei.jobs.poll-interval=1h"));
@@ -350,7 +352,11 @@ class LocalEnvironmentIT {
   @Test
   void opsToolConnectsAsTheOpsRoleAndProvisionsInTheComposeDatabase() throws Exception {
     java.util.function.Consumer<org.springframework.boot.builder.SpringApplicationBuilder> local =
-        builder -> builder.profiles("local").properties(TestEnvironments.LOCAL);
+        builder ->
+            builder
+                .profiles("local")
+                .properties(
+                    TestEnvironments.LOCAL, MachineCredentialsFilter.USE_MACHINE_CREDENTIALS);
     try (var context = io.github.okeimind.ops.cli.OpsToolHarness.openWith(local);
         Connection connection = context.getBean(DataSource.class).getConnection();
         Statement statement = connection.createStatement();
