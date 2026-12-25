@@ -105,6 +105,37 @@ class PrefixBucketTest {
     }
   }
 
+  /**
+   * O ataque que somava as cotas das redes: 50 linhas novas por minuto e, em cada minuto, todas as
+   * redes com linha usando a cota inteira, mais outras sem linha.
+   */
+  @Test
+  void fiftyNewRowsPerMinuteNeverAddUpToMoreThanTheQuotaOfTheBlock() {
+    int perMinute = perMinute(BucketClass.PUBLIC_SIGN);
+    Map<String, String> fifty =
+        Map.of(property(BucketClass.PUBLIC_SIGN, "max-new-buckets-per-minute.ipv6"), "50");
+    try (MemoryLimiters defaults = new MemoryLimiters(fifty)) {
+      for (int minute = 1; minute <= 5; minute++) {
+        int passed = 0;
+        for (int round = 0; round < perMinute; round++) {
+          passed += defaults.passed(BucketClass.PUBLIC_SIGN, BLOCK, 50 * minute + 50);
+        }
+        assertThat(passed).as("minute %d", minute).isEqualTo(1_920);
+        defaults.clock.advance(Duration.ofMinutes(1));
+      }
+    }
+  }
+
+  /** Sem o banco, 4.000 requisições de redes diferentes não passam da cota do bloco. */
+  @Test
+  void fourThousandRequestsWithTheStoreDownStayWithinTheQuotaOfTheBlock() {
+    try (MemoryLimiters defaults = new MemoryLimiters(Map.of())) {
+      defaults.down = true;
+
+      assertThat(defaults.passed(BucketClass.PUBLIC_SIGN, BLOCK, 4_000)).isEqualTo(1_920);
+    }
+  }
+
   /** Com o banco fora do ar e o mapa local cheio, a página de assinatura não fica sem limite. */
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")

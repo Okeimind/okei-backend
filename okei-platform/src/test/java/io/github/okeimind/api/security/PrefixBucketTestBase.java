@@ -13,15 +13,13 @@ import org.springframework.test.context.TestPropertySource;
 
 /**
  * Base dos testes do balde por bloco de 48 bits pelo servidor real e com o banco, com o teto de
- * linhas novas do IPv6 em 5 por classe. O fator do bloco é 16, e não o padrão, para um ataque caber
- * em 1.100 requisições; o padrão fica com o {@link PrefixBucketAggregateIT}. O endereço do cliente
- * chega no {@code X-Forwarded-For} de um proxy confiável, que aqui é a própria máquina.
+ * linhas novas do IPv6 em 5 por classe e o fator do bloco no padrão. O endereço do cliente chega no
+ * {@code X-Forwarded-For} de um proxy confiável, que aqui é a própria máquina.
  */
 @Import({TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
     properties = {
       "okei.ratelimit.trusted-proxies=127.0.0.0/8,::1/128",
-      "okei.ratelimit.prefix-bucket-factor=16",
       "okei.ratelimit.public-routes.token-and-otp.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv6=5",
@@ -32,10 +30,7 @@ import org.springframework.test.context.TestPropertySource;
 abstract class PrefixBucketTestBase extends ApiTestBase {
 
   static final int CEILING = 5;
-  static final int FACTOR = 16;
-
-  /** Redes de 64 bits de cada ataque, mais do que as 1.000 linhas novas do teto padrão. */
-  static final int ATTACK = 1_100;
+  static final int FACTOR = 64;
 
   /** Uma rota de cada classe por endereço, com o valor por minuto dela. */
   enum Route {
@@ -63,6 +58,14 @@ abstract class PrefixBucketTestBase extends ApiTestBase {
     /** As requisições seguidas que o balde de um bloco aprova. */
     int blockQuota() {
       return FACTOR * perMinute;
+    }
+
+    /**
+     * As requisições de um ataque, cada uma de uma rede de 64 bits: mais do que o bloco aprova e do
+     * que as 1.000 linhas novas do teto padrão.
+     */
+    int attack() {
+      return Math.max(1_100, blockQuota() + 100);
     }
   }
 

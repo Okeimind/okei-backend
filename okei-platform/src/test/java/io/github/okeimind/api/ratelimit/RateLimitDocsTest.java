@@ -61,6 +61,7 @@ class RateLimitDocsTest {
         .contains("No modo degradado")
         .contains("A recusa de um balde não gasta a ficha do outro")
         .contains("sem consultar o banco")
+        .contains("Um banco lento não esvazia o bloco sozinho")
         .contains("a maior das duas esperas")
         .contains("`okei.ratelimit.prefix-bucket-factor` (" + factor + ") vezes a cota da classe")
         .contains("operadora móvel")
@@ -84,6 +85,23 @@ class RateLimitDocsTest {
     assertThat(AddressRateLimitProperties.DEFAULT_PREFIX_BUCKET_MAX_KEYS).isEqualTo(10_000);
   }
 
+  /** O volume que mantém o mapa cheio sai dos padrões: todos os blocos, no ritmo em que enchem. */
+  @Test
+  void theVolumeThatKeepsTheMapFullFollowsTheDefaults() {
+    AddressRateLimitProperties defaults = AddressRateLimitPropertiesTest.bound(Map.of());
+    String section = section("### O que o balde do bloco não resolve");
+
+    assertThat(section)
+        .contains("cerca de " + volume(defaults, PublicRouteClass.SIGN) + " mil requisições por")
+        .contains(volume(defaults, PublicRouteClass.VALIDATE_BY_CODE) + " mil no validador por")
+        .contains(volume(defaults, PublicRouteClass.VALIDATE_BY_FILE) + " mil no envio de arquivo");
+  }
+
+  private static long volume(AddressRateLimitProperties defaults, PublicRouteClass routeClass) {
+    long perMinute = defaults.policyOf(routeClass).perMinute() * defaults.prefixBucketFactor();
+    return perMinute * defaults.prefixBucketMaxKeysOf(routeClass) / 60 / 1_000;
+  }
+
   private static String thousands(int number) {
     return String.format(Locale.GERMANY, "%,d", number);
   }
@@ -105,8 +123,12 @@ class RateLimitDocsTest {
         .contains("também em assinar")
         .contains("também com linha, depois de o bloco gastar 64 vezes a cota da classe")
         .contains("Quem tem muitos `/48` tem um balde em cada um, e pode encher o mapa")
+        .contains("só com o balde dela, sem o limite do bloco")
+        .contains("Esses números são contas com os valores padrão, e não medidas")
+        .contains("O alerta sobre `result=prefix_full` fica com a operação")
         .contains("Cada instância tem o seu mapa")
-        .contains("Contra muitos `/48` e com muitas instâncias, a proteção é a de borda");
+        .contains(
+            "Contra esse volume, muitos `/48` e com muitas instâncias, a proteção é a de borda");
     assertThat(section("## Teto de linhas novas por endereço")).contains("a proteção é a de borda");
   }
 

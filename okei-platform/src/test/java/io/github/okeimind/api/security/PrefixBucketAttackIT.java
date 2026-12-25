@@ -29,19 +29,19 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
     assertThat(served(route, known)).isTrue();
 
     // As quatro primeiras redes ocupam o que resta do teto, e também gastam do bloco.
-    assertThat(served(route, ATTACKER, ATTACK)).isEqualTo(route.blockQuota());
+    assertThat(served(route, ATTACKER, route.attack())).isEqualTo(route.blockQuota());
     assertThat(db.rateLimitBucketKeys()).hasSize(CEILING);
-    HttpResponse<String> refused = send(route, network(ATTACKER, ATTACK));
+    HttpResponse<String> refused = send(route, network(ATTACKER, route.attack()));
     assertThat(refused.statusCode()).isEqualTo(429);
     assertThat(refused.headers().firstValue("Retry-After")).contains("1");
     assertThat(served(route, network(ATTACKER, 0))).as("a network with a row").isFalse();
 
-    // Uma rede nova de outro bloco tem a cota inteira do bloco dela.
+    // Uma rede nova de outro bloco, sem linha, passa só com o balde do bloco dela.
     int served = 0;
     for (int i = 0; i < VISITS; i++) {
       served += served(route, network(VISITOR, 0)) ? 1 : 0;
     }
-    assertThat(served).isEqualTo(Math.min(VISITS, route.blockQuota()));
+    assertThat(served).isEqualTo(VISITS);
 
     // Trezentos IPv4 novos, uma requisição de cada.
     for (int i = 0; i < VISITS; i++) {
@@ -65,12 +65,16 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
     assertThat(served(route, known)).isFalse();
 
     // A credencial correta passa também de dentro do bloco esgotado.
-    assertThat(served(route, network(ATTACKER, ATTACK))).isFalse();
+    assertThat(served(route, network(ATTACKER, route.attack()))).isFalse();
     HttpResponse<String> authenticated =
         http.send(
             "GET",
             "/v1/test/baits",
-            Map.of("X-Forwarded-For", network(ATTACKER, ATTACK), "Authorization", bearer(f.x1Key)),
+            Map.of(
+                "X-Forwarded-For",
+                network(ATTACKER, route.attack()),
+                "Authorization",
+                bearer(f.x1Key)),
             null);
     assertThat(authenticated.statusCode()).isEqualTo(200);
   }
@@ -88,9 +92,7 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
 
     for (Route other : Route.values()) {
       if (other != attacked) {
-        assertThat(served(other, ATTACKER, other.blockQuota()))
-            .as(other.name())
-            .isEqualTo(other.blockQuota());
+        assertThat(served(other, ATTACKER, VISITS)).as(other.name()).isEqualTo(VISITS);
       }
     }
   }

@@ -32,11 +32,10 @@ class PrefixBucketCarrierIT extends PrefixBucketTestBase {
   void devicesOfACarrierShareTheQuotaOfTheBlock(Route route) {
     int quota = route.blockQuota();
 
-    assertThat(served(route, CARRIER, DEVICES)).isEqualTo(Math.min(DEVICES, quota));
+    assertThat(served(route, CARRIER, DEVICES)).isEqualTo(DEVICES);
 
-    int rest = Math.max(0, quota - DEVICES);
-    for (int i = 0; i < rest; i++) {
-      assertThat(served(route, network(CARRIER, i))).as("second round %d", i + 1).isTrue();
+    for (int i = DEVICES; i < quota; i++) {
+      assertThat(served(route, network(CARRIER, i % DEVICES))).as("request %d", i + 1).isTrue();
     }
     assertThat(served(route, network(CARRIER, 0))).isFalse();
     assertThat(served(route, network(CARRIER, DEVICES))).isFalse();
@@ -46,9 +45,9 @@ class PrefixBucketCarrierIT extends PrefixBucketTestBase {
   @EnumSource
   void anAttackFromTheNeighborBlockTakesNothingFromTheCarrier(Route route) {
     int quota = route.blockQuota();
-    assertThat(served(route, ATTACKER, ATTACK)).isEqualTo(quota);
+    assertThat(served(route, ATTACKER, route.attack())).isEqualTo(quota);
 
-    assertThat(served(route, CARRIER, DEVICES)).isEqualTo(Math.min(DEVICES, quota));
+    assertThat(served(route, CARRIER, DEVICES)).isEqualTo(DEVICES);
   }
 
   @ParameterizedTest
@@ -57,6 +56,6 @@ class PrefixBucketCarrierIT extends PrefixBucketTestBase {
     int quota = route.blockQuota();
     assertThat(served(route, CARRIER, quota + 1)).isEqualTo(quota);
 
-    assertThat(served(route, ATTACKER, ATTACK)).isEqualTo(quota);
+    assertThat(served(route, ATTACKER, DEVICES)).isEqualTo(DEVICES);
   }
 }
