@@ -45,10 +45,15 @@ class CiWorkflowTest {
           + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
           + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
 
-  /** As opções do gitleaks para o git log, mais a que mostra o diff dos merges. */
-  static final String GITLEAKS_COMMAND =
-      "gitleaks git --redact --no-banner --verbose"
-          + " --log-opts=\"--full-history --all --diff-filter=tuxdb --diff-merges=first-parent\" .";
+  /** O git log vem antes, com as mesmas opções, porque o gitleaks não reprova quando ele falha. */
+  private static final String GITLEAKS_COMMAND =
+      """
+      log_opts="--full-history --all --diff-filter=uxdb --diff-merges=first-parent"
+      # shellcheck disable=SC2086 # uma opção por palavra
+      git log -p -U0 $log_opts > /dev/null
+      gitleaks git --redact --no-banner --verbose --log-opts="$log_opts" .\
+      """
+          .strip();
 
   private static final String JDK21_COMMAND = "./scripts/check-jdk21-rejected.sh";
   private static final String MAVEN_ARGS = "MAVEN_ARGS";
@@ -312,6 +317,7 @@ class CiWorkflowTest {
     int gitleaks = runs.indexOf(GITLEAKS_COMMAND);
     int maven = indexOf(runs, "./mvnw");
     assertThat(gitleaks).isNotNegative().isLessThan(maven);
+    assertThat(mavenStep(ci, "build", GITLEAKS_COMMAND)).containsOnlyKeys("name", "run");
   }
 
   @Test

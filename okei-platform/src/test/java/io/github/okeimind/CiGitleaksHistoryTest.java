@@ -11,8 +11,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 /**
- * Roda o comando do gitleaks do ci.yml num repositório temporário. Com uma opção que o git recusa,
- * o gitleaks não lê commit nenhum e termina em sucesso; por isso cada caso confere o que ele leu.
+ * Roda o passo do gitleaks do ci.yml num repositório temporário. Cada caso confere quantos commits
+ * o gitleaks leu, porque ele termina em sucesso mesmo sem ler nenhum.
  */
 class CiGitleaksHistoryTest {
 
@@ -30,11 +30,11 @@ class CiGitleaksHistoryTest {
     git = HookTestRepository.create(repo, outside);
   }
 
-  /** O comando do workflow, na raiz do repositório temporário. */
+  /** O passo do workflow, na raiz do repositório temporário. */
   private Result scan() throws Exception {
     String command =
         WorkflowFiles.runs(WorkflowFiles.load("ci.yml"), "build").stream()
-            .filter(run -> run.startsWith("gitleaks git"))
+            .filter(run -> run.contains("gitleaks git"))
             .findFirst()
             .orElseThrow();
     return git.run(List.of("bash", "-e", "-c", command));
@@ -87,6 +87,33 @@ class CiGitleaksHistoryTest {
 
     assertThat(scan.exitCode()).as(scan.output()).isEqualTo(1);
     assertThat(scan.output()).contains("2 commits scanned", "leaks found: 1");
+  }
+
+  /** O link que vira arquivo não é um arquivo novo nem um modificado para o git. */
+  @Test
+  void aSecretInALinkThatBecameAFileIsFound() throws Exception {
+    Files.createSymbolicLink(repo.resolve(FILE), Path.of("README.md"));
+    assertThat(git.stageAndCommit(FILE).exitCode()).isZero();
+    Files.delete(repo.resolve(FILE));
+    commitWithoutHooks(secret());
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).as(scan.output()).isEqualTo(1);
+    assertThat(scan.output()).contains("3 commits scanned", "leaks found: 1");
+  }
+
+  /** O git log para no commit mais novo, antes do segredo, e o gitleaks sozinho sairia com 0. */
+  @Test
+  void aGitLogThatFailsStopsTheStep() throws Exception {
+    commitWithoutHooks(secret());
+    commitWithoutHooks("sem segredo\n");
+    git.loseObject("HEAD:" + FILE);
+
+    Result scan = scan();
+
+    assertThat(scan.exitCode()).as(scan.output()).isNotZero();
+    assertThat(scan.output()).doesNotContain("commits scanned");
   }
 
   @Test

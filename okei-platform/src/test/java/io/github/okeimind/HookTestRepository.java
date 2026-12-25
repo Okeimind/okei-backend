@@ -126,6 +126,14 @@ final class HookTestRepository {
     assertThat(repo.resolve(".git/MERGE_HEAD")).exists();
   }
 
+  /** Apaga do repositório o conteúdo de {@code revision}, como um objeto perdido ou corrompido. */
+  void loseObject(String revision) throws Exception {
+    Result object = run(List.of("git", "rev-parse", "--verify", revision));
+    assertThat(object.exitCode()).as(object.output()).isZero();
+    String hash = object.output().strip();
+    Files.delete(repo.resolve(".git/objects/" + hash.substring(0, 2) + "/" + hash.substring(2)));
+  }
+
   private void writeAndCommit(String file, String text) throws Exception {
     Files.writeString(repo.resolve(file), text + "\n");
     assertThat(run(List.of("git", "add", "--", file)).exitCode()).isZero();
