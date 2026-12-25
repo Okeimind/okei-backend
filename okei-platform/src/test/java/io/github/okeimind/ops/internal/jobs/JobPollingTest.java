@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.autoconfigure.context.LifecycleProperties;
 
@@ -81,6 +82,37 @@ class JobPollingTest {
     release.countDown();
     assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(interrupted).isFalse();
+  }
+
+  /** O laço em curso vê o pedido antes de o {@code stop} voltar, e não depois do prazo. */
+  @Test
+  void stopAsksTheLoopInProgressToStop() throws Exception {
+    JobRunner runner = mock(JobRunner.class);
+    AtomicReference<JobStop> seen = new AtomicReference<>();
+    CountDownLatch working = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              seen.set(invocation.getArgument(0));
+              working.countDown();
+              return release.await(30, TimeUnit.SECONDS);
+            })
+        .when(runner)
+        .drain(any());
+    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    polling.start();
+    try {
+      assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
+      assertThat(seen.get().requested()).isFalse();
+
+      polling.stop(stopped::countDown);
+
+      assertThat(seen.get().requested()).isTrue();
+    } finally {
+      release.countDown();
+    }
+    assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
   }
 
   @Test
