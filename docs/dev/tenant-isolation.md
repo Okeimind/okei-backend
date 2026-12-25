@@ -96,6 +96,8 @@ O método que chama só função de bootstrap, como a reivindicação da fila, �
 
 O `TenantSqlScanTest` varre as fontes e as classes compiladas do código de produção e falha se `open_tenant_context`, `set_config(`, `SET LOCAL`, `SET SESSION`, `SET` ou `RESET` de variável `app.*` em qualquer forma (inclusive `ALTER ROLE ... SET app.*`) ou `pg_settings` aparecerem fora do pacote `tenancy`. A função do banco aceitaria sobrescrever o contexto na mesma transação; quem recusa o escopo diferente é o `TenantContext`, e a varredura impede o código de chamar a função por fora dele. Classes-isca em `archfixtures` mostram que a varredura pega cada termo, também com o comando quebrado em duas linhas.
 
+Há uma exceção, para a trava das tarefas agendadas, que precisa da sessão em UTC. Só a `SchedulerLocks`, do pacote `ops.internal.jobs`, pode ter a string `SET LOCAL TIME ZONE 'UTC'`, exata e uma vez. Outro fuso, outra classe, uma segunda ocorrência ou outro comando na mesma string continuam falhando, cada um com a sua isca. Qualquer outro `SET LOCAL` nessa classe também falha.
+
 ### Cursor que sobrevive ao commit
 
 A camada de dados não abre cursor `WITH HOLD`. O PostgreSQL materializa esse cursor no `COMMIT`, e ele pode ser lido na transação seguinte da mesma conexão com as linhas que o contexto da transação anterior mostrava. Duas regras de build cobrem o código da aplicação, cada uma com iscas:
