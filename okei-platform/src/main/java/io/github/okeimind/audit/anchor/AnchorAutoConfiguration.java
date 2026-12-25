@@ -1,6 +1,8 @@
 package io.github.okeimind.audit.anchor;
 
 import io.github.okeimind.audit.verify.VerifierOptions;
+import io.github.okeimind.shared.ControlRuns;
+import io.github.okeimind.shared.ControlStartupRun;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormCompliance;
 import io.github.okeimind.shared.WormPort;
@@ -21,6 +23,7 @@ import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.scheduling.config.TaskManagementConfigUtils;
 
 /**
  * Liga o job de checkpoint e a conferência diária contra a WORM só no perfil {@code worker}, com o
@@ -100,11 +103,40 @@ public class AnchorAutoConfiguration {
         WormCompliance.from(environment),
         VerifierOptions.from(environment).gapLimit(),
         clock,
-        metrics);
+        metrics,
+        new ControlRuns(dataSource, clock));
   }
 
   @Bean
-  AnchorConferenceJob anchorConferenceJob(AnchorConference conference) {
-    return new AnchorConferenceJob(conference);
+  AnchorConferenceJob anchorConferenceJob(
+      AnchorConference conference, DataSource dataSource, Clock clock) {
+    return new AnchorConferenceJob(conference, new ControlRuns(dataSource, clock));
+  }
+
+  /** A idade da última conferência sai da conclusão gravada, e não da subida do processo. */
+  @Bean
+  SmartInitializingSingleton anchorLastConferences(
+      DataSource dataSource, Clock clock, AnchorMetrics metrics) {
+    ControlRuns runs = new ControlRuns(dataSource, clock);
+    return () ->
+        AnchorJob.ENVIRONMENTS.forEach(environment ->
+            runs.last(ControlRuns.Control.ANCHOR_CONFERENCE, environment)
+                .ifPresent(last -> metrics.conferenceFound(environment, last)));
+  }
+
+  /**
+   * A primeira conferência de cada ambiente, pelo tempo que falta. Existe sempre que as tarefas
+   * agendadas existem, e nenhuma propriedade a desliga.
+   */
+  @Bean
+  @ConditionalOnBean(name = TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME)
+  ControlStartupRun anchorConferenceStartupRun(
+      AnchorConferenceJob job, DataSource dataSource, Clock clock, AnchorProperties properties) {
+    return new ControlStartupRun(
+        new ControlRuns(dataSource, clock),
+        ControlRuns.Control.ANCHOR_CONFERENCE,
+        AnchorJob.ENVIRONMENTS,
+        properties::conferenceInterval,
+        job::conferAtStartup);
   }
 }

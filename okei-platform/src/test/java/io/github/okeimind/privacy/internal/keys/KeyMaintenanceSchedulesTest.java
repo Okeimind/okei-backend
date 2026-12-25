@@ -4,9 +4,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.WorkerStartupConfiguration;
 import io.github.okeimind.shared.MutableClock;
+import java.lang.reflect.Method;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.List;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -45,6 +48,20 @@ class KeyMaintenanceSchedulesTest {
     assertThat(verifier.cron()).isEqualTo("${okei.privacy.destruction-verifier.cron:0 30 3 * * *}");
     assertThat(rewrite.zone()).isEqualTo("UTC");
     assertThat(verifier.zone()).isEqualTo("UTC");
+  }
+
+  /** A rodada da subida e a agendada do verificador pegam a mesma trava, com o mesmo prazo. */
+  @Test
+  void theVerifierHoldsTheSameLockForThirtyMinutesOnBothPaths() throws Exception {
+    for (Method path :
+        List.of(
+            KeyMaintenanceSchedules.class.getMethod("verifyDestructions"),
+            KeyMaintenanceSchedules.class.getMethod(
+                "verifyDestructionsAtStartup", Instant.class))) {
+      SchedulerLock lock = path.getAnnotation(SchedulerLock.class);
+      assertThat(lock.name()).as(path.getName()).isEqualTo("destruction-verifier");
+      assertThat(lock.lockAtMostFor()).as(path.getName()).isEqualTo("PT30M");
+    }
   }
 
   /** Os padrões da nova tentativa e do prazo da trava, no código, passam pela conferência. */

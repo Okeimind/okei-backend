@@ -33,10 +33,13 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
  */
 class LocalEnvironmentFilesTest {
 
-  private static final Path ROOT =
+  static final Path ROOT =
       Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
           .toAbsolutePath()
           .getParent();
+
+  private static final Path LOCAL_PROFILE_YML =
+      ROOT.resolve("okei-platform/src/main/resources/application-local.yml");
 
   private static final Pattern SENSITIVE_KEY =
       Pattern.compile("(?i).*(password|secret|access[-_]?key|token).*");
@@ -70,6 +73,15 @@ class LocalEnvironmentFilesTest {
     }
   }
 
+  /** Documentos de um arquivo YAML, separados por {@code ---}. */
+  private static List<Object> documents(Path file) throws IOException {
+    List<Object> documents = new ArrayList<>();
+    try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+      new Yaml(new SafeConstructor(new LoaderOptions())).loadAll(reader).forEach(documents::add);
+    }
+    return documents;
+  }
+
   /** Percorre o YAML e devolve cada par chave e valor escalar, com o caminho da chave. */
   private static Map<String, Object> scalars(Object node, String path, Map<String, Object> out) {
     if (node instanceof Map<?, ?> map) {
@@ -82,6 +94,15 @@ class LocalEnvironmentFilesTest {
       out.put(path, node);
     }
     return out;
+  }
+
+  /** Valores do perfil {@code local}; de uma chave repetida, vale o primeiro documento. */
+  private static Map<String, Object> localProfile() throws IOException {
+    Map<String, Object> profile = new LinkedHashMap<>();
+    for (Object document : documents(LOCAL_PROFILE_YML)) {
+      scalars(document, "", new LinkedHashMap<>()).forEach(profile::putIfAbsent);
+    }
+    return profile;
   }
 
   private static List<String> literalSecretsIn(Object yaml) {
@@ -111,7 +132,7 @@ class LocalEnvironmentFilesTest {
     return services;
   }
 
-  private static int exec(Path directory, String... command) throws Exception {
+  static int exec(Path directory, String... command) throws Exception {
     Process process =
         new ProcessBuilder(command)
             .directory(directory.toFile())
@@ -135,7 +156,7 @@ class LocalEnvironmentFilesTest {
         .toList();
   }
 
-  private static Map<String, String> envValues(Path file) throws IOException {
+  static Map<String, String> envValues(Path file) throws IOException {
     Map<String, String> values = new TreeMap<>();
     for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
       if (!line.isBlank() && !line.startsWith("#")) {
@@ -207,10 +228,9 @@ class LocalEnvironmentFilesTest {
   @Test
   void composeAndLocalProfileHaveNoLiteralSecret() throws Exception {
     assertThat(literalSecretsIn(yaml(ROOT.resolve("compose.yaml")))).isEmpty();
-    assertThat(
-            literalSecretsIn(
-                yaml(ROOT.resolve("okei-platform/src/main/resources/application-local.yml"))))
-        .isEmpty();
+    List<Object> profile = documents(LOCAL_PROFILE_YML);
+    assertThat(profile).hasSizeGreaterThan(1);
+    assertThat(literalSecretsIn(profile)).isEmpty();
   }
 
   @Test
@@ -346,8 +366,10 @@ class LocalEnvironmentFilesTest {
             new String(key, StandardCharsets.ISO_8859_1));
     List<Path> envFiles = new ArrayList<>();
     envFiles.add(copy.resolve(".okei-local/compose.env"));
-    try (var files = Files.list(copy.resolve(".okei-local/compose"))) {
-      files.forEach(envFiles::add);
+    for (String directory : List.of("compose", "roles")) {
+      try (var files = Files.list(copy.resolve(".okei-local").resolve(directory))) {
+        files.forEach(envFiles::add);
+      }
     }
     for (Path file : envFiles) {
       String text = Files.readString(file, StandardCharsets.ISO_8859_1);
@@ -402,19 +424,19 @@ class LocalEnvironmentFilesTest {
     try (var files = Files.list(resources)) {
       for (Path config : files.filter(f -> f.getFileName().toString().endsWith(".yml")).toList()) {
         String name = config.getFileName().toString();
-        List<String> withLocalLocation =
-            scalars(yaml(config), "", new LinkedHashMap<>()).entrySet().stream()
-                .filter(entry -> String.valueOf(entry.getValue()).contains("db/local"))
-                .map(Map.Entry::getKey)
-                .toList();
+        Map<String, String> withLocalLocation = new LinkedHashMap<>();
+        for (Object document : documents(config)) {
+          scalars(document, "", new LinkedHashMap<>()).entrySet().stream()
+              .filter(entry -> String.valueOf(entry.getValue()).contains("db/local"))
+              .forEach(entry ->
+                  withLocalLocation.merge(
+                      entry.getKey(), String.valueOf(entry.getValue()), (a, b) -> a + " e " + b));
+        }
         if (name.equals("application-local.yml")) {
-          assertThat(withLocalLocation).as(name).containsExactly(".spring.flyway.locations");
-          assertThat(
-                  String.valueOf(
-                      scalars(yaml(config), "", new LinkedHashMap<>())
-                          .get(".spring.flyway.locations")))
-              .contains("classpath:db/migration")
-              .contains("classpath:db/local");
+          assertThat(withLocalLocation)
+              .as(name)
+              .isEqualTo(
+                  Map.of(".spring.flyway.locations", "classpath:db/migration,classpath:db/local"));
         } else {
           assertThat(withLocalLocation).as(name).isEmpty();
         }
@@ -442,8 +464,7 @@ class LocalEnvironmentFilesTest {
     String s3Port = "${" + Port.S3.variable() + ":-" + Port.S3.defaultPort() + "}";
     assertThat(publishedS3Port).startsWith("127.0.0.1:" + s3Port + ":");
     assertThat(routes).doesNotContain("http://").contains("'${okei_s3_endpoint}'");
-    Map<String, Object> profile =
-        scalars(yaml(resources.resolve("application-local.yml")), "", new LinkedHashMap<>());
+    Map<String, Object> profile = localProfile();
     assertThat(profile.get(".spring.flyway.placeholders.[okei_s3_endpoint]"))
         .isEqualTo("http://localhost:${" + Port.S3.variable() + ":" + Port.S3.defaultPort() + "}");
   }
@@ -689,11 +710,7 @@ class LocalEnvironmentFilesTest {
 
   @Test
   void localProfileReadsThePortsFileAndEveryPortFromItsVariable() throws Exception {
-    Map<String, Object> profile =
-        scalars(
-            yaml(ROOT.resolve("okei-platform/src/main/resources/application-local.yml")),
-            "",
-            new LinkedHashMap<>());
+    Map<String, Object> profile = localProfile();
     java.util.function.Function<Port, String> variable =
         port -> "${" + port.variable() + ":" + port.defaultPort() + "}";
 

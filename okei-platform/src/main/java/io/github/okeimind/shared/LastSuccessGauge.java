@@ -18,14 +18,12 @@ import org.jspecify.annotations.Nullable;
  * subida.
  *
  * <p>Ele nunca publica um instante no futuro, que faria um controle parado parecer recente. O
- * instante gravado que está no futuro é ignorado. A conclusão marcada com o relógio adiantado só se
- * revela quando o relógio é corrigido, e por isso cada instante guarda também a idade medida pelo
- * relógio monotônico do registro: se o relógio volta, o valor passa a ser agora menos essa idade.
+ * instante gravado que está no futuro além da {@link ClockAnomaly#TOLERANCE} é ignorado, e dentro
+ * dela vale agora. A conclusão marcada com o relógio adiantado só se revela quando o relógio é
+ * corrigido, e por isso cada instante guarda também a idade medida pelo relógio monotônico do
+ * registro: se o relógio volta, o valor passa a ser agora menos essa idade.
  */
 public final class LastSuccessGauge {
-
-  /** Diferença entre o relógio e o monotônico que ainda não conta como relógio corrigido. */
-  static final Duration TOLERANCE = Duration.ofMinutes(1);
 
   /** O instante, a idade dele quando chegou aqui e a leitura do relógio monotônico na hora. */
   private record Known(Instant at, Duration age, long monotonic) {}
@@ -48,13 +46,17 @@ public final class LastSuccessGauge {
 
   /** Uma execução deste processo terminou agora, em {@code at}. O valor não volta no tempo. */
   public synchronized void concluded(Instant at) {
+    advance(at, Duration.between(at, clock.instant()));
+  }
+
+  /** Avança para {@code at}, com a idade medida por quem o leu; idade negativa vale zero. */
+  private void advance(Instant at, Duration elapsed) {
     Known current = known;
-    Instant now = clock.instant();
-    if (current != null && (at.equals(current.at()) || at.isBefore(published(current, now)))) {
+    if (current != null
+        && (at.equals(current.at()) || at.isBefore(published(current, clock.instant())))) {
       return;
     }
-    Duration age = at.isAfter(now) ? Duration.ZERO : Duration.between(at, now);
-    known = new Known(at, age, monotonic());
+    known = new Known(at, elapsed.isNegative() ? Duration.ZERO : elapsed, monotonic());
     if (current == null) {
       Gauge.builder(name, this, LastSuccessGauge::value)
           .description(description)
@@ -64,10 +66,18 @@ public final class LastSuccessGauge {
     }
   }
 
-  /** Um instante lido do estado gravado. No futuro, é ignorado. */
+  /** Um instante lido do estado gravado. No futuro além da tolerância, é ignorado. */
   public synchronized void restored(Instant at) {
-    if (!at.isAfter(clock.instant())) {
-      concluded(at);
+    restored(at, Duration.between(at, clock.instant()));
+  }
+
+  /**
+   * Um instante gravado pelo banco, com o tempo decorrido que a mesma consulta calculou: o relógio
+   * da aplicação não decide se ele está no futuro.
+   */
+  public synchronized void restored(Instant at, Duration elapsed) {
+    if (!ClockAnomaly.ahead(elapsed)) {
+      advance(at, elapsed);
     }
   }
 
@@ -78,9 +88,16 @@ public final class LastSuccessGauge {
     }
   }
 
+  /** Como {@link #restored(Instant, Duration)}, só se nenhum outro instante é conhecido. */
+  public synchronized void restoredIfUnknown(Instant at, Duration elapsed) {
+    if (known == null) {
+      restored(at, elapsed);
+    }
+  }
+
   /** O último instante conhecido foi marcado com um relógio que estava adiantado. */
   public synchronized boolean ahead() {
-    return known != null && known.at().isAfter(clock.instant());
+    return known != null && ClockAnomaly.ahead(known.at(), clock.instant());
   }
 
   private synchronized double value() {
@@ -90,7 +107,7 @@ public final class LastSuccessGauge {
 
   private Instant published(Known current, Instant now) {
     Instant byAge = now.minus(current.age()).minusNanos(monotonic() - current.monotonic());
-    if (byAge.isBefore(current.at().minus(TOLERANCE))) {
+    if (byAge.isBefore(current.at().minus(ClockAnomaly.TOLERANCE))) {
       return byAge;
     }
     return current.at().isAfter(now) ? now : current.at();

@@ -486,6 +486,9 @@ class LogPiiScanTest {
     assertThat(String.join("", scan.lines))
         .contains("destroyed_key_present")
         .contains("keystore last successes not read at startup")
+        .contains(
+            "control run: control=destruction_verifier environment=all result=record_failed"
+                + " failure=org.postgresql.util.PSQLException")
         .contains("keystore_rewrite_overdue")
         .contains("keystore_partition_unprotected")
         .contains("signer_key partition kek fails trigger")
@@ -762,6 +765,16 @@ class LogPiiScanTest {
         .contains("reason=extra_version")
         .contains("reason=database_ahead")
         .contains("anchor conference: environment=production outcome=CONFERRED")
+        .contains(
+            "control run: control=anchor_conference environment=production result=record_failed"
+                + " failure=org.postgresql.util.PSQLException")
+        .contains(
+            "control run: control=anchor_conference environment=sandbox result=read_failed"
+                + " failure=org.postgresql.util.PSQLException")
+        .contains("control startup run: control=anchor_conference environment=sandbox result=now")
+        .contains(
+            "control startup run: control=anchor_conference environment=sandbox result=failed"
+                + " failure=java.lang.IllegalStateException")
         .contains(
             "alert=anchor_divergence environment=production checkpoint_id=1"
                 + " reason=checkpoint_differs")

@@ -341,7 +341,7 @@ class StorageRoutingIT {
       assertThat(versions)
           .containsExactly(
               "1", "2", "3", "4", "5", "6", "7", "10", "11", "12", "13", "14", "15", "16", "19",
-              "21", "22");
+              "21", "22", "23");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();
@@ -430,6 +430,9 @@ class StorageRoutingIT {
                 profile.equals("local")
                     ? TestEnvironments.LOCAL
                     : TestEnvironments.OUTSIDE_LOCAL_MODE);
+    if (profile.equals("local")) {
+      builder.properties(TestEnvironments.UNUSED_LOCAL_CREDENTIALS);
+    }
     if (!profile.isEmpty()) {
       builder.profiles(profile);
     }

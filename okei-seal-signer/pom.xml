@@ -16,6 +16,8 @@
 
   <properties>
     <okei.devtools-ban.skip>false</okei.devtools-ban.skip>
+    <!-- Base do argLine dos testes; o JaCoCo acrescenta o agente dele -->
+    <argLine/>
   </properties>
 
   <dependencies>
@@ -24,9 +26,27 @@
       <artifactId>okei-signer-protocol</artifactId>
     </dependency>
 
+    <!-- Daqui para baixo, só escopo test: o SignerDependenciesTest fixa o classpath de runtime -->
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <!-- Emite as AC e os certificados de teste do canal e do selo -->
+    <dependency>
+      <groupId>org.bouncycastle</groupId>
+      <artifactId>bcpkix-jdk18on</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>io.github.okeimind</groupId>
+      <artifactId>okei-devtools</artifactId>
+      <version>${project.version}</version>
       <scope>test</scope>
     </dependency>
   </dependencies>
@@ -49,12 +69,37 @@
               <outputFile>${project.build.directory}/runtime-classpath.txt</outputFile>
             </configuration>
           </execution>
+          <!-- Dependências resolvidas, com o escopo, para o SignerDependenciesTest -->
+          <execution>
+            <id>dependency-list</id>
+            <phase>generate-test-resources</phase>
+            <goals>
+              <goal>list</goal>
+            </goals>
+            <configuration>
+              <outputFile>${project.build.directory}/dependency-list.txt</outputFile>
+            </configuration>
+          </execution>
         </executions>
       </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
         <configuration>
+          <systemPropertyVariables>
+            <okei.runtime-classpath-file>${project.build.directory}/runtime-classpath.txt</okei.runtime-classpath-file>
+            <okei.output-directory>${project.build.outputDirectory}</okei.output-directory>
+            <okei.dependency-list-file>${project.build.directory}/dependency-list.txt</okei.dependency-list-file>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+      <!-- O arquivo de segurança tira TLS 1.0 e 1.1 da lista de desligados do JDK: nos *IT, quem
+           recusa essas versões é só a lista de protocolos do servidor -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-failsafe-plugin</artifactId>
+        <configuration>
+          <argLine>@{argLine} -Djava.security.properties=${project.build.testOutputDirectory}/legacy-tls.security</argLine>
           <systemPropertyVariables>
             <okei.runtime-classpath-file>${project.build.directory}/runtime-classpath.txt</okei.runtime-classpath-file>
             <okei.output-directory>${project.build.outputDirectory}</okei.output-directory>

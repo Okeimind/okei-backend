@@ -1,37 +1,28 @@
 # Perfil local: dependências do compose.yaml, no host. Guia em docs/dev/ambiente-local.md.
 #
-# As senhas e chaves vêm de .okei-local/compose.env, gerado por scripts/dev-credentials.sh, e as
-# portas, de .okei-local/ports.env, gerado por scripts/dev-ports.sh e lido também pelo Compose
-# (--env-file). Os dois são importados aqui como arquivos de propriedades. O primeiro caminho
-# vale quando a aplicação roda na raiz do repositório; o segundo, no diretório do módulo (testes
-# e spring-boot:run). Variáveis de ambiente com o mesmo nome têm precedência. Cada porta usa a
-# variável OKEI_PORT_* do compose.yaml, com o mesmo padrão.
+# As senhas e chaves de cada papel vêm de .okei-local/roles/<papel>.env, gerado por
+# scripts/dev-credentials.sh, e as portas, de .okei-local/ports.env, gerado por
+# scripts/dev-ports.sh e lido também pelo Compose (--env-file). São importados aqui como arquivos
+# de propriedades. Os documentos do fim deste arquivo, um por papel, importam só o arquivo do papel
+# e definem com que usuário do banco ele conecta. Sem perfil de papel, vale o do api; com dois, a
+# aplicação não sobe. O primeiro caminho vale quando a aplicação roda na raiz do repositório; o
+# segundo, no diretório do módulo (testes e spring-boot:run). Variáveis de ambiente com o mesmo
+# nome têm precedência. Cada porta usa a variável OKEI_PORT_* do compose.yaml, com o mesmo padrão.
 spring:
   config:
     import:
-      - optional:file:.okei-local/compose.env[.properties]
-      - optional:file:../.okei-local/compose.env[.properties]
       - optional:file:.okei-local/ports.env[.properties]
       - optional:file:../.okei-local/ports.env[.properties]
   # Liga o DataSource e o Flyway, desligados no application.yml.
   autoconfigure:
     exclude: []
-  # A aplicação conecta como app_api. A ferramenta de operação (perfil ops) troca o usuário e a
-  # senha pelos do app_ops em okei.local.datasource, que só o application-ops.yml define; assim
-  # vale o app_ops em qualquer ordem dos perfis.
+  # Cada papel conecta com o usuário dele, definido em okei.local.datasource nos documentos do fim
+  # deste arquivo e, para o app_ops, no application-ops.yml; assim vale o do papel em qualquer
+  # ordem dos perfis.
   datasource:
     url: jdbc:postgresql://localhost:${OKEI_PORT_POSTGRES:15432}/okei
-    username: ${okei.local.datasource.username:app_api}
-    password: ${okei.local.datasource.password:${OKEI_DB_API_PASSWORD}}
-  # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime. O
-  # db/local, só deste perfil, grava as rotas de storage do SeaweedFS do compose.yaml depois de
-  # cada migrate (callback afterMigrate.sql), com o endpoint do placeholder okei_s3_endpoint.
-  flyway:
-    user: okei_admin
-    password: ${OKEI_DB_ADMIN_PASSWORD}
-    locations: classpath:db/migration,classpath:db/local
-    placeholders:
-      "[okei_s3_endpoint]": http://localhost:${OKEI_PORT_S3:18333}
+    username: ${okei.local.datasource.username}
+    password: ${okei.local.datasource.password}
   mail:
     host: localhost
     port: ${OKEI_PORT_SMTP:11025}
@@ -39,21 +30,6 @@ spring:
 # okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
 # subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:
-  # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
-  # administrador do keystore, porque a V1 cria os papéis.
-  keystore:
-    datasource:
-      url: jdbc:postgresql://localhost:${OKEI_PORT_KEYSTORE:15433}/okei_keystore
-      username: ks_app
-      password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
-    # Reescrita diária da signer_key (perfil worker), com o papel ks_maintainer.
-    maintenance:
-      username: ks_maintainer
-      password: ${OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD}
-    flyway:
-      enabled: true
-      user: okei_keystore_admin
-      password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
   # Chave mestra do KMS local, gerada por scripts/dev-credentials.sh. Os dois caminhos cobrem a raiz
   # do repositório e o diretório do módulo; vale o primeiro que existe. Só os perfis api, worker e
   # seal leem.
@@ -67,15 +43,9 @@ okei:
   worm:
     local:
       directory: .okei-local/worm,../.okei-local/worm
-  # Endpoint, região e bucket de cada rota ficam em storage_location (db/local/afterMigrate.sql).
-  storage:
-    s3:
-      path-style-access: true
-      access-key: ${OKEI_S3_ACCESS_KEY}
-      secret-key: ${OKEI_S3_SECRET_KEY}
   # TSA do okei-devtools no Compose, igual para os dois ambientes. A âncora é a raiz da AC de
   # teste gerada por scripts/dev-pki.sh; os dois caminhos cobrem a raiz do repositório e o
-  # diretório do módulo, como no import do compose.env. Só os perfis worker e seal leem.
+  # diretório do módulo, como no import do ports.env. Só os perfis worker e seal leem.
   tsa:
     production:
       url: http://localhost:${OKEI_PORT_TSA:18318}/tsa
@@ -87,4 +57,113 @@ okei:
       trust-anchors:
         - optional:file:.okei-local/pki/root.crt
         - optional:file:../.okei-local/pki/root.crt
+---
+# Todo papel que sobe com o perfil local aplica as migrações; a ferramenta de operação não.
+spring:
+  config:
+    activate:
+      on-profile: "!ops"
+  # As migrações rodam com o administrador do banco; a aplicação usa o papel de runtime. O
+  # db/local, só deste perfil, grava as rotas de storage do SeaweedFS do compose.yaml depois de
+  # cada migrate (callback afterMigrate.sql), com o endpoint do placeholder okei_s3_endpoint.
+  flyway:
+    user: okei_admin
+    password: ${OKEI_DB_ADMIN_PASSWORD}
+    locations: classpath:db/migration,classpath:db/local
+    placeholders:
+      "[okei_s3_endpoint]": http://localhost:${OKEI_PORT_S3:18333}
+---
+# Papéis que usam o keystore e o storage.
+spring:
+  config:
+    activate:
+      on-profile: "!(validator | ops)"
 
+okei:
+  # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
+  # administrador do keystore, porque a V1 cria os papéis.
+  keystore:
+    datasource:
+      url: jdbc:postgresql://localhost:${OKEI_PORT_KEYSTORE:15433}/okei_keystore
+      username: ks_app
+      password: ${OKEI_KEYSTORE_DB_APP_PASSWORD}
+    flyway:
+      enabled: true
+      user: okei_keystore_admin
+      password: ${OKEI_KEYSTORE_DB_ADMIN_PASSWORD}
+  # Endpoint, região e bucket de cada rota ficam em storage_location (db/local/afterMigrate.sql).
+  storage:
+    s3:
+      path-style-access: true
+      access-key: ${OKEI_S3_ACCESS_KEY}
+      secret-key: ${OKEI_S3_SECRET_KEY}
+---
+spring:
+  config:
+    activate:
+      on-profile: "api | !(worker | seal | validator | ops)"
+    import:
+      - optional:file:.okei-local/roles/api.env[.properties]
+      - optional:file:../.okei-local/roles/api.env[.properties]
+
+okei:
+  local:
+    datasource:
+      username: app_api
+      password: ${OKEI_DB_API_PASSWORD}
+---
+spring:
+  config:
+    activate:
+      on-profile: worker
+    import:
+      - optional:file:.okei-local/roles/worker.env[.properties]
+      - optional:file:../.okei-local/roles/worker.env[.properties]
+
+okei:
+  local:
+    datasource:
+      username: app_worker
+      password: ${OKEI_DB_WORKER_PASSWORD}
+  keystore:
+    # Reescrita diária da signer_key (perfil worker), com o papel ks_maintainer.
+    maintenance:
+      username: ks_maintainer
+      password: ${OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD}
+---
+spring:
+  config:
+    activate:
+      on-profile: seal
+    import:
+      - optional:file:.okei-local/roles/seal.env[.properties]
+      - optional:file:../.okei-local/roles/seal.env[.properties]
+
+okei:
+  local:
+    datasource:
+      username: app_seal
+      password: ${OKEI_DB_SEAL_PASSWORD}
+---
+spring:
+  config:
+    activate:
+      on-profile: validator
+    import:
+      - optional:file:.okei-local/roles/validator.env[.properties]
+      - optional:file:../.okei-local/roles/validator.env[.properties]
+
+okei:
+  local:
+    datasource:
+      username: app_validator
+      password: ${OKEI_DB_VALIDATOR_PASSWORD}
+---
+# O usuário e a senha do app_ops ficam no application-ops.yml.
+spring:
+  config:
+    activate:
+      on-profile: ops
+    import:
+      - optional:file:.okei-local/roles/ops.env[.properties]
+      - optional:file:../.okei-local/roles/ops.env[.properties]

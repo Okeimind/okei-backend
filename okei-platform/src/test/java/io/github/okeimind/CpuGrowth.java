@@ -22,10 +22,14 @@ import java.util.regex.Pattern;
  * <p>A CPU é a do comando e dos processos que ele esperou, medida pelo {@code times} do bash. De
  * cada tamanho vale a menor de até {@link #RUNS} medidas.
  *
+ * <p>Um comando que sobe vários processos tem um custo fixo que esconde o crescimento. Para ele, a
+ * medida desconta a CPU gasta com uma entrada mínima.
+ *
+ * @param fixed CPU com a entrada mínima, ou zero quando o custo fixo não é descontado
  * @param small menor CPU com a entrada pequena
  * @param large menor CPU com a entrada grande
  */
-record CpuGrowth(Duration small, Duration large) {
+record CpuGrowth(Duration fixed, Duration small, Duration large) {
 
   /** Razão entre o tamanho das duas entradas. */
   static final int SCALE = 8;
@@ -34,8 +38,20 @@ record CpuGrowth(Duration small, Duration large) {
 
   private static final int RUNS = 3;
 
+  /**
+   * Fração do custo fixo abaixo da qual a diferença para a entrada pequena é ruído da medida: o
+   * custo fixo de um hook varia até um quinto de uma medida para outra.
+   */
+  private static final int NOISE = 4;
+
   /** CPU, em segundos, em que o sistema mata o processo da entrada pequena. */
   private static final long SMALL_BUDGET = 20;
+
+  /**
+   * CPU em que a entrada grande já não é linear, para uma expressão muito cara reprovar sem demora.
+   * É um teto contra travamento: as medidas lineares ficam abaixo de poucos segundos.
+   */
+  private static final Duration CEILING = Duration.ofSeconds(30);
 
   /** Código de saída do processo morto pelo limite de CPU: 128 mais o SIGXCPU. */
   static final int OUT_OF_CPU = 152;
@@ -53,30 +69,56 @@ record CpuGrowth(Duration small, Duration large) {
    * @param times arquivo onde o bash grava os tempos
    */
   static CpuGrowth measure(Path times, Command small, Command large) throws Exception {
-    Duration least = cpu(times, small, SMALL_BUDGET);
-    for (int run = 1; run < RUNS; run++) {
-      least = min(least, cpu(times, small, SMALL_BUDGET));
-    }
+    return measure(times, Duration.ZERO, small, large);
+  }
+
+  /** Mede as duas entradas e desconta de cada uma a CPU gasta com a entrada mínima. */
+  static CpuGrowth measureAbove(Path times, Command minimal, Command small, Command large)
+      throws Exception {
+    return measure(times, leastCpu(times, minimal), small, large);
+  }
+
+  private static CpuGrowth measure(Path times, Duration fixed, Command small, Command large)
+      throws Exception {
+    Duration least = leastCpu(times, small);
     // O primeiro segundo inteiro acima do aceito: quem chega a ele já reprovou, e a medida não
     // se repete. O sistema mata o processo um segundo depois
-    long excess = least.multipliedBy(LIMIT).toSeconds() + 1;
+    long excess = min(accepted(fixed, least).plusSeconds(1), CEILING).toSeconds();
     long budget = excess + 1;
-    CpuGrowth growth = new CpuGrowth(least, cpu(times, large, budget));
+    CpuGrowth growth = new CpuGrowth(fixed, least, cpu(times, large, budget));
     for (int run = 1; run < RUNS && !growth.linear(); run++) {
       if (growth.large().toSeconds() >= excess) {
         return growth;
       }
-      growth = new CpuGrowth(least, min(growth.large(), cpu(times, large, budget)));
+      growth = new CpuGrowth(fixed, least, min(growth.large(), cpu(times, large, budget)));
     }
     return growth;
   }
 
   boolean linear() {
-    return large.compareTo(small.multipliedBy(LIMIT)) <= 0;
+    return large.compareTo(CEILING) < 0 && large.compareTo(accepted(fixed, small)) <= 0;
+  }
+
+  /** Maior CPU aceita na entrada grande. */
+  private static Duration accepted(Duration fixed, Duration small) {
+    Duration growing = max(small.minus(fixed), fixed.dividedBy(NOISE));
+    return fixed.plus(growing.multipliedBy(LIMIT));
+  }
+
+  private static Duration leastCpu(Path times, Command command) throws Exception {
+    Duration least = cpu(times, command, SMALL_BUDGET);
+    for (int run = 1; run < RUNS; run++) {
+      least = min(least, cpu(times, command, SMALL_BUDGET));
+    }
+    return least;
   }
 
   private static Duration min(Duration a, Duration b) {
     return a.compareTo(b) <= 0 ? a : b;
+  }
+
+  private static Duration max(Duration a, Duration b) {
+    return a.compareTo(b) >= 0 ? a : b;
   }
 
   private static Duration cpu(Path times, Command command, long budget) throws Exception {

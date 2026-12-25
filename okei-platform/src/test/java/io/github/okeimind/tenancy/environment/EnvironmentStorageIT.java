@@ -14,6 +14,7 @@ import io.github.okeimind.tenancy.TenantScope;
 import io.github.okeimind.testing.LocalPorts;
 import io.github.okeimind.testing.LocalPorts.Port;
 import io.github.okeimind.testing.LocalProjectOwnership;
+import io.github.okeimind.testing.MachineCredentialsFilter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -61,7 +62,7 @@ import software.amazon.awssdk.services.s3.model.S3Object;
  */
 @SpringBootTest(
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
-    properties = TestEnvironments.LOCAL)
+    properties = {TestEnvironments.LOCAL, MachineCredentialsFilter.USE_MACHINE_CREDENTIALS})
 @ActiveProfiles("local")
 class EnvironmentStorageIT {
 
@@ -104,7 +105,12 @@ class EnvironmentStorageIT {
   @BeforeAll
   static void requireTheComposeEnvironment() {
     LocalProjectOwnership.requireComposeEnvironment(
-        "EnvironmentStorageIT", repositoryRoot(), PORTS, USED_PORTS, List.of("compose.env"), false);
+        "EnvironmentStorageIT",
+        repositoryRoot(),
+        PORTS,
+        USED_PORTS,
+        List.of("roles/api.env"),
+        false);
     http = HttpClient.newHttpClient();
   }
 

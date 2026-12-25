@@ -26,6 +26,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -63,6 +64,7 @@ class KeystoreWalCycleIT {
   private static final Path REPORT = Path.of("target", "keystore-wal-cycle.txt");
   private static final String SLOT = "okei_wal_cycle_probe";
   private static final long SEGMENT_MB = 16;
+  private static final Duration APP_AHEAD = Duration.ofHours(1);
 
   private static KeystorePostgres keystore;
   private static KeystorePartitions partitions;
@@ -87,7 +89,10 @@ class KeystoreWalCycleIT {
 
   @BeforeEach
   void freshState() {
-    clock = new MutableClock(Instant.parse("2026-12-13T03:00:00Z"), ZoneOffset.UTC);
+    // Uma hora à frente do banco: o que vier do relógio da aplicação aparece no teste.
+    clock =
+        new MutableClock(
+            Instant.now().truncatedTo(ChronoUnit.SECONDS).plus(APP_AHEAD), ZoneOffset.UTC);
     resetState();
   }
 
@@ -107,9 +112,7 @@ class KeystoreWalCycleIT {
     admin(
         "UPDATE public.signer_key_rewrite SET last_success_at = NULL, last_attempt_at = NULL,"
             + " consecutive_failures = 0, last_error_code = NULL");
-    admin(
-        "UPDATE public.maintenance_run SET pending_since = NULL, succeeded_at = NULL, beat = 0"
-            + " WHERE task = 'wal_cycle'");
+    keystore.setWalCycle("NULL", "NULL");
   }
 
   // Ataque (a): chave destruída no pg_wal do primário
@@ -134,7 +137,7 @@ class KeystoreWalCycleIT {
     Round round = rewriteWithoutCycle(registry).run();
     assertThat(round.allRewritten()).isTrue();
     assertThat(round.walCycle()).isEmpty();
-    assertThat(walCycleRow().pendingSince()).isEqualTo(clock.instant());
+    assertDatabaseNow(walCycleRow().pendingSince());
     admin("SELECT pg_switch_wal()");
     admin("CHECKPOINT");
     String current = currentSegment();
@@ -181,14 +184,11 @@ class KeystoreWalCycleIT {
   /**
    * A rodada com o ciclo, no {@code max_wal_size} do keystore de teste: o batimento sobe de K ou
    * mais, as trocas são pelo menos o K lido do servidor naquele momento, a linha volta a {@code
-   * pending_since} nulo com {@code succeeded_at} no instante do relógio, e nenhum arquivo do {@code
-   * pg_wal} traz a chave.
+   * pending_since} nulo com {@code succeeded_at} na hora do banco, o gauge mostra esse instante, e
+   * nenhum arquivo do {@code pg_wal} traz a chave.
    */
-  @ParameterizedTest
-  @ValueSource(
-      strings = {"2026-12-13T03:00:00Z", "2026-12-13T03:00:00.500Z", "2026-12-13T03:00:00.123456Z"})
-  void roundWithTheCycleConcludesAndLeavesNoCopyInThePrimaryWal(String start) throws Exception {
-    clock.set(Instant.parse(start));
+  @Test
+  void roundWithTheCycleConcludesAndLeavesNoCopyInThePrimaryWal() throws Exception {
     byte[] wrapped = createAndDestroyKey();
     long ring = ringFromServer();
 
@@ -204,12 +204,12 @@ class KeystoreWalCycleIT {
     assertThat(result.overdue()).isFalse();
     WalCycleRow row = walCycleRow();
     assertThat(row.pendingSince()).isNull();
-    assertThat(row.succeededAt()).isEqualTo(clock.instant());
+    assertDatabaseNow(row.succeededAt());
     assertThat(row.beat()).isGreaterThanOrEqualTo(ring);
     assertThat(registry.get(KeystoreWalCycle.SWITCHES_METRIC).counter().count())
         .isEqualTo((double) result.switches());
     assertThat(registry.get(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge().value())
-        .isEqualTo((double) clock.instant().getEpochSecond());
+        .isEqualTo((double) row.succeededAt().getEpochSecond());
     assertThat(walFilesContaining(wrapped)).isEmpty();
 
     // A rodada seguinte, sem partição vencida, não pede nem faz ciclo.
@@ -232,8 +232,8 @@ class KeystoreWalCycleIT {
 
     assertThatThrownBy(() -> rewrite(new SimpleMeterRegistry(), crashing("SET beat", 1)).run())
         .isInstanceOf(Crash.class);
-    Instant endOfRound = clock.instant();
-    assertThat(walCycleRow().pendingSince()).isEqualTo(endOfRound);
+    Instant endOfRound = walCycleRow().pendingSince();
+    assertDatabaseNow(endOfRound);
     assertThat(walCycleRow().beat()).isZero();
 
     assertNextRunRedoesTheCycleWithoutRewriting(wrapped, endOfRound);
@@ -246,8 +246,8 @@ class KeystoreWalCycleIT {
 
     assertThatThrownBy(() -> rewrite(new SimpleMeterRegistry(), crashing("pg_switch_wal", 3)).run())
         .isInstanceOf(Crash.class);
-    Instant endOfRound = clock.instant();
-    assertThat(walCycleRow().pendingSince()).isEqualTo(endOfRound);
+    Instant endOfRound = walCycleRow().pendingSince();
+    assertDatabaseNow(endOfRound);
     assertThat(walCycleRow().beat()).isEqualTo(3);
 
     assertNextRunRedoesTheCycleWithoutRewriting(wrapped, endOfRound);
@@ -264,9 +264,9 @@ class KeystoreWalCycleIT {
     Result result = round.walCycle().orElseThrow();
     assertThat(result.outcome()).isEqualTo(Outcome.FAILED);
     assertThat(result.switches()).isEqualTo(2);
-    Instant endOfRound = clock.instant();
+    Instant endOfRound = walCycleRow().pendingSince();
+    assertDatabaseNow(endOfRound);
     assertThat(result.pendingSince()).contains(endOfRound);
-    assertThat(walCycleRow().pendingSince()).isEqualTo(endOfRound);
 
     assertNextRunRedoesTheCycleWithoutRewriting(wrapped, endOfRound);
   }
@@ -286,7 +286,8 @@ class KeystoreWalCycleIT {
     assertThat(result.switches()).isGreaterThanOrEqualTo(ring);
     WalCycleRow row = walCycleRow();
     assertThat(row.pendingSince()).isNull();
-    assertThat(row.succeededAt()).isEqualTo(clock.instant()).isAfter(endOfRound);
+    assertDatabaseNow(row.succeededAt());
+    assertThat(row.succeededAt()).isAfter(endOfRound);
     assertThat(walFilesContaining(wrapped)).isEmpty();
   }
 
@@ -295,25 +296,22 @@ class KeystoreWalCycleIT {
   /**
    * Um slot físico de teste, com reserva imediata antes da destruição, segura os segmentos antigos:
    * o ciclo fica pendente e é tentado de novo no intervalo da nova tentativa. O alerta não sai com
-   * 23 h 59 min 59 s contadas do fim da rodada e sai com 24 h 00 min 01 s; ele para quando o slot
-   * sai e a nova tentativa conclui, o flag volta a falso e o instante da última conclusão sobe.
+   * 23 h 58 min contadas do pedido e sai com 24 h 00 min 01 s, pela hora do banco, com o relógio da
+   * aplicação quase parado; ele para quando o slot sai e a nova tentativa conclui, o flag volta a
+   * falso e o instante da última conclusão sobe.
    */
-  @ParameterizedTest
-  @ValueSource(
-      strings = {"2026-12-13T03:00:00Z", "2026-12-13T03:00:00.500Z", "2026-12-13T03:00:00.123456Z"})
-  void retainedSegmentKeepsTheCyclePendingAndAlertsAfter24Hours(String start) throws Exception {
-    clock.set(Instant.parse(start));
+  @Test
+  void retainedSegmentKeepsTheCyclePendingAndAlertsAfter24Hours() throws Exception {
     admin("SELECT pg_create_physical_replication_slot('" + SLOT + "', true)");
     byte[] wrapped = createAndDestroyKey();
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
     KeystoreRewrite rewrite = rewrite(registry);
 
     Round round = rewrite.run();
-    Instant endOfRound = clock.instant();
     Result first = round.walCycle().orElseThrow();
     assertThat(first.outcome()).isEqualTo(Outcome.RETAINED);
     assertThat(first.switches()).isGreaterThanOrEqualTo(ringFromServer());
-    assertThat(walCycleRow().pendingSince()).isEqualTo(endOfRound);
+    assertDatabaseNow(walCycleRow().pendingSince());
     assertThat(walCycleRow().succeededAt()).isNull();
     assertThat(overdueFlag(registry)).isZero();
 
@@ -323,15 +321,16 @@ class KeystoreWalCycleIT {
     assertThat(rewrite.run().walCycle().orElseThrow().outcome()).isEqualTo(Outcome.WAITING_RETRY);
     assertThat(walCycleRow().beat()).isEqualTo(beat);
 
-    clock.set(endOfRound.plus(Duration.ofHours(24)).minusSeconds(1));
+    clock.advance(Duration.ofMinutes(1));
+    keystore.setWalCycle("statement_timestamp() - interval '23 hours 58 minutes'", "NULL");
     Result almost = rewrite.run().walCycle().orElseThrow();
     assertThat(almost.outcome()).isEqualTo(Outcome.RETAINED);
     assertThat(almost.overdue()).isFalse();
     assertThat(overdueFlag(registry)).isZero();
     assertThat(walFilesContaining(wrapped)).as("o slot segura a chave").isNotEmpty();
 
-    // Dois segundos depois da tentativa anterior: o ciclo espera o intervalo, e o alerta sai.
-    clock.set(endOfRound.plus(Duration.ofHours(24)).plusSeconds(1));
+    // O relógio da aplicação não andou: o ciclo espera o intervalo, e o alerta sai mesmo assim.
+    keystore.setWalCycle("statement_timestamp() - interval '24 hours 1 second'", "NULL");
     Result late = rewrite.run().walCycle().orElseThrow();
     assertThat(late.outcome()).isEqualTo(Outcome.WAITING_RETRY);
     assertThat(late.overdue()).isTrue();
@@ -347,14 +346,133 @@ class KeystoreWalCycleIT {
     assertThat(done.outcome()).isEqualTo(Outcome.COMPLETED);
     assertThat(done.overdue()).isFalse();
     assertThat(overdueFlag(registry)).isZero();
+    assertDatabaseNow(walCycleRow().succeededAt());
     assertThat(registry.get(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge().value())
-        .isEqualTo((double) clock.instant().getEpochSecond());
+        .isEqualTo((double) walCycleRow().succeededAt().getEpochSecond());
     assertThat(walCycleRow().pendingSince()).isNull();
-    assertThat(walCycleRow().succeededAt()).isEqualTo(clock.instant());
     assertThat(walFilesContaining(wrapped)).isEmpty();
   }
 
+  // Duas instâncias no mesmo ciclo
+
+  /**
+   * Outra instância conclui o mesmo pedido um instante antes desta: o resultado é "já concluído",
+   * sem falha, sem espera de nova tentativa e sem segunda conclusão na linha. Com um pedido novo
+   * depois da conclusão da outra, ele fica pendente e a execução seguinte o atende.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void cycleCompletedByAnotherInstanceIsNotAFailure(boolean requestedAgain) throws Exception {
+    admin(REQUEST);
+    long completions = completions();
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    AtomicInteger calls = new AtomicInteger();
+    DataSource late =
+        intercepting((sql, connection) -> {
+          if (sql.contains("SET completions") && calls.getAndIncrement() == 0) {
+            admin(COMPLETE);
+            if (requestedAgain) {
+              admin(REQUEST);
+            }
+          }
+        });
+    KeystoreWalCycle cycle = cycle(registry, late);
+
+    Result result = cycle.run();
+
+    assertThat(result.outcome()).isEqualTo(Outcome.ALREADY_COMPLETED);
+    assertThat(result.pendingSince().isPresent()).isEqualTo(requestedAgain);
+    assertThat(result.overdue()).isFalse();
+    assertThat(completions()).isEqualTo(completions + 1);
+    assertThat(registry.find(KeystoreWalCycle.FAILURES_METRIC).counter()).isNull();
+    assertThat(registry.get(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge().value())
+        .isEqualTo((double) walCycleRow().succeededAt().getEpochSecond());
+
+    assertThat(cycle.run().outcome())
+        .isEqualTo(requestedAgain ? Outcome.COMPLETED : Outcome.NOT_PENDING);
+    assertThat(walCycleRow().pendingSince()).isNull();
+  }
+
+  /** O gatilho responde {@code MR002} à conclusão sem pedido: é o mesmo caso, e não uma falha. */
+  @Test
+  void refusalOfASecondCompletionIsNotAFailure() throws Exception {
+    admin(REQUEST);
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    DataSource refused =
+        intercepting((sql, connection) -> {
+          if (sql.contains("SET completions")) {
+            admin(COMPLETE);
+            try (Statement statement = connection.createStatement()) {
+              statement.execute(COMPLETE);
+            }
+          }
+        });
+
+    Result result = cycle(registry, refused).run();
+
+    assertThat(result.outcome()).isEqualTo(Outcome.ALREADY_COMPLETED);
+    assertThat(result.pendingSince()).isEmpty();
+    assertThat(registry.find(KeystoreWalCycle.FAILURES_METRIC).counter()).isNull();
+  }
+
+  /** Conclusão gravada com o relógio do banco adiantado: não é publicada, e conta como anomalia. */
+  @Test
+  void completionInTheFutureOfTheDatabaseIsAnAnomalyUntilTheNextOne() throws Exception {
+    keystore.setWalCycle("NULL", "statement_timestamp() + interval '30 days'");
+    // O relógio da aplicação está ainda mais à frente: quem decide é o do banco.
+    clock.advance(Duration.ofDays(31));
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystoreWalCycle cycle = cycle(registry);
+
+    assertThat(cycle.run().outcome()).isEqualTo(Outcome.NOT_PENDING);
+    assertThat(registry.find(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge()).isNull();
+    assertThat(anomalies(registry)).isEqualTo(1);
+
+    admin(REQUEST);
+    assertThat(cycle.run().outcome()).isEqualTo(Outcome.COMPLETED);
+    assertDatabaseNow(walCycleRow().succeededAt());
+    assertThat(registry.get(KeystoreWalCycle.LAST_SUCCESS_METRIC).gauge().value())
+        .isEqualTo((double) walCycleRow().succeededAt().getEpochSecond());
+    cycle.run();
+    assertThat(anomalies(registry)).as("a primeira e a da rodada que concluiu").isEqualTo(2);
+  }
+
   // Apoio
+
+  private static final String REQUEST =
+      "UPDATE public.maintenance_run SET requests = requests + 1 WHERE task = 'wal_cycle'";
+  private static final String COMPLETE =
+      "UPDATE public.maintenance_run SET completions = completions + 1 WHERE task = 'wal_cycle'";
+
+  private static double anomalies(SimpleMeterRegistry registry) {
+    return registry
+        .get("okei.security.control.clock.anomaly")
+        .tag("control", "keystore_wal_cycle")
+        .counter()
+        .count();
+  }
+
+  private static long completions() throws SQLException {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT completions FROM maintenance_run WHERE task = 'wal_cycle'")) {
+      result.next();
+      return result.getLong(1);
+    }
+  }
+
+  /** O instante é o do banco, gravado há pouco, e não o da aplicação, uma hora à frente. */
+  private static void assertDatabaseNow(Instant at) throws SQLException {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result = statement.executeQuery("SELECT statement_timestamp()")) {
+      result.next();
+      Instant now = result.getTimestamp(1).toInstant();
+      assertThat(at).isBetween(now.minus(Duration.ofMinutes(2)), now);
+    }
+  }
 
   private static DataSource dataSource(String role) throws SQLException {
     PGSimpleDataSource dataSource = new PGSimpleDataSource();
@@ -384,8 +502,12 @@ class KeystoreWalCycleIT {
   }
 
   private KeystoreWalCycle cycle(SimpleMeterRegistry registry) {
+    return cycle(registry, maintainer);
+  }
+
+  private KeystoreWalCycle cycle(SimpleMeterRegistry registry, DataSource source) {
     return new KeystoreWalCycle(
-        maintainer,
+        source,
         clock,
         registry,
         KeystoreRewrite.DEFAULT_LOCK_TIMEOUT,
