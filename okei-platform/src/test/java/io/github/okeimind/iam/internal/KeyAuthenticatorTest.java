@@ -27,6 +27,7 @@ import io.github.okeimind.tenancy.TenantScope;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -55,6 +56,8 @@ class KeyAuthenticatorTest {
   private final TenantContext tenants = mock(TenantContext.class);
   private final SecretComparator comparator = spy(new SecretComparator());
 
+  private final List<Map.Entry<RequestActor, Instant>> uses = new ArrayList<>();
+
   private KeyAuthenticator authenticator;
 
   @BeforeEach
@@ -66,7 +69,13 @@ class KeyAuthenticatorTest {
             call -> ((TransactionCallback<Object>) call.getArgument(2)).doInTransaction(null));
     authenticator =
         new KeyAuthenticator(
-            new CredentialCache(clock, 100), resolver, comparator, targets, tenants, clock);
+            new CredentialCache(clock, 100),
+            resolver,
+            comparator,
+            targets,
+            tenants,
+            clock,
+            (actor, at) -> uses.add(Map.entry(actor, at)));
   }
 
   // Formato e comparação
@@ -354,6 +363,42 @@ class KeyAuthenticatorTest {
     RequestActor actor = actorOf(authenticate(bearer(key)));
 
     assertThat(actor).hasToString("RequestActor[redacted]");
+  }
+
+  // Último uso
+
+  @Test
+  void eachAuthenticatedRequestIsNotedWithItsActorAndTheClock() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, organizationCredential(key.secretHash(), "active"));
+    UUID target = UUID.randomUUID();
+    when(targets.statusOf(target)).thenReturn(Optional.of("active"));
+
+    RequestActor own = actorOf(authenticate(bearer(key)));
+    clock.advance(Duration.ofSeconds(2));
+    RequestActor acting = actorOf(authenticator.authenticate(bearer(key), target.toString()));
+
+    assertThat(uses).containsExactly(Map.entry(own, NOW), Map.entry(acting, NOW.plusSeconds(2)));
+  }
+
+  @Test
+  void refusedRequestsAreNotAUse() {
+    GeneratedApiKey key = KEYS.generate("production");
+    store(key, accountCredential(key.secretHash()));
+    GeneratedApiKey expired = KEYS.generate("production");
+    store(expired, accountCredential(expired.secretHash(), NOW, "active", "active"));
+    GeneratedApiKey inactive = KEYS.generate("production");
+    store(inactive, accountCredential(inactive.secretHash(), null, "deactivated", "active"));
+    String forged = "Bearer ak_live_" + key.keyId() + "." + secretOf(KEYS.generate("production"));
+
+    authenticate(List.of("Bearer not-a-key"));
+    authenticate(List.of(forged));
+    authenticate(bearer(expired));
+    authenticate(bearer(inactive));
+    authenticator.authenticate(bearer(key), UUID.randomUUID().toString());
+    authenticator.authenticate(bearer(key), null, mock(CredentialCheckpoint.class));
+
+    assertThat(uses).isEmpty();
   }
 
   // Apoio

@@ -149,13 +149,26 @@ Revogação, conta desativada e organização desativada valem em até 15 segund
 
 A autenticação não escreve em `api_credential`.
 
+### Último uso
+
+No papel `api`, cada requisição autenticada é anotada em memória (`LastUsedAccumulator`), com o maior instante do `Clock` por credencial, sem banco e sem espera. Requisição recusada não conta. A cada `okei.iam.last-used.flush-interval` (padrão 5 minutos) e no desligamento ordenado, a instância grava `last_used_at` uma vez por credencial usada, numa transação própria, no escopo da credencial, com o maior entre o instante anotado e o que já está na linha. Por isso duas instâncias não se atrapalham, e o valor nunca recua. A aplicação recusa subir com intervalo menor ou igual a zero ou acima de 15 minutos.
+
+O valor é informativo e atrasado:
+
+- a leitura mostra o último uso com atraso de até um intervalo, no máximo 15 minutos pela configuração, e nulo antes da primeira gravação;
+- a queda de uma instância sem desligamento ordenado perde o que ela anotou desde a última gravação;
+- com a linha presa por outra transação, a gravação não espera: fica para a rodada seguinte, e o atraso cresce um intervalo;
+- o desligamento ordenado espera a última gravação por até 5 segundos, depois de o servidor web parar.
+
+O contador `okei.iam.last_used.writes` tem só o rótulo `result`: `written`, `postponed` (a gravação falhou e volta na rodada seguinte) e `missing` (o escopo não enxerga a credencial, o que não deve acontecer e sai também no log, sem identificador).
+
 ### Log
 
 O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no log. O `toString()` de `PresentedKey`, `ResolvedCredential`, da entrada do cache e de `RequestActor` não mostra chave, `key_id`, hash nem identificadores. O `ApiKeyLogScanIT` manda a chave por cabeçalho, query string, caminho, corpo e `X-Request-Id`, em respostas 200 a 500 e numa exceção dentro do filtro, e confere que nenhuma linha do log JSON traz a chave, o segredo, o `key_id`, o hash nem o cabeçalho `Authorization`.
 
 ### O que fica para outras stories
 
-- Criar, listar, rotacionar e revogar credenciais pela API, e a gravação do último uso, que fica fora da requisição.
+- Criar, listar, rotacionar e revogar credenciais pela API.
 
 ## Regras de build
 

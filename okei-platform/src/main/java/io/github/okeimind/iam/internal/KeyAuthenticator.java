@@ -31,6 +31,9 @@ import org.springframework.transaction.support.DefaultTransactionDefinition;
  * Só depois o ator recebe o escopo {@code account} da conta-alvo, que o serviço abre numa segunda
  * chamada ao {@code TenantContext}; o escopo {@code org} nunca vale para a conta-alvo com filtro na
  * aplicação.
+ *
+ * <p>A requisição autenticada é anotada em {@link CredentialUses}, em memória; a autenticação não
+ * grava nada no banco.
  */
 public final class KeyAuthenticator implements ApiKeyAuthenticator {
 
@@ -53,6 +56,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
   private final TargetAccountRepository targetAccounts;
   private final TenantContext tenants;
   private final Clock clock;
+  private final CredentialUses uses;
 
   KeyAuthenticator(
       CredentialCache cache,
@@ -60,13 +64,15 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
       SecretComparator comparator,
       TargetAccountRepository targetAccounts,
       TenantContext tenants,
-      Clock clock) {
+      Clock clock,
+      CredentialUses uses) {
     this.cache = Objects.requireNonNull(cache, "cache");
     this.resolver = Objects.requireNonNull(resolver, "resolver");
     this.comparator = Objects.requireNonNull(comparator, "comparator");
     this.targetAccounts = Objects.requireNonNull(targetAccounts, "targetAccounts");
     this.tenants = Objects.requireNonNull(tenants, "tenants");
     this.clock = Objects.requireNonNull(clock, "clock");
+    this.uses = Objects.requireNonNull(uses, "uses");
   }
 
   @Override
@@ -77,6 +83,17 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
 
   @Override
   public AuthenticationResult authenticate(
+      List<@Nullable String> authorizationValues,
+      @Nullable String targetAccount,
+      CredentialCheckpoint checkpoint) {
+    AuthenticationResult result = resolve(authorizationValues, targetAccount, checkpoint);
+    if (result instanceof Authenticated authenticated) {
+      uses.authenticated(authenticated.actor(), clock.instant());
+    }
+    return result;
+  }
+
+  private AuthenticationResult resolve(
       List<@Nullable String> authorizationValues,
       @Nullable String targetAccount,
       CredentialCheckpoint checkpoint) {

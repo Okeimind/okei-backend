@@ -61,7 +61,8 @@ class EnvironmentKeyPrefixTest {
             new SecretComparator(),
             mock(TargetAccountRepository.class),
             tenants,
-            clock);
+            clock,
+            CredentialUses.NONE);
     productionKey = KEYS.generate("production");
     sandboxKey = KEYS.generate("sandbox");
     when(resolver.resolve(productionKey.keyId()))
