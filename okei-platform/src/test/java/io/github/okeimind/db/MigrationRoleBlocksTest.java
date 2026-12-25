@@ -67,7 +67,7 @@ class MigrationRoleBlocksTest {
   /** Linha da tabela de papéis de um bloco: nome, login, BYPASSRLS e filiações esperadas. */
   private static final Pattern ROLE_ROW =
       Pattern.compile(
-          "\\('(\\w+)',\\s*(?:true|false),\\s*(?:true|false),\\s*ARRAY\\[([^\\]]*)\\]::text\\[\\]\\)");
+          "\\('(\\w+)',\\s*(true|false),\\s*(true|false),\\s*ARRAY\\[([^\\]]*)\\]::text\\[\\]\\)");
 
   // Blocos de papel
 
@@ -134,13 +134,32 @@ class MigrationRoleBlocksTest {
         Matcher row = ROLE_ROW.matcher(block);
         while (row.find()) {
           Set<String> memberOf = new TreeSet<>();
-          for (String role : row.group(2).split(",")) {
+          for (String role : row.group(4).split(",")) {
             if (!role.isBlank()) {
               memberOf.add(role.strip().replace("'", ""));
             }
           }
           accepted.put(row.group(1), memberOf);
         }
+      }
+    }
+    return accepted;
+  }
+
+  /** Papéis que o arquivo cria, com os atributos que o bloco dá e aceita de cada um. */
+  private static Map<String, Set<String>> attributesAcceptedBy(String sql) {
+    Map<String, Set<String>> accepted = new TreeMap<>();
+    for (String block : blocksThatCreateRoles(sql)) {
+      Matcher row = ROLE_ROW.matcher(block);
+      while (row.find()) {
+        Set<String> attributes = new TreeSet<>();
+        if (row.group(2).equals("true")) {
+          attributes.add("LOGIN");
+        }
+        if (row.group(3).equals("true")) {
+          attributes.add("BYPASSRLS");
+        }
+        accepted.put(row.group(1), attributes);
       }
     }
     return accepted;
@@ -230,6 +249,20 @@ class MigrationRoleBlocksTest {
         });
 
     assertThat(created).isEqualTo(new TreeMap<>(ROLES_BY_FILE));
+  }
+
+  /** A subida confere os papéis donos pela lista do código: os atributos são os da migração. */
+  @Test
+  void attributesWrittenInTheMigrationsAreTheOnesOfTheCode() throws IOException {
+    Map<String, Set<String>> written = new TreeMap<>();
+    for (String sql : MigrationFiles.statements().values()) {
+      written.putAll(attributesAcceptedBy(sql));
+    }
+
+    assertThat(written.keySet()).isEqualTo(ExpectedRoleMemberships.all().keySet());
+    assertThat(written)
+        .allSatisfy((role, attributes) ->
+            assertThat(ExpectedRoleMemberships.attributesOf(role)).as(role).isEqualTo(attributes));
   }
 
   /** A lista escrita nos blocos é a do código, e a do código é esta, fixa aqui. */

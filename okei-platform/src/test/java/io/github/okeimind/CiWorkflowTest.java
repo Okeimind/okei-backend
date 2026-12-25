@@ -45,6 +45,16 @@ class CiWorkflowTest {
           + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
           + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
 
+  /** O git log vem antes, com as mesmas opções, porque o gitleaks não reprova quando ele falha. */
+  private static final String GITLEAKS_COMMAND =
+      """
+      log_opts="--full-history --all --diff-filter=uxdb --diff-merges=first-parent --text"
+      # shellcheck disable=SC2086 # uma opção por palavra
+      git log -p -U0 $log_opts > /dev/null
+      gitleaks git --redact --no-banner --verbose --log-opts="$log_opts" .\
+      """
+          .strip();
+
   private static final String JDK21_COMMAND = "./scripts/check-jdk21-rejected.sh";
   private static final String MAVEN_ARGS = "MAVEN_ARGS";
 
@@ -304,9 +314,10 @@ class CiWorkflowTest {
     assertThat(env.get("GITLEAKS_VERSION").toString()).matches("\\d+\\.\\d+\\.\\d+");
     assertThat(env.get("GITLEAKS_SHA256").toString()).matches("[0-9a-f]{64}");
     assertThat(runs).anyMatch(run -> run.contains("sha256sum -c"));
-    int gitleaks = indexOf(runs, "gitleaks git");
+    int gitleaks = runs.indexOf(GITLEAKS_COMMAND);
     int maven = indexOf(runs, "./mvnw");
     assertThat(gitleaks).isNotNegative().isLessThan(maven);
+    assertThat(mavenStep(ci, "build", GITLEAKS_COMMAND)).containsOnlyKeys("name", "run");
   }
 
   @Test

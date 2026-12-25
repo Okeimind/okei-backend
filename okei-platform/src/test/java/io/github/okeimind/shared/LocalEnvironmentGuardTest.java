@@ -29,6 +29,11 @@ class LocalEnvironmentGuardTest {
   @LocalAdapter
   static final class FakeLocalAdapter {}
 
+  /** Num ambiente implantado, completar o par ligaria o modo local. */
+  private static final String OTHER_NAME =
+      "Outside a development machine, give okei.environment a name other than local and test, and"
+          + " activate neither profile.";
+
   private static SpringApplicationBuilder application(String... profiles) {
     return new SpringApplicationBuilder(OkeiApplication.class)
         .web(WebApplicationType.NONE)
@@ -61,10 +66,10 @@ class LocalEnvironmentGuardTest {
   @ParameterizedTest(name = "perfis [{0}], okei.environment=''{1}''")
   @CsvSource({
     "local, production",
-    "local, sandbox",
+    "local, staging",
     "test, production",
-    "test, sandbox",
-    "validator test, sandbox"
+    "test, staging",
+    "validator test, staging"
   })
   void localOrTestProfileWithAnotherEnvironmentRefusesToStart(
       String profiles, String okeiEnvironment) {
@@ -72,7 +77,8 @@ class LocalEnvironmentGuardTest {
 
     assertThatThrownBy(() -> builder.run(arguments(okeiEnvironment)).close())
         .hasStackTraceContaining("Refusing to start: okei.environment is")
-        .hasStackTraceContaining("but local profiles");
+        .hasStackTraceContaining("but local profiles")
+        .hasStackTraceContaining(OTHER_NAME);
   }
 
   // Segunda combinação: ambiente local ou test sem o perfil local ou test
@@ -87,18 +93,20 @@ class LocalEnvironmentGuardTest {
         .hasStackTraceContaining(
             "Refusing to start: okei.environment is '"
                 + okeiEnvironment
-                + "', but neither the local nor the test profile is active");
+                + "', but neither the local nor the test profile is active. "
+                + OTHER_NAME);
   }
 
   // Terceira combinação: bean @LocalAdapter fora do modo local
 
   @ParameterizedTest(name = "perfis [{0}], okei.environment=''{1}''")
-  @CsvSource({"validator, production", "validator, sandbox", "'', sandbox", "'', production"})
+  @CsvSource({"validator, production", "validator, staging", "'', staging", "'', production"})
   void localAdapterOutsideTheLocalModeRefusesToStart(String profiles, String okeiEnvironment) {
     SpringApplicationBuilder builder = withLocalAdapter(application(profiles(profiles)));
 
     assertThatThrownBy(() -> builder.run(arguments(okeiEnvironment)).close())
-        .hasStackTraceContaining("local adapters [fakeLocalAdapter] are loaded outside");
+        .hasStackTraceContaining("local adapters [fakeLocalAdapter] are loaded outside")
+        .hasStackTraceContaining(OTHER_NAME);
   }
 
   // Controles: perfil e ambiente locais juntos
@@ -154,6 +162,29 @@ class LocalEnvironmentGuardTest {
         .satisfies(error ->
             assertThat(error.getMessage() + String.valueOf(error.getCause()))
                 .doesNotContain("'" + blank + "'"));
+  }
+
+  /** Um nome parecido não conta como outro ambiente, em papel nenhum. */
+  @ParameterizedTest(name = "perfis [{0}], OKEI_ENVIRONMENT=''{1}''")
+  @CsvSource({
+    "worker, INTEGRATION",
+    "worker, 'integration '",
+    "api, ' integration'",
+    "seal, Production",
+    "validator, prod",
+    "'', sandbox",
+    "local, Local",
+    "test, 'test '"
+  })
+  void environmentOutsideTheListIsRefusedInEveryRole(String profiles, String okeiEnvironment) {
+    SpringApplicationBuilder builder =
+        application(profiles(profiles))
+            .environment(withVariables(Map.of("OKEI_ENVIRONMENT", okeiEnvironment)));
+
+    assertThatThrownBy(() -> builder.run().close())
+        .hasStackTraceContaining(
+            "Refusing to start: okei.environment must be exactly one of local, test, integration,"
+                + " staging, production");
   }
 
   @Test
@@ -272,14 +303,15 @@ class LocalEnvironmentGuardTest {
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("okei.environment is required in every profile");
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("LOCAL", List.of("local"), List.of()))
-        .isInstanceOf(IllegalStateException.class);
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("okei.environment must be exactly one of");
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("test", List.of(), List.of()))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("neither the local nor the test profile");
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("local", List.of(), List.of("kms")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("neither the local nor the test profile");
-    assertThatThrownBy(() -> LocalEnvironmentGuard.check("sandbox", List.of(), List.of("kms")))
+    assertThatThrownBy(() -> LocalEnvironmentGuard.check("staging", List.of(), List.of("kms")))
         .isInstanceOf(IllegalStateException.class)
         .hasMessageContaining("local adapters [kms] are loaded outside the local mode");
     assertThatThrownBy(() -> LocalEnvironmentGuard.check("production", List.of(), List.of("kms")))

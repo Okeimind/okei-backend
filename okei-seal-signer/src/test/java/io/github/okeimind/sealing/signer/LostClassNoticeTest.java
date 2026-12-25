@@ -13,7 +13,11 @@ import java.net.Socket;
 import java.net.SocketImpl;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.time.Duration;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocket;
@@ -23,6 +27,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Uma classe que se perde em cada ponto do atendimento: na aceitação, na leitura e no fechamento,
@@ -45,7 +50,7 @@ class LostClassNoticeTest {
   private volatile BooleanSupplier fails = () -> false;
 
   private volatile ReadFailure onRead = () -> {};
-  private volatile boolean sourceFails;
+  private volatile Runnable onSource = () -> {};
 
   @BeforeEach
   void prepare() {
@@ -58,9 +63,7 @@ class LostClassNoticeTest {
             new SealSignerServer.Connector(
                 real.threads(),
                 socket -> {
-                  if (sourceFails) {
-                    throw lost();
-                  }
+                  onSource.run();
                   return real.source().apply(socket);
                 },
                 new TestListeners(this::breakable));
@@ -75,7 +78,10 @@ class LostClassNoticeTest {
 
   @Test
   void inTheAcceptLoop() throws Exception {
-    sourceFails = true;
+    onSource =
+        () -> {
+          throw lost();
+        };
     rig.start();
 
     tryExchange();
@@ -113,23 +119,127 @@ class LostClassNoticeTest {
     }
   }
 
-  /** Um byte por vez, para o prazo total vencer antes do prazo de cada leitura. */
   @Test
   void inTheDeadlineTask() throws Exception {
     fails = () -> Thread.currentThread().getName().equals("seal-signer-deadline");
     rig.start();
 
     try (Socket slow = new Socket("127.0.0.1", rig.port())) {
-      byte[] hello = {22, 3, 1, 2, 0, 1};
-      for (int i = 0; i < 100; i++) {
-        slow.getOutputStream().write(i < hello.length ? hello[i] : 0);
-        Thread.sleep(100);
-      }
+      drip(slow, () -> false);
     } catch (IOException e) {
       // Derrubada no prazo.
     }
 
     assertFailedAndStillServing();
+  }
+
+  /** Um byte por vez, para o prazo total vencer antes do prazo de cada leitura. */
+  private static void drip(Socket slow, BooleanSupplier enough) throws Exception {
+    byte[] hello = {22, 3, 1, 2, 0, 1};
+    for (int i = 0; i < 100 && !enough.getAsBoolean(); i++) {
+      slow.getOutputStream().write(i < hello.length ? hello[i] : 0);
+      Thread.sleep(100);
+    }
+  }
+
+  /** O prazo de uma conexão vence na hora da parada: quem fecha o servidor já vê a falha. */
+  @Test
+  void inTheDeadlineTaskWhileTheServerCloses() throws Exception {
+    CountDownLatch expired = new CountDownLatch(1);
+    fails =
+        () -> {
+          if (!Thread.currentThread().getName().equals("seal-signer-deadline")) {
+            return false;
+          }
+          expired.countDown();
+          // Acorda com a parada, que interrompe a tarefa, e ainda demora um pouco.
+          LockSupport.parkNanos(TimeUnit.SECONDS.toNanos(30));
+          Thread.interrupted();
+          LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(500));
+          return true;
+        };
+    rig.start();
+    SealSignerServer server = server();
+
+    try (Socket slow = new Socket("127.0.0.1", rig.port())) {
+      drip(slow, () -> expired.getCount() == 0);
+    } catch (IOException e) {
+      // Derrubada no prazo.
+    }
+    assertThat(expired.await(10, TimeUnit.SECONDS)).isTrue();
+    server.close();
+
+    assertThat(server.failed()).isTrue();
+  }
+
+  /** Com uma thread presa além do teto, a parada volta, mas o servidor não se diz parado. */
+  @ParameterizedTest
+  @ValueSource(strings = {"accept loop", "connection", "deadline task"})
+  void aThreadThatOutlivesTheCloseIsNotAStoppedServer(String stuck) throws Exception {
+    CountDownLatch reached = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    Runnable hold =
+        () -> {
+          reached.countDown();
+          while (release.getCount() > 0) {
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+            // A parada interrompe a tarefa de prazo, e ela continua presa.
+            Thread.interrupted();
+          }
+        };
+    switch (stuck) {
+      case "accept loop" -> onSource = hold;
+      case "connection" -> onRead = hold::run;
+      default ->
+          fails =
+              () -> {
+                if (Thread.currentThread().getName().equals("seal-signer-deadline")) {
+                  hold.run();
+                }
+                return false;
+              };
+    }
+    rig.start();
+    SealSignerServer server = server();
+
+    try {
+      try (Socket slow = new Socket("127.0.0.1", rig.port())) {
+        drip(slow, () -> reached.getCount() == 0);
+      } catch (IOException e) {
+        // Derrubada no prazo.
+      }
+      assertThat(reached.await(10, TimeUnit.SECONDS)).isTrue();
+      server.close();
+      // As outras threads já tiveram tempo de terminar: só falta a que está presa.
+      Thread.sleep(500);
+      assertThat(server.stopped()).isFalse();
+    } finally {
+      release.countDown();
+    }
+
+    long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+    while (!server.stopped() && System.nanoTime() < end) {
+      Thread.sleep(20);
+    }
+    assertThat(server.stopped()).isTrue();
+    assertThat(server.failed()).isFalse();
+  }
+
+  /** O laço de aceitação não pode esperar por ele mesmo. */
+  @Test
+  void aCloseFromTheAcceptLoopDoesNotWaitForItself() throws Exception {
+    CompletableFuture<Duration> took = new CompletableFuture<>();
+    onSource =
+        () -> {
+          long start = System.nanoTime();
+          server().close();
+          took.complete(Duration.ofNanos(System.nanoTime() - start));
+        };
+    rig.start();
+
+    tryExchange();
+
+    assertThat(took.get(20, TimeUnit.SECONDS)).isLessThan(Duration.ofSeconds(4));
   }
 
   /** Antes e depois de o certificado ser aceito: a vaga de handshake e a de pedido. */
@@ -166,8 +276,7 @@ class LostClassNoticeTest {
   }
 
   private void assertFailedAndStillServing() throws Exception {
-    SealSignerServer server =
-        (SealSignerServer) Reflection.read(Reflection.read(rig, "signer"), "server");
+    SealSignerServer server = server();
     long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
     while (!server.failed() && System.nanoTime() < end) {
       Thread.sleep(20);
@@ -178,10 +287,14 @@ class LostClassNoticeTest {
     assertSigned();
   }
 
+  private SealSignerServer server() {
+    return (SealSignerServer) Reflection.read(Reflection.read(rig, "signer"), "server");
+  }
+
   private void repair() {
     fails = () -> false;
     onRead = () -> {};
-    sourceFails = false;
+    onSource = () -> {};
   }
 
   private static NoClassDefFoundError lost() {

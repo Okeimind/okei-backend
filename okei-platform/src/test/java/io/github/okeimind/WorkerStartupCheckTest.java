@@ -24,7 +24,8 @@ class WorkerStartupCheckTest {
             "io.github.okeimind.privacy.KeyDestruction",
             "io.github.okeimind.privacy.TombstoneUnion",
             "io.github.okeimind.privacy.DestructionVerifier",
-            "io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules")
+            "io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules",
+            "io.github.okeimind.ops.internal.guard.MainTriggerGuardJob")
         .allSatisfy(name -> assertThatCode(() -> Class.forName(name)).doesNotThrowAnyException());
   }
 

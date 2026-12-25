@@ -108,6 +108,7 @@ final class IdempotencyTestDatabase {
     registry.add("spring.datasource.url", db.container::getJdbcUrl);
     registry.add("spring.datasource.username", () -> "app_api");
     registry.add("spring.datasource.password", () -> db.passwordOf("app_api"));
+    registry.add("okei.database.migration-role", db.container::getUsername);
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> Integer.toString(poolSize));
     registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
     registry.add("server.tomcat.threads.max", () -> Integer.toString(tomcatThreads));

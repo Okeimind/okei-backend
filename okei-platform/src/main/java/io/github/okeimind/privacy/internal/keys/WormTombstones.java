@@ -66,18 +66,14 @@ public final class WormTombstones {
   }
 
   /**
-   * Grava a lápide só se a chave não existir. A chave é lida antes: sem escrita condicional no
-   * provedor, uma gravação repetida é recusada só depois de deixar uma segunda versão, que fica até
-   * o fim da retenção. Duas chamadas simultâneas ainda podem gravar as duas nesse modo.
+   * Grava a lápide só se a chave não existir: a porta recusa a que já existe sem gravar. Num
+   * provedor sem escrita condicional, ou que ignora a condição, duas chamadas simultâneas ainda
+   * podem gravar as duas, e a segunda versão fica até o fim da retenção.
    *
    * @return vazio quando gravou agora; a lápide que já estava, quando a chave existia
    */
   public Optional<Tombstone> putIfAbsent(KeyEnvironment environment, Tombstone tombstone) {
     String key = TombstoneWormKeys.of(environment, tombstone.keyRef());
-    Stored stored = read(key);
-    if (stored.versions() > 0) {
-      return Optional.of(stored.tombstone().orElse(tombstone));
-    }
     try {
       worm.putIfAbsent(key, content(tombstone));
       return Optional.empty();

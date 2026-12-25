@@ -13,11 +13,12 @@ import io.github.okeimind.tenancy.TenantContext;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
-import java.util.LinkedHashMap;
+import java.util.Collections;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.LongSupplier;
@@ -30,12 +31,12 @@ import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
- * Laço de execução: reivindica um lote por tipo e roda cada job no {@link TenantContext}, com o
- * escopo {@code account} do próprio job, chamando o tratador e concluindo o job na mesma transação.
- * Em falha, desfaz a transação e, numa nova, reagenda o job com backoff ou o deixa em {@code
- * failed} quando as tentativas acabam. Um job cujo tenant não fecha não chega ao tratador e segue o
- * mesmo caminho de falha. Com {@link PermanentJobFailureException}, o job vai a {@code failed} na
- * hora, com a classe da causa.
+ * Laço de execução: percorre os tipos na ordem de {@link JobTypeOrder}, reivindica um lote por tipo
+ * e roda cada job no {@link TenantContext}, com o escopo {@code account} do próprio job, chamando o
+ * tratador e concluindo o job na mesma transação. Em falha, desfaz a transação e, numa nova,
+ * reagenda o job com backoff ou o deixa em {@code failed} quando as tentativas acabam. Um job cujo
+ * tenant não fecha não chega ao tratador e segue o mesmo caminho de falha. Com {@link
+ * PermanentJobFailureException}, o job vai a {@code failed} na hora, com a classe da causa.
  *
  * <p>O tratador {@link PhasedJobHandler} roda em três fases: a transação que prepara, a chamada sem
  * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
@@ -47,6 +48,9 @@ public class JobRunner {
   private static final Logger LOG = LoggerFactory.getLogger(JobRunner.class);
 
   static final String LEASE_EXPIRED = "lease expired";
+
+  /** Para quem chama o laço direto, sem parada. */
+  private static final JobStop RUNNING = new JobStop(Duration.ZERO, () -> 0L);
 
   private final JobStore store;
   private final TenantContext tenants;
@@ -103,26 +107,37 @@ public class JobRunner {
   public int runOnce() {
     int claimed = 0;
     for (String type : handlers.keySet()) {
-      claimed += runOnce(type);
+      claimed += runOnce(type, RUNNING);
     }
     return claimed;
   }
 
   /** Busca e executa um lote do tipo. Devolve quantos jobs reivindicou. */
   public int runOnce(String type) {
+    return runOnce(type, RUNNING);
+  }
+
+  private int runOnce(String type, JobStop stop) {
     TypedJobHandler handler = handlers.get(type);
     if (handler == null) {
       throw new IllegalArgumentException("no handler for job type " + type);
+    }
+    if (stop.requested()) {
+      return 0;
     }
     return switch (handler) {
       case JobHandler single -> {
         var claimed = store.claim(type, batchSize, lease);
         for (ClaimedJob job : claimed) {
+          if (stop.expired()) {
+            // Não começa o que não termina: o job fica com o lease e volta à fila quando ele vence.
+            break;
+          }
           process(job, () -> tenants.run(job.scope(), status -> execute(single, job)));
         }
         yield claimed.size();
       }
-      case PhasedJobHandler<?, ?> phased -> runPhasedOneByOne(type, phased);
+      case PhasedJobHandler<?, ?> phased -> runPhasedOneByOne(type, phased, stop);
     };
   }
 
@@ -130,12 +145,12 @@ public class JobRunner {
    * Reivindica um job por vez, até o tamanho do lote. Com o lote inteiro reivindicado de uma vez, o
    * lease do último correria durante as chamadas externas dos anteriores.
    */
-  private int runPhasedOneByOne(String type, PhasedJobHandler<?, ?> handler) {
+  private int runPhasedOneByOne(String type, PhasedJobHandler<?, ?> handler, JobStop stop) {
     if (TransactionSynchronizationManager.isActualTransactionActive()) {
       throw new IllegalStateException("three-phase jobs do not run inside an open transaction");
     }
     int count = 0;
-    while (count < batchSize) {
+    while (count < batchSize && !stop.requested()) {
       // Antes da reivindicação: a medida nunca é menor que o tempo já gasto do lease no banco.
       long claimedAt = nanoTime.getAsLong();
       var claimed = store.claim(type, 1, lease);
@@ -149,15 +164,19 @@ public class JobRunner {
     return count;
   }
 
-  /** Repete {@link #runOnce()} enquanto algum tipo devolver o lote cheio. */
-  public void drain() {
+  /**
+   * Repete {@link #runOnce()} enquanto algum tipo devolver o lote cheio. Depois do pedido de parada
+   * não há reivindicação nova: o lote em curso termina o que couber no prazo, e os jobs de três
+   * fases que faltam ficam pendentes.
+   */
+  void drain(JobStop stop) {
     boolean full;
     do {
       full = false;
       for (String type : handlers.keySet()) {
-        full |= runOnce(type) == batchSize;
+        full |= runOnce(type, stop) == batchSize;
       }
-    } while (full);
+    } while (full && !stop.requested());
   }
 
   private void process(ClaimedJob claimed, Runnable work) {
@@ -422,7 +441,7 @@ public class JobRunner {
 
   private static Map<String, TypedJobHandler> byType(
       Collection<? extends TypedJobHandler> handlers) {
-    Map<String, TypedJobHandler> byType = new LinkedHashMap<>();
+    Map<String, TypedJobHandler> byType = new TreeMap<>(new JobTypeOrder());
     for (TypedJobHandler handler : handlers) {
       String type = handler.type();
       if (type == null || !JobQueue.TYPE_FORMAT.matcher(type).matches()) {
@@ -436,7 +455,7 @@ public class JobRunner {
         throw new IllegalStateException("two handlers for job type " + type);
       }
     }
-    return Map.copyOf(byType);
+    return Collections.unmodifiableMap(byType);
   }
 
   /** O job já não pertence a este worker: a transação é desfeita sem registrar falha. */

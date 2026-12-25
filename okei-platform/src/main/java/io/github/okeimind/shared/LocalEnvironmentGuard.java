@@ -22,6 +22,8 @@ import org.springframework.core.env.Environment;
  *   <li>{@code okei.environment} não existe ou está em branco, em qualquer perfil. Nenhum {@code
  *       application*.yml} do artefato define a propriedade: ela vem do comando de execução ou da
  *       implantação, e a mensagem de recusa nunca traz o valor;
+ *   <li>{@code okei.environment} não é um dos nomes de {@link DeploymentEnvironment}, escrito sem
+ *       maiúscula nem espaço;
  *   <li>o perfil {@code local} ou {@code test} está ativo e {@code okei.environment} é outro valor
  *       ou não existe;
  *   <li>{@code okei.environment} é {@code local} ou {@code test} e nenhum dos dois perfis está
@@ -36,9 +38,12 @@ import org.springframework.core.env.Environment;
  */
 public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, EnvironmentAware {
 
-  public static final String ENVIRONMENT_PROPERTY = "okei.environment";
+  public static final String ENVIRONMENT_PROPERTY = DeploymentEnvironment.PROPERTY;
 
-  private static final Set<String> LOCAL_ENVIRONMENTS = Set.of("local", "test");
+  private static final Set<DeploymentEnvironment> LOCAL_ENVIRONMENTS =
+      Set.of(DeploymentEnvironment.LOCAL, DeploymentEnvironment.TEST);
+
+  private static final Set<String> LOCAL_PROFILES = Set.of("local", "test");
 
   /** Perfis de papel. O {@code ops} tem a própria recusa, em qualquer ambiente. */
   static final Set<String> ROLES = Set.of("api", "worker", "seal", "validator");
@@ -50,13 +55,13 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
    * decide nada fora desta classe: quem desliga uma guarda usa {@link #isLocalMode}.
    */
   private static boolean isLocalEnvironment(@Nullable String okeiEnvironment) {
-    return okeiEnvironment != null && LOCAL_ENVIRONMENTS.contains(okeiEnvironment);
+    return DeploymentEnvironment.of(okeiEnvironment)
+        .filter(LOCAL_ENVIRONMENTS::contains)
+        .isPresent();
   }
 
   private static List<String> localProfiles(Environment environment) {
-    return Arrays.stream(environment.getActiveProfiles())
-        .filter(LOCAL_ENVIRONMENTS::contains)
-        .toList();
+    return Arrays.stream(environment.getActiveProfiles()).filter(LOCAL_PROFILES::contains).toList();
   }
 
   /**
@@ -109,14 +114,15 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
   }
 
   /**
-   * Falha sem {@code okei.environment} e em cada combinação parcial: perfil local sem o ambiente
-   * local, ambiente local sem o perfil local, ou adaptador local fora do modo local.
+   * Falha sem {@code okei.environment}, com um valor fora da lista de {@link DeploymentEnvironment}
+   * e em cada combinação parcial: perfil local sem o ambiente local, ambiente local sem o perfil
+   * local, ou adaptador local fora do modo local.
    */
   static void check(
       @Nullable String okeiEnvironment,
       Collection<String> localProfiles,
       Collection<String> localAdapters) {
-    if (okeiEnvironment == null || okeiEnvironment.isBlank()) {
+    if (DeploymentEnvironment.of(okeiEnvironment).isEmpty()) {
       throw new IllegalStateException(
           "Refusing to start: "
               + ENVIRONMENT_PROPERTY
@@ -151,12 +157,18 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     }
   }
 
+  /**
+   * A saída que serve a um ambiente implantado vem primeiro. Quem chama a homologação de {@code
+   * test} e completa o par desliga as guardas dela.
+   */
   private static IllegalStateException refusal(String reason) {
     return new IllegalStateException(
         "Refusing to start: "
             + reason
-            + ". The local mode needs the local or test profile and "
+            + ". Outside a development machine, give "
             + ENVIRONMENT_PROPERTY
-            + " set to local or test, together.");
+            + " a name other than local and test, and activate neither profile. Only a development"
+            + " machine runs the local mode, with the local or test profile and one of the two"
+            + " names.");
   }
 }

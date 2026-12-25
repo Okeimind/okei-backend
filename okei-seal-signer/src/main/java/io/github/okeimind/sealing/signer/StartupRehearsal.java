@@ -110,7 +110,8 @@ final class StartupRehearsal {
             server.address(), client(certificates, DisposableCertificates.emptyStore(), password));
       }
       // Só depois de fechado: a conexão recusada acaba para o cliente antes de acabar aqui.
-      if (server.failed()) {
+      // Se alguma thread do servidor ainda roda, não dá para saber se ela perdeu uma classe.
+      if (!server.stopped() || server.failed()) {
         throw new IllegalStateException("the rehearsal server failed");
       }
       // O aviso de falha também: se a classe dele se perdesse, o processo não sairia.

@@ -208,7 +208,7 @@ Cada conexão também ocupa um descritor de arquivo, e o adaptador local do regi
 
 Quando o sistema nega uma thread ou um descritor, a conexão é fechada sem resposta e o processo segue atendendo.
 
-Antes de abrir a porta, a subida faz um ensaio: um servidor igual ao de verdade assina para si mesmo em loopback, com chave, certificados e registro descartáveis. A chave de selo e o registro do ambiente não são usados. O ensaio carrega as classes do caminho inteiro, porque a JVM não tenta de novo uma carga que falhou por falta de descritores.
+Antes de abrir a porta, a subida faz um ensaio: um servidor igual ao de verdade assina para si mesmo em loopback, com chave, certificados e registro descartáveis. A chave de selo e o registro do ambiente não são usados. O ensaio carrega as classes do caminho inteiro, porque a JVM não tenta de novo uma carga que falhou por falta de descritores. No fim, o servidor do ensaio é fechado, e a subida é recusada se ele perdeu uma classe, mesmo durante o fechamento, ou se não terminou em 5 s.
 
 O processo sai com código 1, para que a política de reinício o suba de novo, em três casos: a subida foi recusada, ele deixou de aceitar conexões sem ter sido parado (`accept_loop_ended` no log) ou uma classe não carregou durante o atendimento (`class_loading_failed`).
 

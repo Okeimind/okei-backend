@@ -56,6 +56,7 @@ class OrganizationStatusIT extends ApiTestBase {
                   "--spring.flyway.enabled=false",
                   "--spring.datasource.url=" + db.jdbcUrl(),
                   "--spring.datasource.username=app_api",
+                  "--okei.database.migration-role=" + db.migrationRole(),
                   "--spring.datasource.password=" + db.passwordOf("app_api"),
                   "--spring.datasource.hikari.maximum-pool-size=2",
                   "--" + HmacKeys.CURSOR_KEY + "=" + ApiTestDatabase.CURSOR_KEY);

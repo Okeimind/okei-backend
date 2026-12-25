@@ -35,11 +35,30 @@ Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma tran
 
 ## O lease e a soma dos prazos
 
-`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. `prepareDeadline()`, de 5 segundos se o tratador não disser outro, e `applyDeadline()` são os prazos das transações das fases 1 e 3: o banco cancela o comando que passa do prazo e o job é repetido. Os dois contam em segundos, e a fração sobe.
+`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. Ela só é um teto se o cliente tiver prazo total: com prazo por leitura, uma resposta lenta passa da soma e do lease. `prepareDeadline()`, de 5 segundos se o tratador não disser outro, e `applyDeadline()` são os prazos das transações das fases 1 e 3: o banco cancela o comando que passa do prazo e o job é repetido. Os dois contam em segundos, e a fração sobe.
 
 `okei.jobs.lease` precisa ser maior que a soma dos três, e a aplicação não sobe se não for. O prazo de `call` quem faz valer é o cliente: o `JobRunner` não interrompe a chamada. A espera por uma conexão do pool também gasta lease e não entra na conta; por isso o lease leva folga.
 
 Os jobs de três fases são reivindicados um por vez, cada um depois do fim do anterior, até `okei.jobs.batch-size` por volta. Assim o lease de um job não corre durante a chamada do job anterior. O laço tem uma thread só na instância, para todos os tipos: enquanto uma chamada demora, os jobs dos outros tipos também esperam.
+
+## A ordem dos tipos
+
+Cada passada do laço percorre os tipos numa ordem fixa, escrita em `JobTypeOrder`: primeiro `notifications.send_otp`, o envio do código de uso único, porque o signatário espera por ele, e depois os outros tipos, em ordem alfabética. A ordem em que os tratadores foram registrados não conta.
+
+A ordem vale entre passadas. O envio que chega com um job longo já em execução espera esse job e o resto do lote dele, porque a instância roda um job por vez. Não há concorrência por tipo.
+
+## A parada do worker
+
+No pedido de parada, o laço não reivindica mais nada, nos dois modos. O que ele já reivindicou tem o prazo da fase do ciclo de vida, `spring.lifecycle.timeout-per-shutdown-phase`, que no `worker` é de 60 s (`application-worker.yml`).
+
+| Modo | O que termina | O que não começa |
+|---|---|---|
+| Uma transação | O job em curso e os outros do lote, enquanto houver prazo | Os jobs do lote que sobram no fim do prazo. Eles ficam com o lease até vencer e perdem a tentativa, porque a reivindicação já a contou |
+| Três fases | O job em curso | Nenhum outro foi reivindicado: os seguintes continuam `pending`, sem lease, e outra instância os pega logo |
+
+O job que ainda roda no fim do prazo é interrompido. A transação dele é desfeita, e ele volta à fila com o backoff ou, se a falha não puder ser gravada, quando o lease vencer. Num job de três fases, a interrupção pode vir depois de a mensagem sair; vale o que está em "O que acontece depois de uma queda".
+
+A devolução do job que não começou sem gastar a tentativa não existe nesta versão.
 
 ## O valor que só existe em memória
 
@@ -67,7 +86,9 @@ O job de um worker que morreu fica com o lease. Quando o lease vence, outra exec
 
 No último caso o serviço recebe duas chamadas. Com um código de uso único, o destinatário recebe dois valores e só o último vale, porque o HMAC guardado é o do último. O modo não evita a segunda entrega: este é um limite declarado, e o tratador o contém com o limite de tentativas.
 
-A segunda entrega também acontece sem queda, quando o lease vence com a tentativa ainda na chamada e outro worker pega o job. O último valor é o da última tentativa que gravou o HMAC, e a ordem de chegada pode ser outra: o código que vale pode chegar antes do que não vale.
+Se a falha se repete, cada tentativa pode entregar mais um valor. No pior caso são tantas entregas quantas tentativas, até o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar, e o limite do tratador. Só o último valor vale.
+
+A segunda entrega também acontece sem queda. Uma forma é a resposta do serviço se perder depois de ele aceitar a chamada: para o `JobRunner` isso é falha técnica, e o job é repetido. Outra é o lease vencer com a tentativa ainda na chamada e outro worker pegar o job. O último valor é o da última tentativa que gravou o HMAC, e a ordem de chegada pode ser outra: o código que vale pode chegar antes do que não vale.
 
 `prepare` só sobrescreve o registro enquanto ele estiver pendente (`UPDATE ... WHERE status = 'pending'`). Se nenhuma linha mudou, alguém já o fechou, e o tratador encerra com `PermanentJobFailureException`.
 

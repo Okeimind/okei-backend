@@ -166,15 +166,17 @@ O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.envi
 O `application-local.yml` importa o `.okei-local/roles/<papel>.env` do papel e o `.okei-local/ports.env` como arquivos de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. Cada porta usa a variável do Compose com o mesmo padrão (`${OKEI_PORT_POSTGRES:15432}`, por exemplo). O perfil:
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost`, na porta de `OKEI_PORT_POSTGRES`;
+- define em `okei.database.migration-role` e `okei.keystore.migration-role` os administradores que aplicam as migrações, `okei_admin` e `okei_keystore_admin`, para a conferência da subida (`docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos");
 - define o banco do keystore em `okei.keystore.datasource.*` (`localhost`, porta de `OKEI_PORT_KEYSTORE`, papel `ks_app`);
 - aponta a chave mestra do KMS local em `okei.kms.local.master-key-file` e o diretório da WORM local em `okei.worm.local.directory`;
 - soma ao Flyway o diretório `db/local`, só deste perfil, cujo `afterMigrate.sql` grava depois de cada migrate as oito rotas de `storage_location` para os buckets do SeaweedFS, região `us-east-1`. O endpoint vem do placeholder `okei_s3_endpoint` do Flyway, que o perfil define como `http://localhost:${OKEI_PORT_S3:18333}`;
 - define as chaves do S3 local e o estilo de caminho em `okei.storage.s3.*`;
-- manda e-mail pelo SMTP do Mailpit em `localhost`, na porta de `OKEI_PORT_SMTP`.
+- manda e-mail e SMS ao Mailpit por SMTP, em `localhost`, na porta de `OKEI_PORT_SMTP`, só no papel `worker` (`docs/dev/notificacoes.md`). O health não olha o Mailpit.
 
 O perfil não define `okei.environment`, e nenhum outro perfil define. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização sem `okei.environment`, com uma mensagem que diz a propriedade e não traz valor, e em toda combinação parcial:
 
 - sem `okei.environment`, em qualquer perfil: `--spring.profiles.active=local` sem `OKEI_ENVIRONMENT` e `--spring.profiles.active=worker` sem a propriedade não sobem;
+- `okei.environment` fora da lista fechada `local`, `test`, `integration`, `staging` e `production` (`DeploymentEnvironment`). O nome é comparado como foi escrito: maiúscula ou espaço a mais também não sobe, em papel nenhum, e a mensagem não repete o valor;
 - perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`: `--spring.profiles.active=local --okei.environment=production` não sobe;
 - `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
 - bean anotado com `@LocalAdapter` fora do modo local;

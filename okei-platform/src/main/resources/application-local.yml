@@ -27,9 +27,20 @@ spring:
     host: localhost
     port: ${OKEI_PORT_SMTP:11025}
 
+# O health não olha o Mailpit: só o papel worker envia mensagem, e o Mailpit fora do ar não tira
+# nenhum papel do ar.
+management:
+  health:
+    mail:
+      enabled: false
+
 # okei.environment não fica aqui: vem do comando de execução (OKEI_ENVIRONMENT=local), e a
 # subida sem a propriedade é recusada. Guia em docs/dev/ambiente-local.md.
 okei:
+  # Papel que aplica as migrações do banco principal, para a conferência da subida: só ele pode ser
+  # membro dos papéis donos.
+  database:
+    migration-role: okei_admin
   # Chave mestra do KMS local, gerada por scripts/dev-credentials.sh. Os dois caminhos cobrem a raiz
   # do repositório e o diretório do módulo; vale o primeiro que existe. Só os perfis api, worker e
   # seal leem.
@@ -83,6 +94,8 @@ okei:
   # Keystore: a aplicação usa o papel de runtime ks_app. As migrações de db/keystore rodam com o
   # administrador do keystore, porque a V1 cria os papéis.
   keystore:
+    # O mesmo administrador do flyway abaixo, para a conferência da subida.
+    migration-role: okei_keystore_admin
     datasource:
       url: jdbc:postgresql://localhost:${OKEI_PORT_KEYSTORE:15433}/okei_keystore
       username: ks_app
