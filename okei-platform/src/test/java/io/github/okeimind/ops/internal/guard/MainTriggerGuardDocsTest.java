@@ -33,6 +33,7 @@ class MainTriggerGuardDocsTest {
             "`trigger`", "`trigger_function`", "SHA-256 da saída inteira do `pg_get_functiondef`")
         .contains("`proconfig`", "`p_from` e `p_to` trocados", "a definição não o traz")
         .contains("esconde o de qualquer outro papel")
+        .contains("`search_path` e `quote_all_identifiers` fixados por `SET LOCAL`")
         .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
         .contains("`rule`", "`CREATE RULE`", "partição", "`_RETURN` das visões", "`other`")
         .contains("`status_transition_allowed`", "`role`", "`none`", "`has_parameter_privilege`")

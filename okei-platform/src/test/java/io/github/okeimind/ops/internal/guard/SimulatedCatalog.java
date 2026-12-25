@@ -2,6 +2,7 @@ package io.github.okeimind.ops.internal.guard;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 
@@ -18,6 +19,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
@@ -92,6 +94,9 @@ final class SimulatedCatalog {
 
   /** Os comandos que a verificação mandou, na ordem. */
   final List<String> statements = new ArrayList<>();
+
+  /** O que ela mandou à conexão além das consultas, na ordem, com as consultas marcadas. */
+  final List<String> session = new ArrayList<>();
 
   /** Quando não é nula, as consultas de {@link #failing} falham com ela. */
   @Nullable Exception failure;
@@ -186,6 +191,14 @@ final class SimulatedCatalog {
 
   private Connection connection() throws SQLException {
     Connection connection = Mockito.mock(Connection.class);
+    Statement settings = Mockito.mock(Statement.class);
+    Mockito.when(settings.execute(anyString()))
+        .thenAnswer(call -> session.add(call.getArgument(0)));
+    Mockito.when(connection.createStatement()).thenReturn(settings);
+    Mockito.doAnswer(call -> session.add("autocommit " + call.getArgument(0)))
+        .when(connection)
+        .setAutoCommit(anyBoolean());
+    Mockito.doAnswer(call -> session.add("rollback")).when(connection).rollback();
     Mockito.when(connection.createArrayOf(anyString(), any()))
         .thenAnswer(call -> array((Object[]) call.getArgument(1)));
     Mockito.when(connection.prepareStatement(anyString()))
@@ -195,6 +208,7 @@ final class SimulatedCatalog {
 
   private PreparedStatement statement(String sql) throws SQLException {
     statements.add(sql);
+    session.add("query");
     PreparedStatement statement = Mockito.mock(PreparedStatement.class);
     List<Object> names = new ArrayList<>();
     Mockito.doAnswer(

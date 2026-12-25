@@ -474,6 +474,46 @@ class MainTriggerGuardIT {
         new Finding("control_run", Item.TRIGGER_FUNCTION));
   }
 
+  /**
+   * Os dois ajustes mudam o texto que o banco devolve, e gravados no banco valem para toda sessão
+   * nova. A conferência fixa os dela: sem desvio, não acusa; com um, acusa só ele.
+   */
+  @Test
+  void theSettingsThatChangeTheTextOfADefinitionDoNotRaiseAFalseFinding() throws SQLException {
+    String change = "ALTER DATABASE " + POSTGRES.getDatabaseName();
+    String disable = "ALTER TABLE public.file DISABLE TRIGGER file_guard";
+    try {
+      superuser(
+          List.of(
+              "CREATE DOMAIN public.text AS pg_catalog.text",
+              change + " SET quote_all_identifiers = on",
+              change + " SET search_path = public, pg_catalog"));
+      try (Connection worker = database.connectAs("app_worker")) {
+        assertThat(
+                EnvelopeFixtures.strings(
+                    worker,
+                    "SELECT pg_get_functiondef("
+                        + "'public.status_transition_allowed(pg_catalog.text, pg_catalog.text,"
+                        + " pg_catalog.text)'::regprocedure)"))
+            .singleElement()
+            .asString()
+            .contains("\"public\".\"status_transition_allowed\"(\"p_machine\" pg_catalog.text");
+      }
+      assertThat(verify()).isEmpty();
+
+      commit(List.of(disable));
+      assertThat(verify()).containsExactly(new Finding("file", Item.TRIGGER));
+    } finally {
+      commit(List.of(disable.replace("DISABLE", "ENABLE")));
+      superuser(
+          List.of(
+              change + " RESET quote_all_identifiers",
+              change + " RESET search_path",
+              "DROP DOMAIN public.text"));
+    }
+    assertThat(verify()).as("desfeitos os ajustes").isEmpty();
+  }
+
   // Função chamada pelas dos gatilhos
 
   private static final Finding[] CALLERS_OF_THE_TRANSITIONS =

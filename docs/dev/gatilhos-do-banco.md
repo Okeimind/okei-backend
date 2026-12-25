@@ -25,7 +25,7 @@ De cada tabela, são lidos todos os gatilhos do `pg_trigger`, menos os internos 
 
 O item `role` olha os papéis da aplicação (`ExpectedRoleMemberships`), o dono do banco e os membros diretos do `app_migrator`, que são quem migra. Nenhum deles pode ser superusuário, nem ter `SET` ou `ALTER SYSTEM` no parâmetro, dado direto, a `PUBLIC` ou por filiação, em qualquer salto. Quem responde é a `has_parameter_privilege` do PostgreSQL, perguntada também de cada papel de que ele é membro: sozinha, ela só vê o que é herdado, e um membro sem herança chega ao privilégio com `SET ROLE`. O administrador do Compose local é superusuário, e por isso o `worker` local acusa esse item (`docs/dev/implantacao-das-migracoes.md`). Ali o achado do administrador esconde o de qualquer outro papel, porque a série e a linha são as mesmas; quem confere papel por papel é o `MainTriggerCatalogIT`.
 
-A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só tabelas e funções de `pg_catalog`, que todo papel lê. Não há grant, migração nem dado de tenant envolvido.
+A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só tabelas e funções de `pg_catalog`, que todo papel lê. Cada item é lido numa transação própria, com `search_path` e `quote_all_identifiers` fixados por `SET LOCAL`: os dois mudam o texto que o banco devolve, e um valor gravado no banco ou no papel faria todas as funções parecerem alteradas. Não há grant, migração nem dado de tenant envolvido.
 
 ## Quando roda e o que publica
 

@@ -14,6 +14,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Duration;
 import java.util.Collections;
 import java.util.Comparator;
@@ -150,7 +151,7 @@ public final class MainTriggerGuard {
     Exception failure = null;
     for (Item item : Item.values()) {
       try (Connection connection = dataSource.getConnection()) {
-        findings.addAll(read(item, connection));
+        findings.addAll(readWithFixedSettings(item, connection));
       } catch (SQLException | RuntimeException e) {
         unread.add(item);
         failure = failure == null ? e : failure;
@@ -168,6 +169,24 @@ public final class MainTriggerGuard {
       throw e;
     }
     return sorted;
+  }
+
+  /**
+   * Lê um item numa transação própria, com os dois ajustes que mudam o texto que o banco devolve: o
+   * {@code quote_all_identifiers} põe aspas em todo nome, e o {@code search_path} decide quais
+   * tipos saem com o esquema. O padrão deles pode estar gravado no banco ou no papel. {@code SET
+   * LOCAL} acaba com a transação, e a conexão volta ao pool como veio.
+   */
+  private static Set<Finding> readWithFixedSettings(Item item, Connection connection)
+      throws SQLException {
+    connection.setAutoCommit(false);
+    try (Statement statement = connection.createStatement()) {
+      statement.execute("SET LOCAL search_path = pg_catalog, pg_temp");
+      statement.execute("SET LOCAL quote_all_identifiers = off");
+    }
+    Set<Finding> findings = read(item, connection);
+    connection.rollback();
+    return findings;
   }
 
   /** Os desvios de um item entre o que o catálogo tem e a lista fixa. */

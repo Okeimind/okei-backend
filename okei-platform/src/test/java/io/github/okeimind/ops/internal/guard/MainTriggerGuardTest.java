@@ -262,6 +262,23 @@ class MainTriggerGuardTest {
     assertThat(verify()).containsExactly(new Finding("none", Item.ROLE));
   }
 
+  /** Os ajustes que mudam o texto do banco são fixados antes de cada consulta, e desfeitos. */
+  @Test
+  void eachQueryRunsInItsOwnTransactionWithFixedSettings() throws SQLException {
+    verify();
+
+    List<String> round =
+        List.of(
+            "autocommit false",
+            "SET LOCAL search_path = pg_catalog, pg_temp",
+            "SET LOCAL quote_all_identifiers = off",
+            "query",
+            "rollback");
+    assertThat(catalog.session)
+        .containsExactlyElementsOf(
+            Stream.generate(() -> round).limit(4).flatMap(List::stream).toList());
+  }
+
   /** Só o catálogo, com o esquema em cada tabela e em cada comparação. */
   @Test
   void theStatementsReadOnlyTheCatalogWithQualifiedNames() throws SQLException {
