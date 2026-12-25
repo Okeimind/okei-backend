@@ -112,8 +112,12 @@ final class PhasedJobs implements AutoCloseable {
   }
 
   static JobRunner runner(DataSource worker, List<TypedJobHandler> handlers) {
+    return runner(new JobStore(worker), worker, handlers);
+  }
+
+  static JobRunner runner(JobStore store, DataSource worker, List<TypedJobHandler> handlers) {
     return new JobRunner(
-        new JobStore(worker),
+        store,
         new JdbcTenantContext(worker, new DataSourceTransactionManager(worker)),
         handlers,
         CLOCK,
@@ -168,6 +172,39 @@ final class PhasedJobs implements AutoCloseable {
             result.getObject(3, OffsetDateTime.class).toInstant(),
             lease == null ? null : lease.toInstant(),
             result.getString(5));
+      }
+    }
+  }
+
+  /** Devolve o job com o token da linha, lido como administrador, por outra conexão do worker. */
+  boolean releaseWithTheRightToken(UUID job) throws SQLException {
+    UUID token;
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT lease_token FROM public.job WHERE id = ?")) {
+      statement.setObject(1, job);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        token = result.getObject(1, UUID.class);
+      }
+    }
+    try (Connection worker = database.connectAs("app_worker")) {
+      worker.setAutoCommit(false);
+      try (PreparedStatement context =
+              worker.prepareStatement("SELECT public.open_tenant_context('account', ?, ?, ?)");
+          PreparedStatement release = worker.prepareStatement("SELECT public.release_job(?, ?)")) {
+        context.setString(1, TENANT.environment());
+        context.setObject(2, TENANT.organizationId());
+        context.setObject(3, TENANT.accountId());
+        context.executeQuery().close();
+        release.setObject(1, job);
+        release.setObject(2, token);
+        try (ResultSet result = release.executeQuery()) {
+          result.next();
+          boolean released = result.getBoolean(1);
+          worker.commit();
+          return released;
+        }
       }
     }
   }
