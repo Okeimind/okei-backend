@@ -38,6 +38,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * tenant não fecha não chega ao tratador e segue o mesmo caminho de falha. Com {@link
  * PermanentJobFailureException}, o job vai a {@code failed} na hora, com a classe da causa.
  *
+ * <p>Quando o {@code COMMIT} fica sem resposta, o resultado é desconhecido. O laço registra isso e
+ * não faz mais nenhuma chamada ao banco para o job: ele está concluído ou volta à fila quando o
+ * lease vence, e o tratador precisa ser idempotente.
+ *
  * <p>O tratador {@link PhasedJobHandler} roda em três fases: a transação que prepara, a chamada sem
  * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
  * O valor que passa entre as fases fica numa variável local desta classe e é descartado no fim.
@@ -133,7 +137,7 @@ public class JobRunner {
             // Não começa o que não termina: o job fica com o lease e volta à fila quando ele vence.
             break;
           }
-          process(job, () -> tenants.run(job.scope(), status -> execute(single, job)));
+          process(job, () -> runSingle(single, job));
         }
         yield claimed.size();
       }
@@ -179,9 +183,34 @@ public class JobRunner {
     } while (full && !stop.requested());
   }
 
+  private void runSingle(JobHandler handler, ClaimedJob claimed) {
+    var commit = new CommitWatch();
+    try {
+      tenants.run(
+          claimed.scope(),
+          status -> {
+            commit.start();
+            execute(handler, claimed);
+          });
+    } catch (RuntimeException e) {
+      if (commit.leftUnknownBy(e)) {
+        throw new CommitUnknownException(e);
+      }
+      throw e;
+    }
+  }
+
   private void process(ClaimedJob claimed, Runnable work) {
     try {
       work.run();
+    } catch (CommitUnknownException e) {
+      // Nenhuma chamada a mais ao banco, nem para reagendar: ele pode não estar respondendo. Se o
+      // COMMIT entrou, o job está concluído; se não entrou, volta à fila quando o lease vence.
+      LOG.warn(
+          "job {} of type {} has an unknown commit result: {}",
+          claimed.id(),
+          claimed.type(),
+          e.failure);
     } catch (LeaseLostException e) {
       LOG.warn("job {} of type {} lost its lease before finishing", claimed.id(), claimed.type());
     } catch (HandlerFailedException e) {
@@ -299,11 +328,21 @@ public class JobRunner {
    * ao log, à fila e ao agendador.
    */
   private <T> T transaction(ClaimedJob claimed, Duration deadline, TransactionCallback<T> work) {
+    var commit = new CommitWatch();
     try {
-      return tenants.call(claimed.scope(), transactionWithin(deadline), work);
+      return tenants.call(
+          claimed.scope(),
+          transactionWithin(deadline),
+          status -> {
+            commit.start();
+            return work.doInTransaction(status);
+          });
     } catch (LeaseLostException | PhaseFailedException e) {
       throw e;
     } catch (Throwable e) {
+      if (commit.leftUnknownBy(e)) {
+        throw new CommitUnknownException(e);
+      }
       throw new PhaseFailedException(e);
     }
   }
@@ -462,6 +501,19 @@ public class JobRunner {
   static final class LeaseLostException extends RuntimeException {
     LeaseLostException() {
       super("job lease lost", null, false, false);
+    }
+  }
+
+  /**
+   * O {@code COMMIT} foi pedido e ficou sem resposta. Leva só a classe da falha: a mensagem não vai
+   * ao log.
+   */
+  static final class CommitUnknownException extends RuntimeException {
+    private final String failure;
+
+    CommitUnknownException(Throwable failure) {
+      super("commit result unknown", null, false, false);
+      this.failure = failure.getClass().getName();
     }
   }
 
