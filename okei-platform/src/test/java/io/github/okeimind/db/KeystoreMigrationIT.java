@@ -101,7 +101,9 @@ class KeystoreMigrationIT {
               "task text",
               "succeeded_at timestamp with time zone",
               "pending_since timestamp with time zone",
-              "beat bigint"),
+              "beat bigint",
+              "requests bigint",
+              "completions bigint"),
           "signer_key_rewrite",
           List.of(
               "partition_remainder smallint",
@@ -122,6 +124,9 @@ class KeystoreMigrationIT {
   /** Grants por coluna de quem não é dono. Matriz fixa. */
   private static final Set<String> COLUMN_GRANTS =
       Set.of(
+          "ks_maintainer maintenance_run.beat UPDATE",
+          "ks_maintainer maintenance_run.completions UPDATE",
+          "ks_maintainer maintenance_run.requests UPDATE",
           "ks_maintainer signer_key_rewrite.consecutive_failures UPDATE",
           "ks_maintainer signer_key_rewrite.last_attempt_at UPDATE",
           "ks_maintainer signer_key_rewrite.last_error_code UPDATE",
@@ -135,9 +140,7 @@ class KeystoreMigrationIT {
           "ks_app signer_key SELECT",
           "ks_app tombstone_log INSERT",
           "ks_app tombstone_log SELECT",
-          "ks_maintainer maintenance_run INSERT",
           "ks_maintainer maintenance_run SELECT",
-          "ks_maintainer maintenance_run UPDATE",
           "ks_maintainer signer_key_rewrite SELECT");
 
   /**
@@ -1072,8 +1075,9 @@ class KeystoreMigrationIT {
 
   /**
    * A maintenance_run aceita só as tarefas da lista fixa, tem a linha wal_cycle com beat 0 e o
-   * resto nulo, beat NOT NULL com DEFAULT 0 e succeeded_at nulável. Dono ks_migrator, sem RLS.
-   * Isca: tarefa fora da lista sai com 23514 pelo ks_maintainer; controle: as duas da lista entram.
+   * resto nulo, as três contagens NOT NULL com DEFAULT 0 e succeeded_at nulável. Dono ks_migrator,
+   * sem RLS. Isca: tarefa fora da lista sai com 23514 pelo dono; controle: as duas da lista entram.
+   * O ks_maintainer não insere, não apaga e não esvazia.
    */
   @Test
   void maintenanceRunAcceptsOnlyTheFixedTasksAndHoldsTheWalCycleRow() throws Exception {
@@ -1105,7 +1109,9 @@ class KeystoreMigrationIT {
                 "task true null",
                 "succeeded_at false null",
                 "pending_since false null",
-                "beat true 0");
+                "beat true 0",
+                "requests true 0",
+                "completions true 0");
       }
       try (ResultSet result =
           statement.executeQuery(
@@ -1121,37 +1127,172 @@ class KeystoreMigrationIT {
         Statement statement = maintainer.createStatement()) {
       maintainer.setAutoCommit(false);
       assertThat(
-              sqlState(() -> statement.execute("INSERT INTO maintenance_run (task) VALUES ('x')")))
-          .isEqualTo("23514");
-      maintainer.rollback();
-      assertThat(
               sqlState(() ->
                   statement.execute(
-                      "INSERT INTO maintenance_run (task) VALUES ('wal_cycle_extra')")))
-          .isEqualTo("23514");
+                      "INSERT INTO maintenance_run (task) VALUES ('signer_key_rewrite')")))
+          .isEqualTo("42501");
       maintainer.rollback();
       assertThat(sqlState(() -> statement.execute("DELETE FROM maintenance_run")))
           .isEqualTo("42501");
       maintainer.rollback();
       assertThat(sqlState(() -> statement.execute("TRUNCATE maintenance_run"))).isEqualTo("42501");
       maintainer.rollback();
-      for (String task : MAINTENANCE_TASKS) {
-        assertThat(
-                sqlState(() ->
-                    statement.execute(
-                        "INSERT INTO maintenance_run (task) VALUES ('"
-                            + task
-                            + "') ON CONFLICT (task) DO UPDATE SET beat = maintenance_run.beat")))
-            .as(task)
-            .isEqualTo("no error");
-        maintainer.rollback();
-      }
       assertThat(
               sqlState(() ->
                   statement.execute(
                       "UPDATE maintenance_run SET beat = NULL WHERE task = 'wal_cycle'")))
           .isEqualTo("23502");
       maintainer.rollback();
+    }
+    try (Connection admin = keystore.admin()) {
+      for (String task : List.of("x", "wal_cycle_extra")) {
+        assertThat(asOwner(admin, "INSERT INTO maintenance_run (task) VALUES ('" + task + "')"))
+            .as(task)
+            .isEqualTo("23514");
+      }
+      for (String task : MAINTENANCE_TASKS) {
+        assertThat(
+                asOwner(
+                    admin,
+                    "INSERT INTO maintenance_run (task) VALUES ('"
+                        + task
+                        + "') ON CONFLICT (task) DO UPDATE SET beat = maintenance_run.beat"))
+            .as(task)
+            .isEqualTo("no error");
+      }
+    }
+  }
+
+  // Instantes da maintenance_run pelo relógio do banco
+
+  /** SQLSTATE do comando pelo dono da tabela, numa transação desfeita. */
+  private static String asOwner(Connection admin, String sql) throws Exception {
+    admin.setAutoCommit(false);
+    try (Statement statement = admin.createStatement()) {
+      statement.execute("SET LOCAL ROLE ks_migrator");
+      return sqlState(() -> statement.execute(sql));
+    } finally {
+      admin.rollback();
+      admin.setAutoCommit(true);
+    }
+  }
+
+  /** O gatilho recusa o instante trazido por quem grava, pelo dono e pelo administrador. */
+  @Test
+  void maintenanceRunRefusesAnInstantFromOutside() throws Exception {
+    List<String> refused =
+        List.of(
+            "INSERT INTO maintenance_run (task, succeeded_at)"
+                + " VALUES ('signer_key_rewrite', now())",
+            "INSERT INTO maintenance_run (task, pending_since)"
+                + " VALUES ('signer_key_rewrite', now())",
+            "UPDATE maintenance_run SET succeeded_at = now() + interval '30 days'"
+                + " WHERE task = 'wal_cycle'",
+            "UPDATE maintenance_run SET pending_since = now() WHERE task = 'wal_cycle'",
+            "UPDATE maintenance_run SET requests = requests + 1, pending_since = now()"
+                + " WHERE task = 'wal_cycle'");
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement()) {
+      for (String sql : refused) {
+        assertThat(asOwner(admin, sql)).as(sql).isEqualTo("MR001");
+        assertThat(sqlState(() -> statement.execute(sql))).as("admin: " + sql).isEqualTo("MR001");
+      }
+    }
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      for (String column : List.of("succeeded_at", "pending_since")) {
+        assertThat(
+                sqlState(() ->
+                    statement.execute(
+                        "UPDATE maintenance_run SET "
+                            + column
+                            + " = now()"
+                            + " WHERE task = 'wal_cycle'")))
+            .as(column)
+            .isEqualTo("42501");
+      }
+    }
+  }
+
+  /** Uma contagem por comando, só para a frente, e conclusão só com pedido pendente. */
+  @Test
+  void maintenanceRunCountsOneRequestOrOneCompletionAtATime() throws Exception {
+    keystore.setWalCycle("NULL", "NULL");
+    List<String> refused =
+        List.of(
+            "requests = requests - 1",
+            "requests = requests + 2",
+            "completions = completions - 1",
+            "completions = completions + 1",
+            "requests = requests + 1, completions = completions + 1");
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      for (String change : refused) {
+        assertThat(sqlState(() -> statement.execute(wal(change)))).as(change).isEqualTo("MR002");
+      }
+      statement.execute(wal("requests = requests + 1"));
+      Instant requested = walInstant(statement, "pending_since");
+      assertThat(secondsAgo(statement, "pending_since")).isBetween(0.0, 60.0);
+      statement.execute(wal("requests = requests + 1"));
+      assertThat(walInstant(statement, "pending_since"))
+          .as("o pedido que já existe não anda")
+          .isEqualTo(requested);
+      statement.execute(wal("beat = beat + 1"));
+      assertThat(walInstant(statement, "pending_since")).isEqualTo(requested);
+      assertThat(walInstant(statement, "succeeded_at")).isNull();
+
+      statement.execute(wal("completions = completions + 1"));
+      assertThat(walInstant(statement, "pending_since")).isNull();
+      assertThat(walInstant(statement, "succeeded_at")).isAfter(requested);
+      assertThat(secondsAgo(statement, "succeeded_at")).isBetween(0.0, 60.0);
+      assertThat(sqlState(() -> statement.execute(wal("completions = completions + 1"))))
+          .as("a segunda conclusão do mesmo pedido")
+          .isEqualTo("MR002");
+    } finally {
+      keystore.setWalCycle("NULL", "NULL");
+    }
+  }
+
+  /**
+   * O relógio do banco estava 30 dias adiantado numa conclusão e foi corrigido: a conclusão
+   * seguinte grava o instante certo, mesmo menor que o anterior.
+   */
+  @Test
+  void maintenanceRunCorrectsAnInstantLeftInTheFuture() throws Exception {
+    keystore.setWalCycle("NULL", "statement_timestamp() + interval '30 days'");
+    try (Connection maintainer = keystore.connectAs("ks_maintainer");
+        Statement statement = maintainer.createStatement()) {
+      assertThat(secondsAgo(statement, "succeeded_at")).isNegative();
+      statement.execute(wal("requests = requests + 1"));
+      statement.execute(wal("completions = completions + 1"));
+      assertThat(secondsAgo(statement, "succeeded_at")).isBetween(0.0, 60.0);
+    } finally {
+      keystore.setWalCycle("NULL", "NULL");
+    }
+  }
+
+  private static String wal(String change) {
+    return "UPDATE maintenance_run SET " + change + " WHERE task = 'wal_cycle'";
+  }
+
+  private static Instant walInstant(Statement statement, String column) throws SQLException {
+    try (ResultSet result =
+        statement.executeQuery(
+            "SELECT " + column + " FROM maintenance_run WHERE task = 'wal_cycle'")) {
+      result.next();
+      Timestamp value = result.getTimestamp(1);
+      return value == null ? null : value.toInstant();
+    }
+  }
+
+  private static double secondsAgo(Statement statement, String column) throws SQLException {
+    try (ResultSet result =
+        statement.executeQuery(
+            "SELECT EXTRACT(EPOCH FROM statement_timestamp() - "
+                + column
+                + ") FROM maintenance_run WHERE task = 'wal_cycle'")) {
+      result.next();
+      return result.getDouble(1);
     }
   }
 
@@ -1516,7 +1657,7 @@ class KeystoreMigrationIT {
   @Test
   void flywayHistoryOfTheKeystoreIsItsOwn() throws Exception {
     assertThat(history(keystore.admin()))
-        .containsExactly(
+        .containsExactlyInAnyOrder(
             "1 keystore",
             "2 destroy signer key",
             "3 rewrite role",
@@ -1525,7 +1666,8 @@ class KeystoreMigrationIT {
             "6 signer key hash partitions",
             "7 secret statistics without partition locks",
             "8 wal cycle",
-            "9 wal cycle grants check");
+            "9 wal cycle grants check",
+            "10 maintenance run database time");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 

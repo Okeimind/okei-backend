@@ -1,5 +1,6 @@
 package io.github.okeimind.shared;
 
+import io.github.okeimind.shared.outbound.LoopbackReleaseGuard;
 import jakarta.servlet.DispatcherType;
 import java.time.Clock;
 import java.time.ZoneOffset;
@@ -14,8 +15,8 @@ import org.springframework.core.Ordered;
 
 /**
  * Beans do kernel: o {@link Clock} único do servidor, o gerador de UUIDv7, a serialização de datas
- * em UTC, a válvula e o filtro de request id e o verificador que recusa adaptador local fora dos
- * ambientes local e de teste.
+ * em UTC, a válvula e o filtro de request id e os verificadores que recusam, na subida, adaptador
+ * local e liberação do loopback fora dos ambientes local e de teste.
  *
  * <p>Este é o único lugar do código de produção que cria um relógio do sistema. Todo o resto recebe
  * o {@link Clock} por injeção; o {@code ArchitectureTest} confere.
@@ -27,6 +28,12 @@ public class SharedConfiguration {
   @Bean
   public static LocalEnvironmentGuard localEnvironmentGuard() {
     return new LocalEnvironmentGuard();
+  }
+
+  /** Vale em todo papel, também nos que não têm cliente de saída. */
+  @Bean
+  public static LoopbackReleaseGuard loopbackReleaseGuard() {
+    return new LoopbackReleaseGuard();
   }
 
   @Bean

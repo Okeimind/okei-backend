@@ -370,6 +370,7 @@ class KeyServiceIT {
                 "--okei.keystore.datasource.url=" + url,
                 "--okei.keystore.datasource.username=ks_app",
                 "--okei.keystore.datasource.password=" + keystore.passwordOf("ks_app"),
+                "--okei.keystore.migration-role=" + KEYSTORE.getUsername(),
                 "--okei.keystore.flyway.enabled=true",
                 "--okei.keystore.flyway.user=" + KEYSTORE.getUsername(),
                 "--okei.keystore.flyway.password=" + KEYSTORE.getPassword(),

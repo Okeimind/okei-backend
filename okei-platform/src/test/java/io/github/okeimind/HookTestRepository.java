@@ -1,18 +1,20 @@
 package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.junit.jupiter.api.Assertions.fail;
+import static org.junit.jupiter.api.Assumptions.abort;
 
+import io.github.okeimind.CappedCommand.Result;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 
 /**
  * Repositório git temporário com os hooks de scripts/install-hooks.sh e uma lista temporária de um
@@ -20,12 +22,13 @@ import java.util.concurrent.TimeUnit;
  */
 final class HookTestRepository {
 
-  record Result(int exitCode, String output) {}
+  private static final List<String> GIT_COMMIT = List.of("git", "commit");
 
   private final Path repo;
   private final Path outside;
   private final String term;
   private final Path termsFile;
+  private boolean hooksInstalled;
 
   private HookTestRepository(Path repo, Path outside) throws IOException {
     this.repo = repo;
@@ -46,12 +49,32 @@ final class HookTestRepository {
     Result install =
         repository.run(List.of("bash", scripts().resolve("install-hooks.sh").toString()));
     assertThat(install.exitCode()).as(install.output()).isZero();
+    repository.hooksInstalled = true;
     return repository;
   }
 
   static Path scripts() {
     Path module = Path.of(System.getProperty("basedir", System.getProperty("user.dir")));
     return module.toAbsolutePath().getParent().resolve("scripts");
+  }
+
+  /**
+   * Pula o teste sem o executável no PATH. No CI, que instala todos antes do build, a falta dele
+   * reprova: uma classe inteira pulada terminaria verde.
+   */
+  static void requireOnPath(String executable) {
+    requireOnPath(executable, Boolean.parseBoolean(System.getenv("CI")));
+  }
+
+  static void requireOnPath(String executable, boolean ci) {
+    if (onPath(executable)) {
+      return;
+    }
+    String reason = executable + " não está no PATH";
+    if (ci) {
+      fail(reason + ", e no CI o teste não pode ser pulado");
+    }
+    abort(reason);
   }
 
   static boolean onPath(String executable) {
@@ -100,12 +123,24 @@ final class HookTestRepository {
     return run(command, extraEnv, Set.of());
   }
 
-  /** Como {@link #run(List, Map)}, sem as variáveis de {@code removedEnv}, como o autor. */
+  /**
+   * Como {@link #run(List, Map)}, sem as variáveis de {@code removedEnv}, como o autor. Com os
+   * hooks instalados, todo git commit passa pelo pre-commit, que precisa do gitleaks.
+   */
   Result run(List<String> command, Map<String, String> extraEnv, Set<String> removedEnv)
       throws Exception {
-    ProcessBuilder builder = new ProcessBuilder(new ArrayList<>(command));
+    return run(command, extraEnv, removedEnv, CappedCommand.CEILING);
+  }
+
+  /** Como {@link #run(List, Map, Set)}, com o teto de tempo de relógio do teste. */
+  Result run(
+      List<String> command, Map<String, String> extraEnv, Set<String> removedEnv, Duration ceiling)
+      throws Exception {
+    if (hooksInstalled && command.size() > 1 && command.subList(0, 2).equals(GIT_COMMIT)) {
+      requireOnPath("gitleaks");
+    }
+    ProcessBuilder builder = new ProcessBuilder(command);
     builder.directory(repo.toFile());
-    builder.redirectErrorStream(true);
     Map<String, String> env = builder.environment();
     env.put("GIT_CONFIG_GLOBAL", outside.resolve("gitconfig-vazio").toString());
     env.put("GIT_CONFIG_NOSYSTEM", "1");
@@ -117,12 +152,6 @@ final class HookTestRepository {
     env.putAll(extraEnv);
     env.keySet().removeAll(removedEnv);
 
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    if (!process.waitFor(60, TimeUnit.SECONDS)) {
-      process.destroyForcibly();
-      throw new IOException("Comando não terminou: " + command);
-    }
-    return new Result(process.exitValue(), output);
+    return CappedCommand.run(builder, ceiling);
   }
 }

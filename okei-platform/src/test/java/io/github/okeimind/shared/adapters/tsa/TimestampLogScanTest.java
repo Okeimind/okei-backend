@@ -12,6 +12,7 @@ import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampException;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -145,8 +146,7 @@ class TimestampLogScanTest {
                 null,
                 null,
                 null),
-            false,
-            TsaEndpoint.Resolver.system());
+            TestOutbound.outsideLocalMode().build());
       } catch (IllegalStateException e) {
         exceptionTexts.add(e.getMessage());
       }

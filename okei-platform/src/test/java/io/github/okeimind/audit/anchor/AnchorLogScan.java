@@ -4,6 +4,8 @@ import io.github.okeimind.WorkerStartupConfiguration;
 import io.github.okeimind.audit.verify.AnchorLeaf;
 import io.github.okeimind.audit.verify.CheckpointHeader;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.shared.ControlRuns;
+import io.github.okeimind.shared.ControlStartupRun;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.WormBucketLock;
 import io.github.okeimind.shared.WormCompliance;
@@ -28,9 +30,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
+import org.mockito.Mockito;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 
 /**
@@ -220,13 +224,21 @@ public final class AnchorLogScan {
             compliance,
             Duration.ofMinutes(75),
             daily.clock,
-            daily.metrics));
+            daily.metrics,
+            unreachableRuns(daily)));
+    startupRun(daily);
     SwitchableWorm down = new SwitchableWorm(daily.worm);
     down.failReads = true;
     conference(
         daily,
         new AnchorConference(
-            daily.store, down, compliance, Duration.ofMinutes(75), daily.clock, daily.metrics));
+            daily.store,
+            down,
+            compliance,
+            Duration.ofMinutes(75),
+            daily.clock,
+            daily.metrics,
+            unreachableRuns(daily)));
 
     // Divergência repetida: a linha 2 com o carimbo e a chave trocados por canários, conferida duas
     // vezes pela mesma instância, com a marca no 1. No log também se procura o prefixo da chave
@@ -253,7 +265,8 @@ public final class AnchorLogScan {
             compliance,
             Duration.ofMinutes(75),
             repeated.clock,
-            repeated.metrics);
+            repeated.metrics,
+            unreachableRuns(repeated));
     for (int day = 0; day < 2; day++) {
       conference(repeated, held);
       repeated.clock.advance(Duration.ofDays(1));
@@ -398,9 +411,41 @@ public final class AnchorLogScan {
     CALLER.warn("worker refused: failure={}", failure.getClass().getName());
   }
 
+  /** Conclusões que nunca se gravam: a linha de log da falha entra na varredura. */
+  private static ControlRuns unreachableRuns(UnitRig rig) {
+    org.postgresql.ds.PGSimpleDataSource nothing = new org.postgresql.ds.PGSimpleDataSource();
+    nothing.setUrl("jdbc:postgresql://127.0.0.1:9/unused");
+    return new ControlRuns(nothing, rig.clock);
+  }
+
+  /** Primeira rodada da subida sem o banco, com uma falha que traz os canários na mensagem. */
+  private void startupRun(UnitRig rig) {
+    ControlStartupRun startup =
+        new ControlStartupRun(
+            unreachableRuns(rig),
+            ControlRuns.Control.ANCHOR_CONFERENCE,
+            List.of("sandbox"),
+            () -> Duration.ofDays(1),
+            (environment, known) -> {
+              throw new IllegalStateException(
+                  "failed with " + canaries.get("key") + " " + canaries.get("token"));
+            });
+    startup.onApplicationEvent(Mockito.mock(ApplicationReadyEvent.class));
+    try {
+      long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+      while (!startup.firstRunFinished("sandbox") && System.nanoTime() < deadline) {
+        Thread.sleep(10);
+      }
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+    } finally {
+      startup.destroy();
+    }
+  }
+
   private void conference(UnitRig rig, AnchorConference conference) {
     try {
-      new AnchorConferenceJob(conference).confer();
+      new AnchorConferenceJob(conference, unreachableRuns(rig)).confer();
     } catch (RuntimeException e) {
       StringWriter trace = new StringWriter();
       e.printStackTrace(new PrintWriter(trace));

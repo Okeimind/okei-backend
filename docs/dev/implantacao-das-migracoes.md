@@ -250,7 +250,7 @@ O nome do administrador vem de duas propriedades, obrigatórias fora do modo loc
 | `okei.database.migration-role` | `OKEI_DATABASE_MIGRATION_ROLE` | principal |
 | `okei.keystore.migration-role` | `OKEI_KEYSTORE_MIGRATION_ROLE` | keystore |
 
-A conferência abre uma conexão própria, que fecha em seguida, antes do servidor HTTP e das tarefas agendadas. A `OkeiApplication` e a ferramenta de operação a importam direto (`DatabaseRoleStartupConfiguration`), e `spring.autoconfigure.exclude` não a desliga: sem o pool do banco, ela conecta com as propriedades da conexão. O processo sem banco configurado não tem papel a conferir.
+A conferência abre uma conexão própria, que fecha em seguida, antes do servidor HTTP e das tarefas agendadas. A `OkeiApplication` e a ferramenta de operação a importam direto (`DatabaseRoleStartupConfiguration`), e `spring.autoconfigure.exclude` não a desliga: sem o pool do banco, ela conecta com as propriedades da conexão. O processo sem banco configurado não tem papel a conferir. O `okei-seal-signer` não usa banco e não tem esta conferência.
 
 No modo local, o papel da lista é conferido do mesmo jeito. O papel fora da lista e o banco fora do ar só escrevem um aviso no log, e sem a propriedade do administrador vale um membro só por papel dono.
 

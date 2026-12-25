@@ -2,8 +2,8 @@
 # Guia em docs/dev/operador.md.
 #
 # Sem servidor web. Conecta ao banco principal só como app_ops: a URL e a senha vêm do ambiente
-# (spring.datasource.url e spring.datasource.password); no perfil local, do compose.env.
-# Nenhum outro perfil de papel conhece este usuário. As migrações não rodam por aqui.
+# (spring.datasource.url e spring.datasource.password); no perfil local, do
+# .okei-local/roles/ops.env. Nenhum outro perfil de papel conhece este usuário. As migrações não rodam por aqui.
 spring:
   main:
     web-application-type: none
@@ -18,7 +18,7 @@ spring:
 okei:
   role: ops
   # Usuário e senha do perfil local (application-local.yml), quando ele roda junto: o app_ops, com
-  # a senha do .okei-local/compose.env. Fora do perfil local, ninguém lê estas chaves.
+  # a senha do .okei-local/roles/ops.env. Fora do perfil local, ninguém lê estas chaves.
   local:
     datasource:
       username: app_ops

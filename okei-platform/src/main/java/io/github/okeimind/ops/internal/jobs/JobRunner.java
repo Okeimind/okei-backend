@@ -26,6 +26,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
+import org.springframework.transaction.support.TransactionCallback;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
@@ -168,11 +169,7 @@ public class JobRunner {
       recordFailure(claimed, e.getCause());
     } catch (PhaseFailedException e) {
       if (e.failure instanceof Error error) {
-        LOG.error(
-            "job {} of type {} ended with {} and keeps its lease",
-            claimed.id(),
-            claimed.type(),
-            error.getClass().getName());
+        logError(claimed, error.getClass().getName());
         throw new PhaseError(error);
       }
       recordFailure(claimed, e.failure);
@@ -213,7 +210,7 @@ public class JobRunner {
   /** Lê o job e recusa o que já foi reivindicado por outro worker ou já terminou. */
   private StoredJob ownedJob(ClaimedJob claimed) {
     StoredJob stored = store.find(claimed.id()).orElseThrow(LeaseLostException::new);
-    if (!"running".equals(stored.status()) || stored.attempts() != claimed.attempt()) {
+    if (!isRunning(stored) || stored.attempts() != claimed.attempt()) {
       throw new LeaseLostException();
     }
     return stored;
@@ -226,11 +223,7 @@ public class JobRunner {
     var held = new AtomicReference<@Nullable EphemeralValue<V>>();
     try {
       Job job =
-          tenants
-              .call(
-                  claimed.scope(),
-                  transactionWithin(handler.prepareDeadline()),
-                  status -> prepare(handler, claimed, held))
+          transaction(claimed, handler.prepareDeadline(), status -> prepare(handler, claimed, held))
               .orElse(null);
       EphemeralValue<V> value = held.get();
       if (job == null || value == null) {
@@ -242,16 +235,16 @@ public class JobRunner {
       }
       R result =
           phase(() -> Objects.requireNonNull(handler.call(job, value), "result of the call"));
-      tenants.run(
-          claimed.scope(),
-          transactionWithin(handler.applyDeadline()),
+      transaction(
+          claimed,
+          handler.applyDeadline(),
           status -> {
             // Concluir primeiro prende a linha do job e confere o token: sem o lease, o tratador
             // não chega a gravar. Se ele falhar, a conclusão é desfeita junto.
             if (!store.complete(claimed, clock.instant())) {
               throw new LeaseLostException();
             }
-            phase(() -> {
+            return phase(() -> {
               handler.apply(job, value, result);
               return true;
             });
@@ -279,6 +272,21 @@ public class JobRunner {
     // job, o que esta tentativa gravou não pode ir ao COMMIT por cima da tentativa nova.
     ownedJob(claimed);
     return started;
+  }
+
+  /**
+   * Roda a transação de uma fase. O que sobe do {@code COMMIT}, como a exceção de um {@code
+   * afterCommit}, passa fora de {@link #phase} e sai daqui com o mesmo embrulho: só a classe chega
+   * ao log, à fila e ao agendador.
+   */
+  private <T> T transaction(ClaimedJob claimed, Duration deadline, TransactionCallback<T> work) {
+    try {
+      return tenants.call(claimed.scope(), transactionWithin(deadline), work);
+    } catch (LeaseLostException | PhaseFailedException e) {
+      throw e;
+    } catch (Throwable e) {
+      throw new PhaseFailedException(e);
+    }
   }
 
   private static <T> T phase(Callable<T> work) {
@@ -316,6 +324,57 @@ public class JobRunner {
     }
   }
 
+  /**
+   * A classe do {@link Error} vai para o log antes de qualquer acesso ao banco, que pode estar fora
+   * do ar ou sem responder. O {@link Error} pode ter subido depois do {@code COMMIT} que concluiu o
+   * job, e por isso uma segunda linha diz como o job ficou. A leitura que falha não esconde o
+   * {@link Error} original.
+   */
+  private void logError(ClaimedJob claimed, String error) {
+    LOG.error("job {} of type {} ended with {}", claimed.id(), claimed.type(), error);
+    StoredJob stored;
+    try {
+      stored = tenants.call(claimed.scope(), status -> store.find(claimed.id()).orElse(null));
+    } catch (RuntimeException | Error e) {
+      LOG.warn(
+          "job {} of type {} may still hold its lease, its state could not be read: {}",
+          claimed.id(),
+          claimed.type(),
+          e.getClass().getName());
+      return;
+    }
+    if (stored != null && stored.attempts() == claimed.attempt() && isRunning(stored)) {
+      LOG.warn("job {} of type {} keeps its lease", claimed.id(), claimed.type());
+    } else {
+      logNotRecorded(claimed, stored, error);
+    }
+  }
+
+  /** A falha que a fila não gravou: o job já tinha terminado, ou já é de outra reivindicação. */
+  private static void logNotRecorded(ClaimedJob claimed, @Nullable StoredJob stored, String error) {
+    if (stored != null && stored.attempts() == claimed.attempt() && isDone(stored)) {
+      LOG.error(
+          "job {} of type {} is done, and something failed after its commit: {}",
+          claimed.id(),
+          claimed.type(),
+          error);
+    } else {
+      LOG.warn(
+          "job {} of type {} lost its lease before its failure was recorded: {}",
+          claimed.id(),
+          claimed.type(),
+          error);
+    }
+  }
+
+  private static boolean isRunning(StoredJob stored) {
+    return "running".equals(stored.status());
+  }
+
+  private static boolean isDone(StoredJob stored) {
+    return "done".equals(stored.status());
+  }
+
   private void recordFailure(ClaimedJob claimed, Throwable failure) {
     boolean permanent = failure instanceof PermanentJobFailureException;
     Throwable recorded = permanent && failure.getCause() != null ? failure.getCause() : failure;
@@ -328,8 +387,14 @@ public class JobRunner {
             if (stored == null) {
               return;
             }
-            if (permanent || claimed.attempt() >= stored.maxAttempts()) {
-              store.fail(claimed, clock.instant(), error);
+            boolean last = permanent || claimed.attempt() >= stored.maxAttempts();
+            boolean accepted =
+                last
+                    ? store.fail(claimed, clock.instant(), error)
+                    : store.reschedule(claimed, backoff.after(claimed.attempt()), error);
+            if (!accepted) {
+              logNotRecorded(claimed, stored, error);
+            } else if (last) {
               LOG.warn(
                   "job {} of type {} failed after {} attempts: {}",
                   claimed.id(),
@@ -337,7 +402,6 @@ public class JobRunner {
                   claimed.attempt(),
                   error);
             } else {
-              store.reschedule(claimed, backoff.after(claimed.attempt()), error);
               LOG.info(
                   "job {} of type {} failed on attempt {}: {}",
                   claimed.id(),

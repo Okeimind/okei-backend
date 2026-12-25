@@ -166,6 +166,32 @@ public final class KeystorePostgres {
     }
   }
 
+  /**
+   * Põe os instantes do ciclo de WAL, com o batimento em 0, e confirma. O gatilho recusa instante
+   * de fora também do dono, e por isso ele é desligado nesta transação: só o banco de teste faz
+   * isso. Os dois valores são expressões SQL, em geral sobre {@code statement_timestamp()}.
+   */
+  public void setWalCycle(String pendingSince, String succeededAt) {
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement()) {
+      admin.setAutoCommit(false);
+      statement.execute("SET LOCAL ROLE ks_migrator");
+      statement.execute(
+          "ALTER TABLE public.maintenance_run DISABLE TRIGGER maintenance_run_database_time");
+      statement.execute(
+          "UPDATE public.maintenance_run SET beat = 0, pending_since = "
+              + pendingSince
+              + ", succeeded_at = "
+              + succeededAt
+              + " WHERE task = 'wal_cycle'");
+      statement.execute(
+          "ALTER TABLE public.maintenance_run ENABLE TRIGGER maintenance_run_database_time");
+      admin.commit();
+    } catch (SQLException e) {
+      throw new IllegalStateException("keystore WAL cycle fixture failed", e);
+    }
+  }
+
   static String generatedPassword() {
     byte[] bytes = new byte[24];
     RANDOM.nextBytes(bytes);

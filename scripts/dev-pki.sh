@@ -13,7 +13,7 @@
 # próprio material. Se o jar do okei-devtools ainda não existir, o script o
 # empacota com o Maven Wrapper. Se o jar for mais antigo que o pom.xml ou que
 # algum arquivo de src/main do módulo, o script recusa e pede
-# ./mvnw -pl okei-devtools package, em vez de gerar o material com código velho.
+# ./mvnw -pl okei-devtools -am package, em vez de gerar o material com código velho.
 set -euo pipefail
 
 if [ $# -gt 1 ] || { [ $# -eq 1 ] && [ "$1" != "--force" ]; }; then
@@ -50,7 +50,7 @@ find_jar() {
 jar="$(find_jar)"
 if [ -z "$jar" ]; then
   echo "dev-pki: empacotando o okei-devtools" >&2
-  (cd "$root" && ./mvnw -B -q -pl okei-devtools package -DskipTests)
+  (cd "$root" && ./mvnw -B -q -pl okei-devtools -am package -DskipTests)
   jar="$(find_jar)"
 fi
 if [ -z "$jar" ]; then
@@ -66,7 +66,7 @@ for path in "$root/okei-devtools/pom.xml" "$root/okei-devtools/src/main"; do
 done
 if [ ${#sources[@]} -gt 0 ] && [ -n "$(find "${sources[@]}" -newer "$jar" -print -quit)" ]; then
   echo "dev-pki: o jar em okei-devtools/target/ é mais antigo que os fontes do módulo." >&2
-  echo "dev-pki: rode ./mvnw -pl okei-devtools package e repita." >&2
+  echo "dev-pki: rode ./mvnw -pl okei-devtools -am package e repita." >&2
   exit 1
 fi
 

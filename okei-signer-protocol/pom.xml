@@ -13,4 +13,49 @@
   <artifactId>okei-signer-protocol</artifactId>
   <name>okei-signer-protocol</name>
   <description>Mensagem de tamanho fixo trocada entre o papel seal e o seal-signer.</description>
+
+  <!-- Só dependências de teste: o SignerProtocolDependenciesTest recusa qualquer outro escopo -->
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.assertj</groupId>
+      <artifactId>assertj-core</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <!-- Grava as dependências resolvidas, com o escopo, para o SignerProtocolDependenciesTest -->
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-dependency-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>dependency-list</id>
+            <phase>generate-test-resources</phase>
+            <goals>
+              <goal>list</goal>
+            </goals>
+            <configuration>
+              <outputFile>${project.build.directory}/dependency-list.txt</outputFile>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <configuration>
+          <systemPropertyVariables>
+            <okei.dependency-list-file>${project.build.directory}/dependency-list.txt</okei.dependency-list-file>
+          </systemPropertyVariables>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

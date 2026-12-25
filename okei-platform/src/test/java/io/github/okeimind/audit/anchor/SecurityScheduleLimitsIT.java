@@ -8,6 +8,7 @@ import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.sql.SQLException;
 import java.util.ArrayList;
@@ -84,12 +85,13 @@ class SecurityScheduleLimitsIT {
         .properties(io.github.okeimind.api.paging.TestCursorKeys.property())
         .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
         .initializers(KeystoreTestSupport.inMemoryKms())
+        .initializers(TestOutbound.fixedLookup())
         .initializers(context ->
             ((GenericApplicationContext) context)
                 .registerBean(WormPort.class, VersionAppendingWorm::new))
         .properties(
             "okei.worm.minimum-retention=P3650D",
-            "okei.tsa.production.url=https://203.0.113.10/tsa",
+            "okei.tsa.production.url=https://" + TestOutbound.PUBLIC_HOST + "/tsa",
             "okei.tsa.production.trust-anchors=" + pki.anchorOf(pki.production),
             "spring.task.scheduling.pool.size=1")
         .run(arguments.toArray(String[]::new));

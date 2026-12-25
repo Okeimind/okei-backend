@@ -1,6 +1,7 @@
 package io.github.okeimind.audit.anchor;
 
 import io.github.okeimind.shared.ClockAnomaly;
+import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.LastSuccessGauge;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.Gauge;
@@ -127,14 +128,26 @@ public final class AnchorMetrics {
 
   /**
    * O último checkpoint do ambiente, achado no banco, conta com o {@code created_at} dele. No
-   * futuro, não é publicado e conta como anomalia de relógio: até ele passar nenhum outro
-   * checkpoint é devido, e a âncora parada pareceria recente.
+   * futuro além da tolerância, não é publicado e conta como anomalia de relógio: até ele passar
+   * nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
    */
   void checkpointFound(String environment, Instant createdAt) {
-    if (createdAt.isAfter(clock.instant())) {
+    if (ClockAnomaly.ahead(createdAt, clock.instant())) {
       checkpointClock.record();
     } else {
       checkpoints.get(environment).restored(createdAt);
+    }
+  }
+
+  /**
+   * A última conferência concluída do ambiente, achada no banco na subida. O tempo decorrido é o
+   * que o banco calculou, e um instante no futuro dele conta como anomalia e não é publicado.
+   */
+  void conferenceFound(String environment, ControlRuns.Conclusion last) {
+    if (ClockAnomaly.ahead(last.elapsed())) {
+      conferenceClock.record();
+    } else {
+      conferences.get(environment).restoredIfUnknown(last.at(), last.elapsed());
     }
   }
 

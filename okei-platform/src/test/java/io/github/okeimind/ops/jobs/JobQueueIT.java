@@ -121,9 +121,6 @@ class JobQueueIT {
 
   private static MigratedPostgres database;
   private static final MutableClock CLOCK = new MutableClock(Instant.parse("2026-03-02T12:00:00Z"));
-  // Relógio das instâncias com tarefa recorrente, separado do relógio do worker.
-  private static final MutableClock SCHEDULER_CLOCK =
-      new MutableClock(Instant.parse("2026-03-02T08:00:00Z"));
   private static final RecordingHandlers HANDLERS = new RecordingHandlers();
 
   private static ConfigurableApplicationContext worker;
@@ -488,31 +485,24 @@ class JobQueueIT {
   // Tarefa recorrente com ShedLock
 
   /**
-   * As duas instâncias disparam a tarefa a cada 100 ms de tempo real, mas a trava do ShedLock lê o
-   * {@link #SCHEDULER_CLOCK}, que só anda quando o teste manda. Em cada janela o teste espera as
-   * duas instâncias tentarem pelo menos três vezes e confere que só uma execução passou; a latência
-   * do banco ou da máquina pode atrasar o teste, mas não muda a contagem.
-   *
-   * <p>O ShedLock lê o relógio duas vezes por tentativa: ao criar a configuração da trava ({@code
-   * lockedAt}, de onde sai o {@code lockAtLeastFor}) e no SQL que pega a trava ({@code now}). Se a
-   * janela virasse entre as duas leituras, a tentativa pegaria a trava da janela nova com o {@code
-   * lockAtLeastFor} contado da janela velha, e uma segunda execução passaria na mesma janela. Por
-   * isso o relógio só avança em {@link #advanceSchedulerClock}, sem tentativa em andamento.
+   * As duas instâncias disparam a tarefa a cada 100 ms de tempo real, e a trava do ShedLock lê a
+   * hora do banco. Cada janela dura uma hora ({@code lockAtLeastFor}), mais que o teste, e só
+   * termina quando ele recua a linha da trava. Em cada janela o teste espera as duas instâncias
+   * tentarem pelo menos três vezes e confere que só uma execução passou; a latência do banco ou da
+   * máquina pode atrasar o teste, mas não muda a contagem. O relógio da aplicação fica parado e não
+   * decide nada.
    */
   @Test
   void recurringTaskRunsOncePerWindowWithTwoInstances() throws Exception {
     RecurringProbe.RUNS.clear();
     RecurringProbe.ATTEMPTS.clear();
-    // Janela nova, depois de qualquer trava deixada por uma execução anterior (lockAtMostFor 10 s).
-    advanceSchedulerClock(Duration.ofMinutes(1));
-    Instant start = SCHEDULER_CLOCK.instant();
     int windows = 3;
     ConfigurableApplicationContext first = startRecurringInstance("first");
     ConfigurableApplicationContext second = startRecurringInstance("second");
     try {
       for (int window = 0; window < windows; window++) {
         if (window > 0) {
-          advanceSchedulerClock(RecurringProbe.WINDOW);
+          endRecurringWindow();
         }
         int firstAttempts = RecurringProbe.attempts("first");
         int secondAttempts = RecurringProbe.attempts("second");
@@ -532,23 +522,21 @@ class JobQueueIT {
       ClockProvider.setClock(Clock.systemUTC());
     }
 
-    List<Instant> runs = RecurringProbe.RUNS.stream().map(RecurringProbe.Run::at).toList();
-    assertThat(runs)
-        .containsExactly(
-            start,
-            start.plus(RecurringProbe.WINDOW),
-            start.plus(RecurringProbe.WINDOW.multipliedBy(2)));
-    assertThat(RecurringProbe.RUNS)
-        .extracting(RecurringProbe.Run::instance)
-        .allMatch(instance -> instance.equals("first") || instance.equals("second"));
+    assertThat(RecurringProbe.RUNS).allMatch(List.of("first", "second")::contains);
   }
 
-  /** Avança o relógio das instâncias com a trava de escrita: nenhuma tentativa fica no meio. */
-  private static void advanceSchedulerClock(Duration duration) {
-    Lock lock = RecurringProbe.CLOCK_GATE.writeLock();
+  /** Recua a trava em uma janela, sem tentativa em andamento nas instâncias. */
+  private static void endRecurringWindow() throws SQLException {
+    Lock lock = RecurringProbe.ROW_GATE.writeLock();
     lock.lock();
-    try {
-      SCHEDULER_CLOCK.advance(duration);
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      assertThat(
+              statement.executeUpdate(
+                  "UPDATE public.shedlock SET locked_at = locked_at - interval '1 hour',"
+                      + " lock_until = lock_until - interval '1 hour'"
+                      + " WHERE name = 'test-recurring-probe'"))
+          .isEqualTo(1);
     } finally {
       lock.unlock();
     }
@@ -1100,7 +1088,7 @@ class JobQueueIT {
 
     @Bean
     Clock clock() {
-      return SCHEDULER_CLOCK;
+      return CLOCK;
     }
 
     @Bean
@@ -1131,10 +1119,10 @@ class JobQueueIT {
     }
 
     // Conta a tentativa depois que ela terminou: trava, execução e destrava já aconteceram. A
-    // trava de leitura cobre a tentativa inteira, e o relógio não muda no meio dela.
+    // trava de leitura cobre a tentativa inteira, e o teste não mexe na linha no meio dela.
     @Scheduled(fixedRate = 100)
     public void tick() {
-      Lock lock = RecurringProbe.CLOCK_GATE.readLock();
+      Lock lock = RecurringProbe.ROW_GATE.readLock();
       lock.lock();
       try {
         probe.run(instance);
@@ -1147,26 +1135,23 @@ class JobQueueIT {
     }
   }
 
-  /** Tarefa recorrente: uma execução por janela de um segundo do relógio, no cluster. */
+  /** Tarefa recorrente: uma execução por janela de uma hora da trava, no cluster. */
   static class RecurringProbe {
 
-    static final Duration WINDOW = Duration.ofSeconds(1);
-    static final Queue<Run> RUNS = new ConcurrentLinkedQueue<>();
+    static final Queue<String> RUNS = new ConcurrentLinkedQueue<>();
     static final Map<String, AtomicInteger> ATTEMPTS = new ConcurrentHashMap<>();
-    // Leitura: uma tentativa das instâncias. Escrita: o teste avançando o relógio. Justa, para o
+    // Leitura: uma tentativa das instâncias. Escrita: o teste recuando a trava. Justa, para o
     // teste não esperar atrás de uma fila de tentativas.
-    static final ReadWriteLock CLOCK_GATE = new ReentrantReadWriteLock(true);
-
-    record Run(String instance, Instant at) {}
+    static final ReadWriteLock ROW_GATE = new ReentrantReadWriteLock(true);
 
     static int attempts(String instance) {
       AtomicInteger count = ATTEMPTS.get(instance);
       return count == null ? 0 : count.get();
     }
 
-    @SchedulerLock(name = "test-recurring-probe", lockAtLeastFor = "PT1S", lockAtMostFor = "PT10S")
+    @SchedulerLock(name = "test-recurring-probe", lockAtLeastFor = "PT1H", lockAtMostFor = "PT1H")
     public void run(String instance) {
-      RUNS.add(new Run(instance, SCHEDULER_CLOCK.instant()));
+      RUNS.add(instance);
     }
   }
 

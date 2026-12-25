@@ -20,6 +20,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.Arrays;
 import java.util.Date;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
 import java.util.stream.Stream;
@@ -90,6 +91,18 @@ class TestPkiGeneratorTest {
   void everySubjectNameCarriesTheTestMarker(X509Certificate certificate) {
     assertThat(subjectAttribute(certificate, BCStyle.CN)).contains(TestPkiGenerator.SUBJECT_MARKER);
     assertThat(subjectAttribute(certificate, BCStyle.O)).contains(TestPkiGenerator.SUBJECT_MARKER);
+  }
+
+  /** OID e valor por literal: UTF8String "okei-devtools" dentro do OCTET STRING da extensão. */
+  @ParameterizedTest
+  @MethodSource("allCertificates")
+  void everyCertificateCarriesTheNonCriticalTestMarker(X509Certificate certificate) {
+    String oid = "2.25.129685407192893312866876761888538411758";
+
+    assertThat(certificate.getExtensionValue(oid))
+        .isEqualTo(HexFormat.of().parseHex("040f0c0d6f6b65692d646576746f6f6c73"));
+    assertThat(certificate.getNonCriticalExtensionOIDs()).contains(oid);
+    assertThat(certificate.getCriticalExtensionOIDs()).doesNotContain(oid);
   }
 
   @ParameterizedTest

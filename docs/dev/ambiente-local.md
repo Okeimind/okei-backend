@@ -19,14 +19,14 @@ scripts/dev-pki.sh
 docker compose --env-file .okei-local/ports.env up -d --wait
 ```
 
-1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` (ver "Credenciais"). Gera também a chave mestra do KMS local (ver "Chave mestra do KMS local"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas refaz os arquivos dos serviços. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
+1. `scripts/dev-credentials.sh` gera senhas e chaves aleatórias em `.okei-local/compose.env` (diretório 700, arquivo 600) e, a partir dele, um arquivo por serviço do Compose em `.okei-local/compose/` e um por papel da aplicação em `.okei-local/roles/` (ver "Credenciais"). Gera também a chave mestra do KMS local (ver "Chave mestra do KMS local"). O `.okei-local/` é ignorado pelo git. Sem `--force`, o script não refaz o `compose.env` existente, mas devolve a ele e à chave mestra a permissão 600 e refaz os arquivos dos serviços e dos papéis. O `.env.example` da raiz lista os nomes das variáveis, sem valor.
 2. `scripts/dev-ports.sh [projeto]` grava em `.okei-local/ports.env` (arquivo 600) o nome do projeto do Compose, em `COMPOSE_PROJECT_NAME`, e um bloco de sete portas livres (ver "Serviços e portas"). Sem o nome, vale o nome do diretório do repositório, normalizado como o Compose faz. Sem `--force`, o script não refaz o arquivo existente.
 3. `scripts/dev-pki.sh` gera a AC de teste em `.okei-local/pki/`, com a porta da LCR do `ports.env`, e empacota o `okei-devtools` se o jar ainda não existir.
 4. `docker compose --env-file .okei-local/ports.env up -d --wait` sobe os serviços do projeto, nas portas do arquivo, e espera todos ficarem saudáveis.
 
 Um clone ou worktree tem um projeto: o `.okei-local/` de cada um guarda as próprias senhas, as próprias portas e o próprio material da PKI. Todo comando do Compose desse clone leva o mesmo `--env-file .okei-local/ports.env`; sem ele, o Compose usa o nome do diretório como projeto e as portas padrão.
 
-Sem os arquivos de `.okei-local/compose/`, o Compose falha antes de subir qualquer serviço. Quem já tinha o `compose.env` de antes dos arquivos por serviço roda `scripts/dev-credentials.sh` de novo, sem `--force`: as senhas continuam as mesmas. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
+Sem os arquivos de `.okei-local/compose/`, o Compose falha antes de subir qualquer serviço. Sem o arquivo do papel em `.okei-local/roles/`, a subida no perfil `local` é recusada, e a mensagem cita as variáveis que faltam, o arquivo e o `scripts/dev-credentials.sh`, que o grava. Quem já tinha o `compose.env` de antes dos arquivos por serviço ou por papel roda `scripts/dev-credentials.sh` de novo, sem `--force`: as senhas continuam as mesmas. Sem o diretório `.okei-local/pki/` ou `okei-devtools/target/`, o Compose recusa a montagem em vez de criar um diretório vazio; sem o jar em `target/`, o serviço `okei-devtools` sai com uma mensagem que pede o `package`. Nos três casos, rode os passos acima.
 
 Para derrubar:
 
@@ -61,24 +61,37 @@ O SeaweedFS roda em modo `mini`, com telemetria, interface de administração, W
 
 | Variável | Quem usa |
 |---|---|
-| `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal; o Flyway do perfil `local` roda com ele |
+| `OKEI_DB_ADMIN_PASSWORD` | Administrador do banco principal, `okei_admin`; o Flyway do perfil `local` roda com ele |
 | `OKEI_DB_API_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` | Papéis de runtime `app_api`, `app_worker`, `app_seal` e `app_validator` |
 | `OKEI_DB_OPS_PASSWORD` | Papel `app_ops`, da ferramenta de operação (perfil `ops`, `docs/dev/operador.md`) |
-| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore; as migrações de `db/keystore` rodam com ele |
+| `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` | Administrador do banco do keystore, `okei_keystore_admin`; as migrações de `db/keystore` rodam com ele |
 | `OKEI_KEYSTORE_DB_MIGRATOR_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD` | Papéis do keystore `ks_migrator` (dono das tabelas) e `ks_app` (runtime) |
+| `OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD` | Papel do keystore `ks_maintainer`, da reescrita diária do `worker` |
 | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` | Identidade de administrador do S3 local |
 
-Limite do perfil `local`: ele importa o `.okei-local/compose.env` inteiro, com a senha de todos os papéis, inclusive a do `app_ops`. Qualquer processo que suba com o perfil `local`, em qualquer papel, lê essas senhas. Fora do modo local, a senha de cada papel vem da implantação, e o perfil `local` não sobe.
+No perfil `local`, cada papel da aplicação lê só as credenciais que usa, em `.okei-local/roles/<papel>.env`, e conecta ao banco principal com o usuário dele:
+
+| Papel | Usuário do banco | Variáveis |
+|---|---|---|
+| `api` | `app_api` | `OKEI_DB_ADMIN_PASSWORD`, `OKEI_DB_API_PASSWORD`, `OKEI_KEYSTORE_DB_ADMIN_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD`, `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
+| `worker` | `app_worker` | `OKEI_DB_ADMIN_PASSWORD`, `OKEI_DB_WORKER_PASSWORD`, `OKEI_KEYSTORE_DB_ADMIN_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD`, `OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD`, `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
+| `seal` | `app_seal` | `OKEI_DB_ADMIN_PASSWORD`, `OKEI_DB_SEAL_PASSWORD`, `OKEI_KEYSTORE_DB_ADMIN_PASSWORD`, `OKEI_KEYSTORE_DB_APP_PASSWORD`, `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
+| `validator` | `app_validator` | `OKEI_DB_ADMIN_PASSWORD`, `OKEI_DB_VALIDATOR_PASSWORD` |
+| `ops` | `app_ops` | `OKEI_DB_OPS_PASSWORD` |
+
+Só o `ops` recebe a `OKEI_DB_OPS_PASSWORD`. O perfil `local` sem papel lê o arquivo do `api`. Dois papéis no mesmo processo, como em `local,api,worker`, são recusados na subida, com ou sem o perfil `local`: suba um processo por papel. A aplicação não lê o `compose.env`.
+
+Limite: as senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida: `api`, `worker` e `seal` nos dois bancos, `validator` só no principal. O processo continua com elas depois da subida. O `ops` não aplica migração e não as recebe. A separação é do que cada processo carrega: os arquivos são todos do mesmo usuário da máquina, e um processo dele consegue abrir os outros. Fora do modo local, o perfil `local` não sobe, nenhum destes arquivos é lido, e as credenciais vêm do ambiente de cada processo.
 
 Cada serviço lê por `env_file` só as variáveis que usa, em `.okei-local/compose/<serviço>.env`:
 
 | Arquivo | Variáveis |
 |---|---|
-| `postgres.env` | `OKEI_DB_ADMIN_PASSWORD` e as quatro senhas dos papéis de runtime |
-| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` e as senhas de `ks_migrator` e `ks_app` |
+| `postgres.env` | `OKEI_DB_ADMIN_PASSWORD`, as quatro senhas dos papéis de runtime e a do `app_ops` |
+| `postgres-keystore.env` | `OKEI_KEYSTORE_DB_ADMIN_PASSWORD` e as senhas de `ks_migrator`, `ks_app` e `ks_maintainer` |
 | `seaweedfs.env` | `OKEI_S3_ACCESS_KEY`, `OKEI_S3_SECRET_KEY` |
 
-O Mailpit e o `okei-devtools` não recebem credencial. O `LocalEnvironmentFilesTest` confere que o arquivo de cada serviço tem exatamente as variáveis citadas na definição dele e nos scripts que ele monta. O perfil `local` da aplicação continua lendo o `compose.env` inteiro. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
+O Mailpit e o `okei-devtools` não recebem credencial. O `LocalEnvironmentFilesTest` confere que o arquivo de cada serviço tem exatamente as variáveis citadas na definição dele e nos scripts que ele monta. O `LocalEnvironmentCredentialsTest` carrega a configuração de cada papel e confere que ele lê exatamente as variáveis da tabela, que são as citadas nas propriedades dele. O `compose.yaml` e o `application-local.yml` não têm senha literal; o `LocalEnvironmentFilesTest` confere isso, o `.env.example` sem valor e as portas só em `127.0.0.1`.
 
 Os bancos gravam a senha no volume na primeira subida. Depois de `scripts/dev-credentials.sh --force`, recrie os volumes com `docker compose --env-file .okei-local/ports.env down -v` antes de subir de novo. Sem `--force`, o script acrescenta ao `compose.env` as variáveis que faltam, como as senhas dos papéis do keystore, e mantém as que já existem; quando ele avisa que acrescentou alguma, recrie os volumes, porque o PostgreSQL só cria os papéis com o volume vazio.
 
@@ -88,7 +101,7 @@ A migração `V1__baseline_roles.sql` cria os papéis sem senha. No ambiente loc
 
 1. Na primeira subida, com o volume vazio, o PostgreSQL roda `scripts/compose/postgres-runtime-roles.sh`, que cria `app_api`, `app_worker`, `app_seal`, `app_validator` e `app_ops` com as senhas de `.okei-local/compose/postgres.env`. Num volume criado antes do `app_ops`, a V22 cria o papel sem senha, e a ferramenta não conecta: recrie o volume com `docker compose --env-file .okei-local/ports.env down -v`.
 2. Na primeira execução da aplicação no perfil `local`, o Flyway aplica as migrações com o administrador `okei_admin`. A V1 encontra os papéis já criados, confere os atributos e mantém as senhas. O script do Compose cria os papéis com os atributos certos, então ela não altera nenhum; um atributo a mais num deles faria a migração falhar. Ela também cria o `app_migrator` e o `app_bootstrap`, sem senha.
-3. A aplicação conecta como `app_api`.
+3. Cada papel da aplicação conecta com o usuário dele (tabela em "Credenciais").
 
 ### Checksum mismatch: recriar o banco local
 
@@ -114,7 +127,7 @@ As pré-condições de quem migra, no banco principal e no keystore, estão em `
 
 ## Chave mestra do KMS local
 
-O `scripts/dev-credentials.sh` grava 32 bytes aleatórios em `.okei-local/kms/master.key`, com o diretório em 700 e o arquivo em 600. A chave que já existe nunca é refeita, nem com `--force`: outra chave mestra deixa ilegíveis as KEKs já gravadas no keystore local. Se a chave for apagada, o script gera outra e avisa que o volume do keystore precisa ser recriado (`docker compose --env-file .okei-local/ports.env down -v`). A chave não entra no `compose.env` nem em nenhum `compose/<serviço>.env`, porque nenhum contêiner a usa; só o processo da aplicação a lê, pelo caminho de `okei.kms.local.master-key-file` do perfil `local`. O adaptador recusa subir com o arquivo fora de `.okei-local/kms/master.key`, ausente, com tamanho diferente de 32 bytes ou com permissão para grupo ou outros (`docs/dev/keystore.md`).
+O `scripts/dev-credentials.sh` grava 32 bytes aleatórios em `.okei-local/kms/master.key`, com o diretório em 700 e o arquivo em 600. A chave que já existe nunca é refeita, nem com `--force`: outra chave mestra deixa ilegíveis as KEKs já gravadas no keystore local. Se a chave for apagada, o script gera outra e avisa que o volume do keystore precisa ser recriado (`docker compose --env-file .okei-local/ports.env down -v`). A chave não entra no `compose.env` nem nos arquivos por serviço ou por papel, porque nenhum contêiner a usa; só o processo da aplicação a lê, pelo caminho de `okei.kms.local.master-key-file` do perfil `local`. O adaptador recusa subir com o arquivo fora de `.okei-local/kms/master.key`, ausente, com tamanho diferente de 32 bytes ou com permissão para grupo ou outros (`docs/dev/keystore.md`).
 
 ## Papéis do keystore
 
@@ -146,11 +159,11 @@ OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSH
   --spring.profiles.active=local,api
 ```
 
-Só o papel `api` registra a `/v1`: com `--spring.profiles.active=local` sozinho, ou com `local,worker`, a `/v1` responde 404. A API local sobe com `local,api`, e as chaves do HMAC do cursor e do balde do limite de requisições são geradas a cada subida, sem nada no `compose.env`.
+Só o papel `api` registra a `/v1`: com `--spring.profiles.active=local` sozinho, ou com `local,worker`, a `/v1` responde 404. A API local sobe com `local,api`, e as chaves do HMAC do cursor e do balde do limite de requisições são geradas a cada subida, sem nada nos arquivos de credencial.
 
-O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.environment` é recusada em qualquer perfil, e nenhum `application*.yml` do artefato define a propriedade: o perfil `local` sozinho não liga o modo local. O `scripts/dev-credentials.sh` não grava `OKEI_ENVIRONMENT` no `compose.env`, porque o perfil `local` importa esse arquivo e voltaria a ligar o modo local sozinho.
+O `OKEI_ENVIRONMENT=local` vai no comando de execução. A subida sem `okei.environment` é recusada em qualquer perfil, e nenhum `application*.yml` do artefato define a propriedade: o perfil `local` sozinho não liga o modo local. O `scripts/dev-credentials.sh` não grava `OKEI_ENVIRONMENT` em nenhum arquivo, porque o perfil `local` importa o do papel e voltaria a ligar o modo local sozinho.
 
-O `application-local.yml` importa `.okei-local/compose.env` e `.okei-local/ports.env` como arquivos de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. Cada porta usa a variável do Compose com o mesmo padrão (`${OKEI_PORT_POSTGRES:15432}`, por exemplo). O perfil:
+O `application-local.yml` importa o `.okei-local/roles/<papel>.env` do papel e o `.okei-local/ports.env` como arquivos de propriedades, pelo caminho relativo à raiz do repositório ou ao diretório do módulo. Variáveis de ambiente com o mesmo nome têm precedência. Cada porta usa a variável do Compose com o mesmo padrão (`${OKEI_PORT_POSTGRES:15432}`, por exemplo). O perfil:
 
 - liga o DataSource e o Flyway (desligados no `application.yml`) e aponta para `localhost`, na porta de `OKEI_PORT_POSTGRES`;
 - define em `okei.database.migration-role` e `okei.keystore.migration-role` os administradores que aplicam as migrações, `okei_admin` e `okei_keystore_admin`, para a conferência da subida (`docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos");
@@ -165,7 +178,8 @@ O perfil não define `okei.environment`, e nenhum outro perfil define. Modo loca
 - sem `okei.environment`, em qualquer perfil: `--spring.profiles.active=local` sem `OKEI_ENVIRONMENT` e `--spring.profiles.active=worker` sem a propriedade não sobem;
 - perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`: `--spring.profiles.active=local --okei.environment=production` não sobe;
 - `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
-- bean anotado com `@LocalAdapter` fora do modo local.
+- bean anotado com `@LocalAdapter` fora do modo local;
+- dois perfis de papel juntos, em qualquer ambiente: `--spring.profiles.active=api,worker` não sobe. Sem perfil ativo, valem os de `spring.profiles.default`.
 
 Todo adaptador local leva `@Profile({"local", "test"})` e `@LocalAdapter`, e nenhum repete a regra: quem decide é a guarda. Teste que sobe a aplicação com `okei.environment=test` ativa também o perfil `test`. Todo teste que sobe a aplicação declara `okei.environment` (constantes em `TestEnvironments`, só no classpath de teste): `production` fora do modo local, `local` com o perfil `local` e `test` com o perfil `test`.
 
@@ -189,7 +203,12 @@ java -jar okei-devtools/target/okei-devtools-*.jar serve
 
 Os dois caminhos usam o mesmo material, e quem só precisa da TSA e da LCR não depende do Docker.
 
-Nos perfis `worker` e `seal` com o perfil `local`, a `TimestampPort` fala com a TSA do Compose: o `application-local.yml` define `okei.tsa.production` e `okei.tsa.sandbox` com `http://localhost:${OKEI_PORT_TSA:18318}/tsa` e a raiz da AC de teste (`.okei-local/pki/root.crt`) como âncora de confiança. O `http` vale só porque o ambiente é `local` e o endereço é de loopback; fora de `local` e `test`, a porta exige `https` com endereço público. O guia da porta está em `docs/dev/tsa.md`.
+Nos perfis `worker` e `seal` com o perfil `local`, a `TimestampPort` fala com a TSA do Compose: o `application-local.yml` define `okei.tsa.production` e `okei.tsa.sandbox` com `http://localhost:${OKEI_PORT_TSA:18318}/tsa` e a raiz da AC de teste (`.okei-local/pki/root.crt`) como âncora de confiança. Esses dois perfis precisam da liberação do loopback no comando, `--okei.outbound.allow-loopback=true`; sem ela, a subida recusa a URL da TSA. Fora do modo local, a propriedade ligada impede a subida, e a porta exige `https` com endereço público. Os guias estão em `docs/dev/tsa.md` e `docs/dev/outbound-http.md`.
+
+```sh
+OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
+  --spring.profiles.active=local,worker --okei.outbound.allow-loopback=true
+```
 
 Dentro do contêiner, a TSA escuta sempre em 18318 (`--tsa-port 18318`), e só a porta do host muda com `OKEI_PORT_TSA`. A LCR escuta na porta gravada no material, por isso o Compose usa `OKEI_PORT_CRL` dos dois lados do mapeamento e no healthcheck. O `scripts/dev-pki.sh` grava no material a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, a de `OKEI_PORT_CRL` do ambiente ou do `ports.env`; sem nenhuma, 18319. Cada clone ou worktree gera o próprio material. Depois de trocar as portas com `scripts/dev-ports.sh --force`, gere o material de novo com `scripts/dev-pki.sh --force` e recrie o serviço: sem `--force`, o `dev-pki.sh` mantém o material existente, com a porta antiga.
 
@@ -209,7 +228,7 @@ Esse material só resolve dentro da rede do Compose: ferramentas no host deixam 
 O Compose e o `dev-pki.sh` usam o jar que estiver em `okei-devtools/target/`. O `dev-pki.sh` recusa o jar mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo; o Compose não confere a data. Depois de mudar o módulo, empacote antes de gerar o material e de subir o Compose:
 
 ```sh
-./mvnw -pl okei-devtools package
+./mvnw -pl okei-devtools -am package
 scripts/dev-pki.sh --force
 docker compose --env-file .okei-local/ports.env up -d --wait --force-recreate okei-devtools
 ```
@@ -234,7 +253,7 @@ Antes de qualquer conexão com senha, o `LocalEnvironmentIT` e o `EnvironmentSto
 
 Sem o Docker na máquina, os testes só abrem a conexão TCP em cada porta, como antes, e avisam na saída que o dono não foi conferido. O `LocalEnvironmentFilesTest` falha se algum dos sete números padrão aparecer nos fontes do `okei-platform` fora do `LocalPorts` e do padrão das variáveis no `application-local.yml`.
 
-O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos (o principal como `app_api`, depois das migrações), os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA na porta de `OKEI_PORT_TSA` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
+O `LocalEnvironmentIT` roda no perfil `local`, no host, e confere: conexão com os dois bancos depois das migrações, cada papel no ar com o usuário dele no principal, um job processado pelo `worker`, os oito buckets sem versionamento, gravação e leitura de um objeto num bucket temporário, um e-mail enviado por SMTP que aparece na API do Mailpit, a LCR da intermediária baixada pela URL do material, um carimbo da TSA na porta de `OKEI_PORT_TSA` e um carimbo pedido e conferido pela `TimestampPort` nos dois ambientes, com a configuração `okei.tsa.*` do perfil `local`. Sem o Compose de pé, o teste é pulado com aviso na saída; com `-Dokei.local.required=true`, falha. O CI não sobe o Compose, e lá o teste é pulado.
 
 O `EnvironmentStorageIT` também roda no perfil `local`, com o Compose de pé, e confere pelo `EnvironmentStorageAccess` que cada objeto vai ao bucket do ambiente do escopo nas quatro classes, que o escopo do outro ambiente não lê o objeto nem com a chave exata, que a URL pré-assinada de PUT do sandbox grava só no bucket do sandbox e é recusada com outro bucket ou outra chave, e que sem a rota do par nada é gravado. Ele tira a rota `sandbox`/`manifests` do banco do Compose e a devolve com o mesmo id; o `afterMigrate.sql` também a regrava na próxima subida. Sem o Compose, é pulado como o `LocalEnvironmentIT`; com `-Dokei.local.required=true`, falha.
 
@@ -283,7 +302,7 @@ O pom pai liga o `skipITs` do Failsafe ao `skipTests` (`<skipITs>${skipTests}</s
 ./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false -Dit.test=LocalEnvironmentIT   # só os *IT pedidos
 ```
 
-O `-DskipITs=false` passa à frente do valor derivado e roda só os `*IT`, sem os `*Test`. O CI roda `./mvnw -B -Plicense-check verify`, sem `-DskipTests`, e continua rodando os `*IT` de Testcontainers. O `SkipTestsBuildTest` confere a ligação no pom pai e que nenhum módulo fixa outro valor.
+O `-DskipITs=false` passa à frente do valor derivado e roda só os `*IT`, sem os `*Test`. No CI, o job `build` roda `./mvnw -B -Plicense-check verify`, sem `-DskipTests` e com os `*IT` de Testcontainers, menos o `OutboxConcurrencyIT`, que tem um job próprio. O `SkipTestsBuildTest` confere a ligação no pom pai e que nenhum módulo fixa outro valor.
 
 ## Docker disputado
 

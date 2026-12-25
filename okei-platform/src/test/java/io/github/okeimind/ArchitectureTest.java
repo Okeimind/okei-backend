@@ -6,6 +6,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyP
 import static com.tngtech.archunit.lang.conditions.ArchConditions.be;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
+import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noMethods;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -68,8 +69,12 @@ import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.TransactionManager;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.event.TransactionalApplicationListener;
+import org.springframework.transaction.event.TransactionalEventListener;
 import org.springframework.transaction.support.DefaultTransactionDefinition;
 import org.springframework.transaction.support.TransactionOperations;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.HttpRequestHandler;
 import org.springframework.web.servlet.function.HandlerFunction;
 import org.springframework.web.servlet.function.RouterFunction;
@@ -188,6 +193,10 @@ class ArchitectureTest {
               "io.github.okeimind.ops.internal.jobs.SchedulerLocks",
               "trava das tarefas recorrentes na tabela shedlock, que não tem dado de tenant"),
           Map.entry(
+              "io.github.okeimind.shared.ControlRuns",
+              "tabela sem tenant: última conclusão dos controles periódicos em control_run, só o"
+                  + " controle, o ambiente, o instante do banco e a contagem"),
+          Map.entry(
               "io.github.okeimind.files.internal.StorageLocationRepository",
               "tabela sem tenant: rotas de storage em storage_location"),
           Map.entry(
@@ -286,6 +295,7 @@ class ArchitectureTest {
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             // O okei-devtools entra só em escopo test e não é código de produção.
             .withImportOption(location -> !location.contains("/io/github/okeimind/devtools/"))
+            .withImportOption(new SealSignerArtifact())
             .importPackages(ROOT);
   }
 
@@ -343,11 +353,13 @@ class ArchitectureTest {
    * privacy.crypto}, usados como beans montados pela {@code privacy} (regra 16). A paginação fica
    * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. A
    * identidade e o cadastro dos operadores ficam em {@code iam.operator}, usados pela ferramenta de
-   * operação e pelas ferramentas internas futuras. Só o pacote exato: os pacotes abaixo dele
+   * operação e pelas ferramentas internas futuras. O cliente HTTP de saída e a leitura da URL ficam
+   * em {@code shared.outbound}, usados pelos webhooks. Só o pacote exato: os pacotes abaixo dele
    * continuam fora da interface.
    */
   static final Set<String> PUBLIC_SUBPACKAGES =
-      Set.of("tenancy.environment", "privacy.crypto", "api.paging", "iam.operator");
+      Set.of(
+          "tenancy.environment", "privacy.crypto", "api.paging", "iam.operator", "shared.outbound");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
@@ -1687,6 +1699,153 @@ class ArchitectureTest {
             });
   }
 
+  /**
+   * Quem pode registrar uma sincronização ao alcance de um tratador de três fases, com o motivo:
+   * por que o callback não lança exceção com dado do tratador. Lista fixa; entrada nova passa por
+   * revisão.
+   */
+  static final Map<String, String> SYNCHRONIZATIONS_WITH_A_REASON =
+      Map.of(
+          ROOT + ".tenancy.internal.OpenedContexts",
+          "o Marker solta a marca do escopo em suspend, beforeCompletion e afterCompletion com"
+              + " unbindResourceIfPossible, que não lança; o resume liga a marca de volta depois de"
+              + " a transação interna ter soltado a dela. Nenhum deles recebe dado do tratador, e o"
+              + " escopo, a única coisa que guardam, tem o texto fixo TenantScope[redacted]");
+
+  /**
+   * Regra 23: o tratador de três fases e tudo o que ele alcança não registram sincronização de
+   * transação. O Spring registra no log a exceção de {@code beforeCompletion} e de {@code
+   * afterCompletion} com a mensagem e a causa, fora do {@code JobRunner}, e ela pode trazer o valor
+   * da primeira fase. A busca é a da regra 22, a partir de quem implementa {@code
+   * ops.PhasedJobHandler}. Recusa, em cada classe alcançada:
+   *
+   * <ul>
+   *   <li>a chamada ou a referência a {@code registerSynchronization};
+   *   <li>a classe que implementa {@code TransactionSynchronization};
+   *   <li>a criação de uma, inclusive de biblioteca.
+   * </ul>
+   *
+   * <p>A classe da lista, com as internas dela, fica de fora, e a busca segue por ela. A lista é
+   * conferida mesmo sem tratador: a entrada sem motivo e a que já não registra nada são recusadas.
+   */
+  static ArchRule phasedHandlersRegisterNoSynchronization(
+      String root, Map<String, String> allowed) {
+    String handler = root + ".ops.TypedJobHandler";
+    String phased = root + ".ops.PhasedJobHandler";
+    return classes()
+        .that()
+        .resideInAPackage(root + "..")
+        .should(
+            new ArchCondition<JavaClass>(
+                "not register a transaction synchronization, directly, through other classes or"
+                    + " through injected interfaces, when they are three-phase job handlers") {
+
+              private final Set<String> unused = new java.util.TreeSet<>();
+
+              @Override
+              public void init(java.util.Collection<JavaClass> all) {
+                unused.clear();
+                unused.addAll(allowed.keySet());
+                for (JavaClass type : all) {
+                  if (!synchronizations(type).isEmpty()) {
+                    unused.removeIf(entry -> isEntry(entry, type));
+                  }
+                }
+              }
+
+              @Override
+              public void check(JavaClass origin, ConditionEvents events) {
+                if (origin.isInterface() || !isSubtypeOf(origin, phased)) {
+                  return;
+                }
+                forEachReachedClass(
+                    root,
+                    origin,
+                    type -> false,
+                    type -> !isSubtypeOf(type, handler),
+                    (path, type) -> {
+                      if (allowed.keySet().stream().anyMatch(entry -> isEntry(entry, type))) {
+                        return;
+                      }
+                      for (String found : synchronizations(type)) {
+                        events.add(SimpleConditionEvent.violated(origin, path + ": " + found));
+                      }
+                    });
+              }
+
+              @Override
+              public void finish(ConditionEvents events) {
+                for (String entry : unused) {
+                  events.add(SimpleConditionEvent.violated(entry, "unused entry <" + entry + ">"));
+                }
+                allowed.forEach((entry, reason) -> {
+                  if (reason.isBlank()) {
+                    events.add(
+                        SimpleConditionEvent.violated(
+                            entry, "entry <" + entry + "> without a reason"));
+                  }
+                });
+              }
+            });
+  }
+
+  /**
+   * Regra 24: nenhum método é {@code @TransactionalEventListener}, direto ou por anotação composta.
+   * O Spring o chama numa fase da transação de quem publicou o evento, e a exceção dele vai para o
+   * log com a mensagem e a causa. A regra 23 não o alcança: quem publica não depende de quem ouve.
+   */
+  static ArchRule noTransactionalEventListener(String root) {
+    return noMethods()
+        .that()
+        .areDeclaredInClassesThat()
+        .resideInAPackage(root + "..")
+        .should()
+        .beMetaAnnotatedWith(TransactionalEventListener.class);
+  }
+
+  /**
+   * Regra 25: o mesmo da regra 24, escrito por código. Nenhuma classe depende de {@code
+   * TransactionalApplicationListener}: não o implementa, não usa nem estende o adaptador dele e não
+   * chama {@code forPayload}.
+   */
+  static ArchRule noTransactionalApplicationListener(String root) {
+    return noClasses()
+        .that()
+        .resideInAPackage(root + "..")
+        .should()
+        .dependOnClassesThat()
+        .areAssignableTo(TransactionalApplicationListener.class);
+  }
+
+  private static boolean isEntry(String entry, JavaClass type) {
+    return type.getName().equals(entry) || type.getName().startsWith(entry + "$");
+  }
+
+  /** Os pontos da classe que registram, implementam ou criam uma sincronização de transação. */
+  private static List<String> synchronizations(JavaClass type) {
+    List<String> found = new ArrayList<>();
+    if (type.isAssignableTo(TransactionSynchronization.class)) {
+      found.add("implements TransactionSynchronization");
+    }
+    List<JavaCodeUnitAccess<?>> accesses = new ArrayList<>();
+    accesses.addAll(type.getMethodCallsFromSelf());
+    accesses.addAll(type.getMethodReferencesFromSelf());
+    accesses.addAll(type.getConstructorCallsFromSelf());
+    accesses.addAll(type.getConstructorReferencesFromSelf());
+    for (JavaCodeUnitAccess<?> access : accesses) {
+      boolean registers =
+          access.getName().equals("registerSynchronization")
+              && access.getTargetOwner().isAssignableTo(TransactionSynchronizationManager.class);
+      boolean creates =
+          access.getName().equals("<init>")
+              && access.getTargetOwner().isAssignableTo(TransactionSynchronization.class);
+      if (registers || creates) {
+        found.add(access.getDescription());
+      }
+    }
+    return found;
+  }
+
   private static boolean isSubtypeOf(JavaClass type, String supertype) {
     return type.getAllClassesSelfIsAssignableTo().stream()
         .anyMatch(candidate -> candidate.getName().equals(supertype));
@@ -2173,6 +2332,11 @@ class ArchitectureTest {
         Named.of(
             "job handlers without suspended transaction",
             jobHandlersDoNotSuspendTheTransaction(ROOT)),
+        Named.of(
+            "three-phase handlers without transaction synchronization",
+            phasedHandlersRegisterNoSynchronization(ROOT, SYNCHRONIZATIONS_WITH_A_REASON)),
+        Named.of("no transactional event listener", noTransactionalEventListener(ROOT)),
+        Named.of("no transactional application listener", noTransactionalApplicationListener(ROOT)),
         Named.of("command line mains", onlyTheListedClassesHaveAMain(ROOT, MAIN_CLASSES)),
         Named.of(
             "ops.cli actor only through the operator identity",
@@ -2190,6 +2354,10 @@ class ArchitectureTest {
     assertThat(production.contain(OkeiApplication.class)).isTrue();
     assertThat(production.contain(ArchitectureTest.class)).isFalse();
     assertThat(production.containPackage("io.github.okeimind.devtools")).isFalse();
+    // O assinante roda noutro processo; o okei-platform não tem classe no pacote dele.
+    assertThat(production.containPackage("io.github.okeimind.sealing.signer")).isFalse();
+    assertThat(new ClassFileImporter().importPackages("io.github.okeimind.sealing.signer"))
+        .isNotEmpty();
     assertThat(production.stream().map(JavaClass::getPackageName))
         .noneMatch(name -> name.startsWith(FIXTURES));
   }
@@ -2932,6 +3100,13 @@ class ArchitectureTest {
             production.contain(
                 "io.github.okeimind.privacy.internal.keys.JdbcSignerKeyTombstoneRepository"))
         .isTrue();
+  }
+
+  @Test
+  void controlRunsIsAnExceptionOfRuleThreeWithItsReason() {
+    String name = "io.github.okeimind.shared.ControlRuns";
+    assertThat(NON_TENANT_REPOSITORIES.get(name)).contains("control_run").contains("sem tenant");
+    assertThat(production.contain(name)).isTrue();
   }
 
   @Test

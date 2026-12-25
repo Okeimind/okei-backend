@@ -7,6 +7,7 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
 import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.AppenderBase;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.okeimind.iam.GeneratedApiKey;
 import java.nio.charset.StandardCharsets;
@@ -18,11 +19,13 @@ import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
@@ -162,33 +165,118 @@ class SecureApiKeyGeneratorTest {
     return prefix;
   }
 
-  /** Nenhum evento de log em nenhum logger, no caminho de sucesso e no de recusa. */
+  /**
+   * Nenhum evento de log na thread do gerador, em nenhum logger, no caminho de sucesso e no de
+   * recusa.
+   */
   @Test
   void generatorWritesNothingToTheLog() {
-    LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
-    Logger root = context.getLogger(Logger.ROOT_LOGGER_NAME);
-    Level previous = root.getLevel();
+    List<ILoggingEvent> events =
+        eventsOfThisThread(() -> {
+          for (int i = 0; i < 100; i++) {
+            generator.generate("production");
+            generator.generate("sandbox");
+          }
+          assertThatThrownBy(() -> generator.generate("staging"))
+              .isInstanceOf(IllegalArgumentException.class);
+        });
+
+    assertThat(events).isEmpty();
+  }
+
+  /**
+   * Isca: outra thread da JVM, como a de um pool aberto por outro teste, grava em DEBUG enquanto o
+   * gerador roda. O evento chega ao appender e não é do gerador.
+   */
+  @Test
+  void anotherThreadLoggingWhileTheGeneratorRunsIsNotCounted() {
+    AtomicBoolean captured = new AtomicBoolean();
+
+    List<ILoggingEvent> events =
+        eventsOfThisThread(() -> {
+          generator.generate("production");
+          captured.set(logFromAnotherThread());
+          generator.generate("sandbox");
+        });
+
+    assertThat(captured).as("o evento da outra thread passou pelo appender").isTrue();
+    assertThat(events).isEmpty();
+  }
+
+  /** Controle: um evento do logger do gerador, na thread do teste, é contado em qualquer nível. */
+  @ParameterizedTest
+  @EnumSource(org.slf4j.event.Level.class)
+  void anEventOfTheGeneratorIsCounted(org.slf4j.event.Level level) {
+    List<ILoggingEvent> events =
+        eventsOfThisThread(() -> {
+          generator.generate("production");
+          LoggerFactory.getLogger(SecureApiKeyGenerator.class).atLevel(level).log("bait");
+        });
+
+    assertThat(events).extracting(ILoggingEvent::getFormattedMessage).containsExactly("bait");
+  }
+
+  /** Grava em DEBUG numa thread nova e diz se o evento passou pelo logger raiz. */
+  private static boolean logFromAnotherThread() {
+    String thread = "neighbour-pool";
     ListAppender<ILoggingEvent> appender = new ListAppender<>();
-    appender.setContext(context);
+    appender.start();
+    root().addAppender(appender);
+    try {
+      Thread neighbour =
+          Thread.ofPlatform()
+              .name(thread)
+              .start(() -> LoggerFactory.getLogger("com.example.Pool").debug("keepalive"));
+      neighbour.join();
+      return appender.list.stream().anyMatch(event -> event.getThreadName().equals(thread));
+    } catch (InterruptedException error) {
+      Thread.currentThread().interrupt();
+      return false;
+    } finally {
+      root().detachAppender(appender);
+    }
+  }
+
+  /**
+   * Eventos de qualquer logger gravados por esta thread durante a ação, com o raiz em {@code ALL}.
+   * A JVM do Surefire é a mesma para todas as classes, e a thread de outro teste pode gravar no
+   * meio; o gerador roda só na thread de quem chama.
+   */
+  private static List<ILoggingEvent> eventsOfThisThread(Runnable action) {
+    Logger root = root();
+    Level previous = root.getLevel();
+    Thread caller = Thread.currentThread();
+    List<ILoggingEvent> events = new ArrayList<>();
+    // O append roda na thread que gravou o evento
+    AppenderBase<ILoggingEvent> appender =
+        new AppenderBase<>() {
+          @Override
+          protected void append(ILoggingEvent event) {
+            if (Thread.currentThread() == caller) {
+              events.add(event);
+            }
+          }
+        };
+    appender.setContext(root.getLoggerContext());
     appender.start();
     root.addAppender(appender);
     root.setLevel(Level.ALL);
     try {
       LoggerFactory.getLogger(SecureApiKeyGeneratorTest.class).trace("probe");
-      assertThat(appender.list).as("o appender captura até TRACE").hasSize(1);
-      appender.list.clear();
+      assertThat(events).as("o appender captura até TRACE").hasSize(1);
+      events.clear();
 
-      for (int i = 0; i < 100; i++) {
-        generator.generate("production");
-        generator.generate("sandbox");
-      }
-      assertThatThrownBy(() -> generator.generate("staging"))
-          .isInstanceOf(IllegalArgumentException.class);
+      action.run();
 
-      assertThat(appender.list).isEmpty();
+      return List.copyOf(events);
     } finally {
       root.detachAppender(appender);
       root.setLevel(previous);
     }
+  }
+
+  private static Logger root() {
+    LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+    return context.getLogger(Logger.ROOT_LOGGER_NAME);
   }
 }
