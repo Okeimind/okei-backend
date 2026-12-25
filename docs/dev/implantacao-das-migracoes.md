@@ -245,7 +245,7 @@ Trocar o papel é operação de superusuário, em todos os passos. Se quem conce
    RESET ROLE;
    ```
 
-Confira também os membros do administrador novo, com a consulta de "Quem concedeu uma filiação".
+Confira também, com a consulta de "Quem concedeu uma filiação", que o administrador novo é o único membro dos papéis donos, e quem é membro dele.
 
 A subida dos processos não acusa um administrador que deixou de assumir os papéis donos. Quem acusa é a próxima migração, com `permission denied to set role`.
 
@@ -353,7 +353,7 @@ Quem roda o comando precisa ter os privilégios de `quem_concedeu`, ou ser super
 
 O comando não tira a filiação automática de quem criou o papel sem ser superusuário. Quem a concede é o superusuário que inicializou o cluster, e o criador não tem os privilégios dele. Ela aparece na consulta com `admin_option` verdadeiro e as outras duas opções falsas. No administrador que migra, ela é esperada.
 
-Quem é membro do administrador que migra alcança por ele os papéis donos, e a subida não recusa por isso. Quem está nessa lista administra o banco, e num banco gerenciado pode haver um papel legítimo do ambiente nela. Um papel de runtime é a exceção: a filiação dele ao administrador, direta ou por outro papel, impede a subida do processo que o usa. Confira os membros do administrador antes de escolher o ambiente de banco e a cada troca de administrador, e saiba explicar cada um. A consulta só mostra a filiação direta. Para ver quem é membro de um desses membros, rode de novo com o nome dele.
+Quem é membro do administrador que migra tem o poder dele e alcança por ele os papéis donos, e a subida não recusa por isso. Quem está nessa lista administra o banco, e num banco gerenciado pode haver um papel legítimo do ambiente nela. Um papel de runtime é a exceção: a filiação dele ao administrador, direta ou por outro papel, impede a subida do processo que o usa. Confira os membros do administrador antes de escolher o ambiente de banco e a cada troca de administrador, e saiba explicar cada um. A consulta só mostra a filiação direta. Para ver quem é membro de um desses membros, rode de novo com o nome dele.
 
 O membro de um papel dono também pode ser um papel interno do ambiente, que ninguém da equipe criou. A conferência não abre exceção para ele: os processos não sobem, e a escolha do ambiente de banco precisa ser revista. Por isso a consulta roda antes dessa escolha.
 
