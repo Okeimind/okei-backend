@@ -220,6 +220,22 @@ class FreedObjectTest {
     assertThat(refusal(pdf.bytes(), LIMITS)).isNull();
   }
 
+  /**
+   * Um tipo que não existe não esconde o objeto: o PDFBox corta em 32 bits o tipo de cinco bytes,
+   * lê zero e deixa à vista o objeto da revisão antiga.
+   */
+  @Test
+  void anUnknownEntryTypeIsRefused() throws IOException {
+    for (String type : new String[] {"\u0001\0\0\0\0", "\u0003", "\u00ff"}) {
+      HostilePdfs.Writer pdf = with("", "/Contents 4 0 R", "<<>>");
+      int previous = pdf.size();
+      pdf.table();
+      String widths = "/W[" + type.length() + " 1 0]/Index[4 1]/Size 6/Prev " + previous;
+      byte[] file = pdf.references(5, widths, HostilePdfs.ascii(type + "\0"));
+      assertThat(refusal(file, LIMITS)).as(type).isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
   /** Depois de uma faixa vazia, o PDFBox troca o número de cada entrada da tabela em fluxo. */
   @Test
   void anEmptyRangeInTheReferenceStreamIsRefused() throws IOException {

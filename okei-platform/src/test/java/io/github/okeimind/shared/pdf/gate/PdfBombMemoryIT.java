@@ -21,6 +21,22 @@ class PdfBombMemoryIT {
 
   @TempDir private Path directory;
 
+  /** A largura escrita na tabela é o tamanho de uma linha dela, reservada antes de ler. */
+  @Test
+  void theWidthOfAReferenceIsCheckedBeforeTheRowIsReserved() throws Exception {
+    for (String widths :
+        new String[] {"[2000000000 1 0]", "[1 2000000000 0]", "[1 1 2000000000]"}) {
+      Path file =
+          Files.write(
+              directory.resolve("row.pdf"),
+              new HostilePdfs.Writer()
+                  .body()
+                  .references(4, "/W" + widths + "/Size 5", new byte[35]));
+
+      assertThat(GateProcess.run(256, "admit", file)).as(widths).startsWith("MALFORMED");
+    }
+  }
+
   /** São menos valores do que o teto de quantidade: quem segura é a memória. */
   @Test
   void emptyDictionariesAreRefusedByWhatTheyWouldOccupy() throws Exception {

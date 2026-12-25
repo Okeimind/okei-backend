@@ -62,6 +62,13 @@ class PdfStructuralLimitsTest {
         Arguments.of("two widths", "/W[1 4]/Size 5"),
         Arguments.of("negative width", "/W[1 -4 2]/Size 5"),
         Arguments.of("entry wider than 20 bytes", "/W[1 18 2]/Size 5"),
+        Arguments.of(
+            "widths whose sum does not fit in an int", "/W[1 2000000000 2000000000]/Size 5"),
+        Arguments.of("width cut to 32 bits", "/W[1 4294967300 2]/Size 5"),
+        Arguments.of("width that is not a number", "/W[1 4 /A]/Size 5"),
+        Arguments.of("size cut to 32 bits", "/W[1 4 2]/Size 4294967301"),
+        Arguments.of("first number cut to 32 bits", "/W[1 4 2]/Size 5/Index[4294967296 5]"),
+        Arguments.of("count cut to 32 bits", "/W[1 4 2]/Size 5/Index[0 4294967301]"),
         Arguments.of("index beyond the size", "/W[1 4 2]/Size 5/Index[0 6]"),
         Arguments.of("negative index", "/W[1 4 2]/Size 5/Index[-1 5]"),
         Arguments.of("negative count", "/W[1 4 2]/Size 5/Index[0 -5]"));

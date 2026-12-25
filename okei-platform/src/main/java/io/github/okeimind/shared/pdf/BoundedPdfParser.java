@@ -17,6 +17,7 @@ import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
+import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSNull;
 import org.apache.pdfbox.cos.COSNumber;
@@ -77,6 +78,9 @@ final class BoundedPdfParser extends PDFParser {
 
   /** Quanto do fim do arquivo o PDFBox lê para achar o último {@code startxref}. */
   private static final int TAIL = 2048;
+
+  /** Bytes de uma entrada da tabela em fluxo, o mesmo teto do PDFBox. */
+  private static final int WIDEST_ROW = 20;
 
   /** O que pode haver do último {@code startxref} em diante. */
   private static final Pattern END_OF_FILE =
@@ -677,27 +681,29 @@ final class BoundedPdfParser extends PDFParser {
   /**
    * Os números da tabela em fluxo cabem entre si e no arquivo. A largura do segundo campo, que diz
    * onde está o objeto, é obrigatória: sem byte por entrada, a quantidade viria só do {@code
-   * /Index}. O PDFBox recusa a soma das larguras acima de 20.
+   * /Index}. A soma das larguras acima de 20 o PDFBox também recusa, mas só depois que a linha já
+   * foi reservada em {@link #readFreeEntries}.
    */
   private void requireReferenceStream(COSStream stream, List<COSName> filters) {
     COSArray widths = stream.getCOSArray(COSName.W);
     if (!GENERAL_FILTERS.containsAll(filters)
         || widths == null
         || widths.size() != 3
-        || widths.getInt(1) < 1) {
+        || widths.getInt(1) < 1
+        || rowOf(widths) > WIDEST_ROW) {
       throw malformed();
     }
-    long size = stream.getInt(COSName.SIZE);
+    long size = wholeNumber(stream.getDictionaryObject(COSName.SIZE));
     COSArray index = stream.getCOSArray(COSName.INDEX);
     if (index == null) {
       return;
     }
     long counted = 0;
     for (int i = 0; i + 1 < index.size(); i += 2) {
-      long first = index.getInt(i);
-      long count = index.getInt(i + 1);
+      long first = wholeNumber(index.get(i));
+      long count = wholeNumber(index.get(i + 1));
       counted += count;
-      if (first < 0 || count < 0 || first + count > size || (count == 0 && i > 0)) {
+      if (first + count > size || (count == 0 && i > 0)) {
         throw malformed();
       }
       if (counted > length) {
@@ -706,15 +712,37 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
+  private static long rowOf(COSArray widths) {
+    long row = 0;
+    for (int i = 0; i < widths.size(); i++) {
+      row += wholeNumber(widths.get(i));
+    }
+    return row;
+  }
+
+  /**
+   * Um inteiro que cabe em 31 bits. O PDFBox corta alguns números maiores e outros não, e a mesma
+   * tabela teria uma quantidade de entradas para ele e outra para esta leitura.
+   */
+  private static int wholeNumber(@Nullable COSBase value) {
+    if (value instanceof COSInteger number
+        && number.longValue() >= 0
+        && number.longValue() <= Integer.MAX_VALUE) {
+      return number.intValue();
+    }
+    throw malformed();
+  }
+
   /**
    * O primeiro campo da entrada diz o tipo: zero é livre. Sem ele, toda entrada está em uso. Se
-   * falta alguma das entradas que a tabela declara, o arquivo é recusado.
+   * falta alguma das entradas que a tabela declara, ou se o tipo não é 0, 1 nem 2, o arquivo é
+   * recusado: o PDFBox corta o tipo em 32 bits e lê os desconhecidos como objeto em fluxo.
    */
   private void readFreeEntries(COSStream stream) throws IOException {
     free.beforeStream();
     COSArray widths = Objects.requireNonNull(stream.getCOSArray(COSName.W));
-    int type = Math.max(widths.getInt(0), 0);
-    byte[] row = new byte[type + widths.getInt(1) + Math.max(widths.getInt(2), 0)];
+    int type = widths.getInt(0);
+    byte[] row = new byte[(int) rowOf(widths)];
     COSArray index = stream.getCOSArray(COSName.INDEX);
     int ranges = index == null ? 1 : index.size() / 2;
     try (InputStream rows = new BufferedInputStream(stream.createInputStream())) {
@@ -725,7 +753,7 @@ final class BoundedPdfParser extends PDFParser {
           if (rows.readNBytes(row, 0, row.length) < row.length) {
             throw malformed();
           }
-          if (type > 0 && isZero(row, type)) {
+          if (type > 0 && typeOf(row, type) == 0) {
             free.inStream(number);
           }
         }
@@ -733,13 +761,17 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
-  private static boolean isZero(byte[] row, int length) {
-    for (int i = 0; i < length; i++) {
+  private static int typeOf(byte[] row, int width) {
+    for (int i = 0; i < width - 1; i++) {
       if (row[i] != 0) {
-        return false;
+        throw malformed();
       }
     }
-    return true;
+    int type = row[width - 1];
+    if (type < 0 || type > 2) {
+      throw malformed();
+    }
+    return type;
   }
 
   /**

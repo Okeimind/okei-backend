@@ -75,7 +75,7 @@ A `PdfRefusedException` leva só o motivo. A exceção do PDFBox nunca vai junto
 
 ## Limites
 
-O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no heap, fora do cache limitado, e reserva a linha do preditor pelo número escrito no arquivo. Por isso cada fluxo é decodificado antes com a saída contada e descartada, e só depois chega à biblioteca.
+O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no heap, fora do cache limitado, e reserva a linha do preditor pelo número escrito no arquivo. Por isso cada fluxo é decodificado antes com a saída contada e descartada, e só depois chega à biblioteca. A linha da tabela de referências em fluxo também tem o tamanho que o arquivo escreve, e o teto de 20 bytes é conferido antes de reservá-la.
 
 `PdfCeilings`, somado aos tetos de memória e de valores da porta, dá o teto de páginas, de objetos indiretos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
 
@@ -112,6 +112,7 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 - o número de objeto listado duas vezes na mesma tabela de referências, ou com duas gerações no arquivo;
 - o número de objeto repetido num fluxo de objetos, ou em dois fluxos de objetos da mesma revisão;
 - a tabela de referências em fluxo e o fluxo de objetos cuja compressão está danificada ou acaba antes da marca de fim, e a tabela com menos entradas do que declara. O PDFBox ficaria com a parte lida, e outros leitores refazem a tabela pelo corpo do arquivo;
+- a tabela de referências em fluxo com um número que não cabe em 31 bits em `/W`, `/Index` ou `/Size`, ou com tipo de entrada fora de 0, 1 e 2. O PDFBox corta alguns desses números, e o objeto que uma revisão liberou voltaria a aparecer;
 - o `/Length` que não bate com o fluxo. O PDFBox procuraria o fim no conteúdo, mesmo no modo estrito.
 
 O mesmo dano no conteúdo de uma página não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.

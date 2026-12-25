@@ -84,6 +84,7 @@ class PdfThirdPartyDocsTest {
   void theStrictReadingItsToleranceAndItsRefusalsAreExplained() {
     assertThat(section("Um documento, uma abertura"))
         .contains("modo tolerante", "falta na tabela", "vale nulo", "`endobj`")
+        .contains("31 bits", "tipo de entrada fora de 0, 1 e 2")
         .contains("`startxref`", "2 KB", "duas gerações", "fluxo de objetos", "`/Length`")
         .contains(
             "marcou como livre",
