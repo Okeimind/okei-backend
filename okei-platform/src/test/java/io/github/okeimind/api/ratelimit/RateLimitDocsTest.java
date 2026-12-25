@@ -168,7 +168,9 @@ class RateLimitDocsTest {
         .contains(
             "Com o banco fora do ar e o mapa local no teto, a rede que já tem linha tem o mesmo"
                 + " destino da chave nova")
-        .contains("no IPv6, a ficha do bloco `/48` continua sendo exigida");
+        .contains(
+            "no IPv6, a ficha do bloco `/48` continua sendo exigida se o bloco tem lugar no mapa"
+                + " dele. Sem lugar também para o bloco, vale só o destino da classe");
   }
 
   /** O que sobra de um ataque em IPv6 fica escrito, com quem protege. */
