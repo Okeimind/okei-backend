@@ -39,6 +39,8 @@ import org.junit.jupiter.api.Test;
  * sessão fica presa na conexão devolvida ao pool, a que espera prende a conexão da requisição, e a
  * compartilhada não exclui a outra requisição.
  *
+ * <p>Conferência dos gatilhos do banco principal: o SQL dela só cita tabela de {@code pg_catalog}.
+ *
  * <p>As classes são lidas como bytes: as strings ficam no pool de constantes em UTF-8, e um texto
  * em várias linhas continua com os espaços entre as palavras.
  */
@@ -81,6 +83,15 @@ class TenantSqlScanTest {
 
   private static final Map<String, Pattern> TRY_TRANSACTION_LOCK =
       Map.of("pg_try_advisory_xact_lock", Pattern.compile("(?i)\\bpg_try_advisory_xact_lock\\b"));
+
+  /** Tabela lida ou gravada sem ser do catálogo, na conferência dos gatilhos. */
+  private static final Map<String, Pattern> TABLE_OUTSIDE_THE_CATALOG =
+      Map.of(
+          "table outside pg_catalog",
+          Pattern.compile("\\b(?:FROM|JOIN|INTO|UPDATE|TABLE) (?!pg_catalog\\.)[a-z\"]"));
+
+  private static final Map<String, Pattern> CATALOG_TABLE =
+      Map.of("pg_trigger", Pattern.compile("\\bFROM pg_catalog\\.pg_trigger\\b"));
 
   private static Path module;
 
@@ -277,6 +288,29 @@ class TenantSqlScanTest {
                 ADVISORY_LOCKS,
                 null))
         .containsExactly("session_lock.sql: session advisory lock");
+  }
+
+  // Conferência dos gatilhos
+
+  @Test
+  void theTriggerGuardReadsNoTableOutsideTheCatalog() throws IOException {
+    Path guard = module.resolve("target/classes/io/github/okeimind/ops/internal/guard");
+
+    assertThat(scan(guard, ".class", TABLE_OUTSIDE_THE_CATALOG, null)).isEmpty();
+    // A varredura enxerga o SQL dela.
+    assertThat(scan(guard, ".class", CATALOG_TABLE, null))
+        .containsExactly("MainTriggerGuard.class: pg_trigger");
+  }
+
+  @Test
+  void aTriggerGuardWithATableOfTheApplicationIsFoundInTheBaits() throws IOException {
+    assertThat(
+            scan(
+                module.resolve("target/test-classes/archfixtures/triggerguard"),
+                ".class",
+                TABLE_OUTSIDE_THE_CATALOG,
+                null))
+        .containsExactly("ops/internal/guard/TableReadingGuard.class: table outside pg_catalog");
   }
 
   // Apoio
