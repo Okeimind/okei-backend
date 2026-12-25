@@ -270,6 +270,34 @@ class PrefixBucketCeilingTest {
     }
   }
 
+  /**
+   * Com o banco fora do ar e o mapa local cheio, a rede com linha tem o destino da classe, e o
+   * bloco dela continua valendo.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withTheStoreDownAndTheLocalMapFullARowDoesNotHelp(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String known = network(block(0), 0);
+    Map<String, String> properties = new HashMap<>(oneRow(bucketClass, 1, 100));
+    properties.put(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "2");
+    try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      limiters.consume(bucketClass, known);
+      // O balde dela encheu e saiu do mapa local; o de outra rede ocupa o lugar.
+      limiters.clock.advance(Duration.ofMinutes(1));
+      limiters.consume(bucketClass, network(block(1), 0));
+      assertThat(limiters.rows).hasSize(2);
+      limiters.down = true;
+
+      int passed = 0;
+      for (int i = 0; i < 10 * perMinute; i++) {
+        passed += limiters.consume(bucketClass, known).isEmpty() ? 1 : 0;
+      }
+      assertThat(passed)
+          .isEqualTo(bucketClass.whenFull() == WhenFull.OVERFLOW ? perMinute : FACTOR * perMinute);
+    }
+  }
+
   /** O saldo zero visto no banco ocupa o lugar da rede no mapa local até o balde encher. */
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
@@ -315,6 +343,33 @@ class PrefixBucketCeilingTest {
       assertThat(limiters.consume(bucketClass, known))
           .contains(Duration.ofMinutes(1).dividedBy(perMinute));
       assertThat(limiters.decisions(bucketClass, "prefix_full")).isEqualTo(perMinute + 1);
+    }
+  }
+
+  /**
+   * Com o mapa de blocos cheio, a rede com linha não gasta do transbordo: ele acaba com as redes
+   * sem linha, e ela continua com a cota inteira do balde dela.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withTheMapFullANetworkWithARowDoesNotNeedTheOverflow(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String known = network(block(0), 0);
+    Map<String, String> properties = new HashMap<>(oneRow(bucketClass, 1_000, 1));
+    properties.put(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "2");
+    try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      // O bloco de outra rede ocupa o único lugar do mapa, e a rede conhecida fica sem ele.
+      limiters.consume(bucketClass, network(block(9), 0));
+      assertThat(limiters.consume(bucketClass, known)).isEmpty();
+      boolean overflow = bucketClass.whenFull() == WhenFull.OVERFLOW;
+      assertThat(passed(limiters, bucketClass, block(1), 2 * perMinute))
+          .isEqualTo(overflow ? perMinute : 2 * perMinute);
+
+      for (int i = 1; i < perMinute; i++) {
+        assertThat(limiters.consume(bucketClass, known)).as("request %d", i + 1).isEmpty();
+      }
+      assertThat(limiters.consume(bucketClass, known))
+          .contains(Duration.ofMinutes(1).dividedBy(perMinute));
     }
   }
 

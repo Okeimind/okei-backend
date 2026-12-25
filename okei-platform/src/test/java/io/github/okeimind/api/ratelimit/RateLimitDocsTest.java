@@ -148,13 +148,27 @@ class RateLimitDocsTest {
     return String.format(Locale.GERMANY, "%,d", number);
   }
 
-  /** O bloco sem lugar no mapa tem o destino da classe, mas não o resultado do mapa local cheio. */
+  /**
+   * O bloco sem lugar tem resultado próprio, e com os dois mapas cheios a requisição conta nos
+   * dois.
+   */
   @Test
   void theBlockWithoutRoomHasItsOwnResult() {
     assertThat(guide)
         .contains(
             "cujo bloco `/48` ficou sem lugar no mapa de blocos conta com `result=prefix_full`, e"
-                + " não com `local_full`");
+                + " também com `local_full` se a rede sem linha não coube no mapa local")
+        .doesNotContain("e não com `local_full`");
+  }
+
+  /** Sem o banco e sem lugar no mapa local, nem a rede com linha tem o balde dela. */
+  @Test
+  void theDestinationOfANetworkWithARowInTheDegradedModeIsDeclared() {
+    assertThat(guide)
+        .contains(
+            "Com o banco fora do ar e o mapa local no teto, a rede que já tem linha tem o mesmo"
+                + " destino da chave nova")
+        .contains("no IPv6, a ficha do bloco `/48` continua sendo exigida");
   }
 
   /** O que sobra de um ataque em IPv6 fica escrito, com quem protege. */
