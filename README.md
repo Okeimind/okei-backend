@@ -6,9 +6,9 @@ Serviço de assinatura eletrônica do Okeimind, escrito em Java com Spring Boot.
 
 | Módulo | Conteúdo |
 |---|---|
-| `okei-signer-protocol` | Mensagem de tamanho fixo trocada entre o papel `seal` e o `seal-signer`. Sem dependências. |
+| `okei-signer-protocol` | Pedido de tamanho fixo e resposta trocados entre o papel `seal` e o `seal-signer`, e o OID que marca certificado de teste. Sem dependências. |
 | `okei-platform` | Monólito modular. O mesmo binário roda os papéis `api`, `worker`, `seal` e `validator`. |
-| `okei-seal-signer` | Processo `seal-signer`, empacotado como artefato próprio. Depende só do `okei-signer-protocol`. |
+| `okei-seal-signer` | Processo `seal-signer`, que guarda a chave de selo e assina digests. Artefato próprio, depende só do `okei-signer-protocol`. |
 | `okei-devtools` | AC, TSA e LCR de teste para o ambiente local. Não vai para produção. |
 
 Os spikes ficam em `spikes/`, fora do reactor: cada um tem pom próprio, herda o pom pai por `relativePath` e roda com `./mvnw -f spikes/<nome>/pom.xml verify`. O `spikes/s1-pades` prova o pré-selo, o manifesto e o selo PAdES por assinatura externa; o resultado está em `spikes/s1-pades/RESULTADO.md`.
@@ -59,15 +59,17 @@ O `CryptoBoundaryTest` confere o pacote `privacy.crypto`, também com iscas: ele
 
 O `OutboundClientRuleTest` recusa cliente HTTP e soquete fora do `shared.outbound`, direto ou por outra classe, com o adaptador S3 do storage e os clientes da WORM como exceções; o motivo e a lista estão em `docs/dev/outbound-http.md`.
 
-Duas regras sobre os métodos de controller ficam em testes próprios, com iscas em `archfixtures.validbody` e `archfixtures.idempotentpost`, conferidas pelo nome da regra:
+As regras sobre os métodos de controller e os servlets ficam em testes próprios, cada uma com as suas iscas em `archfixtures`:
 
 | Teste | O que o teste recusa |
 |---|---|
 | `ValidRequestBodyRuleTest` | Parâmetro `@RequestBody`, `@RequestPart` ou `@ModelAttribute` de método de controller, em qualquer caminho, sem `@Valid` ou `@Validated`, ou com `@Validated` de grupos que deixam o `Default` de fora; corpo lido por `HttpEntity` ou `RequestEntity`. Sem a validação, o Spring lê o corpo e não aplica as restrições do DTO. Sob a `/v1`, também o corpo que não é DTO (`InputStream`, `Reader`, `String`, `byte[]`, `Map`, `JsonNode`, `Object`), o multipart (`@RequestPart`, `MultipartFile`, `Part`), o `@ModelAttribute` explícito ou implícito, o `@RequestParam` de mapa, o `BinaryBody` fora da lista de operações binárias e o parâmetro da requisição declarado depois do corpo; em qualquer caminho, o corpo recebido por um método `@ModelAttribute` que roda antes da rota; em qualquer classe de produção, a leitura do corpo da requisição fora de uma lista fechada de classes. O `RequestBodyRoutesTest` cobra o mesmo das rotas registradas. |
+| `StrictBodyAnnotationsRuleTest` | Tipo lido do corpo de uma operação da `/v1`, em qualquer profundidade, com `@JsonTypeInfo`, `@JsonSubTypes`, `@JsonUnwrapped`, `@JsonIgnoreType` ou, na classe, `@JsonIgnoreProperties`: o 422 daria o nome errado do campo, ou a leitura estrita recusaria o corpo. |
 | `LiteralFirstSegmentRuleTest` | Rota de controller cujo caminho começa por variável, curinga ou expressão regular, que atenderia a `/v1` sem passar pelas regras dela; propriedade no primeiro segmento, fora da lista fixa do teste. O `IdempotentPostRoutesTest` cobra o mesmo das rotas registradas. |
+| `ServletRegistrationRuleTest` | Servlet próprio da aplicação: `ServletRegistrationBean`, `@WebServlet`, `ServletContextInitializer`, classe que implementa `Servlet`, criação de qualquer `Servlet` ou registro pelo `ServletContext` ou pela API do Tomcat. Ele responderia antes do `DispatcherServlet`, sem as regras da `/v1`. O registro de filtro passa. |
 | `IdempotentPostRuleTest` | Método de controller que aceita `POST` sob `/v1/**`, lido pela anotação mesclada como o Spring o lê (`@PostMapping`, `@PostExchange`, `@RequestMapping` ou `@HttpExchange` com `POST` ou sem método, no método ou na classe, anotação composta em qualquer profundidade e estereótipo de classe com o caminho), sem `@Idempotent`; `@IdempotencyExempt` com motivo em branco, fora da lista fixa do teste ou com motivo diferente do da lista; as duas anotações juntas. O `IdempotentPostRoutesTest` cobra o mesmo das rotas que a aplicação registrou. |
 
-O `okei-seal-signer` tem um teste que procura classes do PDFBox e do DSS PAdES no classpath de runtime e falha se encontrar alguma.
+O `okei-seal-signer` tem um teste que procura classes do PDFBox, do DSS PAdES e do `okei-devtools` no classpath de runtime e falha se encontrar alguma, e outro que fixa a lista de dependências fora do escopo `test`. No `okei-platform` ele entra só em escopo `test`, e as regras do ArchUnit deixam as classes dele de fora.
 
 ### Limitações conhecidas do ArchitectureTest
 
@@ -91,7 +93,7 @@ Toda rota em `/v1/**` exige `Authorization: Bearer <chave>`, e só esse cabeçal
 | Conta-alvo que a credencial não enxerga; recurso de outra conta ou do outro ambiente | 404 |
 | Requisição recusada pelo firewall | 400 |
 
-A ordem das checagens é: formato, comparação do hash (sempre uma, contra um resumo fixo quando o `key_id` não existe), prefixo, expiração pelo `Clock`, limite de requisições da credencial (429 com o balde esgotado), organização, conta, conta-alvo e escopo da rota. A linha da `resolve_credential` fica em cache por 15 segundos, sem o segredo nem o resultado da comparação: revogação e desativação valem em até 15 segundos, e a expiração vale na hora. A autenticação não escreve em `api_credential`. A conta-alvo vem só do parâmetro de consulta `account_id`: repetido, vazio ou fora do formato de identificador, ele recebe 422 `validation_failed` nomeando `account_id`, depois do 401. Método de controller marcado com `@RequiresTargetAccount` é de negócio, e a credencial de organização sem `account_id` recebe ali 422 com o motivo `required`, antes de qualquer acesso a dado; as rotas da organização (contas, credenciais e uso) não têm a marca. O limite de tentativas de autenticação inválidas e as rotas de credencial com o último uso ainda não existem; até esse limite chegar, tentativas inválidas repetidas não são limitadas.
+A ordem das checagens é: formato, comparação do hash (sempre uma, contra um resumo fixo quando o `key_id` não existe), prefixo, expiração pelo `Clock`, limite de requisições da credencial (429 com o balde esgotado), organização, conta, conta-alvo e escopo da rota. A linha da `resolve_credential` fica em cache por 15 segundos, sem o segredo nem o resultado da comparação: revogação e desativação valem em até 15 segundos, e a expiração vale na hora. A autenticação não escreve em `api_credential`. A conta-alvo vem só do parâmetro de consulta `account_id`: repetido, ele recebe 400 `bad_request` com o motivo `duplicate_parameter`; vazio ou fora do formato de identificador, 422 `validation_failed`, os dois nomeando `account_id` e depois do 401. Método de controller marcado com `@RequiresTargetAccount` é de negócio, e a credencial de organização sem `account_id` recebe ali 422 com o motivo `required`, antes de qualquer acesso a dado; as rotas da organização (contas, credenciais e uso) não têm a marca. As falhas de autenticação repetidas são limitadas por credencial e por endereço, como descrito em `docs/dev/rate-limit.md`. As rotas de credencial com o último uso ainda não existem.
 
 O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/credenciais-de-api.md`.
 
@@ -99,16 +101,23 @@ O formato, as respostas, a ordem, o cache e as regras estão em `docs/dev/creden
 
 O contrato da API de integração está em `docs/api/openapi.yaml`, em OpenAPI 3.1, escrito à mão, com o servidor `/v1`. Cada operação declara o escopo de API em `x-scopes`, e a operação documentada que ainda não tem rota leva `x-availability: planned`. Hoje todas as operações estão planejadas.
 
+Toda mudança do contrato entra no `docs/api/CHANGELOG.md`, numa entrada nova com a data e o nome da operação ou do componente. O build compara os dois arquivos com os da `main` (`-Dokei.contract.baseline-ref`, outra branch, tag ou hash) e reprova a mudança sem entrada, a entrada antiga alterada e a mudança incompatível. Até a primeira publicação, a mudança incompatível passa com uma linha `Incompatível` e a data do aviso ao integrador, que é dada pelo responsável pelo produto; depois, só numa nova versão no caminho. O integrador deve tolerar campo novo na resposta e código novo de erro. As rotas, os campos, os tipos, os parâmetros e os escopos que já existem não mudam dentro da versão.
+
 | Teste | O que confere |
 |---|---|
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1 (sem rede), referências só locais, servidor, respostas, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id` no contrato; rotas do Spring MVC contra as operações, nos dois sentidos, o escopo de cada método contra o `x-scopes`, o `@RequiresTargetAccount` contra o `x-target-account` e, nas listagens, os parâmetros de consulta do `@Listing` e de `@RequestParam` contra os da operação; os valores de paginação do contrato contra as constantes do código. |
 | `OpenApiLintTest` | Nomes de identificador, `signing_url` só na criação do envelope e na reemissão do link, segredo em exemplo, corpo de requisição fechado, conteúdo público (sem identificador interno, host real nem dado pessoal) e as convenções: datas pelo `Timestamp`, paginação, marca de conta-alvo, respostas 409, 413 e 429 e o esquema `Error`. |
+| `ContractCompatibilityTest` | O contrato contra o da versão de referência, com os `$ref` resolvidos: a tabela do que quebra e do que não quebra o integrador, e a linha `Incompatível` com o aviso. |
+| `ContractBaselineTest` | A referência é um commit, e a que não existe reprova. |
+| `ChangelogFormatTest`, `ChangelogRuleTest` | Formato e datas do changelog; entrada nova com o nome de tudo o que mudou; histórico só de acréscimo. |
+| `PublicDocsHygieneTest` | Contrato e changelog sem identificador interno, chave, token, e-mail ou IP real, tag HTML, valor em moeda ou travessão. |
 | `ContractErrorModelTest` | Respostas de erro reais (404, 405, 413 do filtro e do parser, 415, JSON malformado, tipo errado, 503 com `Retry-After`, 500, 422 cortado, recusa do Tomcat e `/error` direto) validam contra o esquema `Error`; o catálogo `x-error-codes` bate com os códigos do código nos dois sentidos. |
 | `TomcatRefusalTest` | Requisição recusada pelo Tomcat antes dos filtros sai no modelo de erro, com `X-Request-Id` gerado, sem HTML; exceção de válvula do motor sai 500 no modelo, com o id do log. |
 | `ErrorEndpointDirectCallTest` | `/error` chamado direto responde 404 em todo método; `sendError` abaixo de 400 também; 500 do `sendError` e da exceção em filtro continua 500. |
 | `RequestBodyLimitTest` | Teto de 256 KiB na `/v1` por soquete cru: `Content-Length` acima do teto sem ler o corpo, corpo em pedaços, fronteira exata, `Content-Length` que mente, 413 antes da autenticação e igual para toda credencial, todo método que leva corpo, corpo comprimido, aninhamento profundo e a fronteira do teto de aninhamento (64 níveis lidos, 65 com 400). |
 | `RequestContentTypeTest` | Tipo do corpo na `/v1` por soquete cru: só `application/json`, sem parâmetro ou em UTF-8, passa; outro tipo, outro `charset` ou a falta dele dá 415, corpo em `GET`, `HEAD`, `DELETE` ou em operação que não o declara dá 400, sem ler o corpo, antes da autenticação e com a conexão fechada. As formas de ler o corpo que a regra de build não alcança recebem o pedido que as faria funcionar. |
 | `ControllerRoutesOnlyTest` | Subida do papel `api` recusada com rota funcional, em qualquer caminho, ou com outro mapeamento do Spring que possa atender a `/v1`; o contexto de hoje sobe. |
+| `ApiServletMappingStartupTest` | Subida do papel `api` pelo Tomcat real recusada com outro servlet que alcance a `/v1`, inclusive um segundo `DispatcherServlet`; o contexto de hoje sobe só com o `dispatcherServlet`. |
 | `JsonDocumentLimitTest` | Com o filtro desligado, o parser recusa o corpo acima do teto com o mesmo 413; o teto do parser e o do filtro vêm da mesma propriedade. |
 | `ErrorFieldsLimitTest` | 5.000 erros em quatro formas dão 20 itens na ordem do corpo, com `fields_truncated`; fronteiras de 1, 20 e 21; o corpo de 51 MB com 4 milhões de campos responde depois de ler menos de 1 MiB. |
 | `RequestIdContractTest` | O padrão do `X-Request-Id` no contrato e o filtro de request id dão o mesmo resultado num corpus fixo. |
@@ -350,12 +359,13 @@ Jobs do `ci.yml`:
 
 | Job | O que faz |
 |---|---|
-| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT`, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `contract-baseline` | Aparece como `Referência do contrato`. Escolhe, com `scripts/contract-baseline.sh`, o commit com que o `build` compara o contrato: a branch de destino no pull request e, no push, o último commit da `main` que o CI comparou e deixou verde (`docs/dev/api.md`). É o único job com token, que só lê e só vai no push. Limite de 5 minutos. |
+| `build` | Depois do `contract-baseline`, roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT` e com o contrato da API comparado com o do commit que o `contract-baseline` escolheu, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
 | `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Confere com o mesmo script que a classe rodou. Limite de 30 minutos. |
 | `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
 | `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
 
-Os três primeiros usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
+O `build`, o `outbox-stress` e o `jdk21-rejected` usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
 
 ### Quando a `main` está verde
 
@@ -372,7 +382,7 @@ A `main` recebe push direto depois do `verify` local, então o resultado do CI s
 | 2 | Sem resultado: execução em andamento, ou execução ou job ausente. |
 | 3 | Erro de consulta: sem login, commit inexistente, resposta que não dá para ler ou que é de outro commit. |
 
-Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `result` sai com 2.
+Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `contract-baseline` sai com 2.
 
 ## Hooks de pre-commit e commit-msg
 
@@ -414,7 +424,7 @@ export OKEI_FORBIDDEN_TERMS_FILE=/caminho/da/lista.txt
 scripts/install-hooks.sh
 ```
 
-O gitleaks usado é o 8.30.1, o mesmo do CI.
+O gitleaks usado é o 8.30.1, o mesmo do CI. Sem ele, os testes dos hooks que fazem commit são pulados; com `CI=true`, reprovam.
 
 ## Perfis
 
@@ -436,7 +446,7 @@ Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que di
 | `local` | Dependências do `compose.yaml`, com a aplicação no host (ver "Ambiente local") |
 | `ops` | Ferramenta de operação em linha de comando, sem servidor web, com o papel `app_ops` do banco; sobe só pela classe `io.github.okeimind.ops.cli.OpsTool` e nunca junto de `api`, `worker`, `seal` ou `validator` (`docs/dev/operador.md`) |
 
-Os perfis `api`, `worker`, `seal` e `validator` expõem o health em `/actuator/health`. O `ops` não tem servidor web.
+Cada processo roda um papel: `api`, `worker`, `seal` e `validator` ativos dois a dois são recusados na subida, em qualquer ambiente. Os quatro expõem o health em `/actuator/health`. O `ops` não tem servidor web.
 
 ## Banco de dados
 
@@ -554,7 +564,7 @@ O `StorageRoutingIT` sobe o SeaweedFS 4.57 e confere que objetos de produção e
 
 ## AC, TSA e LCR de teste
 
-O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.
+O `okei-devtools` gera por código uma AC de teste (raiz, intermediária, certificado de selo, certificado de selo revogado e certificado de TSA), serve a LCR por HTTP e responde como TSA RFC 3161. Todas as chaves são RSA 3072, todas as assinaturas são SHA-256 com RSA e todo titular tem "TESTE" no nome. Todo certificado leva uma extensão não crítica com o OID reservado do projeto para AC de teste e o valor `okei-devtools` (`TestCertificateMarker`, no `okei-signer-protocol`), pela qual o `seal-signer` recusa o certificado de teste em produção. O módulo entra só em escopo `test`: o enforcer recusa o `okei-devtools` em `compile` e `runtime` no `okei-platform` e no `okei-seal-signer`. No ambiente local, a aplicação fala com a TSA e com a LCR por HTTP e não precisa do módulo no classpath.
 
 Para gerar o material:
 
@@ -575,7 +585,7 @@ O script empacota o módulo se o jar ainda não existir e grava tudo em `.okei-l
 
 Sem `--force`, o script não refaz o material que já existe; se o material existente tiver outra URL de LCR, ele informa a URL atual. A URL da LCR gravada nos certificados é `http://<host>:<porta>`, com o host de `OKEI_DEVTOOLS_CRL_HOST` (padrão `localhost`) e a porta de `OKEI_DEVTOOLS_CRL_PORT`; sem ela, de `OKEI_PORT_CRL` do ambiente ou do `.okei-local/ports.env` (gerado por `scripts/dev-ports.sh`); sem nenhuma, 18319. Trocar o host ou a porta exige gerar o material de novo com `--force`.
 
-O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
+O script e o Compose usam o jar que estiver em `okei-devtools/target/`. Se o jar for mais antigo que o `pom.xml` ou que algum arquivo de `src/main` do módulo, o script recusa e pede o `package`. Depois de mudar o módulo, rode `./mvnw -pl okei-devtools -am package` antes do `scripts/dev-pki.sh --force` e do `docker compose --env-file .okei-local/ports.env up`.
 
 Para subir a TSA e a LCR no host, sem Docker (no Compose, o serviço `okei-devtools` faz o mesmo):
 
@@ -628,12 +638,16 @@ A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o 
 
 Os quatro `Timestamp*IT` rodam com `./mvnw -B -pl okei-platform -am verify -Dit.test='Timestamp*IT'`; só o `TimestampJobRetryIT` precisa de Docker.
 
+## Processo seal-signer
+
+O `seal-signer` recebe do papel `seal` um pedido de 67 bytes com um digest e devolve a assinatura. Há um processo por ambiente, e cada um aceita só o `seal` do mesmo ambiente, por TLS com certificado de cliente. A chave de selo fica num pacote cifrado, aberto uma vez na subida, e cada pedido é gravado num registro antes de ser assinado. Em produção, certificado de AC de teste é recusado. Por enquanto o processo só sobe no modo local, porque os adaptadores do provedor não existem. O formato das mensagens, a configuração `okei.signer.*` e os testes estão em `docs/dev/seal-signer.md`.
+
 ## Ambiente local
 
 O `compose.yaml` sobe as dependências do perfil `local`. O guia completo, com credenciais, papéis do banco, buckets, TSA e LCR, está em `docs/dev/ambiente-local.md`.
 
 ```sh
-scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço
+scripts/dev-credentials.sh     # senhas e chaves em .okei-local/, um arquivo por serviço e por papel
 scripts/dev-ports.sh           # nome do projeto e portas em .okei-local/ports.env
 scripts/dev-pki.sh             # AC de teste em .okei-local/pki
 docker compose --env-file .okei-local/ports.env up -d --wait
@@ -646,7 +660,11 @@ OKEI_ENVIRONMENT=local java -jar okei-platform/target/okei-platform-0.1.0-SNAPSH
 docker compose --env-file .okei-local/ports.env down -v   # derruba e apaga os volumes
 ```
 
-Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
+Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das variáveis, e cada serviço do Compose recebe só as variáveis que usa. No perfil `local`, os papéis `api`, `worker`, `seal`, `validator` e `ops` leem cada um só as credenciais deles e conectam ao banco com o próprio usuário; `local` sem papel vale como `api`. A `OKEI_DB_OPS_PASSWORD` só chega ao `ops`. A lista por papel está no guia.
+
+As senhas de administração, do `okei_admin` e do `okei_keystore_admin`, chegam a todo papel que aplica migrações na subida, que são todos menos o `ops`; o `validator` recebe só a do banco principal. Fora do modo local, as credenciais vêm do ambiente de cada processo.
+
+Um clone ou worktree tem um projeto do Compose, com o nome em `COMPOSE_PROJECT_NAME` e as portas no `.okei-local/ports.env`, e dois clones sobem o Compose ao mesmo tempo, cada um com o seu bloco de portas. Todas as portas são publicadas só em `127.0.0.1`, na porta da variável; sem ela, vale o padrão:
 
 | Serviço | Variável | Padrão |
 |---|---|---|

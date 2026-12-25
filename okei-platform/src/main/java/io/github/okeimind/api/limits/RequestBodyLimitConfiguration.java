@@ -2,6 +2,7 @@ package io.github.okeimind.api.limits;
 
 import io.github.okeimind.api.ApiLimits;
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.ServletContext;
 import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -46,6 +47,12 @@ public class RequestBodyLimitConfiguration {
   @Bean
   ControllerRoutesOnly controllerRoutesOnly(ListableBeanFactory beans) {
     return new ControllerRoutesOnly(beans);
+  }
+
+  /** Recusa a subida quando outro servlet, que não o da aplicação, atende a {@code /v1}. */
+  @Bean
+  DispatcherServletOnly dispatcherServletOnly(ObjectProvider<ServletContext> context) {
+    return new DispatcherServletOnly(context);
   }
 
   /** Recusa o corpo em operação que não o declara. */

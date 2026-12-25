@@ -22,7 +22,8 @@ REPO="Okeimind/okei-backend"
 
 # Nome de cada job que precisa existir. Job fora desta lista também é conferido
 # quando aparece; job desta lista que não aparece nunca conta como verde.
-CI_JOBS="Build, licenças e segredos
+CI_JOBS="Referência do contrato
+Build, licenças e segredos
 Estresse do outbox
 Build recusa o JDK 21
 Resultado do CI"

@@ -11,7 +11,8 @@ import org.springframework.context.EnvironmentAware;
 import org.springframework.core.env.Environment;
 
 /**
- * Recusa a inicialização em qualquer combinação parcial do modo local.
+ * Recusa a inicialização em qualquer combinação parcial do modo local e com dois papéis no mesmo
+ * processo.
  *
  * <p>Modo local é o perfil {@code local} ou {@code test} ativo e, junto, {@code okei.environment}
  * igual a {@code local} ou {@code test} ({@link #isLocalMode}). É o único critério para ligar um
@@ -25,7 +26,10 @@ import org.springframework.core.env.Environment;
  *       ou não existe;
  *   <li>{@code okei.environment} é {@code local} ou {@code test} e nenhum dos dois perfis está
  *       ativo;
- *   <li>há um bean anotado com {@link LocalAdapter} fora do modo local.
+ *   <li>há um bean anotado com {@link LocalAdapter} fora do modo local;
+ *   <li>dois perfis de papel estão ativos, ou são os perfis padrão sem nenhum ativo, em qualquer
+ *       ambiente. Cada papel tem as próprias credenciais e o próprio usuário do banco, e um
+ *       processo com dois juntaria, por exemplo, as rotas públicas e o acesso à fila.
  * </ul>
  *
  * <p>Roda como {@link BeanFactoryPostProcessor}, antes de qualquer bean da aplicação ser criado.
@@ -41,6 +45,9 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
   public static final String INTEGRATION_ENVIRONMENT = "integration";
 
   private static final Set<String> LOCAL_ENVIRONMENTS = Set.of("local", "test");
+
+  /** Perfis de papel. O {@code ops} tem a própria recusa, em qualquer ambiente. */
+  static final Set<String> ROLES = Set.of("api", "worker", "seal", "validator");
 
   private @Nullable Environment environment;
 
@@ -85,6 +92,26 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     }
     List<String> localAdapters = List.of(beanFactory.getBeanNamesForAnnotation(LocalAdapter.class));
     check(environment.getProperty(ENVIRONMENT_PROPERTY), localProfiles(environment), localAdapters);
+    checkSingleRole(effectiveProfiles(environment));
+  }
+
+  /**
+   * Perfis que valem na subida: os ativos ou, sem nenhum, os de {@code spring.profiles.default}.
+   */
+  private static List<String> effectiveProfiles(Environment environment) {
+    String[] active = environment.getActiveProfiles();
+    return List.of(active.length > 0 ? active : environment.getDefaultProfiles());
+  }
+
+  /** Falha com mais de um papel no mesmo processo. */
+  static void checkSingleRole(Collection<String> profiles) {
+    List<String> roles = profiles.stream().filter(ROLES::contains).distinct().sorted().toList();
+    if (roles.size() > 1) {
+      throw new IllegalStateException(
+          "Refusing to start: a process runs a single role, and the profiles "
+              + String.join(", ", roles)
+              + " are active together. Start one process per role.");
+    }
   }
 
   /**

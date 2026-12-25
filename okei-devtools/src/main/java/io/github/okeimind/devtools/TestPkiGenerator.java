@@ -1,5 +1,6 @@
 package io.github.okeimind.devtools;
 
+import io.github.okeimind.sealing.protocol.TestCertificateMarker;
 import java.math.BigInteger;
 import java.net.URI;
 import java.security.GeneralSecurityException;
@@ -13,6 +14,8 @@ import java.security.spec.RSAKeyGenParameterSpec;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Date;
+import org.bouncycastle.asn1.ASN1ObjectIdentifier;
+import org.bouncycastle.asn1.DERUTF8String;
 import org.bouncycastle.asn1.x500.X500Name;
 import org.bouncycastle.asn1.x500.X500NameBuilder;
 import org.bouncycastle.asn1.x500.style.BCStyle;
@@ -40,7 +43,9 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>Todas as chaves são RSA 3072 e todas as assinaturas são SHA-256 com RSA. O titular de todo
  * certificado tem "TESTE" no nome. As folhas apontam para a LCR da intermediária, e a intermediária
- * aponta para a LCR da raiz.
+ * aponta para a LCR da raiz. Todo certificado, da raiz às folhas, leva a extensão não crítica de
+ * {@link TestCertificateMarker} com a origem {@code okei-devtools}, que o assinante e o papel
+ * {@code seal} recusam em produção.
  */
 public final class TestPkiGenerator {
 
@@ -181,6 +186,10 @@ public final class TestPkiGenerator {
             extensionUtils.createAuthorityKeyIdentifier(issuerKey));
       }
       addProfileExtensions(builder, profile);
+      builder.addExtension(
+          new ASN1ObjectIdentifier(TestCertificateMarker.OID),
+          false,
+          new DERUTF8String(TestCertificateMarker.Origin.DEVTOOLS.id()));
       if (crlUri != null) {
         builder.addExtension(Extension.cRLDistributionPoints, false, distributionPoint(crlUri));
       }
