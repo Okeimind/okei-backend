@@ -108,7 +108,8 @@ Nesses dois casos os leitores divergem, sem mudar o que é desenhado nem o que �
 
 Também são recusados os arquivos que leitores comuns mostram de formas diferentes:
 
-- qualquer coisa além do número, do `%%EOF` e de espaço do último `startxref` em diante;
+- qualquer byte fora da forma da norma no trecho que decide qual objeto se vê, descrito abaixo;
+- o objeto com erro de sintaxe: dicionário ou vetor mal fechado, chave sem valor, valor sem chave, palavra solta, número ou nome mal escrito, `N G obj` sem espaço entre os números. Vale para todo objeto que a porta lê, também dentro de um fluxo de objetos. Há leitor que, com um dicionário quebrado, refaz a tabela pelo corpo do arquivo e mostra uma página que a tabela não cita;
 - o número de objeto listado duas vezes na mesma tabela de referências, ou com duas gerações no arquivo;
 - o número de objeto repetido num fluxo de objetos, ou em dois fluxos de objetos da mesma revisão;
 - o fluxo de objetos em que dois objetos começam no mesmo lugar ou um entra no outro. O PDFBox leria um deles como nulo. As posições fora de ordem, sem sobreposição, são aceitas;
@@ -116,6 +117,7 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 - a tabela de referências em fluxo cujo `/Prev` aponta para uma tabela em texto. Há leitor que abandona a tabela nova e mostra a revisão antiga. O contrário, tabela em texto sobre tabela em fluxo, é aceito;
 - o arquivo híbrido, com tabela em texto e `/XRefStm`, em que a tabela em texto cita, livre ou em uso, um número que a tabela em fluxo da mesma seção define, ou que tem uma tabela em fluxo numa revisão mais antiga. Nos dois casos há leitores que mostram páginas diferentes. É aceita a forma com a seção em texto vazia (`xref 0 0`). O limite atinge também o arquivo que marca como livre, na mesma seção, o objeto que só a tabela em fluxo define, para os leitores antigos; nenhum gerador medido escreve arquivo híbrido, e os editores de texto e de planilha comuns ainda não foram medidos;
 - a última revisão sem `/Root`. O PDFBox usaria a raiz de uma revisão antiga;
+- a revisão cujo dicionário não traz `/Size` como inteiro escrito nele, ou traz `/Prev` que não seja inteiro maior que zero ou `/Root` que não seja referência, e a tabela em fluxo sem `/Type /XRef`. Há leitor que, com uma dessas chaves torta, refaz a tabela pelo corpo do arquivo;
 - a tabela de referências em fluxo e o fluxo de objetos cuja compressão está danificada ou acaba antes da marca de fim, e a tabela com menos entradas do que declara. O PDFBox ficaria com a parte lida, e outros leitores refazem a tabela pelo corpo do arquivo;
 - a tabela de referências em fluxo com um número que não cabe em 31 bits em `/W`, `/Index`, `/Size` ou `/XRefStm`, com campo de mais de 8 bytes ou com tipo de entrada fora de 0, 1 e 2. Com o campo mais largo, há leitor que abandona a tabela nova e mostra a revisão antiga, e outro que não abre o arquivo;
 - a entrada que o PDFBox lê de um jeito diferente do que está escrito. A porta lê cada entrada por conta própria, sem cortar nenhum número, e compara com a do PDFBox: número, geração e posição, ou fluxo e índice;
@@ -123,9 +125,16 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 
 O mesmo dano no conteúdo de uma página não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.
 
-O PDFBox procura o último `startxref` nos 2 KB finais do arquivo. Mais do que isso de espaço depois do `%%EOF` também é recusa.
+O trecho que decide vai, em cada revisão, da tabela de referências ao `%%EOF`:
 
-Há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Uma tolerância nova entra do mesmo jeito, com nome e teste, e nunca pelo modo tolerante da biblioteca.
+- a tabela em texto: `xref` numa linha, cada faixa com dois números separados por um espaço, e cada entrada com dez algarismos, cinco algarismos e `n` ou `f`, em 20 bytes;
+- `trailer` e o dicionário dele;
+- a tabela em fluxo: `N G obj`, o dicionário, `stream` seguido de LF ou de CR e LF, os bytes do `/Length`, `endstream` e `endobj`;
+- `startxref` no começo de uma linha, o número em outra e `%%EOF` em outra. Depois do último, só um fim de linha, e ele é o fim de uma seção que a porta leu.
+
+No trecho não cabem comentário nem byte nulo. São aceitas três formas que arquivos legítimos trazem, e quatro leitores mostraram a mesma página nelas: a entrada de 19 bytes, com um LF só; um espaço no fim da linha da faixa; e, entre o dicionário do `trailer` e o `startxref`, linhas de comentário com letras, algarismos e espaços. A forma nova só entra com a mesma medida: em arquivo legítimo que a use e em arquivo com uma página-isca. O `ReaderAgreementTest` traz as medidas.
+
+No corpo do arquivo há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Toda tolerância nova, no trecho ou no corpo, entra com nome e teste, e nunca pelo modo tolerante da biblioteca.
 
 ## Quantos arquivos legítimos são recusados
 
@@ -141,7 +150,7 @@ A medida usa um corpus fora do repositório, de arquivos gerados para isso com c
 
 Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 colunas com 2.800 e 5.600 linhas, documento marcado para acessibilidade, formulário com 1.000 a 2.000 campos e documento de mais de 400 páginas. Alguns têm medida parcial. A impressão de texto formatado do sistema não terminou a tabela nem o documento longo, e o maior dela tem 120 páginas; a de texto puro e a de imagem não geram tabela marcada nem formulário.
 
-O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido, a da compressão danificada e a dos 2 KB finais não recusaram nenhum.
+O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido, a da compressão danificada e a da sintaxe não recusaram nenhum.
 
 O recusado do navegador é uma tabela marcada para acessibilidade, com 24 MB, 159 mil objetos e 4,3 milhões de valores, que ocuparia 261 MB. O motivo é `LIMIT_EXCEEDED`, e quem responde ao cliente diz que o documento é complexo demais, nunca que o arquivo é inválido. A saída é imprimir sem a marcação de acessibilidade ou dividir o documento.
 

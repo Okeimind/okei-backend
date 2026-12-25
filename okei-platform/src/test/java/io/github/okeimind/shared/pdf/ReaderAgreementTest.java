@@ -9,10 +9,12 @@ import static org.assertj.core.api.Assertions.assertThat;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigInteger;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.function.UnaryOperator;
 import java.util.stream.Stream;
 import org.apache.pdfbox.text.PDFTextStripper;
 import org.jspecify.annotations.Nullable;
@@ -22,9 +24,10 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /**
- * Tabelas de referências que mostram uma página num leitor e outra em outro. Todo arquivo tem duas
- * versões da página: a antiga diz 900 e a nova, 100. Cada caso traz o que três leitores mostraram
- * quando o arquivo foi medido. O que a porta aceita mostra o mesmo nos quatro.
+ * Arquivos que mostram uma página num leitor e outra em outro. Todo arquivo tem duas versões da
+ * página: a antiga diz 900 e a nova, 100. Em {@link #tables} e {@link #pages}, a que diz 900 é uma
+ * isca: está no corpo, e nenhuma tabela a cita. Cada caso traz o que três leitores mostraram quando
+ * o arquivo foi medido. O que a porta aceita mostra o mesmo nos quatro.
  */
 @Timeout(20)
 class ReaderAgreementTest {
@@ -62,6 +65,9 @@ class ReaderAgreementTest {
     fieldsOfARow(files);
     chains(files);
     hybrids(files);
+    tables(files);
+    trailers(files);
+    pages(files);
     return files.stream();
   }
 
@@ -164,6 +170,129 @@ class ReaderAgreementTest {
             "hybrid of one revision, page free in the text",
             oneRevision(),
             new Reading(null, NONE, NEW, NEW)));
+  }
+
+  /** A escrita da tabela em texto e do fim do arquivo. */
+  private static void tables(List<Case> files) {
+    Reading same = new Reading(NEW, NEW, NEW, NEW);
+    Reading systemRebuilds = new Reading(null, NEW, NEW, OLD);
+    files.add(decoy("decoy", text -> text, same));
+    files.add(decoy("entries of 19 bytes", text -> text.replace(" \n", "\n"), same));
+    files.add(
+        decoy(
+            "entries of 21 bytes",
+            text -> text.replace(" \n", " \r\n"),
+            new Reading(null, OLD, NEW, NEW)));
+    files.add(decoy("space after the header", text -> text.replace("0 7\n", "0 7 \n"), same));
+    files.add(
+        decoy(
+            "null byte after the header",
+            text -> text.replace("0 7\n", "0 7\0\n"),
+            new Reading(null, OLD, NEW, NEW)));
+    files.add(decoy("line before trailer", text -> text.replace("trailer", "\ntrailer"), same));
+    files.add(
+        decoy(
+            "comment before trailer",
+            text -> text.replace("trailer", "%c\ntrailer"),
+            systemRebuilds));
+    files.add(
+        decoy(
+            "comment before startxref",
+            text -> text.replace("startxref", "%Update 62\nstartxref"),
+            same));
+    files.add(
+        decoy(
+            "startxref after the dictionary",
+            text -> text.replace("\nstartxref", "startxref"),
+            systemRebuilds));
+    files.add(
+        decoy(
+            "startxref after a form feed",
+            text -> text.replace("\nstartxref", "\fstartxref"),
+            systemRebuilds));
+  }
+
+  /** As chaves do {@code trailer} que levam à página. */
+  private static void trailers(List<Case> files) {
+    Reading rebuilt = new Reading(null, OLD, NEW, UNOPENED);
+    files.add(decoy("trailer without /Size", text -> text.replace("/Size 7", ""), rebuilt));
+    files.add(
+        decoy("/Size as a reference", text -> text.replace("/Size 7", "/Size 5 0 R"), rebuilt));
+    files.add(
+        decoy(
+            "/Prev at zero",
+            text -> text.replace("/Size 7", "/Size 7/Prev 0"),
+            new Reading(null, NEW, NEW, OLD)));
+    files.add(
+        decoy(
+            "/Prev as a reference",
+            text -> text.replace("/Size 7", "/Size 7/Prev 5 0 R"),
+            new Reading(null, OLD, NEW, NEW)));
+  }
+
+  /** O dicionário da página, no corpo e num fluxo de objetos. */
+  private static void pages(List<Case> files) {
+    String page = Document.page(5);
+    files.add(page("page in an object stream", true, page, new Reading(NEW, NEW, NEW, NEW)));
+    for (boolean packed : new boolean[] {false, true}) {
+      String where = packed ? " in an object stream" : "";
+      files.add(
+          page(
+              "dictionary closed by one sign" + where,
+              packed,
+              page.substring(0, page.length() - 1),
+              new Reading(null, NONE, packed ? NEW : OLD, UNOPENED)));
+      files.add(
+          page(
+              "key without a value" + where,
+              packed,
+              page.replace("/Contents", "/X>>").replace(" 5 0 R>>", ""),
+              new Reading(null, NONE, packed ? NONE : OLD, UNOPENED)));
+      files.add(
+          page(
+              "value without a key" + where,
+              packed,
+              page.replace("/Contents", "7/Contents"),
+              new Reading(null, NEW, NEW, UNOPENED)));
+    }
+  }
+
+  private static Case decoy(String name, UnaryOperator<String> change, Reading reading) {
+    Document pdf = new Document().object(3, Document.page(5));
+    pdf.writer.raw("3 0 obj\n" + Document.page(4) + "\nendobj\n");
+    int table = pdf.textTable();
+    String text = new String(pdf.end(), StandardCharsets.ISO_8859_1);
+    String tail = change.apply(text.substring(table));
+    assertThat(tail.equals(text.substring(table))).as(name).isEqualTo(name.equals("decoy"));
+    return new Case(name, ascii(text.substring(0, table) + tail), reading);
+  }
+
+  private static Case page(String name, boolean packed, String page, Reading reading) {
+    Document pdf = new Document();
+    if (packed) {
+      pdf.offsets.put(8, pdf.writer.size());
+      pdf.writer.stream(8, "/Type/ObjStm/N 1/First 4", ascii("3 0 " + page));
+    } else {
+      pdf.object(3, page);
+    }
+    pdf.writer.raw("3 0 obj\n" + Document.page(4) + "\nendobj\n");
+    if (packed) {
+      int position = pdf.writer.size();
+      BigInteger[][] rows = new BigInteger[10][];
+      for (int number = 0; number < rows.length; number++) {
+        rows[number] = new BigInteger[] {big(1), big(pdf.offsets.getOrDefault(number, 0)), big(0)};
+      }
+      for (int number : new int[] {0, 7}) {
+        rows[number][0] = big(0);
+      }
+      rows[3] = new BigInteger[] {big(2), big(8), big(0)};
+      rows[9][1] = big(position);
+      pdf.table(9, "", rows);
+      pdf.closed(position);
+    } else {
+      pdf.textTable();
+    }
+    return new Case(name, pdf.end(), reading);
   }
 
   private static byte[] hybrid(boolean overStream, Mention mention, Place place) {

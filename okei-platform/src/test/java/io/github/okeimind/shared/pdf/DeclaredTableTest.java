@@ -28,6 +28,8 @@ import org.apache.pdfbox.cos.COSString;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.io.RandomAccessReadBuffer;
 import org.apache.pdfbox.pdfparser.BaseParser;
+import org.apache.pdfbox.pdfparser.COSParser;
+import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
 import org.apache.pdfbox.pdmodel.PDDocument;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -283,10 +285,173 @@ class DeclaredTableTest {
   @Test
   void aTextEntryThatIsNotThreeFieldsIsMalformed() throws IOException {
     String text = new String(HostilePdfs.clean(), StandardCharsets.ISO_8859_1);
-    for (String entry : new String[] {" 00000 0 n", " +0000 n", " 65536 n"}) {
+    for (String entry :
+        new String[] {" 00000 0 n", " +0000 n", " 65536 n", "A00000 n", "  0000 n", " 00000  "}) {
       assertThat(refusal(ascii(text.replaceFirst(" 00000 n", entry)), LIMITS))
           .as(entry)
           .isEqualTo(PdfRefusal.MALFORMED);
+    }
+    for (String entry :
+        new String[] {"0A00000000 65535 f", "0000000000 6A535 f", "0000000000 65535 r"}) {
+      assertThat(refusal(ascii(text.replaceFirst("0000000000 65535 f", entry)), LIMITS))
+          .as(entry)
+          .isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  /**
+   * O PDFBox para na linha que não entende. O objeto dela não faria falta: nada aponta para ele.
+   */
+  @Test
+  void anUnusedTextEntryIsReadToo() throws IOException {
+    byte[] file = pdf().body().object(4, "<<>>").table();
+    String text = new String(file, StandardCharsets.ISO_8859_1);
+    int last = text.lastIndexOf(" 00000 n");
+    assertThat(refusal(file, LIMITS)).isNull();
+    for (String entry : new String[] {"A00000 n", " 00000  ", " 00000 N"}) {
+      String changed = text.substring(0, last) + entry + text.substring(last + 8);
+      assertThat(refusal(ascii(changed), LIMITS)).as(entry).isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  @Test
+  void theTextTableHasAsManyEntriesAsItSays() throws IOException {
+    String text = new String(HostilePdfs.clean(), StandardCharsets.ISO_8859_1);
+    int size = Integer.parseInt(text.replaceFirst("(?s).*xref\n0 (\\d+)\n.*", "$1"));
+    for (String count :
+        new String[] {"0 " + (size + 1), "0 " + (size - 1), "0 +" + size, "+0 " + size}) {
+      assertThat(refusal(ascii(text.replace("xref\n0 " + size, "xref\n" + count)), LIMITS))
+          .as(count)
+          .isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  /** O que o PDFBox entrega de uma entrada, para trocá-la no caminho. */
+  private interface Delivery {
+    void to(XrefTrailerResolver resolver, COSObjectKey key, long place);
+  }
+
+  /**
+   * A entrada antiga de um número redefinido não aparece no mapa final. Só a conferência na entrega
+   * vê a que chega trocada ou não chega.
+   */
+  @Test
+  void anOutdatedEntryIsComparedOnDelivery() throws Exception {
+    HostilePdfs.Writer pdf = pdf().body().object(4, "(old)").object(5, "(old)");
+    int first = pdf.size();
+    pdf.table();
+    int four = pdf.size();
+    pdf.object(4, "(new)");
+    int five = pdf.size();
+    pdf.object(5, "(new)");
+    int start = pdf.size();
+    pdf.raw("xref\n4 2\n%010d 00000 n \n%010d 00000 n \n".formatted(four, five));
+    pdf.raw("trailer\n<</Size 6/Root 1 0 R/Prev " + first + ">>\n");
+    byte[] file = pdf.raw("startxref\n" + start + "\n%%EOF\n").bytes();
+
+    assertThat(delivered(file, XrefTrailerResolver::setXRef)).isNull();
+    Delivery otherNumber =
+        (to, key, place) ->
+            to.setXRef(isOld(key, place, first) ? new COSObjectKey(5, 0) : key, place);
+    Delivery otherPlace =
+        (to, key, place) -> to.setXRef(key, isOld(key, place, first) ? place + 1 : place);
+    Delivery missing =
+        (to, key, place) -> {
+          if (!isOld(key, place, first)) {
+            to.setXRef(key, place);
+          }
+        };
+    for (Delivery changed : List.of(otherNumber, otherPlace, missing)) {
+      assertThat(delivered(file, changed)).isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  private static boolean isOld(COSObjectKey key, long place, int table) {
+    return key.getNumber() == 4 && place < table;
+  }
+
+  @Test
+  void theLastEntryOfAnOutdatedStreamTableIsDeliveredToo() throws Exception {
+    HostilePdfs.Writer pdf = pdf().body().object(4, "<<>>");
+    int first = pdf.size();
+    pdf.tableInStream();
+    byte[] file =
+        pdf.references(
+            5, "/W[1 4 2]/Index[5 1]/Size 6/Prev " + first, rows(new int[] {1, pdf.size(), 0}));
+
+    assertThat(delivered(file, XrefTrailerResolver::setXRef)).isNull();
+    Delivery missing =
+        (to, key, place) -> {
+          if (place != first) {
+            to.setXRef(key, place);
+          }
+        };
+    assertThat(delivered(file, missing)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  private static @Nullable PdfRefusal delivered(byte[] file, Delivery delivery) throws Exception {
+    BoundedPdfParser parser =
+        new BoundedPdfParser(
+            new RandomAccessReadBuffer(file), LIMITS, IOUtils.createMemoryOnlyStreamCache());
+    Field field = COSParser.class.getDeclaredField("xrefTrailerResolver");
+    field.setAccessible(true);
+    field.set(parser, new Rerouted((XrefTrailerResolver) field.get(parser), delivery));
+    try {
+      parser.parse(false).close();
+      return null;
+    } catch (PdfRefusedException e) {
+      return e.refusal();
+    }
+  }
+
+  private static final class Rerouted extends XrefTrailerResolver {
+
+    private final XrefTrailerResolver resolver;
+    private final Delivery delivery;
+
+    Rerouted(XrefTrailerResolver resolver, Delivery delivery) {
+      this.resolver = resolver;
+      this.delivery = delivery;
+    }
+
+    @Override
+    public void setXRef(COSObjectKey key, long place) {
+      delivery.to(resolver, key, place);
+    }
+
+    @Override
+    public void nextXrefObj(long start, XRefType type) {
+      resolver.nextXrefObj(start, type);
+    }
+
+    @Override
+    public void setTrailer(COSDictionary trailer) {
+      resolver.setTrailer(trailer);
+    }
+
+    @Override
+    public COSDictionary getCurrentTrailer() {
+      return resolver.getCurrentTrailer();
+    }
+
+    @Override
+    public void setStartxref(long start) {
+      resolver.setStartxref(start);
+    }
+
+    @Override
+    public COSDictionary getTrailer() {
+      return resolver.getTrailer();
+    }
+
+    @Override
+    public Map<COSObjectKey, Long> getXrefTable() {
+      return resolver.getXrefTable();
+    }
+
+    @Override
+    public XRefType getXrefType() {
+      return resolver.getXrefType();
     }
   }
 

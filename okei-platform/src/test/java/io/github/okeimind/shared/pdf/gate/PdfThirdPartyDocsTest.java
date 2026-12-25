@@ -91,7 +91,14 @@ class PdfThirdPartyDocsTest {
             "compara com a do PDFBox")
         .contains(
             "começam no mesmo lugar", "não o tem", "`/Prev`", "híbrido", "`xref 0 0`", "`/Root`")
-        .contains("`startxref`", "2 KB", "duas gerações", "fluxo de objetos", "`/Length`")
+        .contains("`startxref`", "duas gerações", "fluxo de objetos", "`/Length`")
+        .contains(
+            "em cada revisão, da tabela de referências ao `%%EOF`",
+            "comentário nem byte nulo",
+            "entrada de 19 bytes, com um LF só",
+            "um espaço no fim da linha da faixa",
+            "linhas de comentário com letras, algarismos e espaços",
+            "erro de sintaxe")
         .contains(
             "marcou como livre",
             "árvore de estrutura",

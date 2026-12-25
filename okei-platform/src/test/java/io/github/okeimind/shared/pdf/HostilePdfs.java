@@ -38,12 +38,12 @@ public final class HostilePdfs {
 
   /** O catálogo está num fluxo de objetos que descomprime {@code size} bytes. */
   public static byte[] objectStreamBomb(long size) {
-    return objectStream("null ", " ", size);
+    return objectStream("null ", " ", size, "");
   }
 
   /** O fluxo de objetos tem um vetor com {@code arrays} vetores vazios. */
   public static byte[] objectStreamOfArrays(long arrays) {
-    return objectStream("[", "[]", arrays);
+    return objectStream("[", "[]", arrays, "]");
   }
 
   /** O preditor da tabela de referências pede uma linha de {@code columns} bytes. */
@@ -97,7 +97,7 @@ public final class HostilePdfs {
     return new Writer().body().object(4, names.append(']').toString()).table();
   }
 
-  private static byte[] objectStream(String last, String unit, long times) {
+  private static byte[] objectStream(String last, String unit, long times, String end) {
     String[] objects = {
       "<</Type/Catalog/Pages 6 0 R>>",
       "<</Type/Pages/Kids[7 0 R]/Count 1>>",
@@ -115,7 +115,7 @@ public final class HostilePdfs {
     pdf.stream(
         5,
         "/Type/ObjStm/N 4/First " + header.length() + "/Filter/FlateDecode",
-        deflate(ascii(header.toString() + body + last), unit, times));
+        deflate(ascii(header.toString() + body + last), unit, times, end));
     byte[] rows =
         pdf.rows(
             9,
@@ -137,6 +137,10 @@ public final class HostilePdfs {
 
   /** Comprime {@code head} seguido de {@code unit} repetido, sem montar o conteúdo na memória. */
   public static byte[] deflate(byte[] head, String unit, long times) {
+    return deflate(head, unit, times, "");
+  }
+
+  private static byte[] deflate(byte[] head, String unit, long times, String end) {
     ByteArrayOutputStream out = new ByteArrayOutputStream();
     try (DeflaterOutputStream deflater =
         new DeflaterOutputStream(out, new Deflater(Deflater.BEST_COMPRESSION), 1 << 16)) {
@@ -145,6 +149,7 @@ public final class HostilePdfs {
       for (long left = times; left > 0; left -= 8192) {
         deflater.write(block, 0, (int) (Math.min(left, 8192) * unit.length()));
       }
+      deflater.write(ascii(end));
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }

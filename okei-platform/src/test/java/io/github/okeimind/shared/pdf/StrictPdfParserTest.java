@@ -196,14 +196,17 @@ class StrictPdfParserTest {
   // Fim de arquivo
 
   @Test
-  void onlyWhitespaceMayFollowTheEndOfFileMarker() throws IOException {
-    String clean = new String(HostilePdfs.clean(), StandardCharsets.ISO_8859_1);
-    for (String end : List.of("", "\n", "\r\n \t\n", "\u0000\u0000")) {
+  void onlyALineEndMayFollowTheEndOfFileMarker() throws IOException {
+    String clean = new String(HostilePdfs.clean(), StandardCharsets.ISO_8859_1).stripTrailing();
+    for (String end : List.of("", "\n", "\r", "\r\n")) {
       assertThat(refusal(ascii(clean + end), LIMITS)).isNull();
     }
     for (String end :
         List.of(
             "x",
+            " ",
+            "\n\n",
+            "\u0000",
             "%comment\n",
             "startxref\n9\n",
             "startxref\n9\n%%EOF x",
@@ -330,6 +333,20 @@ class StrictPdfParserTest {
       assertThat(refusal(compressed(file[0], file[1], List.of(6, 7), List.of()), LIMITS))
           .as(file[0])
           .isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  /** O cabeçalho do fluxo passa do começo dos objetos, e as posições escritas compensam. */
+  @Test
+  void aHeaderLongerThanItsSizeIsRefused() throws IOException {
+    for (int first : new int[] {4, 2}) {
+      HostilePdfs.Writer pdf = pdf().body();
+      pdf.stream(5, "/Type/ObjStm/N 1/First " + first, ascii("6 " + (4 - first) + " [10]"));
+      byte[] file =
+          pdf.references(9, "/W[1 4 2]/Size 10", pdf.rows(9, Map.of(6, new int[] {5, 0})));
+      assertThat(refusal(file, LIMITS))
+          .as("first " + first)
+          .isEqualTo(first == 4 ? null : PdfRefusal.MALFORMED);
     }
   }
 

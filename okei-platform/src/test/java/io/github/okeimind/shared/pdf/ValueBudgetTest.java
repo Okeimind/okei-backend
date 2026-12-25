@@ -84,8 +84,13 @@ class ValueBudgetTest {
     assertThat(perValue(i -> "3000 3 0 R")).isEqualTo(number + listed);
     assertThat(perValue(i -> "<</A 3000/B 3 0 R>>"))
         .isGreaterThan(perValue(i -> "<</A 0/B 3 0 R>>") + number - 12);
-    // Um dos números está no vetor de fora, e os dois continuam na memória.
-    assertThat(perValue(i -> "3000 [3000 R]")).isGreaterThan(perValue(i -> "3000 [3000]"));
+    // Um dos números está no vetor de fora, e os dois continuam na memória até a recusa.
+    long memory = cost(list(i -> "3000 [3000]"));
+    assertThat(
+            refusal(
+                list(i -> "3000 [3000 R]"),
+                new PdfLimits(1, 20, 1_000_000, memory, 1 << 20, 1 << 20, 4, 8)))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
   }
 
   @Test
@@ -123,7 +128,9 @@ class ValueBudgetTest {
     int size = 300_000;
     byte[] spaces = HostilePdfs.deflate(new byte[0], " ", size);
     assertThat(cost(HostilePdfs.objectStreamBomb(size))).as("object stream").isGreaterThan(size);
-    assertThat(cost(HostilePdfs.referenceStreamBomb(size))).as("references").isGreaterThan(size);
+    assertThat(cost(HostilePdfs.referenceStreamBomb(size)))
+        .as("references")
+        .isGreaterThan(2 * size);
     assertThat(cost(pdf().body().stream(4, "/Filter/FlateDecode", spaces).table()))
         .as("content of one filter")
         .isLessThan(size / 10);

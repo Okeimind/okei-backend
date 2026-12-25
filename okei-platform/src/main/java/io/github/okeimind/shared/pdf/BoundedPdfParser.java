@@ -12,7 +12,6 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import java.util.regex.Pattern;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -32,7 +31,6 @@ import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
 import org.apache.pdfbox.pdfparser.PDFObjectStreamParser;
 import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
-import org.apache.pdfbox.util.StringUtil;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -78,11 +76,6 @@ final class BoundedPdfParser extends PDFParser {
   /** Quanto do fim do arquivo o PDFBox lê para achar o último {@code startxref}. */
   private static final int TAIL = 2048;
 
-  /** O que pode haver do último {@code startxref} em diante. */
-  private static final Pattern END_OF_FILE =
-      Pattern.compile(
-          "startxref[\\x00\\t\\n\\f\\r ]+\\d+[\\x00\\t\\n\\f\\r ]+%%EOF[\\x00\\t\\n\\f\\r ]*");
-
   private final PdfLimits limits;
   private final long length;
 
@@ -93,6 +86,15 @@ final class BoundedPdfParser extends PDFParser {
   private final List<Set<Long>> containers = new ArrayList<>();
 
   private final Set<Long> sectionOffsets = new HashSet<>();
+  private final ObjectSyntax syntax;
+  private final TableSyntax tableSyntax;
+
+  /** Onde está o {@code startxref} no fim de cada seção lida. */
+  private final Set<Long> sectionEnds = new HashSet<>();
+
+  /** O {@code /Length} da última tabela em fluxo lida. */
+  private long tableLength;
+
   private @Nullable Map<Long, COSObjectKey> objectOffsets;
   private long entries;
 
@@ -129,6 +131,7 @@ final class BoundedPdfParser extends PDFParser {
   private boolean hybrid;
 
   private boolean hybridStreamNext;
+  private long hybridStream;
   private boolean inHybridStream;
 
   private final ValueBudget budget;
@@ -145,6 +148,8 @@ final class BoundedPdfParser extends PDFParser {
     this.length = content.length();
     this.budget = new ValueBudget(limits, this::isListed);
     this.free = new FreeEntries(budget);
+    this.syntax = new ObjectSyntax(source, limits.depth());
+    this.tableSyntax = new TableSyntax(source, limits.depth());
     this.xrefTrailerResolver = new CountingResolver();
   }
 
@@ -174,6 +179,9 @@ final class BoundedPdfParser extends PDFParser {
       if (type == XRefType.TABLE ? newerSection == XRefType.STREAM : hybrid) {
         throw malformed();
       }
+      if (type == XRefType.STREAM) {
+        requireStreamSection(startBytePos);
+      }
       newerSection = type;
       inHybridStream = false;
       budget.section();
@@ -189,8 +197,9 @@ final class BoundedPdfParser extends PDFParser {
       if (containers.size() == 1) {
         rootInTheLastTrailer = trailer.containsKey(COSName.ROOT);
       }
+      requireTrailerKeys(trailer);
       if (trailer.containsKey(COSName.XREF_STM)) {
-        ReferenceRows.wholeNumber(trailer.getDictionaryObject(COSName.XREF_STM));
+        hybridStream = ReferenceRows.wholeNumber(trailer.getItem(COSName.XREF_STM));
         if (newerSection == XRefType.TABLE) {
           hybrid = true;
           hybridStreamNext = true;
@@ -235,6 +244,32 @@ final class BoundedPdfParser extends PDFParser {
         containers.getLast().add(-offset);
       }
       super.setXRef(key, offset);
+    }
+  }
+
+  /**
+   * As chaves que levam à página, escritas no próprio dicionário. Com o {@code /Size} ausente ou o
+   * {@code /Prev} zerado, há leitor que refaz a tabela pelo corpo do arquivo.
+   */
+  private static void requireTrailerKeys(COSDictionary trailer) {
+    ReferenceRows.wholeNumber(trailer.getItem(COSName.SIZE));
+    if (trailer.containsKey(COSName.PREV)
+        && ReferenceRows.wholeNumber(trailer.getItem(COSName.PREV)) == 0) {
+      throw malformed();
+    }
+    if (trailer.containsKey(COSName.ROOT)
+        && !(trailer.getItem(COSName.ROOT) instanceof COSObject)) {
+      throw malformed();
+    }
+  }
+
+  private void requireStreamSection(long start) {
+    try {
+      long position = source.getPosition();
+      sectionEnds.add(tableSyntax.requireStreamSection(start, tableLength));
+      source.seek(position);
+    } catch (IOException e) {
+      throw malformed();
     }
   }
 
@@ -302,6 +337,8 @@ final class BoundedPdfParser extends PDFParser {
   protected boolean parseXrefTable(long startByteOffset) throws IOException {
     requireStreamDelivered();
     tableNumbers.clear();
+    sectionEnds.add(tableSyntax.requireTextSection(startByteOffset));
+    source.seek(startByteOffset);
     inTable = true;
     rowsLeft = 0;
     try {
@@ -314,45 +351,25 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
-  /** Segue a leitura do PDFBox: a linha que não é entrada diz o primeiro número e quantos são. */
+  /** Uma linha da tabela em texto, já conferida pela {@link TableSyntax}. */
   private void tableLine(String line) {
     closeRow();
-    String[] parts = StringUtil.splitOnSpace(line);
     if (rowsLeft > 0) {
-      rowsLeft = parts.length < 3 ? 0 : rowsLeft - 1;
-      if (parts.length >= 3) {
-        textRow = row(nextRow++, parts);
-      }
-    } else if (parts.length == 2) {
-      try {
-        nextRow = Long.parseLong(parts[0]);
-        rowsLeft = Integer.parseInt(parts[1]);
-      } catch (NumberFormatException e) {
-        throw malformed();
-      }
+      rowsLeft--;
+      textRow = row(nextRow++, line);
+    } else {
+      int space = line.indexOf(' ');
+      nextRow = Long.parseLong(line, 0, space, 10);
+      rowsLeft = Long.parseLong(line.substring(space + 1).trim());
     }
   }
 
   /** A posição zero, que alguns geradores dão ao número sem uso, o PDFBox também não guarda. */
-  private static Row row(long number, String[] parts) {
-    if (parts.length != 3) {
-      throw malformed();
-    }
-    boolean used = parts[2].equals("n");
-    long position = used ? digits(parts[0]) : 0;
-    return new Row(number, position == 0 ? 0 : digits(parts[1]), position, -1);
-  }
-
-  private static long digits(String text) {
-    long value = 0;
-    for (int i = 0; i < text.length(); i++) {
-      char digit = text.charAt(i);
-      if (digit < '0' || digit > '9' || value > Long.MAX_VALUE / 100) {
-        throw malformed();
-      }
-      value = value * 10 + digit - '0';
-    }
-    return value;
+  private static Row row(long number, String line) {
+    long position = Long.parseLong(line, 0, 10, 10);
+    return line.charAt(17) == 'f' || position == 0
+        ? new Row(number, 0, 0, -1)
+        : new Row(number, Long.parseLong(line, 11, 16, 10), position, -1);
   }
 
   private void closeRow() {
@@ -532,15 +549,19 @@ final class BoundedPdfParser extends PDFParser {
   }
 
   private COSBase parseObjectAt(long offset, COSObjectKey key) throws IOException {
+    syntax.requireObjectHeader(offset);
     source.seek(offset);
     requireObjectHeader(key);
+    long start = source.getPosition();
     COSBase value = parseDirObject();
     if (value == null) {
       throw malformed();
     }
+    long end = source.getPosition();
+    requireSyntax(syntax, start, end);
+    source.seek(end);
     value.setDirect(false);
     value.setKey(key);
-    long end = source.getPosition();
     if (readString().equals("stream")) {
       if (!(value instanceof COSDictionary dictionary)) {
         throw malformed();
@@ -558,6 +579,13 @@ final class BoundedPdfParser extends PDFParser {
     }
     requireEndOfObject();
     return value;
+  }
+
+  /** O PDFBox leu o valor inteiro, e só ele. */
+  private static void requireSyntax(ObjectSyntax syntax, long start, long end) throws IOException {
+    if (syntax.endOfValue(start) != syntax.endOfSpaces(end)) {
+      throw malformed();
+    }
   }
 
   private void requireObjectHeader(COSObjectKey key) throws IOException {
@@ -702,17 +730,16 @@ final class BoundedPdfParser extends PDFParser {
       }
       objects.sort(Comparator.comparingLong(Compressed::position));
       Map<COSObjectKey, COSBase> contents = new HashMap<>();
-      long previous = -1;
+      ObjectSyntax syntax = new ObjectSyntax(source, limits.depth());
       for (Compressed object : objects) {
-        if (object.position() == previous) {
-          throw malformed();
-        }
-        previous = object.position();
-        startAt(previous);
+        startAt(object.position());
         COSBase value = parseDirObject();
         if (value == null) {
           throw malformed();
         }
+        long end = source.getPosition();
+        requireSyntax(syntax, object.position(), end);
+        source.seek(end);
         value.setDirect(false);
         contents.put(getObjectKey(object.number(), 0), value);
       }
@@ -805,8 +832,8 @@ final class BoundedPdfParser extends PDFParser {
   }
 
   /**
-   * Do último {@code startxref} em diante só há o número, {@code %%EOF} e espaço. Com outra coisa
-   * ali, alguns leitores partem de outra revisão do arquivo.
+   * O último {@code startxref} é o fim de uma das seções lidas, e depois dele o arquivo acaba. Com
+   * outra coisa ali, alguns leitores partem de outra revisão do arquivo.
    */
   @Override
   protected COSDictionary retrieveTrailer() throws IOException {
@@ -814,12 +841,17 @@ final class BoundedPdfParser extends PDFParser {
     source.seek(length - tail.length);
     source.readFully(tail);
     source.seek(0);
-    String end = new String(tail, StandardCharsets.ISO_8859_1);
-    int start = end.lastIndexOf("startxref");
-    if (start < 0 || !END_OF_FILE.matcher(end.substring(start)).matches()) {
+    int last = new String(tail, StandardCharsets.ISO_8859_1).lastIndexOf("startxref");
+    if (last < 0) {
       throw malformed();
     }
+    long start = length - tail.length + last;
+    tableSyntax.requireEndOfFile(start);
+    source.seek(0);
     COSDictionary trailer = super.retrieveTrailer();
+    if (!sectionEnds.contains(start)) {
+      throw malformed();
+    }
     requireDeclaredTable();
     return trailer;
   }
@@ -855,7 +887,8 @@ final class BoundedPdfParser extends PDFParser {
     long position = source.getPosition();
     List<COSName> filters = filtersOf(stream);
     if (resolving == 0) {
-      if (!GENERAL_FILTERS.containsAll(filters)) {
+      if (!GENERAL_FILTERS.containsAll(filters)
+          || !COSName.XREF.equals(stream.getItem(COSName.TYPE))) {
         throw malformed();
       }
       ReferenceRows.requireCoherent(stream, length);
@@ -864,7 +897,10 @@ final class BoundedPdfParser extends PDFParser {
       // sobre qual delas vale.
       inHybridStream = hybridStreamNext;
       hybridStreamNext = false;
-      if (!inHybridStream) {
+      tableLength = declared;
+      if (inHybridStream) {
+        tableSyntax.requireStreamObject(hybridStream, declared);
+      } else {
         tableNumbers.clear();
       }
     }

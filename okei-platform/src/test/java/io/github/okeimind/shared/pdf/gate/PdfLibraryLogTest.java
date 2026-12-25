@@ -70,15 +70,17 @@ class PdfLibraryLogTest {
         .run();
   }
 
-  /** O PDFBox cita no aviso a linha da tabela que não entendeu, também no modo estrito. */
+  /** O PDFBox cita no aviso a palavra que não entendeu, antes de a porta recusar o objeto. */
   private static String logOfTheRefusal(String piece) throws IOException {
-    HostilePdfs.Writer pdf = new HostilePdfs.Writer().body();
-    int start = pdf.size();
-    pdf.raw("xref\n0 5 " + piece + "\ntrailer\n<</Size 5/Root 1 0 R>>\n");
-    pdf.raw("startxref\n" + start + "\n%%EOF\n");
+    byte[] pdf =
+        new HostilePdfs.Writer()
+            .body()
+            .object(1, "<</Type/Catalog/Pages 2 0 R/Extra 4 0 R>>")
+            .object(4, "[" + piece + "]")
+            .table();
     try (CapturedLogs captured = CapturedLogs.start();
         PdfUse use = TestPdfGate.gate(1).enter()) {
-      assertThatThrownBy(() -> use.admit(TestPdfGate.inMemory(pdf.bytes()), TestPdfGate.CEILINGS))
+      assertThatThrownBy(() -> use.admit(TestPdfGate.inMemory(pdf), TestPdfGate.CEILINGS))
           .isInstanceOf(PdfRefusedException.class);
       return String.join("", captured.lines());
     }

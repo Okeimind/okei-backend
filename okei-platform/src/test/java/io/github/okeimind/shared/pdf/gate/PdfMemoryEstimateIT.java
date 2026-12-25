@@ -6,6 +6,7 @@ import io.github.okeimind.shared.pdf.HostilePdfs;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Map;
 import java.util.function.IntFunction;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -26,6 +27,12 @@ class PdfMemoryEstimateIT {
   private static final int DOCUMENT = 256 - 32;
 
   private static final int DOCUMENT_AND_REVISION = 384 - 32;
+
+  /** Números livres isolados numa tabela em fluxo, logo abaixo do teto. */
+  private static final int FREE_IN_STREAM = 580_000;
+
+  /** Tamanho do arquivo híbrido só com números livres isolados, logo abaixo do teto. */
+  private static final int HYBRID = 14_500_000;
 
   @TempDir private Path directory;
 
@@ -93,20 +100,61 @@ class PdfMemoryEstimateIT {
   /** Cada número livre isolado é uma faixa guardada até o fim da leitura da tabela. */
   @Test
   void aTableOfScatteredFreeNumbersOpensInTheFloor() throws Exception {
-    for (int count : new int[] {980_000, 1_060_000}) {
+    for (int count : new int[] {FREE_IN_STREAM, FREE_IN_STREAM + FREE_IN_STREAM / 25}) {
+      StringBuilder index = new StringBuilder("0 5 ");
+      IntStream.range(5, count).forEach(i -> index.append(2 * i).append(" 1 "));
       HostilePdfs.Writer pdf = new HostilePdfs.Writer().body();
-      int previous = pdf.size();
-      pdf.table();
-      int start = pdf.size();
-      StringBuilder rows = new StringBuilder("xref\n");
-      IntStream.range(5, count).forEach(i -> rows.append(2 * i).append(" 1\n0 1 f\n"));
-      pdf.raw(rows + "trailer\n<</Size 9/Root 1 0 R/Prev " + previous + ">>\n");
-      pdf.raw("startxref\n" + start + "\n%%EOF\n");
-      Path file = Files.write(directory.resolve("free.pdf"), pdf.bytes());
+      byte[] file =
+          pdf.references(
+              4,
+              "/W[1 4 2]/Size 9000000/Filter/FlateDecode/Index[" + index + "]",
+              HostilePdfs.deflate(pdf.rows(4, Map.of()), "\0", 7L * count));
 
-      assertThat(GateProcess.run(DOCUMENT, "admit", file))
-          .startsWith(count < 1_000_000 ? "opened 1" : "LIMIT_EXCEEDED");
+      assertThat(GateProcess.run(DOCUMENT, "admit", Files.write(directory.resolve("f.pdf"), file)))
+          .startsWith(count == FREE_IN_STREAM ? "opened 1" : "LIMIT_EXCEEDED");
     }
+  }
+
+  /** Na tabela em texto, cada faixa ocupa tanto que o tamanho do arquivo acaba antes da memória. */
+  @Test
+  void theLargestTableOfFreeNumbersInTextOpensInTheFloor() throws Exception {
+    byte[] file = freeInText((int) TestPdfGate.MAX_BYTES - 500, "");
+
+    assertThat(file).hasSizeGreaterThan((int) TestPdfGate.MAX_BYTES - 1000);
+    assertThat(GateProcess.run(DOCUMENT, "admit", Files.write(directory.resolve("f.pdf"), file)))
+        .startsWith("opened 1");
+  }
+
+  /** No arquivo híbrido as faixas da tabela em texto são guardadas duas vezes. */
+  @Test
+  void theFreeNumbersOfAHybridFileOpenInTheFloor() throws Exception {
+    for (int size : new int[] {HYBRID, HYBRID + HYBRID / 25}) {
+      byte[] file = freeInText(size, "/XRefStm ");
+
+      assertThat(GateProcess.run(DOCUMENT, "admit", Files.write(directory.resolve("f.pdf"), file)))
+          .startsWith(size == HYBRID ? "opened 1" : "LIMIT_EXCEEDED");
+    }
+  }
+
+  /** Uma revisão que só libera números isolados, até o arquivo chegar ao tamanho pedido. */
+  private static byte[] freeInText(int size, String hybrid) {
+    HostilePdfs.Writer pdf = new HostilePdfs.Writer().body();
+    int previous = pdf.size();
+    pdf.table();
+    String key = "";
+    if (!hybrid.isEmpty()) {
+      key = hybrid + pdf.size();
+      pdf.raw("9 0 obj\n<</Type/XRef/W[1 1 1]/Index[9 1]/Size 10/Length 3>>\nstream\n");
+      pdf.raw("\0\0\0\nendstream\nendobj\n");
+    }
+    int start = pdf.size();
+    StringBuilder rows = new StringBuilder("xref\n");
+    for (int i = 5; start + rows.length() < size - 150; i++) {
+      rows.append(2 * i).append(" 1\n0000000000 00001 f\n");
+    }
+    pdf.raw(rows + "trailer\n<</Size 9/Root 1 0 R/Prev " + previous + key + ">>\n");
+    pdf.raw("startxref\n" + start + "\n%%EOF\n");
+    return pdf.bytes();
   }
 
   /** O selo e a validação leem uma revisão com o documento aberto: a heap deles é maior. */
