@@ -125,6 +125,20 @@ okei:
       username: app_api
       password: ${OKEI_DB_API_PASSWORD}
 ---
+# Sem perfil de papel, o pool é o do app_api, com os prazos do application-api.yml.
+spring:
+  config:
+    activate:
+      on-profile: "!(api | worker | seal | validator | ops)"
+  datasource:
+    hikari:
+      connection-timeout: 2000
+      data-source-properties:
+        connectTimeout: 2
+        socketTimeout: 15
+        loginTimeout: 3
+        tcpKeepAlive: true
+---
 spring:
   config:
     activate:

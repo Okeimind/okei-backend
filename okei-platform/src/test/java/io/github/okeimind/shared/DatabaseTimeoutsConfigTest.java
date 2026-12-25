@@ -92,6 +92,25 @@ class DatabaseTimeoutsConfigTest {
         });
   }
 
+  /** O primeiro comando do guia local sobe sem perfil de papel e conecta como o app_api. */
+  @Test
+  void localProfileWithoutARoleHasTheTimeoutsOfTheApi() {
+    new ApplicationContextRunner()
+        .withInitializer(new ConfigDataApplicationContextInitializer())
+        .withPropertyValues(
+            "spring.profiles.active=local",
+            "okei.environment=local",
+            "OKEI_DB_API_PASSWORD=unused",
+            "spring.datasource.url=" + RoleCatalogDriver.PREFIX + "main",
+            "spring.datasource.driver-class-name=" + RoleCatalogDriver.class.getName())
+        .withConfiguration(AutoConfigurations.of(DataSourceAutoConfiguration.class))
+        .run(context -> {
+          HikariDataSource pool = context.getBean(HikariDataSource.class);
+          assertThat(pool.getUsername()).isEqualTo("app_api");
+          Objects.requireNonNull(MAIN.get("api")).matches(pool);
+        });
+  }
+
   private static Expected expected(String role, String pool) {
     return switch (pool) {
       case "main" -> Objects.requireNonNull(MAIN.get(role));
