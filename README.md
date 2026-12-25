@@ -336,7 +336,7 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável
 ./mvnw -B -Plicense-check verify
 ```
 
-O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
+O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa a dependência declarada duas vezes no mesmo pom, recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
 
 O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando, com o estresse do outbox num job à parte (seção "CI").
 

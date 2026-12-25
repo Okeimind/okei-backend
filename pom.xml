@@ -322,6 +322,20 @@
             </configuration>
           </execution>
           <execution>
+            <id>ban-duplicate-dependencies</id>
+            <goals>
+              <goal>enforce</goal>
+            </goals>
+            <configuration>
+              <rules>
+                <!-- O Maven só avisa e usa a última declaração -->
+                <banDuplicatePomDependencyVersions>
+                  <message>A mesma dependência está declarada duas vezes no pom.</message>
+                </banDuplicatePomDependencyVersions>
+              </rules>
+            </configuration>
+          </execution>
+          <execution>
             <id>ban-incompatible-licenses</id>
             <goals>
               <goal>enforce</goal>
