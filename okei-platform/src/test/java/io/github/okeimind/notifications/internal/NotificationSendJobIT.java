@@ -53,6 +53,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -282,6 +283,19 @@ class NotificationSendJobIT {
     assertThat(jobRow(job)).isEqualTo("pending 1 " + IllegalStateException.class.getName());
   }
 
+  /** Só o identificador repetido é definitivo; outra recusa do banco guarda a própria causa. */
+  @Test
+  void anotherRefusalOfTheDatabaseIsNotARepeatedMessage() throws Exception {
+    UUID job = enqueue();
+    source.recipient = UUID.randomUUID();
+
+    run(port(NotificationChannel.EMAIL, request -> new Accepted("message-" + UUID.randomUUID())));
+
+    assertThat(notifications()).isZero();
+    assertThat(jobRow(job))
+        .isEqualTo("pending 1 " + DataIntegrityViolationException.class.getName());
+  }
+
   @Test
   void theLongestMaskedDestinationFitsInTheColumn() throws Exception {
     String label = "t".repeat(63);
@@ -454,6 +468,7 @@ class NotificationSendJobIT {
     private Destination destination;
     private String code;
     private RuntimeException failure;
+    private UUID recipient = signer;
 
     @Override
     public NotificationType type() {
@@ -473,7 +488,7 @@ class NotificationSendJobIT {
       NotificationRequest drawn = NotificationTestData.to(channel, code);
       destination = fixed == null ? drawn.destination() : fixed;
       return new PreparedNotification(
-          signer, fixed == null ? drawn : NotificationTestData.email(fixed.reveal(), code));
+          recipient, fixed == null ? drawn : NotificationTestData.email(fixed.reveal(), code));
     }
 
     @Override

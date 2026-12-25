@@ -250,6 +250,25 @@ class NotificationSchemaIT {
     }
   }
 
+  /** O recibo do provedor leva a linha a delivered; outro estado não entra. */
+  @ParameterizedTest
+  @CsvSource({"delivered, ok", "failed, ok", "pending, 23514"})
+  void theStateOfTheRowAdvancesOnlyInsideTheList(String status, String expected)
+      throws SQLException {
+    Map<String, @Nullable Object> row = row();
+    assertThat(insertAsWorker(row)).isEqualTo("ok");
+
+    try (Connection admin = database.admin()) {
+      assertThat(
+              sqlState(() ->
+                  update(
+                      admin,
+                      "UPDATE public.notification SET status = '" + status + "' WHERE id = ?",
+                      row.get("id"))))
+          .isEqualTo(expected);
+    }
+  }
+
   @Test
   void theSignerBelongsToTheAccountOfTheRow() throws SQLException {
     assertThat(insertAsWorker(with("signer_id", siblingSigner))).isEqualTo(FOREIGN_KEY);
