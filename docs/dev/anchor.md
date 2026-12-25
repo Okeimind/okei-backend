@@ -72,7 +72,7 @@ No pior caso saem 12 checkpoints por hora (288 por dia) por ambiente, e 24 por d
 | `okei.audit.anchor.interval` | `1m` | Intervalo entre rodadas e espera antes da primeira |
 | `okei.audit.anchor.lock-at-most-for` | `5m` | Tempo máximo da trava do ShedLock de uma rodada |
 | `okei.audit.anchor.worm-timeout` | `30s` | Prazo reservado às chamadas à WORM numa rodada de um ambiente, usado só na conta da trava. O adaptador do provedor tem prazos próprios (`okei.worm.provider.connect-timeout` e `.read-timeout`, por chamada) |
-| `okei.audit.anchor.conference-interval` | `1d` | Intervalo entre conferências diárias e espera antes da primeira |
+| `okei.audit.anchor.conference-interval` | `1d` | Intervalo entre conferências diárias; a primeira depois da subida sai pelo que falta dele desde a última conclusão gravada |
 | `okei.audit.anchor.conference-lock-at-most-for` | `1h` | Tempo máximo da trava do ShedLock de uma conferência (`audit-anchor-conference`) |
 
 O `worker` não sobe se `lock-at-most-for` não passar da soma, nos dois ambientes, do prazo de conexão e do de leitura da TSA (`okei.tsa.connect-timeout`, 5 s, e `okei.tsa.read-timeout`, 10 s) com o `worm-timeout`. Com a trava vencida durante uma TSA lenta, outra instância começaria a mesma rodada; a escrita condicional da WORM ainda deixa só uma gravar o id, mas a trava evita a corrida. No modo de escrita sem condição do provedor, a trava é o que impede a segunda versão, e o `worm-timeout` precisa cobrir as chamadas da rodada com os prazos e as tentativas configurados no provedor.
@@ -165,8 +165,9 @@ Podem existir duas paradas pendentes da mesma divergência, com o mesmo motivo e
 | `audit_checkpoint`, `audit_checkpoint_leaf` | `SELECT`, `INSERT` | nada |
 | `audit_anchor_halt` | `SELECT`, `INSERT` | nada |
 | `audit_anchor_halt_ack` | `SELECT` | nada |
+| `control_run` | `SELECT`, `INSERT` em `control` e `environment`, `UPDATE` em `conclusions` | nada |
 
-Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nessas tabelas. O gatilho `audit_checkpoint_immutable` recusa os três em `audit_checkpoint` e `audit_checkpoint_leaf`, e o `audit_anchor_halt_immutable` recusa os três em `audit_anchor_halt` e `audit_anchor_halt_ack` (`AT005`), também para o dono e o administrador: ninguém apaga uma parada nem troca o operador de um reconhecimento pelo SQL comum. O limite vale para as quatro tabelas: o dono desliga o gatilho (`ALTER TABLE ... DISABLE TRIGGER`), e o superusuário passa por ele com o modo réplica (`SET session_replication_role = replica`). Com a parada apagada assim, o job volta a gravar; quem detecta é a WORM, na verificação completa. Nenhuma das quatro tabelas tem dado de tenant.
+Nenhum papel de runtime tem `UPDATE`, `DELETE` nem `TRUNCATE` nas quatro primeiras. O gatilho `audit_checkpoint_immutable` recusa os três em `audit_checkpoint` e `audit_checkpoint_leaf`, e o `audit_anchor_halt_immutable` recusa os três em `audit_anchor_halt` e `audit_anchor_halt_ack` (`AT005`), também para o dono e o administrador: ninguém apaga uma parada nem troca o operador de um reconhecimento pelo SQL comum. O limite vale para as cinco tabelas: o dono desliga o gatilho (`ALTER TABLE ... DISABLE TRIGGER`), e o superusuário passa por ele com o modo réplica (`SET session_replication_role = replica`). Com a parada apagada assim, o job volta a gravar; quem detecta é a WORM, na verificação completa. Nenhuma das cinco tem dado de tenant. A `control_run` está na subseção "Conclusão gravada e primeira rodada depois da subida".
 
 ## Alertas e métricas
 
@@ -186,29 +187,86 @@ Os alertas acima saem do próprio job, e um job que não roda não emite nada. P
 | Controle | Métrica | Rótulo | Quando avança | Depois da subida |
 |---|---|---|---|---|
 | Checkpoint | `okei.anchor.checkpoint.last.success` | `environment` | Na rodada que grava um checkpoint, inclusive o de batimento | O `created_at` do último checkpoint do ambiente no banco |
-| Conferência diária | `okei.anchor.conference.last.success` | `environment` | Na conferência que chega ao fim, com ou sem alerta | Ausente até a primeira conclusão |
+| Conferência diária | `okei.anchor.conference.last.success` | `environment` | Na conferência que chega ao fim, com ou sem alerta | O `concluded_at` do ambiente na `control_run` |
 | Reescrita do keystore | `okei.keystore.rewrite.round.last.success` | nenhum | Quando a última partição da rodada do dia é reescrita | O estado gravado no keystore (`docs/dev/keystore.md`) |
 | Ciclo de WAL do keystore | `okei.keystore.wal.cycle.last.success` | nenhum | Na conclusão do ciclo | O `succeeded_at` gravado no keystore |
-| Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação que lê todas as fontes, com ou sem achado | Ausente até a primeira conclusão |
+| Verificador de destruição | `okei.privacy.destruction.verifier.last.success` | nenhum | Na verificação agendada que lê todas as fontes, com ou sem achado | O `concluded_at` na `control_run` |
 
 Execução que falha, para, é interrompida ou não tem nada a fazer não mexe no valor. A rodada do checkpoint que termina em `IDLE` também não: com cabeça nova ou com o batimento, um checkpoint sai pelo menos de hora em hora, e é a gravação que se mede. O checkpoint achado no banco e conferido com a WORM, gravado por outra instância ou regravado depois de uma queda, conta com o `created_at` dele. Um `created_at` no futuro não é publicado: até ele passar nenhum outro checkpoint é devido, e a âncora parada pareceria recente.
 
-Nenhuma dessas séries publica um instante no futuro. Uma conclusão marcada com o relógio adiantado guarda também a idade pelo relógio monotônico, e depois da correção a série mostra o instante verdadeiro dela. A conclusão seguinte volta a contar. O contador `okei.security.control.clock.anomaly`, com o rótulo `control` (`checkpoint`, `conference`, `keystore_rewrite`, `keystore_wal_cycle` ou `destruction_verifier`), soma um a cada execução que acha um instante gravado no futuro, com uma linha de log sem o instante. Na reescrita e no ciclo de WAL, esse instante conta como prazo vencido, e o controle roda (`docs/dev/keystore.md`).
+Nenhuma dessas séries publica um instante no futuro. Uma conclusão marcada com o relógio adiantado guarda também a idade pelo relógio monotônico, e depois da correção a série mostra o instante verdadeiro dela. A conclusão seguinte volta a contar. O contador `okei.security.control.clock.anomaly`, com o rótulo `control` (`checkpoint`, `conference`, `keystore_rewrite`, `keystore_wal_cycle` ou `destruction_verifier`), soma um a cada execução que acha um instante gravado mais de 1 minuto no futuro, com uma linha de log sem o instante. Na reescrita e no ciclo de WAL, esse instante conta como prazo vencido, e o controle roda (`docs/dev/keystore.md`).
 
-Duas paradas por relógio adiantado continuam, e nelas o que avisa é a idade da série. A âncora não grava outro checkpoint até a data do último passar. E a trava das tarefas agendadas (`shedlock`) usa o relógio da aplicação: solta com o relógio adiantado, ela fica presa até aquela data, para todas as instâncias. A saída é corrigir o `lock_until` da linha da tarefa, como administrador do banco.
+A tolerância é de 1 minuto, fixa no código (`ClockAnomaly.TOLERANCE`), porque os relógios de duas instâncias nunca marcam a mesma hora. Um instante até 1 minuto à frente vale agora: não conta anomalia, não vence prazo, e a série publica agora. Ela vale só para os controles desta lista. A janela e a ordem dos `genTime` da âncora seguem os limites do verificador, como `okei.audit.verify.max-stamp-delay`.
 
-Antes do primeiro instante conhecido a série não existe, e ela nunca vale zero, que seria lido como uma idade de décadas. Com o banco ou o keystore fora do ar na subida, a série aparece na primeira rodada que os ler. Os gauges só existem no `worker`. Com mais de uma instância, cada uma publica o que ela mesma concluiu, e vale o maior valor entre elas. Nenhum traz chave de objeto, `key_ref`, id de checkpoint, carimbo nem escopo.
+Uma parada por relógio adiantado continua, e nela o que avisa é a idade da série: a âncora não grava outro checkpoint até a data do último passar. O relógio da aplicação adiantado não prende a trava das tarefas agendadas: ela é gravada, conferida e solta com a hora do banco, com a sessão em UTC, e a tabela `shedlock` não recebe instante da aplicação. O relógio do próprio banco adiantado prende (seção "Trava presa e o pior tempo sem rodar").
+
+Antes da primeira conclusão conhecida a série não existe, e ela nunca vale zero, que seria lido como uma idade de décadas. Com o banco ou o keystore fora do ar na subida, a série aparece na primeira rodada que os ler. Os gauges só existem no `worker`. Com mais de uma instância, cada uma publica o que ela mesma concluiu, e vale o maior valor entre elas. Nenhum traz chave de objeto, `key_ref`, id de checkpoint, carimbo nem escopo.
 
 O alerta sobre essas séries é o `security_control_stale`, com os rótulos `control` e `environment`. Ele é avaliado no monitoramento, fora deste código, e ainda não está configurado. A regra é:
 
 - dispara quando a idade da última conclusão passa do teto do controle mais a margem: 1 h 15 min para o checkpoint, 26 h para a conferência e o verificador, 24 h para a reescrita e o ciclo de WAL;
-- sem conclusão no processo e sem estado gravado, usa no lugar a idade da subida do processo, pelo `process.start.time` que o Micrometer já publica;
-- a ausência por mais de 15 min só conta na série da subida do `worker`, que mostra se ele está vivo. A da conferência e a do verificador faltam depois de toda subida, por até um dia, e isso não é alerta;
+- a idade é a da conclusão gravada, que atravessa o reinício. Só o controle que nunca concluiu fica sem série, e nesse caso a regra usa no lugar a idade da subida do processo, pelo `process.start.time` que o Micrometer já publica;
+- a ausência por mais de 15 min só conta na série da subida do `worker`, que mostra se ele está vivo. A da conferência e a do verificador saem do banco na subida e só faltam até a primeira conclusão deles;
 - o reinício em laço, que nunca deixaria a idade da subida crescer, é o `worker_restart_loop`: mais de 3 mudanças do `process.start.time` do `worker` em 1 h.
 
-Há um caso que nem a série nem essa regra mostram. A conferência diária espera o intervalo inteiro antes da primeira execução, contado da subida. Um `worker` reiniciado sempre antes de completar esse intervalo nunca chega a conferir, a série continua ausente e a idade da subida não passa de 26 h. Com implantações diárias, use um `okei.audit.anchor.conference-interval` menor que o tempo entre elas.
-
 O `anchor_gap` e o `keystore_wal_cycle_overdue` continuam como estão: dizem o que aconteceu, e o `security_control_stale` diz que nada está acontecendo.
+
+### Conclusão gravada e primeira rodada depois da subida
+
+A conferência diária e o verificador de destruição rodam uma vez por dia e não deixam outro rastro no banco. A última conclusão de cada um fica na tabela `control_run`, do banco principal, sem tenant:
+
+| Coluna | Conteúdo |
+|---|---|
+| `control` | `anchor_conference` ou `destruction_verifier` |
+| `environment` | `production` ou `sandbox` para a conferência; `all` para o verificador, que não é por ambiente |
+| `concluded_at` | Instante da última conclusão, do relógio do banco |
+| `conclusions` | Quantas vezes o controle concluiu |
+
+O `worker` só diz qual controle concluiu. Quem põe o instante é o gatilho `control_run_database_time`, com a hora do banco, e ele recusa, também do dono e do administrador, um instante trazido por quem grava (`CR001`) e uma contagem que não avance de um em um (`CR002`). O `control_run_no_removal` recusa apagar ou esvaziar a tabela (`CR003`). Um `worker` com a hora errada não grava uma conclusão no futuro. Se o relógio do próprio banco estava adiantado e foi corrigido, a linha é lida como vencida, conta uma anomalia, e a conclusão seguinte a corrige. Essa conclusão só acontece se a trava da tarefa deixar: gravada com o mesmo relógio adiantado, ela segura o controle até a data errada, e o operador precisa cortá-la (seção "Trava presa e o pior tempo sem rodar").
+
+Nada acusa, em execução, a troca do gatilho da `control_run`. Quem tem a credencial do administrador desliga o gatilho ou troca o corpo da função dele e grava uma conclusão no futuro; só os testes da compilação conhecem a definição certa. A conferência em execução ainda não existe e fica para uma entrega futura.
+
+- A conferência grava a linha do ambiente dela quando chega ao fim, com ou sem alerta. Com a WORM fora do ar ou com erro, não grava.
+- O verificador grava quando a tarefa agendada termina, com ou sem achado. A verificação rodada à mão, no fim de um lote do expurgo ou no runbook, não grava nem mexe na série: ela não prova que o agendador está vivo.
+- A gravação é um comando só, fora das chamadas à WORM e ao keystore. Se falhar, o controle continua valendo, o log leva a classe da exceção, e a série avança com o relógio da aplicação. A linha fica velha, e a próxima subida roda o controle mais cedo.
+
+Na subida, a série dos dois controles sai dessa tabela. Com a aplicação pronta, o `worker` agenda a primeira rodada de cada um numa thread própria:
+
+- sem conclusão gravada, com ela vencida ou com data no futuro, roda na hora;
+- com conclusão recente, espera só o que falta do intervalo: `okei.audit.anchor.conference-interval` para a conferência, e o maior tempo entre dois disparos do `okei.privacy.destruction-verifier.cron` para o verificador.
+
+O tempo decorrido é calculado pelo banco, na consulta que lê a linha. Um `worker` que reinicia a cada 20 h roda os dois controles 4 h depois de cada subida, e a idade não passa do intervalo. A rodada usa a mesma trava do ShedLock da agendada, e quem a obtém confere antes se outra instância já concluiu: duas subidas juntas dão uma execução só. Uma rodada demorada ou com falha não segura nem derruba a subida.
+
+Na parada do `worker`, a rodada da subida em andamento é interrompida, e a parada espera por até 10 segundos ela terminar, com o banco ainda aberto, para que solte a trava. Os 10 segundos valem para os dois controles juntos e começam depois da parada em fases do Spring (`spring.lifecycle.timeout-per-shutdown-phase`). Só então o banco fecha. O prazo que a implantação dá ao processo antes de matá-lo precisa cobrir a soma; morto antes, é uma queda.
+
+A rodada da subida é tentada uma vez só. Se a trava estiver com outra instância ou presa por uma queda, ou se a rodada falhar, vale o agendamento normal, ou a subida seguinte. O agendamento normal continua: a conferência a cada intervalo contado da subida, e o verificador no `cron`. Não há propriedade que desligue a rodada da subida.
+
+### Trava presa e o pior tempo sem rodar
+
+Há dois casos em que a trava segura um controle parado:
+
+- **Queda, ou parada que não terminou a tempo, no meio da rodada.** A trava fica presa pelo prazo dela, 1 hora na conferência e 30 minutos no verificador. Uma subida dentro desse prazo pula a rodada vencida, e a próxima é a do agendamento normal, até 24 horas depois. O pior tempo sem rodar é de cerca de 48 horas. Uma subida depois do prazo roda na hora.
+- **Relógio do banco adiantado e depois corrigido.** A trava gravada com a hora errada só vence naquela data. Com 30 dias de adianto, o controle passa 30 dias sem rodar, também depois de reiniciar o `worker`. Não há teto até o operador cortar a trava. Se a conclusão também ficou no futuro, a série do controle some na subida seguinte, e o que resta é o contador `okei.security.control.clock.anomaly`, que sobe a cada subida.
+
+No segundo caso, o operador corta a trava no banco principal, com o papel `app_worker`. Entre os papéis da aplicação, só ele e o `app_seal` têm `UPDATE` na `shedlock`; o `app_ops` não tem. Antes, confira com `SELECT now()` que o relógio do banco já está certo.
+
+Conferência diária:
+
+```sql
+UPDATE public.shedlock SET lock_until = now() + interval '1 hour'
+WHERE name = 'audit-anchor-conference' AND lock_until > now() + interval '1 hour';
+```
+
+Verificador de destruição:
+
+```sql
+UPDATE public.shedlock SET lock_until = now() + interval '30 minutes'
+WHERE name = 'destruction-verifier' AND lock_until > now() + interval '30 minutes';
+```
+
+O intervalo é o prazo máximo da trava da tarefa. Na conferência, use o valor de `okei.audit.anchor.conference-lock-at-most-for`, se ele foi mudado. O corte vai até esse prazo, e não até agora, porque uma instância pode ainda estar rodando com a trava. O `now()` vale em qualquer fuso da sessão, porque a coluna guarda o instante com fuso.
+
+`UPDATE 1` diz que a trava estava presa, e `UPDATE 0`, que não estava. Depois do corte, espere o prazo passar e reinicie o `worker`: a rodada vencida sai na subida. Sem reiniciar, ela espera o agendamento normal. As outras tarefas com trava param do mesmo jeito, e o comando serve para elas com o nome e o prazo de cada uma.
 
 ## Verificação completa contra a WORM
 
@@ -400,6 +458,11 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `BootstrapCatalogIT`, `RlsCatalogIT` | As duas funções de bootstrap com o ataque ao `search_path`, o teto e a separação de ambientes; a matriz de grants das quatro tabelas |
 | `WormVerificationIT` | Verificação completa: intacta nos dois modos, último e penúltimo apagados, linha sem a WORM, chave fora de sequência, segunda versão, cadeia refeita como segundas versões, os dois limites da conferência depois de regravar, carimbo de `sandbox` em `production`, carimbo de outra chave (isca, ataque com a WORM igual e caso negativo), relatórios fixados por literal e um controle negativo por conferência |
 | `AnchorDailyConferenceIT` | Conferência diária: intacta, divergência desde a anterior com parada só no ambiente, primeira conferência comparando tudo, linha sem chave, segunda versão, lacuna nos limites (segundo inteiro, `.500` e microssegundos) e WORM fora do ar; a marca antes do primeiro id com divergência de conteúdo, com linha falsa de id alto e com ids íntegros depois, e uma parada só enquanto não reconhecida |
+| `ControlRunSchemaIT` | A `control_run`: colunas, restrições, gatilhos e grants por literal; instante de fora, contagem que volta e remoção recusados também do dono; a conclusão seguinte corrigindo um instante no futuro |
+| `ControlRunRecordIT` | A conferência e o verificador gravam a conclusão com a hora do banco, só quando terminam e só pelo caminho agendado; falha na gravação; nenhuma conexão aberta durante a WORM |
+| `ControlStartupRunIT` | Subida do `worker` com as tarefas ligadas e o relógio dez horas à frente: série vinda do banco, espera pelo que falta, conclusão vencida, duas instâncias juntas, rodada parada, rodada com falha e parada do `worker` no meio da rodada |
+| `ControlLockProcedureIT` | Os comandos desta página que cortam a trava no futuro, rodados com o `app_worker`: corte até o prazo da tarefa, trava em uso e de outra tarefa intactas, e os papéis que não podem rodá-los |
+| `ControlRestartLoopIT` | Reinício a cada 20 h: os dois controles rodam 4 h depois da subida, com a idade máxima em `target/control-restart-loop.txt` |
 | `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; cada classe de configuração automática da WORM, da TSA, da âncora, das lápides, das tarefas e do banco excluída pela linha de comando, com o nome do que falta; os mesmos estados com o adaptador do provedor, sobre o servidor simulado e sobre o SeaweedFS; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
 | `WormPortContractTest` | O contrato da porta no adaptador local, no duplo com versões e no adaptador do provedor; a assinatura pública da porta e dos adaptadores, sem método de apagar, de mudar retenção nem de configurar; o modo simulado do adaptador local |
 | `S3WormAdapterTest` | O adaptador do provedor sobre o servidor simulado: modos de escrita, versões, paginação, marcador, bucket por ambiente, consultas, prazos, tentativas e a lista fixa de operações |

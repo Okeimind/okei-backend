@@ -2,10 +2,14 @@ package io.github.okeimind.privacy.internal.keys;
 
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.privacy.DestructionVerifier;
+import io.github.okeimind.shared.ControlRuns;
+import io.github.okeimind.shared.ControlStartupRun;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.SmartInitializingSingleton;
@@ -14,6 +18,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
+import org.springframework.scheduling.config.TaskManagementConfigUtils;
 
 /**
  * Tarefas diárias do keystore no perfil {@code worker}, quando o laço de tarefas recorrentes está
@@ -83,7 +88,50 @@ public class KeyMaintenanceAutoConfiguration {
 
   @Bean
   KeyMaintenanceSchedules keyMaintenanceSchedules(
-      KeystoreRewrite rewrite, ObjectProvider<DestructionVerifier> verifier) {
-    return new KeyMaintenanceSchedules(rewrite, verifier.getIfAvailable());
+      KeystoreRewrite rewrite,
+      ObjectProvider<DestructionVerifier> verifier,
+      ObjectProvider<DataSource> dataSource,
+      Clock clock) {
+    DestructionVerifier available = verifier.getIfAvailable();
+    return new KeyMaintenanceSchedules(
+        rewrite,
+        available,
+        available == null ? null : new ControlRuns(dataSource.getObject(), clock));
+  }
+
+  /** A idade da última verificação sai da conclusão gravada, e não da subida do processo. */
+  @Bean
+  @ConditionalOnBean(DestructionVerifier.class)
+  SmartInitializingSingleton destructionLastVerification(
+      DestructionVerifier verifier, DataSource dataSource, Clock clock) {
+    ControlRuns runs = new ControlRuns(dataSource, clock);
+    return () ->
+        runs.last(ControlRuns.Control.DESTRUCTION_VERIFIER, ControlRuns.ALL)
+            .ifPresent(verifier::restored);
+  }
+
+  /**
+   * A primeira verificação de destruição, pelo tempo que falta. Existe sempre que as tarefas
+   * agendadas existem, e nenhuma propriedade a desliga.
+   */
+  @Bean
+  @ConditionalOnBean(
+      value = DestructionVerifier.class,
+      name = TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME)
+  ControlStartupRun destructionVerifierStartupRun(
+      KeyMaintenanceSchedules schedules,
+      DataSource dataSource,
+      Clock clock,
+      Environment environment) {
+    String cron =
+        environment.getProperty(
+            KeyMaintenanceSchedules.VERIFIER_CRON, KeyMaintenanceSchedules.DEFAULT_VERIFIER_CRON);
+    return new ControlStartupRun(
+        new ControlRuns(dataSource, clock),
+        ControlRuns.Control.DESTRUCTION_VERIFIER,
+        List.of(ControlRuns.ALL),
+        () ->
+            LargestCronGap.of(cron, clock.instant(), KeyMaintenanceSchedules.LARGEST_VERIFIER_GAP),
+        (environmentName, known) -> schedules.verifyDestructionsAtStartup(known));
   }
 }

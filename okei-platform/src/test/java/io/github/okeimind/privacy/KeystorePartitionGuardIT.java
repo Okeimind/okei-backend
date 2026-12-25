@@ -451,12 +451,20 @@ class KeystorePartitionGuardIT {
    */
   private static final List<String> MIGRATED_TRIGGERS =
       List.of(
+          "maintenance_run maintenance_run_database_time 23 O"
+              + " public.maintenance_run_database_time()",
           "tombstone_log tombstone_log_append_only 27 O public.tombstone_log_append_only()",
           "tombstone_log tombstone_log_no_truncate 34 O public.tombstone_log_append_only()");
 
   /** SHA-256 do corpo da {@code destroy_signer_key} da migração, por literal. */
   private static final String DESTROY_BODY_SHA256 =
       "adc4d93d3813e17482ad41df07ee4b1db2b3b83a937663b265df576247c72d24";
+
+  /** SHA-256 do corpo da função do gatilho da {@code maintenance_run}, por literal. */
+  private static final String DATABASE_TIME_BODY_SHA256 =
+      "b4ca906c4f24b2d77d3d90d74701566502bff3b4743f7cab75d058c99a45a3e9";
+
+  private static final String DATABASE_TIME = "maintenance_run_database_time()";
 
   private static final String DESTROY_CONFIG = "search_path=pg_catalog, pg_temp";
   private static final String DESTROY_OWNER = "ks_migrator";
@@ -481,10 +489,11 @@ class KeystorePartitionGuardIT {
 
   /**
    * Controle dos itens {@code trigger}, {@code app_functions} e {@code destroy_function}: o
-   * keystore migrado tem só os dois gatilhos da {@code tombstone_log}, a {@code destroy_signer_key}
-   * com o corpo, o {@code search_path}, o dono e o {@code SECURITY DEFINER} dos literais deste
-   * teste, e a verificação não aponta nada. As funções {@code SECURITY DEFINER} do sistema que o
-   * {@code ks_app} alcança vão para o relatório.
+   * keystore migrado tem só os dois gatilhos da {@code tombstone_log} e o da {@code
+   * maintenance_run}, a {@code destroy_signer_key} e a função do gatilho da {@code maintenance_run}
+   * com o corpo, o {@code search_path}, o dono e o {@code SECURITY DEFINER} (só na primeira) dos
+   * literais deste teste, e a verificação não aponta nada. As funções {@code SECURITY DEFINER} do
+   * sistema que o {@code ks_app} alcança vão para o relatório.
    */
   @Test
   void migratedKeystoreHasOnlyTheExpectedTriggersAndTheMigratedDestroyFunction() throws Exception {
@@ -509,6 +518,21 @@ class KeystorePartitionGuardIT {
       assertThat(result.next()).isTrue();
       assertThat(sha256(result.getString(1))).isEqualTo(DESTROY_BODY_SHA256);
       assertThat(result.getBoolean(2)).isTrue();
+      assertThat(result.getString(3)).isEqualTo(DESTROY_CONFIG);
+      assertThat(result.getString(4)).isEqualTo(DESTROY_OWNER);
+    }
+    try (Connection admin = admin();
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT prosrc, prosecdef, array_to_string(proconfig, '|'),"
+                    + " pg_get_userbyid(proowner) FROM pg_proc"
+                    + " WHERE oid = 'public."
+                    + DATABASE_TIME
+                    + "'::regprocedure")) {
+      assertThat(result.next()).isTrue();
+      assertThat(sha256(result.getString(1))).isEqualTo(DATABASE_TIME_BODY_SHA256);
+      assertThat(result.getBoolean(2)).isFalse();
       assertThat(result.getString(3)).isEqualTo(DESTROY_CONFIG);
       assertThat(result.getString(4)).isEqualTo(DESTROY_OWNER);
     }
@@ -1215,6 +1239,107 @@ class KeystorePartitionGuardIT {
             });
       }
       assertThat(verifier(new SimpleMeterRegistry()).verify()).containsExactlyInAnyOrder(expected);
+    } finally {
+      admin(undo);
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  // Gatilho da maintenance_run e a função dele
+
+  private static final Finding DATABASE_TIME_FUNCTION =
+      new Finding(KeystorePartitionVerifier.MAINTENANCE_RUN, Item.DATABASE_TIME_FUNCTION);
+  private static final Finding DATABASE_TIME_TRIGGER =
+      new Finding(KeystorePartitionVerifier.MAINTENANCE_RUN, Item.TRIGGER);
+
+  /**
+   * O corpo trocado aceita o instante trazido por quem grava: uma conclusão 30 dias no futuro entra
+   * na linha, e a verificação aponta a função.
+   */
+  @Test
+  void databaseTimeFunctionWithAnotherBodyIsFlagged() throws Exception {
+    String original =
+        adminStrings(
+                "SELECT prosrc FROM pg_proc WHERE oid = 'public."
+                    + DATABASE_TIME
+                    + "'::regprocedure")
+            .getFirst();
+    try {
+      owner(databaseTimeFunction("\nBEGIN\n  RETURN NEW;\nEND;\n"));
+      try (Connection admin = admin();
+          Statement statement = admin.createStatement()) {
+        admin.setAutoCommit(false);
+        assertThat(
+                statement.executeUpdate(
+                    "UPDATE maintenance_run SET succeeded_at = now() + interval '30 days'"
+                        + " WHERE task = 'wal_cycle'"))
+            .isEqualTo(1);
+        admin.rollback();
+      }
+      assertThat(verifier(new SimpleMeterRegistry()).verify())
+          .containsExactly(DATABASE_TIME_FUNCTION);
+    } finally {
+      owner(databaseTimeFunction(original));
+    }
+    assertThat(verifier(new SimpleMeterRegistry()).verify()).isEmpty();
+  }
+
+  private static String databaseTimeFunction(String body) {
+    return "CREATE OR REPLACE FUNCTION public."
+        + DATABASE_TIME
+        + " RETURNS trigger LANGUAGE plpgsql SECURITY INVOKER"
+        + " SET search_path = pg_catalog, pg_temp AS $$"
+        + body
+        + "$$";
+  }
+
+  @Test
+  void databaseTimeFunctionWithoutItsSearchPathIsFlagged() throws Exception {
+    maintenanceRunAlteredIsFlagged(
+        "ALTER FUNCTION " + DATABASE_TIME + " RESET search_path",
+        "ALTER FUNCTION " + DATABASE_TIME + " SET search_path = pg_catalog, pg_temp",
+        DATABASE_TIME_FUNCTION);
+  }
+
+  @Test
+  void databaseTimeFunctionAsSecurityDefinerIsFlagged() throws Exception {
+    maintenanceRunAlteredIsFlagged(
+        "ALTER FUNCTION " + DATABASE_TIME + " SECURITY DEFINER",
+        "ALTER FUNCTION " + DATABASE_TIME + " SECURITY INVOKER",
+        DATABASE_TIME_FUNCTION);
+  }
+
+  @Test
+  void databaseTimeFunctionWithAnotherOwnerIsFlagged() throws Exception {
+    maintenanceRunAlteredIsFlagged(
+        "ALTER FUNCTION " + DATABASE_TIME + " OWNER TO ks_maintainer",
+        "ALTER FUNCTION " + DATABASE_TIME + " OWNER TO ks_migrator",
+        DATABASE_TIME_FUNCTION);
+  }
+
+  @Test
+  void disabledDatabaseTimeTriggerIsFlagged() throws Exception {
+    maintenanceRunAlteredIsFlagged(
+        "ALTER TABLE maintenance_run DISABLE TRIGGER maintenance_run_database_time",
+        "ALTER TABLE maintenance_run ENABLE TRIGGER maintenance_run_database_time",
+        DATABASE_TIME_TRIGGER);
+  }
+
+  @Test
+  void droppedDatabaseTimeTriggerIsFlagged() throws Exception {
+    maintenanceRunAlteredIsFlagged(
+        "DROP TRIGGER maintenance_run_database_time ON maintenance_run",
+        "CREATE TRIGGER maintenance_run_database_time BEFORE INSERT OR UPDATE ON maintenance_run"
+            + " FOR EACH ROW EXECUTE FUNCTION public."
+            + DATABASE_TIME,
+        DATABASE_TIME_TRIGGER);
+  }
+
+  private void maintenanceRunAlteredIsFlagged(String change, String undo, Finding expected)
+      throws Exception {
+    try {
+      admin(change);
+      assertThat(verifier(new SimpleMeterRegistry()).verify()).containsExactly(expected);
     } finally {
       admin(undo);
     }

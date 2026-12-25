@@ -214,9 +214,23 @@ public final class KeystorePartitions {
 
   /** Espera a reescrita da partição pegar a trava exclusiva dela, olhando {@code pg_locks}. */
   public void awaitExclusiveLock(String partition) throws Exception {
+    awaitExclusiveLocks(List.of(partition));
+  }
+
+  /**
+   * Como {@link #awaitExclusiveLock}, e também as dos índices e do TOAST, que o {@code VACUUM FULL}
+   * pega logo depois da trava da tabela.
+   */
+  public void awaitExclusiveLockWithIndexesAndToast(String partition) throws Exception {
+    List<String> relations = new ArrayList<>(indexesAndToastOf(partition));
+    relations.add(partition);
+    awaitExclusiveLocks(relations);
+  }
+
+  private void awaitExclusiveLocks(List<String> relations) throws Exception {
     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
     while (System.nanoTime() < deadline) {
-      if (!exclusiveLocksOfTheMaintainer().stream().filter(partition::equals).toList().isEmpty()) {
+      if (exclusiveLocksOfTheMaintainer().containsAll(relations)) {
         return;
       }
       Thread.sleep(10);

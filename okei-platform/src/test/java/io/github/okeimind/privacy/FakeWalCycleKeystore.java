@@ -8,6 +8,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Timestamp;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
@@ -36,14 +37,16 @@ final class FakeWalCycleKeystore {
   private final String canary;
   private final Mode mode;
   private final Instant pendingSince;
+  private final Duration pendingAge;
   private final AtomicLong segment = new AtomicLong(0x10);
   private final AtomicLong switches = new AtomicLong();
   private String first;
 
-  FakeWalCycleKeystore(String canary, Mode mode, Instant pendingSince) {
+  FakeWalCycleKeystore(String canary, Mode mode, Instant now, Duration pendingAge) {
     this.canary = canary;
     this.mode = mode;
-    this.pendingSince = pendingSince;
+    this.pendingSince = now.minus(pendingAge);
+    this.pendingAge = pendingAge;
   }
 
   DataSource dataSource() {
@@ -76,9 +79,11 @@ final class FakeWalCycleKeystore {
         (proxy, method, args) ->
             switch (method.getName()) {
               case "executeQuery" -> {
-                if (sql.contains("pending_since, succeeded_at")) {
+                if (sql.contains("SELECT pending_since")) {
+                  long pendingFor = pendingAge.toNanos() / 1_000;
                   yield resultSet(
-                      List.<Object[]>of(new Object[] {Timestamp.from(pendingSince), null}));
+                      List.<Object[]>of(
+                          new Object[] {Timestamp.from(pendingSince), pendingFor, null, 0L}));
                 }
                 yield resultSet(List.of());
               }
@@ -154,6 +159,7 @@ final class FakeWalCycleKeystore {
           return switch (name) {
             case "getString" -> value == null ? null : value.toString();
             case "getTimestamp" -> (Timestamp) value;
+            case "getLong" -> (Long) value;
             default -> throw new UnsupportedOperationException(name);
           };
         });
