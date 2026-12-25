@@ -44,7 +44,8 @@ class NotificationDocsTest {
         .contains("`NotificationPort`", "`Accepted`", "Não quer dizer que ela foi entregue")
         .contains("`NotificationRejectedException`", "`NotificationUnavailableException`")
         .contains("em `sent` e termina", "em `failed` e termina", "volta à fila com o backoff")
-        .contains("não têm mensagem nem causa", "`reveal()`");
+        .contains("não têm mensagem nem causa", "`reveal()`")
+        .contains("`deadline()` é a soma dos prazos", "ela não é um teto", "passa da soma");
   }
 
   @Test
@@ -59,6 +60,13 @@ class NotificationDocsTest {
         .contains("Link ou URL, nome do documento ou do envelope, outro dado do signatário")
         .contains("imagem remota, pixel de abertura, rastreador de clique")
         .contains("parâmetro fora da lista do modelo", "`http`, `www.`, nome de domínio");
+  }
+
+  @Test
+  void saysWhichAddressesAreRefused() {
+    assertThat(section("O que cada mensagem leva"))
+        .contains("letra fora do ASCII, no nome ou no domínio", "em todo adaptador")
+        .contains("a caixa de outra pessoa", "dois pontos seguidos");
   }
 
   @Test

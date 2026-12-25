@@ -1,9 +1,11 @@
 package io.github.okeimind.notifications.adapters.sink;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.notifications.NotificationChannel;
 import io.github.okeimind.notifications.NotificationPort;
+import io.github.okeimind.notifications.NotificationRejectedException;
 import io.github.okeimind.notifications.NotificationRequest;
 import io.github.okeimind.notifications.NotificationTestData;
 import io.github.okeimind.notifications.adapters.sink.FakeSmtpServer.Recipient;
@@ -93,6 +95,44 @@ class SinkMessageTest {
     }
   }
 
+  /** O servidor aceitou o texto: o silêncio dele depois disso não faz a mensagem sair de novo. */
+  @ParameterizedTest
+  @MethodSource("sinks")
+  void theAcceptedMessageStaysAcceptedWithoutTheAnswerToQuit(SinkFactory sinks) throws Exception {
+    for (NotificationChannel channel : NotificationChannel.values()) {
+      try (FakeSmtpServer server = FakeSmtpServer.startSilentOnQuit()) {
+        String code = NotificationTestData.code();
+
+        String id =
+            sinks
+                .on(channel, server.port())
+                .send(NotificationTestData.to(channel, code))
+                .providerMessageId();
+
+        assertThat(message(server).getMessageID()).isEqualTo("<" + id + "@okeimind.test>");
+        assertThat(message(server).getContent()).asString().contains(code);
+      }
+    }
+  }
+
+  /** O cliente SMTP não lê o endereço: repetir não adianta, e nada chega ao servidor. */
+  @ParameterizedTest
+  @MethodSource("sinks")
+  void theAddressTheClientCannotReadIsRefusedForGood(SinkFactory sinks) throws Exception {
+    try (FakeSmtpServer server = FakeSmtpServer.start(Recipient.ACCEPTED)) {
+      NotificationPort sink = sinks.on(NotificationChannel.EMAIL, server.port());
+      NotificationRequest request =
+          NotificationTestData.email(
+              "a.." + NotificationTestData.address(), NotificationTestData.code());
+
+      assertThatThrownBy(() -> sink.send(request))
+          .isExactlyInstanceOf(NotificationRejectedException.class)
+          .hasNoCause()
+          .hasNoSuppressedExceptions();
+      assertThat(server.received()).isEmpty();
+    }
+  }
+
   /** Texto puro, sem parte HTML: não há onde pôr imagem, pixel nem rastreador. */
   private static void noLinkOrMarkup(MimeMessage message, FakeSmtpServer server) throws Exception {
     assertThat(message.getContentType()).startsWith("text/plain");
@@ -104,7 +144,8 @@ class SinkMessageTest {
   }
 
   private static MimeMessage message(FakeSmtpServer server) throws Exception {
-    String received = server.received();
+    // O envio termina no aceite do texto: o QUIT pode ainda não ter chegado ao servidor.
+    String received = server.received() + "\n";
     int start = received.indexOf("\nDATA\n") + "\nDATA\n".length();
     int end = received.indexOf("\n.\n", start);
     byte[] text =

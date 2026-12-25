@@ -14,6 +14,7 @@ import io.github.okeimind.shared.UuidV7Generator;
 import jakarta.mail.Message;
 import jakarta.mail.MessagingException;
 import jakarta.mail.SendFailedException;
+import jakarta.mail.internet.AddressException;
 import jakarta.mail.internet.InternetAddress;
 import jakarta.mail.internet.MimeMessage;
 import java.nio.charset.StandardCharsets;
@@ -36,8 +37,8 @@ import org.springframework.mail.javamail.JavaMailSenderImpl;
  * SMS vai a um endereço fixo, e o telefone aparece só mascarado, num cabeçalho.
  *
  * <p>A exceção do SMTP costuma trazer o endereço do destinatário. Ela não sai daqui, nem como
- * causa: destino recusado pelo servidor vira {@link NotificationRejectedException}, e qualquer
- * outra falha, {@link NotificationUnavailableException}.
+ * causa: destino recusado pelo servidor, ou que o cliente não consegue ler, vira {@link
+ * NotificationRejectedException}, e qualquer outra falha, {@link NotificationUnavailableException}.
  */
 abstract class SmtpSink implements NotificationPort {
 
@@ -54,9 +55,9 @@ abstract class SmtpSink implements NotificationPort {
 
   /**
    * Prazos somados num envio: a conexão, a gravação e as respostas à saudação, a {@code EHLO},
-   * {@code MAIL}, {@code RCPT}, {@code DATA}, fim do texto, {@code RSET} e {@code QUIT}.
+   * {@code MAIL}, {@code RCPT}, {@code DATA}, fim do texto e {@code RSET}.
    */
-  private static final int STEPS = 10;
+  private static final int STEPS = 9;
 
   private final NotificationChannel channel;
   private final NotificationProvider provider;
@@ -91,6 +92,9 @@ abstract class SmtpSink implements NotificationPort {
     properties.setProperty("mail.smtp.connectiontimeout", step);
     properties.setProperty("mail.smtp.timeout", step);
     properties.setProperty("mail.smtp.writetimeout", step);
+    // Quando o cliente manda QUIT, o servidor já respondeu à mensagem. Esperar mais faria do
+    // silêncio dele uma falha do envio aceito, e a repetição do job mandaria outro código.
+    properties.setProperty("mail.smtp.quitwait", "false");
     return mail;
   }
 
@@ -104,6 +108,10 @@ abstract class SmtpSink implements NotificationPort {
     return provider;
   }
 
+  /**
+   * Soma dos prazos do cliente, e não um teto: cada um vale para uma leitura ou gravação, e o
+   * servidor que responde aos pedaços passa da soma.
+   */
   @Override
   public final Duration deadline() {
     return STEP.multipliedBy(STEPS);
@@ -148,8 +156,9 @@ abstract class SmtpSink implements NotificationPort {
   }
 
   /**
-   * O servidor recusou o destinatário em definitivo. O cliente SMTP põe em {@code invalidAddresses}
-   * só a resposta permanente; numa provisória, o endereço vai para os não enviados.
+   * O servidor recusou o destinatário em definitivo, ou o cliente não leu o endereço. O cliente
+   * SMTP põe em {@code invalidAddresses} só a resposta permanente; numa provisória, o endereço vai
+   * para os não enviados.
    */
   private static boolean destinationRefused(Exception failure) {
     Set<Throwable> seen = Collections.newSetFromMap(new IdentityHashMap<>());
@@ -159,6 +168,9 @@ abstract class SmtpSink implements NotificationPort {
       Throwable current = pending.remove();
       if (!seen.add(current)) {
         continue;
+      }
+      if (current instanceof AddressException) {
+        return true;
       }
       if (current instanceof SendFailedException send
           && send.getInvalidAddresses() != null

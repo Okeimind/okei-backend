@@ -165,6 +165,31 @@ class NotificationPortContractTest {
     }
   }
 
+  /**
+   * O cliente SMTP guarda só o último byte de cada letra, e o {@code š} vira {@code a}: a mensagem
+   * iria para outra caixa. A recusa vale para todo adaptador, e nada sai.
+   */
+  @ParameterizedTest
+  @MethodSource("adapters")
+  void addressOutsideAsciiIsRefusedBeforeLeaving(Adapter adapter) throws IOException {
+    if (adapter.channel() != NotificationChannel.EMAIL) {
+      return;
+    }
+    String address = NotificationTestData.address();
+    for (String destination : List.of("š" + address, address.replace("@", "@š"))) {
+      try (FakeSmtpServer server = FakeSmtpServer.start(Recipient.ACCEPTED)) {
+        NotificationPort port = adapter.factory().create(server.port(), Recipient.ACCEPTED);
+        NotificationRequest request =
+            NotificationTestData.email(destination, NotificationTestData.code());
+
+        assertThatThrownBy(() -> port.send(request))
+            .isExactlyInstanceOf(NotificationRejectedException.class)
+            .hasNoCause();
+        assertThat(server.received()).isEmpty();
+      }
+    }
+  }
+
   @ParameterizedTest
   @MethodSource("adapters")
   void requestOfAnotherChannelIsRefused(Adapter adapter) throws IOException {

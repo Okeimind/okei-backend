@@ -15,7 +15,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Servidor SMTP mínimo em {@code 127.0.0.1}, que guarda cada linha recebida. A resposta ao
- * destinatário é a do teste e repete o endereço, como fazem os servidores reais.
+ * destinatário é a do teste e repete o endereço, como fazem os servidores reais. O servidor de
+ * {@link #startSilentOnQuit()} aceita a mensagem e não responde ao {@code QUIT}.
  */
 public final class FakeSmtpServer implements AutoCloseable {
 
@@ -34,17 +35,23 @@ public final class FakeSmtpServer implements AutoCloseable {
 
   private final ServerSocket server;
   private final Recipient recipient;
+  private final boolean answersQuit;
   private final List<String> received = new CopyOnWriteArrayList<>();
   private final List<String> replies = new CopyOnWriteArrayList<>();
 
-  private FakeSmtpServer(Recipient recipient) throws IOException {
+  private FakeSmtpServer(Recipient recipient, boolean answersQuit) throws IOException {
     this.recipient = recipient;
+    this.answersQuit = answersQuit;
     this.server = new ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"));
     Thread.ofVirtual().start(this::accept);
   }
 
   public static FakeSmtpServer start(Recipient recipient) throws IOException {
-    return new FakeSmtpServer(recipient);
+    return new FakeSmtpServer(recipient, true);
+  }
+
+  static FakeSmtpServer startSilentOnQuit() throws IOException {
+    return new FakeSmtpServer(Recipient.ACCEPTED, false);
   }
 
   /** Porta em que nada escuta: acabou de ser fechada. */
@@ -102,8 +109,11 @@ public final class FakeSmtpServer implements AutoCloseable {
         inText = true;
         reply(out, "354 go ahead");
       } else if (command.equals("QUIT")) {
-        reply(out, "221 bye");
-        return;
+        if (answersQuit) {
+          reply(out, "221 bye");
+          return;
+        }
+        // Calado, com a conexão aberta: só o cliente a fecha.
       } else {
         reply(out, "250 ok");
       }

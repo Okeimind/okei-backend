@@ -71,7 +71,8 @@ class JobPhasesDocsTest {
     assertThat(section(guide, "O lease e a soma dos prazos"))
         .contains("`prepareDeadline()`", "`callDeadline()`", "`applyDeadline()`")
         .contains("`okei.jobs.lease`", "maior que a soma dos três", "a aplicação não sobe")
-        .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez");
+        .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez")
+        .contains("só é um teto se o cliente tiver prazo total");
   }
 
   @Test

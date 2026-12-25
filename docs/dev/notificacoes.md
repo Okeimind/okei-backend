@@ -12,7 +12,7 @@ O módulo `notifications` manda mensagens por e-mail e SMS. Nesta versão existe
 | `NotificationRejectedException` | O provedor recusou o destino em definitivo, ou o conteúdo está fora do permitido | Grava a notificação em `failed` e termina |
 | `NotificationUnavailableException` | Provedor fora do ar, lento ou com recusa provisória | Não grava nada e volta à fila com o backoff |
 
-`deadline()` é o teto do tempo de um envio, somados os prazos do cliente do adaptador. Ele entra na conta do lease (`docs/dev/jobs.md`).
+`deadline()` é a soma dos prazos do cliente do adaptador, e entra na conta do lease (`docs/dev/jobs.md`). Nos sinks ela não é um teto: cada prazo vale para uma leitura ou gravação, e um servidor que responde aos pedaços passa da soma. Se o lease vencer nesse meio, outro worker repete o envio.
 
 O destino (`Destination`) e o código (`OneTimeCode`) são tipos próprios. O `toString()` do destino mostra só a forma mascarada, e o do código não mostra nada. As exceções da porta não têm mensagem nem causa, porque a exceção do SMTP costuma repetir o endereço. Só `reveal()` devolve o valor em claro, e quem o chama responde por ele.
 
@@ -28,6 +28,8 @@ O texto sai de `MessageContent`, e todo adaptador monta a mensagem por ele.
 As mensagens são texto puro. Não há HTML, imagem remota, pixel de abertura, rastreador de clique nem redirecionamento de link.
 
 A porta recusa a mensagem com parâmetro fora da lista do modelo e o texto com `http`, `www.`, nome de domínio ou endereço IP, nos dois canais. É uma segunda barreira: o modelo já não leva link.
+
+O endereço de e-mail com letra fora do ASCII, no nome ou no domínio, é recusado em definitivo em todo adaptador, antes de sair. O cliente SMTP guarda só o último byte de cada letra, e a mensagem iria para a caixa de outra pessoa. Os sinks recusam do mesmo modo o endereço que o cliente SMTP não consegue ler, como o que tem dois pontos seguidos.
 
 ## O envio
 

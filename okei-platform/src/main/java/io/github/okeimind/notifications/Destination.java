@@ -8,6 +8,9 @@ import java.util.regex.Pattern;
  *
  * <p>O {@link #toString()} mostra só a forma mascarada, e nenhuma exceção desta classe repete o
  * valor recebido. Só {@link #reveal()} devolve o destino em claro; quem o chama responde por ele.
+ *
+ * <p>O endereço pode ter letra fora do ASCII, mas nenhuma mensagem sai para ele: a montagem do
+ * texto, igual em todo adaptador, o recusa em definitivo.
  */
 public final class Destination {
 

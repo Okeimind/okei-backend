@@ -15,7 +15,10 @@ public interface NotificationPort {
 
   NotificationProvider provider();
 
-  /** Teto do tempo de um envio, somados os prazos do cliente que o adaptador usa. */
+  /**
+   * Tempo de um envio para a conta do lease: a soma dos prazos do cliente que o adaptador usa. Só é
+   * um teto quando o cliente tem prazo total; com prazo por leitura, uma resposta lenta passa dela.
+   */
   Duration deadline();
 
   /**

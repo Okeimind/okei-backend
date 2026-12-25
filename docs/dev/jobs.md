@@ -35,7 +35,7 @@ Uma falha na fase 1 não chega à fase 2. O modo recusa rodar dentro de uma tran
 
 ## O lease e a soma dos prazos
 
-`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. `prepareDeadline()`, de 5 segundos se o tratador não disser outro, e `applyDeadline()` são os prazos das transações das fases 1 e 3: o banco cancela o comando que passa do prazo e o job é repetido. Os dois contam em segundos, e a fração sobe.
+`callDeadline()` devolve a soma dos prazos do cliente que `call` usa, lida das propriedades dele. Ela só é um teto se o cliente tiver prazo total: com prazo por leitura, uma resposta lenta passa da soma e do lease. `prepareDeadline()`, de 5 segundos se o tratador não disser outro, e `applyDeadline()` são os prazos das transações das fases 1 e 3: o banco cancela o comando que passa do prazo e o job é repetido. Os dois contam em segundos, e a fração sobe.
 
 `okei.jobs.lease` precisa ser maior que a soma dos três, e a aplicação não sobe se não for. O prazo de `call` quem faz valer é o cliente: o `JobRunner` não interrompe a chamada. A espera por uma conexão do pool também gasta lease e não entra na conta; por isso o lease leva folga.
 

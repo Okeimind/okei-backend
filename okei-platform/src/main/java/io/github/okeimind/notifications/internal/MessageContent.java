@@ -10,8 +10,8 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
- * Texto de cada mensagem. Todo adaptador monta a mensagem por {@link #render}, que recusa parâmetro
- * fora da lista do modelo e texto com link.
+ * Texto de cada mensagem. Todo adaptador monta a mensagem por {@link #render}, que recusa destino
+ * fora do ASCII, parâmetro fora da lista do modelo e texto com link.
  *
  * <p>As mensagens levam só o código e o nome da plataforma. O texto é puro, sem HTML: não há
  * imagem, pixel de abertura nem rastreador de clique.
@@ -50,10 +50,14 @@ public final class MessageContent {
   /**
    * Monta a mensagem do pedido.
    *
-   * @throws NotificationRejectedException se os parâmetros não são exatamente os do modelo ou se o
-   *     texto tem link
+   * @throws NotificationRejectedException se o destino tem letra fora do ASCII, se os parâmetros
+   *     não são exatamente os do modelo ou se o texto tem link
    */
   public static RenderedMessage render(NotificationRequest request) {
+    // O cliente SMTP guarda só o último byte de cada letra: a mensagem iria para outro endereço.
+    if (!isAscii(request.destination().reveal())) {
+      throw new NotificationRejectedException();
+    }
     RenderedMessage template = template(request.type(), request.channel());
     if (!request.parameters().keySet().equals(OTP_PARAMETERS)) {
       throw new NotificationRejectedException();
@@ -71,6 +75,10 @@ public final class MessageContent {
     return switch (type) {
       case OTP -> OTP.get(channel);
     };
+  }
+
+  private static boolean isAscii(String text) {
+    return text.chars().allMatch(c -> c < 0x80);
   }
 
   static boolean hasLink(String text) {
