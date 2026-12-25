@@ -82,6 +82,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
       CredentialCheckpoint checkpoint) {
     Optional<PresentedKey> parsed = ApiKeyParser.parse(authorizationValues);
     if (parsed.isEmpty()) {
+      checkpoint.failed(null);
       return Refusal.UNAUTHENTICATED;
     }
     PresentedKey presented = parsed.get();
@@ -90,11 +91,13 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
         comparator.matches(
             presented.secretHash(), resolved.map(ResolvedCredential::secretHash).orElse(null));
     if (!matches || resolved.isEmpty()) {
+      checkpoint.failed(presented.keyId());
       return Refusal.UNAUTHENTICATED;
     }
     ResolvedCredential credential = resolved.get();
     if (!credential.environment().equals(presented.environment())
         || isExpired(credential.expiresAt())) {
+      checkpoint.failed(presented.keyId());
       return Refusal.UNAUTHENTICATED;
     }
     CredentialIdentity identity =

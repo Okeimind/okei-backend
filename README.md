@@ -27,7 +27,7 @@ O `ArchitectureTest` confere as regras de fronteira a cada build. Nas regras, re
 
 | Regra | O que o teste recusa |
 |---|---|
-| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. Dois subpacotes contam como interface pública, só o pacote exato: `tenancy.environment` e `privacy.crypto`. |
+| Fronteira entre módulos | Classe de um módulo que usa de outro módulo um tipo fora da raiz do pacote dele, ou um repositório, entidade ou adaptador dele, mesmo na raiz. Cinco subpacotes contam como interface pública, só o pacote exato: `tenancy.environment`, `privacy.crypto`, `api.paging`, `iam.operator` e `shared.outbound`. |
 | Repositórios e entidades em `internal` | Repositório ou entidade fora de `<módulo>.internal`. |
 | Controllers | `@Controller` ou `@RestController` fora de `api`, `signing..web` e `validator..web`. |
 | Repositórios de tenant | Repositório que não implementa `TenantScoped`. Os repositórios de tabela sem tenant ficam numa lista no próprio teste, cada um com o motivo. |
@@ -56,6 +56,8 @@ O `DataSource` fica fora dessa lista de propósito. A classe do `tenancy` que ab
 Cada regra também roda contra classes-isca no pacote `archfixtures`, em `okei-platform/src/test/java/archfixtures/`, que precisam falhar. O pacote fica fora de `io.github.okeimind`, e assim nem a importação do código de produção nem a varredura de componentes do Spring alcançam as iscas.
 
 O `CryptoBoundaryTest` confere o pacote `privacy.crypto`, também com iscas: ele chega às chaves só pela interface pública do `KeyService`, nunca pelo pacote `privacy.internal`, pela `KmsPort`, por um pacote `keystore` ou por JDBC; não compara bytes nem texto com `Arrays.equals`, `String.equals` ou semelhantes; e nenhum método público dele recebe ou devolve chave, subchave ou `byte[]` além do texto cifrado e da imagem.
+
+O `OutboundClientRuleTest` recusa cliente HTTP e soquete fora do `shared.outbound`, direto ou por outra classe, com o adaptador S3 do storage e os clientes da WORM como exceções; o motivo e a lista estão em `docs/dev/outbound-http.md`.
 
 Duas regras sobre os métodos de controller ficam em testes próprios, com iscas em `archfixtures.validbody` e `archfixtures.idempotentpost`, conferidas pelo nome da regra:
 
@@ -151,31 +153,60 @@ O pacote `api.paging` pagina as listagens da `/v1` por cursor estável sobre `(c
 
 ## Limite de requisições
 
-O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e nunca por IP; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; sem limite nenhum, só com o teto de chaves locais cheio. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. O guia está em `docs/dev/rate-limit.md`.
+O pacote `api.ratelimit` limita a `/v1` por credencial com o Bucket4j 8.23.0 e o estado na tabela `rate_limit_bucket` (V21), sem tenant, que só o `app_api` lê e grava. Cada credencial tem um balde de 100 fichas reabastecido a 600 por minuto, separado por ambiente e sem depender do endereço; o limite de uma conta nunca fica abaixo de 60 por minuto. O limitador é consultado logo depois de o segredo conferir e antes das checagens de estado e de conta-alvo: toda requisição com credencial resolvida consome uma ficha, inclusive o 403 de conta desativada e o 404 e o 422 de `account_id`, e leva `X-RateLimit-Limit`, `X-RateLimit-Remaining` e `X-RateLimit-Reset`; sem ficha, 429 `rate_limited` com `Retry-After`, sem consultar a conta-alvo. Cada instância tem no máximo um comando ao banco em voo por chave, e as requisições da mesma chave esperam juntas, até a rajada, e são decididas num comando só; a 101ª do grupo recebe 429 na hora. O limitador tem pool Hikari e executor próprios, com `lock_timeout` de 100 ms e `statement_timeout` de 150 ms na sessão. Na disputa da linha, com o armazenamento fora do ar ou lento e sem vaga no executor, decide o balde local da instância, com o último saldo visto; cada classe de balde tem o seu mapa local, e a credencial só segue sem limite com o mapa dela no teto. A chave do balde é HMAC-SHA256 com a chave de `okei.api.rate-limit.bucket-key`, diferente da do cursor. As rotas públicas dinâmicas são limitadas por endereço, com um balde por classe (`@PublicRouteLimit`): 30 por minuto na troca do token e do código e em assinar, 20 no validador por código e 5 no envio de arquivo. Toda falha de autenticação conta em dois baldes de 30 por minuto, o do endereço e o do `key_id` apresentado; com um deles esgotado, sai 429 no lugar do 401, e a credencial correta nunca é recusada por eles. O endereço é o da conexão, ou o do `X-Forwarded-For` vindo de um proxy de `okei.ratelimit.trusted-proxies`. O guia está em `docs/dev/rate-limit.md`.
 
 | Propriedade | Padrão | Uso |
 |---|---|---|
 | `okei.api.rate-limit.bucket-key` | | Chave do HMAC do balde, texto com pelo menos 32 bytes em UTF-8; obrigatória no papel `api` fora do modo local, gerada a cada subida no modo local |
 | `okei.api.rate-limit.store-timeout` | `200ms` | Prazo de cada requisição no limitador, contado da chegada; vencido, decide o balde local |
 | `okei.api.rate-limit.pool-size` | `4` | Conexões do pool do limitador e vagas do executor dele, por instância |
+| `okei.api.rate-limit.pool-minimum-idle` | `2` | Conexões que o pool do limitador mantém sem uso, por instância |
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
-| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves dos baldes locais da instância |
+| `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale para o endereço do cliente |
+| `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde |
+| `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço nas classes `token-and-otp`, `sign`, `validate-by-code` e `validate-by-file` |
+| `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv4` e `.ipv6` | `1000` cada | Linhas novas da classe que a instância cria por minuto; acima disso, o endereço novo não cria linha; o IPv4 e o IPv6 têm contas separadas |
+| `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço |
+| `okei.ratelimit.auth-failures.per-ip.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4` e `.ipv6` | `1000` cada | Linhas novas da classe que a instância cria por minuto; acima disso, um balde de transbordo; o IPv4 e o IPv6 têm contas separadas |
+| `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
+| `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
+| `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela; acima dele, um balde de transbordo |
+| `okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute` | `1000` | Linhas novas da classe que a instância cria por minuto; acima disso, o mesmo balde de transbordo |
+| `okei.api.rate-limit.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais das credenciais, por instância |
 
 | Teste | O que confere |
 |---|---|
 | `RateLimitPolicyTest` | Padrão, piso de 60 e limites da rajada; fonte-isca com valor inválido vira o padrão e conta. |
+| `ClientIpResolverTest` | Endereço do cliente pela conexão ou pelo `X-Forwarded-For` de um proxy confiável, lido da direita; porta, colchetes, entrada ilegível, IPv4 mapeado e prefixo de IPv6. |
+| `AddressRateLimitPropertiesTest` | Valores padrão e propriedades de `okei.ratelimit`. |
+| `PublicRouteLimitFilterTest` | Valor por minuto de cada classe de rota pública, `Retry-After`, e o que não consome: estático, isenta, sem rota. |
+| `PublicRouteRateLimitRuleTest` | Rota da página de assinatura ou do validador sem a classe de limite recusa o build. |
+| `RateLimitForwardedForIT` | `X-Forwarded-For` forjado, proxy confiável e rede de IPv6 de 64 bits, pelo servidor real. |
+| `RemoteAddressConfigTest` | O servidor não troca o endereço da conexão pelo de um cabeçalho. |
 | `RateLimitDecisionTest` | Grupo decidido num comando, balde local, grupo cheio, cabeçalhos e `Retry-After` com mínimo 1 e teto na janela completa; chave do balde por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave, grupo decidido de uma vez, a 101ª do grupo sem SQL, executor sem passar das vagas, vaga devolvida entre grupos. |
+| `LimiterDataSourceTest` | O pool do limitador parado abre só o mínimo dele. |
+| `RateLimitPoolConfigTest` | O pool do limitador que a aplicação monta segue o tamanho e o mínimo das propriedades. |
 | `LocalBucketsTest` | Balde local: a chave sai quando enche, e o saldo visto no banco não devolve ficha gasta só no local. |
-| `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; teto local cheio segue sem limite. |
+| `RateLimitStoreFailureTest` | Armazenamento que lança, perde a tabela, devolve 55P03, demora ou fica sem vaga: o balde local decide, sem 500; mapa da classe no teto: sem limite ou balde de transbordo, conforme a classe. |
+| `BucketCeilingTest` | Teto de baldes de `key_id` na tabela, com contagem uma vez por segundo e saída das linhas vencidas. |
+| `NewKeyRateCeilingTest` | Teto de linhas novas por minuto e por classe, com janela de 60 segundos. |
+| `AuthFailureLimiterTest` | Baldes das falhas por endereço e por `key_id`, com a maior espera e o transbordo. |
+| `ApiKeyAuthenticationFilterTest` | 429 no lugar do 401 depois da autenticação; credencial correta sem consulta aos baldes das falhas. |
+| `AuthFailureThrottleIT` | Falhas de autenticação limitadas por endereço e por `key_id`, com a mesma resposta para o que existe e o que não existe. |
+| `AuthFailureCeilingIT` | `key_id` inventados não passam do teto da tabela. |
+| `AddressLimiterTest` | O teto de linhas novas de uma família de endereço esgotado não muda a outra. |
+| `NewKeyRateCeilingIT` | Muitas redes de IPv6 e muitos `key_id` inventados não passam do teto de linhas novas, e quem já tem linha fica no seu balde. |
 | `RateLimitKeyConfigTest` | Chave do balde ausente, curta ou igual à do cursor recusa a subida sem o valor; no modo local, as duas chaves geradas são diferentes. |
 | `ApiRoleRegistrationTest` | A `/v1` e o que só serve a ela, inclusive o teto de corpo, existem só no papel `api`; nos outros, 404 no modelo de erro. |
 | `RateLimitIT` | Rajada, reabastecimento, consumo em todo desfecho com credencial resolvida (403, 404 e 422 de conta-alvo), isolamento entre credenciais e ambientes e troca de endereço, pela cadeia real. |
 | `RateLimitStoreIT` | Conteúdo da tabela, acesso dos papéis, linha travada e tabela ausente pelo balde local, 50 requisições com uma conexão no pool do negócio. |
-| `RateLimitConcurrencyIT` | 200 simultâneas da mesma credencial dão no máximo 100 aprovadas; linha travada, vítima, armazenamento fora e grupo cheio, no prazo de produção. |
+| `RateLimitConcurrencyIT` | Com o banco são, 200 simultâneas da mesma credencial dão exatamente 100 aprovadas, numa instância ou em duas; com ele atrasado, no máximo (K + 1) × 100 com K instâncias; linha travada, vítima, armazenamento fora e grupo cheio. |
 | `RateLimitIdempotencyIT` | O `POST` limitado não grava idempotência nem abre transação de negócio. |
-| `RateLimitLogScanIT` | Credencial, segredo e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
+| `RateLimitLogScanIT` | Credencial, segredo, `key_id`, endereço e chave do balde fora do log e das respostas, inclusive com o armazenamento fora do ar. |
 
 ## Kernel compartilhado
 
@@ -188,6 +219,7 @@ O módulo `shared` reúne o que os outros módulos usam para identificador, temp
 | Datas | `UtcDateTimeModule` | `Instant`, `OffsetDateTime`, `ZonedDateTime` e `Date` saem em UTC no formato RFC 3339 com `Z`, por exemplo `2026-12-11T13:15:30Z`, qualquer que seja a zona do valor, do `Clock` ou da JVM. Os quatro usados como chave de mapa saem do mesmo jeito. `OffsetTime`, como valor ou chave, sai convertido para UTC com `Z`, por exemplo `13:15:30Z`. A fração de segundo aparece só quando não é zero, com 3, 6 ou 9 dígitos. `LocalDateTime` não tem offset, e a serialização dele falha, como valor e como chave de mapa. |
 | Erros | `ErrorResponse`, `DomainException` | Modelo de erro da API, descrito abaixo. |
 | Carimbo do tempo | `TimestampPort` | Pede o carimbo RFC 3161 de um resumo à TSA do ambiente e confere a resposta antes de entregá-la. Existe só nos perfis `worker` e `seal`. Descrita em "Carimbo do tempo" e em `docs/dev/tsa.md`. |
+| Saída HTTP | `OutboundHttp`, `OutboundUrl`, `AddressPolicy` | Cliente HTTP único para URL de integrador e para a TSA, no pacote `shared.outbound`: leitura estrita da URL, recusa de endereço interno ou reservado a cada conexão, prazo total, tetos da resposta e nenhum redirecionamento seguido. O cliente existe só nos perfis `worker` e `seal`. Descrita em `docs/dev/outbound-http.md`. |
 | WORM | `WormPort` | Grava um objeto só se a chave não existir, lê uma versão, lista por prefixo e lista as versões de uma chave. Consulta, só para ler, a retenção de uma versão e o bloqueio do bucket de cada ambiente. Não tem método de apagar, de mudar retenção nem de configurar. Fora do modo local, o `worker` não sobe sem ela nem com o bucket de um ambiente fora do modo compliance (`docs/dev/anchor.md`). O adaptador local, em `shared.adapters.worm`, grava num diretório e só existe no modo local; o do provedor, no mesmo pacote, fala a API S3 com Object Lock, com um bucket por ambiente, e só existe fora dele. Descrita em `docs/dev/keystore.md` e `docs/dev/anchor.md`. |
 | JSON canônico | `Jcs` | Canonicalização JSON da RFC 8785 (JCS): propriedades ordenadas por unidades UTF-16, escapes da seção 3.2.2.2, números no formato do `Number::toString` do ECMAScript (com a correção do caso de um dígito, como `5e-324`). Recusa surrogate isolado, `NaN`, infinito, inteiro fora de ±(2^53 - 1) e, na leitura de texto (`Jcs.parse`), propriedade repetida. Na leitura, número sem fração nem expoente dentro de ±(2^53 - 1) vira `Long`; o resto vira `Double`. Implementação própria sobre o JDK; a biblioteca do Apêndice G da RFC entra só nos testes, como oráculo dos números. |
 | Request id | `RequestIdFilter`, `RequestIdValve`, `RequestId` | Primeiro filtro de toda requisição. Usa o `X-Request-Id` recebido quando ele é um UUID no formato textual (`8-4-4-4-12` em hexadecimal, qualquer versão); senão, gera um UUIDv7. O formato fechado impede que um token, segredo ou código usado como id de correlação vá para o log. Devolve o id no cabeçalho `X-Request-Id` de toda resposta, inclusive de erro, e o põe no MDC com a chave `request_id` enquanto a requisição roda. No Tomcat, a `RequestIdValve`, no motor, escolhe o id antes da cadeia de filtros e o mantém no MDC até o Tomcat terminar a requisição; assim a linha que o Tomcat escreve sobre a exceção que sai de um filtro leva o mesmo id do cabeçalho. A exceção que sai de outra válvula do motor posta depois dela é registrada pela `RequestIdValve` no log do motor, com o `request_id` e sem a mensagem da exceção, e a resposta é 500 `internal_error` no modelo de erro, com o `X-Request-Id`. Um `Error` (como `AssertionError` ou `StackOverflowError`) que sai dessa válvula é registrado do mesmo jeito e relançado para o Tomcat, que envia o 500 com o `X-Request-Id` quando a resposta ainda não tinha sido confirmada; com a resposta já confirmada, só a linha de log leva o `request_id`. O Tomcat escreve depois a própria linha desse `Error`, pelo `Http11Processor`, também sem a mensagem e sem `request_id`, porque a válvula já limpou o MDC. Válvula nova no motor entra na lista fixa do `EngineValvesTest`. No fim, a válvula limpa o MDC da thread, e nenhuma chave passa para a requisição seguinte. |
@@ -295,7 +327,7 @@ Para conferir que o build recusa o JDK 21 (usa `JAVA21_HOME` ou, sem a variável
 
 O `verify` roda os testes, confere a formatação (Spotless com google-java-format), gera o relatório de cobertura do JaCoCo em `<módulo>/target/site/jacoco/` e o SBOM CycloneDX em `target/bom.json` e `target/bom.xml`. O enforcer recusa iText em qualquer groupId, `com.lowagie` e `dss-pades-openpdf`, recusa o `okei-devtools` fora do escopo `test` no `okei-platform` e no `okei-seal-signer`, e recusa `jackson-dataformat-*` (YAML, XML, CBOR, Smile) fora do escopo `test` no `okei-platform`, porque o Spring registraria um leitor de corpo sem as regras do corpo estrito.
 
-O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando.
+O perfil `license-check` confere a licença de cada dependência pela política em `build/license-policy.xml` e roda os projetos-isca de `build/license-check-it/`, que precisam falhar nas regras de dependência e de licença. O CI usa esse mesmo comando, com o estresse do outbox num job à parte (seção "CI").
 
 Dependência com mais de uma licença passa quando uma delas está em `allowed`, mesmo que outra esteja em `denied`. A isca `license-dual-one-denied` declara MIT ou GPL-2.0, nas duas ordens, e passa; o plugin registra que a GPL-2.0 fica aceita porque a dependência também tem a MIT. A isca `license-dual-both-denied`, com AGPL-3.0 ou GPL-3.0, falha.
 
@@ -311,8 +343,36 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 
 | Workflow | O que faz |
 |---|---|
-| `ci.yml` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25 e publica o SBOM e o relatório do JaCoCo como artefatos. No push para a `main`, passa também `-Dokei.outbox.stress.committed=200000`, o volume cheio do estresse do outbox (`docs/dev/outbox.md`). Um segundo job, depois do primeiro e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`, com mais tentativas quando o repositório do Maven responde 429 ou 503. |
+| `ci.yml` | Build, testes, licenças, SBOM e a recusa do JDK 21, nos jobs da tabela abaixo. |
 | `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
+
+Jobs do `ci.yml`:
+
+| Job | O que faz |
+|---|---|
+| `build` | Roda o gitleaks sobre o histórico, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT`, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Confere com o mesmo script que a classe rodou. Limite de 30 minutos. |
+| `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
+| `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
+
+Os três primeiros usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
+
+### Quando a `main` está verde
+
+A `main` recebe push direto depois do `verify` local, então o resultado do CI sai depois do push, e nenhuma verificação bloqueia antes dele. Um commit está verde quando o `ci.yml` e o `forbidden-terms.yml` do push terminaram e todos os jobs, inclusive o `Resultado do CI`, estão em `success` na última tentativa. Job com falha, cancelado, pulado ou ausente não conta como verde. Quem confere é o script, que precisa do `gh` com login e do `jq`. O `<commit>` é o SHA completo, como o de `git rev-parse main`, e o repositório consultado é sempre `Okeimind/okei-backend`, que aparece na última linha da saída:
+
+```sh
+./scripts/ci-main-green.sh <commit>
+```
+
+| Saída | Significado |
+|---|---|
+| 0 | Verde. |
+| 1 | Vermelho. A mensagem diz o job e a conclusão. |
+| 2 | Sem resultado: execução em andamento, ou execução ou job ausente. |
+| 3 | Erro de consulta: sem login, commit inexistente, resposta que não dá para ler ou que é de outro commit. |
+
+Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `result` sai com 2.
 
 ## Hooks de pre-commit e commit-msg
 
@@ -544,7 +604,7 @@ O `PrivateKeyFilesTest` falha se algum arquivo `.p12`, `.pfx` ou `.key`, ou `.pe
 
 ## Carimbo do tempo
 
-A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o carimbo de um resumo SHA-256, SHA-384 ou SHA-512 à TSA do ambiente (`production` ou `sandbox`) pelo `OnlineTSPSource` do DSS e, antes de entregar o carimbo, confere a assinatura, a cadeia até as âncoras do ambiente, o uso estendido `timeStamping` crítico e a validade do certificado da TSA no `genTime`, o algoritmo e o resumo, o nonce, a política aceita e o desvio do `genTime` (até 5 minutos). Toda falha é uma `TimestampException`: indisponível (com retry pela fila), recusada ou inválida. A porta não repete pedido, recusa a chamada com transação do banco ativa, resolve o nome da TSA a cada conexão e conecta só no IP aprovado pela guarda (sem loopback, link local nem faixa privada fora de `local` e `test`), e publica o desvio em `okei.tsa.skew.seconds` e os pedidos em `okei.tsa.requests`. Revogação do certificado da TSA e mTLS ficam para depois. O guia, com a configuração `okei.tsa.*`, a guarda de URL e de credenciais e a classificação das falhas, está em `docs/dev/tsa.md`.
+A `TimestampPort` (módulo `shared`, adaptador em `shared.adapters.tsa`) pede o carimbo de um resumo SHA-256, SHA-384 ou SHA-512 à TSA do ambiente (`production` ou `sandbox`) pelo `OnlineTSPSource` do DSS e, antes de entregar o carimbo, confere a assinatura, a cadeia até as âncoras do ambiente, o uso estendido `timeStamping` crítico e a validade do certificado da TSA no `genTime`, o algoritmo e o resumo, o nonce, a política aceita e o desvio do `genTime` (até 5 minutos). Toda falha é uma `TimestampException`: indisponível (com retry pela fila), recusada ou inválida. A porta não repete pedido, recusa a chamada com transação do banco ativa, resolve o nome da TSA a cada conexão e conecta só no IP aprovado pela guarda da saída HTTP (`docs/dev/outbound-http.md`), e publica o desvio em `okei.tsa.skew.seconds` e os pedidos em `okei.tsa.requests`. Revogação do certificado da TSA e mTLS ficam para depois. O guia, com a configuração `okei.tsa.*`, a guarda de URL e de credenciais e a classificação das falhas, está em `docs/dev/tsa.md`.
 
 | Teste | O que confere |
 |---|---|
@@ -592,7 +652,7 @@ Nenhuma credencial fica no repositório: o `.env.example` lista só os nomes das
 
 O perfil `local` e os testes leem o mesmo `ports.env`. O guia traz os dois ambientes ao mesmo tempo, passo a passo.
 
-Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora.
+Nos perfis `worker` e `seal`, a `TimestampPort` usa a TSA do Compose nos dois ambientes, com a raiz da AC de teste de `.okei-local/pki/` como âncora. Ela fica no loopback, e a subida desses perfis no modo local leva `--okei.outbound.allow-loopback=true`.
 
 O `scripts/dev-credentials.sh` gera também a chave mestra do KMS local em `.okei-local/kms/master.key` (32 bytes, diretório 700 e arquivo 600), que nenhum contêiner usa e que o script nunca refaz. O keystore tem migrações e papéis próprios (`ks_migrator`, `ks_app` e `ks_maintainer`), criados na primeira subida do volume; o esquema, o KMS local, a WORM local, a destruição de chave e a reescrita diária estão em `docs/dev/keystore.md`. O HMAC da trilha e a cifra de campo e de imagem com as subchaves do signatário (`TrailHmac`, `FieldCrypto` e `ImageCrypto`, nos perfis `api`, `worker` e `seal`), com o formato v1, a AAD v1 e os limites, estão em `docs/dev/crypto.md`.
 

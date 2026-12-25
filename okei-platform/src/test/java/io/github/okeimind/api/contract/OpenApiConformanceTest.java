@@ -20,6 +20,7 @@ import contractbaits.UsageScopeBait;
 import contractbaits.WildcardBait;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.contract.MvcRoutes.Route;
+import io.github.okeimind.api.contract.TooManyRequestsContract.Origin;
 import io.github.okeimind.api.paging.Direction;
 import io.github.okeimind.api.paging.InvalidCursorException;
 import io.github.okeimind.api.paging.ListingDeclaration;
@@ -157,9 +158,8 @@ class OpenApiConformanceTest {
   private static final List<String> FIELD_REASONS =
       List.of("required", "too_short", "too_long", "out_of_range", "invalid_format");
 
-  /** Os outros motivos do 422: os da leitura do corpo, do {@code account_id} e das listagens. */
-  private static final Set<String> OTHER_REASONS =
-      Set.of("unknown_field", "duplicate_field", "duplicate_parameter");
+  /** Os outros motivos do 422, os da leitura do corpo. */
+  private static final Set<String> OTHER_REASONS = Set.of("unknown_field", "duplicate_field");
 
   /** Nomes em snake_case do texto que não são motivo: propriedades, parâmetros e códigos. */
   private static final Set<String> OTHER_NAMES =
@@ -245,6 +245,32 @@ class OpenApiConformanceTest {
         .at("/components/responses/" + name + "/description")
         .asString()
         .replaceAll("\\s+", " ");
+  }
+
+  /**
+   * O {@code account_id} repetido no contrato é o do código: 400 {@code bad_request} com {@code
+   * duplicate_parameter} no parâmetro e no 400, e o 422 não lista mais esse motivo.
+   */
+  @Test
+  void repeatedTargetAccountInTheContractIsABadRequest() {
+    var account = contract.root().at("/components/parameters/AccountId");
+
+    assertThat(account.path("name").asString()).isEqualTo("account_id");
+    assertThat(description(account))
+        .contains(
+            "repetido recebe 400 `bad_request` nomeando `account_id` com o motivo `"
+                + Paging.DUPLICATE_PARAMETER
+                + "`",
+            "422 `validation_failed` com o motivo `" + Paging.INVALID_FORMAT + "`");
+    assertThat(description(contract.root().at("/components/responses/BadRequest")))
+        .contains("`account_id` ou `limit` repetido", "`" + Paging.DUPLICATE_PARAMETER + "`");
+    assertThat(description(contract.root().at("/components/responses/ValidationFailed")))
+        .contains("No `account_id`, o motivo é")
+        .doesNotContain(Paging.DUPLICATE_PARAMETER);
+  }
+
+  private static String description(JsonNode node) {
+    return node.path("description").asString().replaceAll("\\s+", " ");
   }
 
   /**
@@ -349,7 +375,55 @@ class OpenApiConformanceTest {
     return refused.fields().stream().map(FieldViolation::field).toList();
   }
 
+  /** O 429 comum diz quando os cabeçalhos da credencial vêm e quando não vêm. */
+  @Test
+  void tooManyRequestsTellsWhenTheRateLimitHeadersCome() {
+    assertThat(responseText("TooManyRequests"))
+        .contains(
+            "O `Retry-After` vem em todo 429.",
+            "opcionais: vêm quando ela foi reconhecida",
+            "não vêm no 429 das falhas de autenticação repetidas nem no das rotas públicas");
+    for (String header : ContractConventions.RATE_LIMIT_HEADERS) {
+      var declared = contract.root().at("/components/responses/TooManyRequests/headers/" + header);
+      assertThat(description(declared)).startsWith("Só quando a credencial foi reconhecida");
+    }
+  }
+
   // Iscas do contrato quebrado
+
+  /** Sem o {@code required: false}, o contrato promete os três também a quem não os recebe. */
+  @Test
+  void tooManyRequestsWithARequiredOrMissingHeaderFails() {
+    List<String> credential =
+        List.of("Retry-After", "X-RateLimit-Limit", "X-RateLimit-Remaining", "X-RateLimit-Reset");
+    List<String> retryOnly = List.of("retry-after");
+    OpenApiContract required = contract.copy();
+    node(required, "/components/responses/TooManyRequests/headers/X-RateLimit-Reset")
+        .put("required", true);
+    OpenApiContract silent = contract.copy();
+    node(silent, "/components/responses/TooManyRequests/headers/X-RateLimit-Reset")
+        .remove("required");
+    OpenApiContract missing = contract.copy();
+    node(missing, "/components/responses/TooManyRequests/headers").remove("X-RateLimit-Reset");
+
+    assertThat(TooManyRequestsContract.problems(contract, Origin.CREDENTIAL, credential)).isEmpty();
+    for (Origin origin : List.of(Origin.AUTHENTICATION_FAILURES, Origin.PUBLIC_ROUTE)) {
+      assertThat(TooManyRequestsContract.problems(contract, origin, retryOnly)).isEmpty();
+      assertThat(TooManyRequestsContract.problems(contract, origin, credential)).hasSize(3);
+      for (OpenApiContract bait : List.of(required, silent)) {
+        assertThat(TooManyRequestsContract.problems(bait, origin, retryOnly))
+            .containsExactly(
+                "429 of " + origin + " lacks X-RateLimit-Reset, not declared optional");
+      }
+    }
+    assertThat(TooManyRequestsContract.problems(contract, Origin.CREDENTIAL, retryOnly)).hasSize(3);
+    assertThat(TooManyRequestsContract.problems(missing, Origin.CREDENTIAL, credential))
+        .containsExactly("429 does not declare X-RateLimit-Reset");
+    assertThat(ContractConventions.commonResponses(required))
+        .containsExactly("429 response with X-RateLimit-Reset not declared optional");
+    assertThat(ContractConventions.commonResponses(silent))
+        .containsExactly("429 response with X-RateLimit-Reset not declared optional");
+  }
 
   @Test
   void responseWithoutTheRateLimitHeadersFails() {

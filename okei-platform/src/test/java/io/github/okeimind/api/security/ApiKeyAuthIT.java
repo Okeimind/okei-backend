@@ -464,10 +464,8 @@ class ApiKeyAuthIT extends ApiTestBase {
   }
 
   @Test
-  void repeatedEmptyOrMalformedAccountIdIsAValidationFailureAfterAuthentication() {
+  void emptyOrMalformedAccountIdIsAValidationFailureAfterAuthentication() {
     Map<String, String> reasons = new LinkedHashMap<>();
-    reasons.put("?account_id=" + f.x1 + "&account_id=" + f.x1, "duplicate_parameter");
-    reasons.put("?account_id=" + f.x1 + "&account%5Fid=" + f.x2, "duplicate_parameter");
     reasons.put("?account_id=", "invalid_format");
     reasons.put("?account_id", "invalid_format");
     reasons.put("?account_id=not-a-uuid", "invalid_format");
@@ -496,6 +494,37 @@ class ApiKeyAuthIT extends ApiTestBase {
         http.raw("GET", "/v1/test/baits?account_id=%ZZ", "Authorization: " + bearer(f.xOrgKey));
     assertThat(raw).startsWith("HTTP/1.1 422 ").contains("\"field\":\"account_id\"");
     assertThat(http.raw("GET", "/v1/test/baits?account_id=%ZZ")).startsWith("HTTP/1.1 401 ");
+  }
+
+  /** Repetido, o parâmetro não diz qual conta vale: 400, e nem a primeira nem a última é usada. */
+  @Test
+  void repeatedAccountIdIsABadRequestAfterAuthentication() {
+    for (String query :
+        List.of(
+            "?account_id=" + f.x1 + "&account_id=" + f.x1,
+            "?account_id=" + f.x1 + "&account_id=" + f.x2,
+            "?account_id=" + f.x1 + "&account%5Fid=" + f.x2,
+            "?account_id=&account_id=" + f.x1)) {
+      for (Credential credential : List.of(f.xOrgKey, f.x1Key)) {
+        HttpResponse<String> response = http.get("/v1/test/baits" + query, bearer(credential));
+
+        assertThat(response.statusCode()).as(query).isEqualTo(400);
+        JsonNode error = json(response).get("error");
+        assertThat(error.get("code").asString()).as(query).isEqualTo("bad_request");
+        assertThat(error.get("fields").size()).as(query).isEqualTo(1);
+        JsonNode field = error.get("fields").get(0);
+        assertThat(field.get("field").asString()).as(query).isEqualTo("account_id");
+        assertThat(field.get("reason").asString()).as(query).isEqualTo("duplicate_parameter");
+        assertThat(response.body()).as(query).doesNotContain(f.x1.toString(), f.x2.toString());
+      }
+      assertThat(http.get("/v1/test/baits" + query, null).statusCode()).as(query).isEqualTo(401);
+      assertThat(http.get("/v1/test/baits" + query, bearer(f.x1Revoked)).statusCode())
+          .as(query)
+          .isEqualTo(401);
+      assertThat(http.get("/v1/test/baits" + query, bearer(f.xOffKey)).statusCode())
+          .as(query)
+          .isEqualTo(403);
+    }
   }
 
   // Teto de corpo antes da autenticação

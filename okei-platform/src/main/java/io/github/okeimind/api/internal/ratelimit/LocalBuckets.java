@@ -14,7 +14,8 @@ import org.jspecify.annotations.Nullable;
  * armazenamento fora do ar ou lento e sem vaga no executor. Cada balde usa a mesma política e o
  * mesmo relógio do balde global. Ele nasce com o último saldo que a instância viu dessa chave no
  * balde global ({@link #recordSeen}), ou cheio se ela não viu nenhum, e fica em memória até encher
- * de novo. O mapa tem teto de chaves: sem lugar para uma chave nova, {@link Decision.Full}.
+ * de novo. O mapa tem teto de chaves: sem lugar para uma chave nova, {@link Decision.Full}, e quem
+ * chama decide entre seguir sem limite e gastar do balde de transbordo ({@link #decideOverflow}).
  *
  * <p>As fichas gastas no balde local não chegam ao banco. Por isso o saldo visto depois delas não
  * substitui o local: o balde local fica com o saldo visto menos o que foi gasto só aqui e que o
@@ -33,6 +34,9 @@ public final class LocalBuckets {
   private final int maxKeys;
   private final TimeMeter clock;
   private final ConcurrentHashMap<Key, Entry> entries = new ConcurrentHashMap<>();
+
+  /** O balde de transbordo: fora do mapa e do teto, e nunca removido. */
+  private @Nullable Entry overflow;
 
   /** Vencimentos das chaves do mapa; também é a trava de quem põe e tira chave. */
   private final PriorityQueue<Due> dues = new PriorityQueue<>(Comparator.comparingLong(Due::at));
@@ -83,6 +87,21 @@ public final class LocalBuckets {
         }
       }
     }
+  }
+
+  /**
+   * Consome uma ficha do balde de transbordo, um só para todas as chaves sem lugar no mapa. Ele
+   * nasce cheio na primeira vez.
+   */
+  public synchronized Decision decideOverflow(long capacity, long perMinute) {
+    long now = clock.currentTimeNanos();
+    long perToken = NANOS_PER_MINUTE / perMinute;
+    Entry shared = overflow;
+    if (shared == null) {
+      shared = new Entry(capacity, perToken, now - capacity * perToken);
+      overflow = shared;
+    }
+    return shared.consume(now);
   }
 
   /** Chaves guardadas agora. */
@@ -141,7 +160,7 @@ public final class LocalBuckets {
     /** Sem ficha: espera até a próxima. */
     record Rejected(long nanosToNextToken) implements Decision {}
 
-    /** Sem lugar para a chave: a requisição segue sem limite. */
+    /** Sem lugar para a chave no mapa. */
     record Full() implements Decision {}
   }
 

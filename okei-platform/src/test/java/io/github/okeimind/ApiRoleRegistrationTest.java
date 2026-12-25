@@ -7,12 +7,14 @@ import io.github.okeimind.api.limits.RequestBodyLimitConfiguration;
 import io.github.okeimind.api.paging.PagingConfiguration;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
+import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
 import io.github.okeimind.api.ratelimit.RateLimitConfiguration;
 import io.github.okeimind.api.security.TargetAccountConfiguration;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import jakarta.servlet.Filter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -26,9 +28,11 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.env.Environment;
@@ -83,7 +87,7 @@ class ApiRoleRegistrationTest {
    */
   @Nested
   @ActiveProfiles("worker")
-  @Import({InMemoryKms.class, CompliantWormConfiguration.class})
+  @Import({InMemoryKms.class, CompliantWormConfiguration.class, TestOutbound.FixedLookup.class})
   class Worker extends RoleContext {
     Worker() {
       super("worker");
@@ -100,7 +104,7 @@ class ApiRoleRegistrationTest {
 
   @Nested
   @ActiveProfiles("seal")
-  @Import(InMemoryKms.class)
+  @Import({InMemoryKms.class, TestOutbound.FixedLookup.class})
   class Seal extends RoleContext {
     Seal() {
       super("seal");
@@ -189,11 +193,26 @@ class ApiRoleRegistrationTest {
               count(RateLimitConfiguration.class),
               CredentialRateLimiter.class,
               count(CredentialRateLimiter.class),
+              AuthFailureLimiter.class,
+              count(AuthFailureLimiter.class),
               RequestBodyLimitConfiguration.class,
               count(RequestBodyLimitConfiguration.class));
 
+      assertThat(context.containsBean("publicRouteLimitFilter")).as(role).isEqualTo(api());
       found.forEach((type, beans) ->
           assertThat(beans).as(role + " " + type.getSimpleName()).isEqualTo(api() ? 1 : 0));
+    }
+
+    /** O limite das rotas públicas roda depois do teto de corpo e antes da cadeia de segurança. */
+    @Test
+    void publicRouteLimitRunsBetweenTheBodyLimitAndTheSecurityChain() {
+      if (api()) {
+        FilterRegistrationBean<?> filter =
+            context.getBean("publicRouteLimitFilter", FilterRegistrationBean.class);
+        assertThat(filter.getOrder())
+            .isGreaterThan(RequestBodyLimitConfiguration.ORDER)
+            .isLessThan(SecurityFilterProperties.DEFAULT_FILTER_ORDER);
+      }
     }
 
     @Test

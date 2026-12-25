@@ -14,6 +14,10 @@ spring:
       - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
 
 server:
+  # Nenhum cabeçalho muda o endereço da conexão. Sem este valor, a detecção de plataforma do Spring
+  # Boot ligaria a válvula do Tomcat, que confia em toda rede privada. Quem lê o X-Forwarded-For é o
+  # ClientIpResolver, só dos proxies de okei.ratelimit.trusted-proxies.
+  forward-headers-strategy: none
   tomcat:
     accesslog:
       # O log de acesso grava a URL concreta, e o caminho /s/<token> leva o token do link.
@@ -31,6 +35,8 @@ logging:
     # O OnlineTSPSource grava em INFO o texto de estado devolvido pela TSA. A porta registra o
     # resultado por conta própria, sem esse texto.
     eu.europa.esig.dss.service.tsp.OnlineTSPSource: WARN
+    # Em DEBUG, o HttpClient da saída registra o host, o endereço, a URL e os cabeçalhos.
+    org.apache.hc: WARN
     # Em DEBUG, o cliente S3 registra cada requisição, com o bucket, a chave e a assinatura.
     software.amazon.awssdk: WARN
     # Em DEBUG, o Spring Security registra o caminho e a query string de cada requisição, por onde
