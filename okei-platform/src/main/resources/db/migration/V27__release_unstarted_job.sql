@@ -14,6 +14,22 @@
 --
 -- O lease vencido de um job que ninguém reivindicou de novo não impede a devolução: o token ainda é
 -- o da linha.
+--
+-- Passar a função ao app_queue exige de quem migra o SET sobre ele. Quem criou o papel na V6 já o
+-- tem. Se foi um superusuário que criou, a concessão é pré-condição do ambiente, e sem ela a
+-- migração falha aqui, antes de criar qualquer coisa. Um superusuário passa.
+
+DO $$
+BEGIN
+  IF NOT pg_catalog.pg_has_role(current_user, 'app_queue', 'SET') THEN
+    RAISE EXCEPTION 'role % lacks the SET option on role app_queue; grant it before this migration',
+      current_user
+      USING HINT = pg_catalog.format(
+        'GRANT app_queue TO %I WITH SET TRUE, INHERIT TRUE; see docs/dev/implantacao-das-migracoes.md',
+        current_user);
+  END IF;
+END
+$$;
 
 SET LOCAL ROLE app_migrator;
 

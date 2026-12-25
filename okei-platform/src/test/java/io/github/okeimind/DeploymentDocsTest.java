@@ -122,7 +122,8 @@ class DeploymentDocsTest {
       }
     }
     assertThat(section(guide, "## Quando a migração falha"))
-        .contains("permission denied to set role", "GRANT <papel> TO <administrador> WITH SET");
+        .contains("permission denied to set role", "GRANT <papel> TO <administrador> WITH SET")
+        .contains("role <administrador> lacks the SET option on role app_queue; grant it before");
   }
 
   /**
