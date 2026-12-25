@@ -347,6 +347,7 @@ class ContractCompatibilityTest {
     String order = CREATE + "/properties/signing_order";
     String create = "POST /v1/envelopes (createEnvelope): ";
     String envelope = "GET /v1/envelopes/{id} (getEnvelope): Envelope";
+    String answered = ENVELOPE + "/properties/signing_order";
     Consumer<OpenApiContract> textOrInteger = members(order, "oneOf", "string", "integer");
     return Stream.of(
         new Case(
@@ -362,9 +363,25 @@ class ContractCompatibilityTest {
             "GET /v1/events/{id} (getEvent): security changed",
             c -> {
               ArrayNode security = node(c, GET_EVENT).putArray("security");
-              security.addObject();
+              security.addObject().putArray("other");
               security.addObject().putArray("bearer");
             }),
+        new Case(
+            "operação com credencial que passa a aceitar pedido sem ela",
+            c -> {},
+            c -> {
+              ArrayNode security = node(c, GET_EVENT).putArray("security");
+              security.addObject().putArray("bearer");
+              security.addObject();
+            },
+            "GET /v1/events/{id} (getEvent): security now accepts a request without a credential",
+            c -> node(c, GET_EVENT).putArray("security").addObject().putArray("bearer")),
+        new Case(
+            "contrato inteiro que passa a aceitar pedido sem credencial",
+            c -> {},
+            c -> array(c, "/security").addObject(),
+            "GET /v1/events/{id} (getEvent): security now accepts a request without a credential",
+            c -> array(c, "/security").addObject().putArray("other")),
         new Case(
             "operação pública que passa a pedir credencial",
             c -> node(c, GET_EVENT).putArray("security"),
@@ -429,6 +446,25 @@ class ContractCompatibilityTest {
             members(order, "anyOf", "string"),
             create + "EnvelopeCreate.signing_order anyOf no longer accepts one of its members",
             members(order, "anyOf", "number", "integer", "string")),
+        new Case(
+            "oneOf da resposta em outra ordem",
+            c -> kinds(c, answered, "a", "b"),
+            c -> kinds(c, answered, "b", "c"),
+            envelope + ".signing_order oneOf[0].kind may answer the new [\"c\"]",
+            c -> kinds(c, answered, "b", "a")),
+        new Case(
+            "alternativas da resposta em outra ordem, com outro texto e mais estreitas",
+            members(answered, "anyOf", "string", "integer"),
+            c -> {
+              members(answered, "anyOf", "integer", "string").accept(c);
+              ((ObjectNode) array(c, answered + "/anyOf").get(0)).put("type", "number");
+            },
+            envelope + ".signing_order anyOf[1] type changed from [integer] to [number]",
+            c -> {
+              members(answered, "anyOf", "integer", "string").accept(c);
+              array(c, answered + "/anyOf")
+                  .forEach(m -> ((ObjectNode) m).put("description", "Ordem.").put("maximum", 9));
+            }),
         new Case(
             "oneOf da resposta com alternativa a mais",
             members(ENVELOPE + "/properties/signing_order", "oneOf", "string", "integer"),

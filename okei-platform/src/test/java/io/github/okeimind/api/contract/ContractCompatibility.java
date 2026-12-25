@@ -63,6 +63,9 @@ final class ContractCompatibility {
   private static final Set<String> UPPER_BOUNDS =
       Set.of("maxLength", "maximum", "exclusiveMaximum", "maxItems", "maxProperties");
 
+  /** A forma de autenticar que não exige nada: com ela, a operação é pública. */
+  private static final JsonNode NO_CREDENTIAL = JsonNodeFactory.instance.objectNode();
+
   private final ResolvedContract before;
   private final ResolvedContract after;
   private Set<Break> breaks = new LinkedHashSet<>();
@@ -182,19 +185,25 @@ final class ContractCompatibility {
     JsonNode newSecurity = now.node().path("security");
     Set<JsonNode> accepted =
         alternatives(newSecurity.isMissingNode() ? after.root().path("security") : newSecurity);
-    if (!accepted.containsAll(
-        alternatives(oldSecurity.isMissingNode() ? before.root().path("security") : oldSecurity))) {
+    Set<JsonNode> known =
+        alternatives(oldSecurity.isMissingNode() ? before.root().path("security") : oldSecurity);
+    if (!accepted.containsAll(known)) {
       report(place.at("security"), "changed");
+    } else if (accepted.contains(NO_CREDENTIAL) && !known.contains(NO_CREDENTIAL)) {
+      report(place.at("security"), "now accepts a request without a credential");
     }
     parameters(old, now, place);
   }
 
-  /** As formas de autenticar, cada uma suficiente. A lista vazia é a operação sem autenticação. */
+  /**
+   * As formas de autenticar, cada uma suficiente. A lista vazia é a operação sem autenticação, o
+   * mesmo que a forma sem exigência ({@code {}}).
+   */
   private static Set<JsonNode> alternatives(JsonNode security) {
     Set<JsonNode> alternatives = new LinkedHashSet<>();
     security.forEach(alternatives::add);
     if (alternatives.isEmpty()) {
-      alternatives.add(JsonNodeFactory.instance.objectNode());
+      alternatives.add(NO_CREDENTIAL);
     }
     return alternatives;
   }
@@ -420,8 +429,12 @@ final class ContractCompatibility {
           report(place.at(" " + key), "changed its members");
           return;
         }
-        for (int i = 0; i < old.size(); i++) {
-          schema(side, old.get(i), now.get(i), place.at(" " + key + "[" + i + "]"));
+        if (key.equals("allOf")) {
+          for (int i = 0; i < old.size(); i++) {
+            schema(side, old.get(i), now.get(i), place.at(" " + key + "[" + i + "]"));
+          }
+        } else {
+          answers(old, now, place.at(" " + key));
         }
       }
       default -> unknown(union(TEXT, SCHEMA_TEXT), key, old, now, place.at(" "));
@@ -443,7 +456,10 @@ final class ContractCompatibility {
     }
     for (JsonNode member : changed) {
       JsonNode current =
-          left.stream().filter(candidate -> accepts(member, candidate)).findFirst().orElse(null);
+          left.stream()
+              .filter(candidate -> accepts(Side.REQUEST, member, candidate))
+              .findFirst()
+              .orElse(null);
       if (current == null) {
         report(place, "no longer accepts one of its members");
       } else {
@@ -456,12 +472,40 @@ final class ContractCompatibility {
     }
   }
 
+  /**
+   * As alternativas da resposta, tantas quantas antes: a ordem não conta. Cada uma é comparada com
+   * a que ainda não tem par e a atende; se nenhuma atende, com a primeira que sobra, para a
+   * mensagem dizer o que mudou.
+   */
+  private void answers(JsonNode old, JsonNode now, Place place) {
+    List<JsonNode> left = new ArrayList<>();
+    now.forEach(left::add);
+    Map<Integer, JsonNode> changed = new LinkedHashMap<>();
+    for (int i = 0; i < old.size(); i++) {
+      if (!left.remove(old.get(i))) {
+        changed.put(i, old.get(i));
+      }
+    }
+    changed
+        .values()
+        .removeIf(member -> {
+          JsonNode current =
+              left.stream()
+                  .filter(candidate -> accepts(Side.RESPONSE, member, candidate))
+                  .findFirst()
+                  .orElse(null);
+          return current != null && left.remove(current);
+        });
+    changed.forEach((index, member) ->
+        schema(Side.RESPONSE, member, left.removeFirst(), place.at("[" + index + "]")));
+  }
+
   /** Compara à parte, para achar o par de um membro sem registrar as tentativas. */
-  private boolean accepts(JsonNode old, JsonNode now) {
+  private boolean accepts(Side side, JsonNode old, JsonNode now) {
     Set<Break> found = breaks;
     breaks = new LinkedHashSet<>();
     try {
-      schema(Side.REQUEST, old, now, new Place(Set.of(), ""));
+      schema(side, old, now, new Place(Set.of(), ""));
       return breaks.isEmpty();
     } finally {
       breaks = found;
