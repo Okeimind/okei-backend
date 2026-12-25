@@ -48,12 +48,16 @@ enum Deployment {
     boolean localEnvironment = LOCAL_NAMES.contains(environment);
     boolean localProfile = profiles.stream().anyMatch(LOCAL_NAMES::contains);
     if (localEnvironment != localProfile) {
+      // A saída de um ambiente implantado vem primeiro: completar o par ligaria o modo local nele.
       throw new StartupRefusedException(
-          "the local mode needs the local or test profile in "
-              + PROFILES_PROPERTY
+          ENVIRONMENT_PROPERTY
               + " and "
+              + PROFILES_PROPERTY
+              + " disagree about the local mode. Outside a development machine, give "
               + ENVIRONMENT_PROPERTY
-              + " set to local or test, together");
+              + " a name other than local and test, and activate neither profile. Only a"
+              + " development machine runs the local mode, with the local or test profile and one"
+              + " of the two names");
     }
     if (localEnvironment) {
       return LOCAL;
