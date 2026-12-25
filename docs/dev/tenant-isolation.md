@@ -256,7 +256,11 @@ Nenhum papel de runtime tem `DELETE`, nem `UPDATE` em segredo, escopo, prazo, no
 
 O `created_by` referencia a própria tabela pela chave composta `(created_by, organization_id, environment)`, então quem criou é sempre da mesma organização e do mesmo ambiente; outro id é recusado com `23503`. A conferência da chave não passa pela RLS, e a credencial de organização que age numa conta grava o próprio id, embora o escopo da conta não veja a linha dela. Por SQL direto, o escopo da conta lê esse id na coluna. Ele é só um identificador: não autentica, e o `key_id` e o hash de quem criou continuam fora do alcance. A leitura da API não o mostra a quem não vê quem criou. Apagar a credencial que criou leva a coluna a nulo e deixa o resto da linha igual.
 
-A migração pega a trava exclusiva da tabela, e a autenticação espera enquanto isso. Ela desiste em 2 segundos se a trava não vier; aplique de novo com menos carga.
+O grant diz quais colunas o `app_api` grava, e não quais valores. Quem tem a credencial de banco dele e escreve SQL direto insere uma credencial com qualquer prazo, ou sem prazo, e com qualquer escopo que o nível dela aceita: não passar do escopo e do prazo de quem cria é regra da aplicação. O `CredentialGrantsIT` grava assim, como `app_api`, uma credencial sem prazo em cada nível. O que segura isso é a custódia da credencial de banco, a política da aplicação e a trilha de auditoria.
+
+A migração para as gravações na tabela a partir da criação do gatilho. A partir da alteração da tabela, para também as leituras, e com elas a autenticação que não sai do cache, até o `COMMIT`: o índice único, a conferência da chave nova e o índice de `created_by` rodam com a trava exclusiva. A estimativa é de décimos de segundo com dezenas de milhares de credenciais e de poucos segundos com um milhão; ainda não há medida.
+
+O `lock_timeout` de 2 segundos limita a espera para pegar cada trava, e não o tempo em que ela fica presa. São duas esperas, a do gatilho e a da alteração, e somadas elas podem passar de 2 segundos. Se uma delas vencer o prazo, a migração falha inteira e nada fica aplicado; aplique de novo com menos carga.
 
 ## Tabelas do envelope
 
