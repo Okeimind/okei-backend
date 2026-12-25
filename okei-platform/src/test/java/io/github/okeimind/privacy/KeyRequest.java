@@ -18,6 +18,9 @@ record KeyRequest(int partition, long arrived, long nanos, @Nullable String fail
   /** O servidor desistiu de esperar a trava, no {@code lock_timeout}. */
   static final String LOCK_TIMEOUT = "55P03";
 
+  /** Nenhuma conexão do pool ficou livre a tempo. */
+  static final String NO_CONNECTION = "sem conexão";
+
   /**
    * As falhas de trava de uma partição: os pedidos feitos a ela, quantos falharam e o tempo entre a
    * chegada do primeiro e a do último que falhou, em segundos.

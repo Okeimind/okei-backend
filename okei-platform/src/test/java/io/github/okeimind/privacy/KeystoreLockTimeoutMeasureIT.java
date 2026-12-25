@@ -6,13 +6,19 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.privacy.KeyRequest.LockTimeouts;
+import io.github.okeimind.privacy.RewriteImpact.SignerWait;
 import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
 import io.github.okeimind.shared.PoolTimeouts;
+import io.micrometer.core.instrument.Timer;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.Connection;
+import java.sql.ResultSet;
+import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -20,7 +26,9 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Queue;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ExecutorService;
@@ -29,6 +37,7 @@ import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -41,7 +50,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * lock_timeout} e com {@code statement_timeout} de 30 s, que espera a trava. O ritmo não baixa
  * quando o banco demora, para a fila do pool entrar na conta. Em paralelo, chaves são destruídas,
  * num pool próprio como o de outro processo, e a conferência das lápides lê páginas inteiras. A
- * falha de trava sai contada por partição, contra os pedidos feitos a ela.
+ * falha de trava sai contada por partição, contra os pedidos feitos a ela. Cada leitura do primeiro
+ * pool é um signatário, que recusado espera o {@code Retry-After} e repete. São {@value #ROUNDS}
+ * rodadas, e cada uma sai comparada com os três limites do que o cliente percebe ({@link
+ * RewriteImpact}).
  *
  * <p>O volume é o de {@code okei.keystore.load.rows}. O resultado vai para {@code
  * target/keystore-lock-timeout.txt}, e os tempos são registro. O teste só exige que a rodada
@@ -57,6 +69,15 @@ class KeystoreLockTimeoutMeasureIT {
   private static final int READ_KEYS = 200;
 
   private static final int DOOMED_KEYS = 600;
+
+  /** A duração da reescrita varia muito de uma rodada para outra. */
+  private static final int ROUNDS = 3;
+
+  /** O que o {@code api} pede a quem recebe 503 por causa do banco. */
+  private static final Duration RETRY_AFTER = Duration.ofSeconds(1);
+
+  /** Teto das repetições de um signatário: passa de qualquer reescrita já medida. */
+  private static final int MOST_REFUSALS = 30;
 
   /** Servidor com {@code fsync}, como o do keystore; o padrão do Testcontainers o desliga. */
   @Container
@@ -88,63 +109,111 @@ class KeystoreLockTimeoutMeasureIT {
         HikariDataSource destroys = pool(keystore, "");
         HikariDataSource bulk = pool(keystore, "");
         HikariDataSource maintainer = pool(keystore, "ks_maintainer", "")) {
+      Duration lockTimeout = lockTimeout(failsFast);
       AtomicBoolean running = new AtomicBoolean(true);
       Collection<KeyRequest> fast = new ConcurrentLinkedQueue<>();
+      Collection<KeyRequest> repeated = new ConcurrentLinkedQueue<>();
+      Collection<SignerWait> signers = new ConcurrentLinkedQueue<>();
       Collection<KeyRequest> slow = new ConcurrentLinkedQueue<>();
       Collection<KeyRequest> writes = new ConcurrentLinkedQueue<>();
       Collection<KeyRequest> destructions = new ConcurrentLinkedQueue<>();
       Collection<KeyRequest> pages = new ConcurrentLinkedQueue<>();
+      List<MeasuredRound> rounds = new ArrayList<>();
       try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
-        executor.submit(() -> arrivals(executor, running, rate, () -> read(failsFast, fast)));
-        executor.submit(() -> arrivals(executor, running, rate, () -> read(waits, slow)));
+        executor.submit(() ->
+            arrivals(executor, running, rate, () -> sign(failsFast, fast, repeated, signers)));
+        executor.submit(
+            () -> arrivals(executor, running, rate, () -> slow.add(read(waits, anyKey()))));
         executor.submit(() ->
             arrivals(executor, running, Math.max(1, rate / 10), () -> write(failsFast, writes)));
         executor.submit(() ->
             arrivals(
                 executor, running, Math.max(1, rate / 2), () -> destroy(destroys, destructions)));
         executor.submit(() -> expected(() -> bulkReads(bulk, running, pages)));
-        TimeUnit.SECONDS.sleep(3);
-        fast.clear();
-        slow.clear();
-        writes.clear();
-        destructions.clear();
-
-        long started = System.nanoTime();
-        KeystoreRewrite.Round round;
         try {
-          round =
-              new KeystoreRewrite(
-                      maintainer,
-                      Clock.systemUTC(),
-                      new SimpleMeterRegistry(),
-                      KeystoreRewrite.DEFAULT_LOCK_TIMEOUT)
-                  .rewriteNow();
+          for (int i = 0; i < ROUNDS; i++) {
+            TimeUnit.SECONDS.sleep(3);
+            rounds.add(rewrite(maintainer));
+          }
         } finally {
           running.set(false);
         }
-        double seconds = (System.nanoTime() - started) / 1e9;
-
+      }
+      // Só depois de o executor fechar: o último signatário recusado ainda repete a leitura
+      for (MeasuredRound round : rounds) {
         line(
             "rodada da reescrita com o ciclo de WAL: %.1f s; %d de 16 partições; carga %.1f",
-            seconds, round.rewritten().size(), load());
-        assertThat(round.rewritten()).isNotEmpty();
+            (round.ended() - round.started()) / 1e9, round.rewriteSeconds().size(), round.load());
+        List<KeyRequest> reads = round.of(fast);
+        describe("leituras com os prazos do papel", reads);
+        describe("leituras repetidas pelo signatário recusado", round.of(repeated));
+        describe("leituras que esperam a trava", round.of(slow));
+        describe("chaves novas com os prazos do papel", round.of(writes));
+        describe("destruições com os prazos do papel", round.of(destructions));
+        describe("páginas de 10.000 chaves presentes, com repetição", round.of(pages));
+        report.addAll(
+            RewriteImpact.of(
+                    Stream.concat(reads.stream(), round.of(repeated).stream()).toList(),
+                    signers.stream().filter(signer -> round.during(signer.arrived())).toList(),
+                    round.rewriteSeconds(),
+                    lockTimeout)
+                .lines(KeystoreRewrite.MIN_INTERVAL));
+        assertThat(round.rewriteSeconds()).isNotEmpty();
+        assertThat(reads).isNotEmpty();
+        assertThat(round.of(writes)).isNotEmpty();
+        assertThat(round.of(destructions)).isNotEmpty();
       }
-      describe("leituras com os prazos do papel", fast);
-      describe("leituras que esperam a trava", slow);
-      describe("chaves novas com os prazos do papel", writes);
-      describe("destruições com os prazos do papel", destructions);
-      describe("páginas de 10.000 chaves presentes, com repetição", pages);
       assertThat(unexpected).isEmpty();
-      for (Collection<KeyRequest> requests : List.of(fast, writes, destructions)) {
+      for (Collection<KeyRequest> requests : List.of(fast, repeated, writes, destructions)) {
         assertThat(requests)
-            .isNotEmpty()
             .extracting(KeyRequest::failure)
-            .isSubsetOf(null, KeyRequest.LOCK_TIMEOUT, "sem conexão");
+            .isSubsetOf(null, KeyRequest.LOCK_TIMEOUT, KeyRequest.NO_CONNECTION);
       }
       assertThat(pages).isNotEmpty().allSatisfy(page -> assertThat(page.failure()).isNull());
     } finally {
       Files.createDirectories(REPORT.getParent());
       Files.writeString(REPORT, String.join("\n", report) + "\n");
+    }
+  }
+
+  /** Uma rodada da reescrita, no relógio dos pedidos, e a duração de cada partição reescrita. */
+  private record MeasuredRound(
+      long started, long ended, Map<Integer, Double> rewriteSeconds, double load) {
+
+    boolean during(long arrived) {
+      return arrived - started >= 0 && arrived - ended <= 0;
+    }
+
+    List<KeyRequest> of(Collection<KeyRequest> requests) {
+      return requests.stream().filter(request -> during(request.arrived())).toList();
+    }
+  }
+
+  private static MeasuredRound rewrite(HikariDataSource maintainer) {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    KeystoreRewrite rewrite =
+        new KeystoreRewrite(
+            maintainer, Clock.systemUTC(), registry, KeystoreRewrite.DEFAULT_LOCK_TIMEOUT);
+    long started = System.nanoTime();
+    rewrite.rewriteNow();
+    long ended = System.nanoTime();
+    Map<Integer, Double> seconds = new TreeMap<>();
+    for (Timer timer : registry.find(KeystoreRewrite.DURATION_METRIC).timers()) {
+      String partition = timer.getId().getTag(KeystoreRewrite.PARTITION_TAG);
+      seconds.put(Integer.valueOf(partition), timer.totalTime(TimeUnit.SECONDS));
+    }
+    return new MeasuredRound(started, ended, seconds, load());
+  }
+
+  /** O prazo que o papel recebeu da migração, e não o que o teste espera. */
+  private static Duration lockTimeout(HikariDataSource pool) throws SQLException {
+    try (Connection connection = pool.getConnection();
+        Statement statement = connection.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT setting::bigint FROM pg_settings WHERE name = 'lock_timeout'")) {
+      result.next();
+      return Duration.ofMillis(result.getLong(1));
     }
   }
 
@@ -168,19 +237,48 @@ class KeystoreLockTimeoutMeasureIT {
     }
   }
 
-  private void read(HikariDataSource pool, Collection<KeyRequest> requests) {
+  /**
+   * Um signatário: lê a chave e, recusado, espera o {@code Retry-After} e lê a mesma chave de novo.
+   * A falta de conexão também é 503 para ele, e aqui só a reescrita a causa.
+   */
+  private void sign(
+      HikariDataSource pool,
+      Collection<KeyRequest> first,
+      Collection<KeyRequest> repeated,
+      Collection<SignerWait> signers) {
+    SignerKey key = anyKey();
+    KeyRequest request = read(pool, key);
+    first.add(request);
+    long arrived = request.arrived();
+    List<String> refusals = new ArrayList<>();
+    while (request.failure() != null && refusals.size() < MOST_REFUSALS) {
+      refusals.add(request.failure());
+      LockSupport.parkNanos(RETRY_AFTER.toNanos());
+      request = read(pool, key);
+      repeated.add(request);
+    }
+    signers.add(new SignerWait(key.partition(), arrived, List.copyOf(refusals)));
+  }
+
+  private record SignerKey(int partition, UUID ref) {}
+
+  private SignerKey anyKey() {
     int partition = ThreadLocalRandom.current().nextInt(KeyRequest.PARTITIONS);
     List<UUID> candidates = keys.get(partition);
-    UUID key = candidates.get(ThreadLocalRandom.current().nextInt(candidates.size()));
-    timed(partition, requests, () -> new JdbcSignerKeyRepository(pool).signerKey(key));
+    return new SignerKey(
+        partition, candidates.get(ThreadLocalRandom.current().nextInt(candidates.size())));
+  }
+
+  private static KeyRequest read(HikariDataSource pool, SignerKey key) {
+    return timed(key.partition(), () -> new JdbcSignerKeyRepository(pool).signerKey(key.ref()));
   }
 
   private static void write(HikariDataSource pool, Collection<KeyRequest> requests) {
     StoredSignerKey key =
         new StoredSignerKey(
             UUID.randomUUID(), UUID.randomUUID(), KeyEnvironment.PRODUCTION, new byte[60], 1);
-    timed(
-        -1, requests, () -> new JdbcSignerKeyRepository(pool).insertSignerKey(key, Instant.now()));
+    requests.add(
+        timed(-1, () -> new JdbcSignerKeyRepository(pool).insertSignerKey(key, Instant.now())));
   }
 
   private void destroy(HikariDataSource pool, Collection<KeyRequest> requests) {
@@ -190,10 +288,12 @@ class KeystoreLockTimeoutMeasureIT {
       throw new IllegalStateException("no key left to destroy in the partition");
     }
     Tombstone tombstone = new Tombstone(key, Instant.now(), DestructionReason.values()[0]);
-    timed(
-        partition,
-        requests,
-        () -> assertThat(new JdbcSignerKeyRepository(pool).destroy(tombstone, () -> {})).isTrue());
+    requests.add(
+        timed(
+            partition,
+            () ->
+                assertThat(new JdbcSignerKeyRepository(pool).destroy(tombstone, () -> {}))
+                    .isTrue()));
   }
 
   private void bulkReads(
@@ -204,20 +304,20 @@ class KeystoreLockTimeoutMeasureIT {
       page.add(UUID.randomUUID());
     }
     while (running.get()) {
-      timed(-1, requests, () -> new JdbcSignerKeyRepository(pool).presentKeys(page));
+      requests.add(timed(-1, () -> new JdbcSignerKeyRepository(pool).presentKeys(page)));
     }
   }
 
-  private static void timed(int partition, Collection<KeyRequest> requests, Runnable call) {
+  private static KeyRequest timed(int partition, Runnable call) {
     long arrived = System.nanoTime();
     String failure = null;
     try {
       call.run();
     } catch (KeystoreAccessException e) {
       String state = e.sqlState();
-      failure = state.equals(KeystoreAccessException.UNKNOWN) ? "sem conexão" : state;
+      failure = state.equals(KeystoreAccessException.UNKNOWN) ? KeyRequest.NO_CONNECTION : state;
     }
-    requests.add(new KeyRequest(partition, arrived, System.nanoTime() - arrived, failure));
+    return new KeyRequest(partition, arrived, System.nanoTime() - arrived, failure);
   }
 
   private void describe(String title, Collection<KeyRequest> requests) {

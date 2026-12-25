@@ -67,4 +67,6 @@ Por isso o job é entregue pelo menos uma vez, e todo tratador precisa ser idemp
 
 A reescrita diária do keystore prende uma partição por vez. A leitura, a gravação e a destruição de uma chave dessa partição falham em 1 s com o SQLSTATE 55P03, em vez de esperar a reescrita inteira. No `api`, isso é o mesmo 503 com `Retry-After`; no `worker` e no `seal`, o job é repetido.
 
+Cada partição é reescrita uma vez a cada 23 h ou mais. Há um limite: enquanto uma transação longa do keystore ainda enxerga chaves destruídas, a reescrita da partição delas não conta como feita e é repetida a cada nova tentativa (`okei.keystore.rewrite.retry-interval`, padrão de 15 min). Cada repetição prende a partição de novo, e as leituras dela voltam a receber 503. O `okei.keystore.rewrite.incomplete` conta essas repetições por partição; a saída é encerrar a transação.
+
 As leituras em massa das lápides e das chaves presentes vão em páginas de 10.000, para cada consulta caber no prazo do `ks_app`. Uma página de chaves toca todas as partições, e a que encontra uma presa é repetida.
