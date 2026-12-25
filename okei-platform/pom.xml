@@ -170,6 +170,13 @@
       <version>${project.version}</version>
       <scope>test</scope>
     </dependency>
+    <!-- Processo do selo. Só em test, para comparar o texto do registro dele com a JCS do shared -->
+    <dependency>
+      <groupId>io.github.okeimind</groupId>
+      <artifactId>okei-seal-signer</artifactId>
+      <version>${project.version}</version>
+      <scope>test</scope>
+    </dependency>
     <!-- YAML: o Spring Boot lê o application.yml com ele e o CiWorkflowTest e o
          LocalEnvironmentFilesTest leem os workflows e o compose.yaml. Declarado direto, com a
          versão do BOM do Spring Boot. Fica em runtime e não em test: em test ele sairia do jar

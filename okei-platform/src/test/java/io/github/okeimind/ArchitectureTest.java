@@ -295,6 +295,7 @@ class ArchitectureTest {
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             // O okei-devtools entra só em escopo test e não é código de produção.
             .withImportOption(location -> !location.contains("/io/github/okeimind/devtools/"))
+            .withImportOption(new SealSignerArtifact())
             .importPackages(ROOT);
   }
 
@@ -2353,6 +2354,10 @@ class ArchitectureTest {
     assertThat(production.contain(OkeiApplication.class)).isTrue();
     assertThat(production.contain(ArchitectureTest.class)).isFalse();
     assertThat(production.containPackage("io.github.okeimind.devtools")).isFalse();
+    // O assinante roda noutro processo; o okei-platform não tem classe no pacote dele.
+    assertThat(production.containPackage("io.github.okeimind.sealing.signer")).isFalse();
+    assertThat(new ClassFileImporter().importPackages("io.github.okeimind.sealing.signer"))
+        .isNotEmpty();
     assertThat(production.stream().map(JavaClass::getPackageName))
         .noneMatch(name -> name.startsWith(FIXTURES));
   }

@@ -72,6 +72,7 @@ class TimestampSourceRuleTest {
             .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
             // O okei-devtools entra só em escopo test e não é código de produção.
             .withImportOption(location -> !location.contains("/io/github/okeimind/devtools/"))
+            .withImportOption(new SealSignerArtifact())
             .importPackages("io.github.okeimind");
     assertThat(production.contain("io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter"))
         .isTrue();

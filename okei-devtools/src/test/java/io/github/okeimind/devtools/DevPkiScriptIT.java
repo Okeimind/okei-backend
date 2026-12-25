@@ -225,7 +225,7 @@ class DevPkiScriptIT {
     assertThat(result.exit()).isEqualTo(1);
     assertThat(result.output())
         .contains("mais antigo que os fontes do módulo")
-        .contains("./mvnw -pl okei-devtools package");
+        .contains("./mvnw -pl okei-devtools -am package");
     assertThat(copy.resolve(".okei-local")).doesNotExist();
   }
 
