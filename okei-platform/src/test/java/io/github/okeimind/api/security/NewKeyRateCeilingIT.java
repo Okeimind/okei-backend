@@ -28,13 +28,14 @@ import org.springframework.test.context.TestPropertySource;
  * no IPv4, em 5 no IPv6 e em 7 no {@code key_id}, pelo servidor real e com o banco: quem troca de
  * rede de 64 bits a cada requisição cria no máximo 5 linhas da classe, a chave que já tem linha
  * continua no seu balde, e o lugar volta um minuto depois. O que decide o IPv6 novo acima do teto,
- * o balde do bloco dele, fica com o {@link PrefixBucketAttackIT}; aqui, as redes são de um bloco.
- * Os tempos do limitador ficam em 5 s: no prazo de produção, uma parada da máquina levaria a
- * requisição ao balde local, sem passar pelo teto.
+ * o balde do bloco dele, fica com o {@link PrefixBucketAttackIT}; aqui, as redes são de um bloco, e
+ * o fator é 16, para esgotá-lo com menos requisições. Os tempos do limitador ficam em 5 s: no prazo
+ * de produção, uma parada da máquina levaria a requisição ao balde local, sem passar pelo teto.
  */
 @Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
     properties = {
+      "okei.ratelimit.prefix-bucket-factor=16",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv4=4",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv4=4",

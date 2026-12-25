@@ -29,7 +29,7 @@ class AddressRateLimitPropertiesTest {
     assertThat(defaults.maxNewBucketsPerMinuteOf(routeClass))
         .isEqualTo(new NewBucketsPerMinute(1_000, 1_000));
     assertThat(defaults.prefixBucketMaxKeysOf(routeClass)).isEqualTo(10_000);
-    assertThat(defaults.prefixBucketFactor()).isEqualTo(16);
+    assertThat(defaults.prefixBucketFactor()).isEqualTo(64);
   }
 
   @Test
@@ -126,7 +126,7 @@ class AddressRateLimitPropertiesTest {
   /** Os padrões, com as faixas e o prefixo dados. */
   static AddressRateLimitProperties with(List<String> trustedProxies, int ipv6Prefix) {
     return new AddressRateLimitProperties(
-        trustedProxies, ipv6Prefix, 16, Map.of(), bound(Map.of()).authFailures());
+        trustedProxies, ipv6Prefix, 64, Map.of(), bound(Map.of()).authFailures());
   }
 
   static AddressRateLimitProperties bound(Map<String, String> properties) {

@@ -51,7 +51,13 @@ final class ClassLimiters {
    */
   PrefixBuckets prefixes(
       BucketKeys keys, BucketClass bucketClass, PerMinutePolicy policy, int maxKeys) {
-    return new PrefixBuckets(keys, bucketClass, policy, new LocalBuckets(maxKeys, clock), signals);
+    return new PrefixBuckets(
+        keys,
+        bucketClass,
+        policy,
+        new LocalBuckets(maxKeys, clock),
+        new PrefixNetworks(clock),
+        signals);
   }
 
   private ClassLimiter create(

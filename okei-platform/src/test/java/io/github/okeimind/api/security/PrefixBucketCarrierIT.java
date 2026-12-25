@@ -8,8 +8,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * A operadora móvel, que dá uma rede de 64 bits a cada aparelho: com o teto de linhas novas cheio,
- * trezentos aparelhos novos do mesmo bloco passam, juntos, até 16 vezes a cota da classe, com ou
- * sem um ataque vindo de outro bloco.
+ * trezentos aparelhos novos do mesmo bloco passam, juntos, até a cota do bloco, com ou sem um
+ * ataque vindo de outro bloco.
  */
 class PrefixBucketCarrierIT extends PrefixBucketTestBase {
 
@@ -29,7 +29,7 @@ class PrefixBucketCarrierIT extends PrefixBucketTestBase {
 
   @ParameterizedTest
   @EnumSource
-  void devicesOfACarrierShareSixteenTimesTheQuota(Route route) {
+  void devicesOfACarrierShareTheQuotaOfTheBlock(Route route) {
     int quota = route.blockQuota();
 
     assertThat(served(route, CARRIER, DEVICES)).isEqualTo(Math.min(DEVICES, quota));

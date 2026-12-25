@@ -1,12 +1,16 @@
 package io.github.okeimind.api.ratelimit;
 
+import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import java.util.Objects;
 
 /**
  * Limite de uma classe por endereço do cliente: o balde do endereço, com a política da classe e o
- * teto de linhas novas da família dele. Acima do teto, o IPv4 novo tem o destino da classe ({@link
- * BucketClass#whenFull()}), e o IPv6 novo gasta do balde do bloco dele ({@link PrefixBuckets}), que
- * só passa ao destino da classe sem lugar para o bloco. O {@link #toString()} não mostra nada.
+ * teto de linhas novas da família dele. O IPv6 gasta também do balde do bloco dele ({@link
+ * PrefixBuckets}) e só passa com os dois, também quando o banco não decide. Acima do teto de
+ * linhas, o IPv4 novo tem o destino da classe ({@link BucketClass#whenFull()}), e o IPv6 novo passa
+ * só com o bloco. Sem lugar para o bloco no mapa, decide o balde do endereço ou, sem linha para
+ * ele, o destino da classe. O {@link #toString()} não mostra nada.
  */
 final class AddressLimiter {
 
@@ -37,17 +41,35 @@ final class AddressLimiter {
     return limiter.deadline();
   }
 
-  /** Consome uma ficha do balde do endereço até {@code deadlineNanos} e diz se passa. */
+  /**
+   * Consome uma ficha do balde do endereço até {@code deadlineNanos} e diz se passa. O IPv6 precisa
+   * também de uma ficha do balde do bloco dele, reservada antes: o bloco sem ficha recusa sem
+   * consultar o banco, e a reserva só é gasta se a requisição passa.
+   */
   RateLimitDecision consume(ClientAddress address, long deadlineNanos) {
     byte[] key = keys.address(bucketClass, address, policy);
-    return limiter.consume(
-        key, policy, deadlineNanos, admission.of(address), () -> aboveTheCeiling(address));
-  }
-
-  private RateLimitDecision aboveTheCeiling(ClientAddress address) {
-    return address.isIpv4()
-        ? limiter.withoutRoom(policy)
-        : prefixes.consume(address, () -> limiter.whenFull(policy));
+    BucketAdmission admitted = admission.of(address);
+    if (address.isIpv4() || !limiter.limits()) {
+      return limiter.consume(
+          key, policy, deadlineNanos, admitted, () -> limiter.withoutRoom(policy));
+    }
+    return switch (prefixes.reserve(address, key)) {
+      case LocalBuckets.Refused refused -> prefixes.refuse(refused, limiter.knownWait(key));
+      case LocalBuckets.NoPlace noPlace ->
+          limiter.consume(key, policy, deadlineNanos, admitted, () -> limiter.whenFull(policy));
+      case LocalBuckets.Held held -> {
+        try {
+          RateLimitDecision decision =
+              limiter.consume(key, policy, deadlineNanos, admitted, () -> prefixes.approve(held));
+          if (!(decision instanceof RateLimitDecision.Limited)) {
+            held.spend();
+          }
+          yield decision;
+        } finally {
+          held.release();
+        }
+      }
+    };
   }
 
   @Override

@@ -25,7 +25,13 @@ class RateLimitSignalsTest {
   void resultsAreAClosedList() {
     assertThat(Arrays.stream(DecisionResult.values()).map(DecisionResult::label))
         .containsExactlyInAnyOrder(
-            "queue_full", "table_full", "local_full", "prefix_bucket", "prefix_full");
+            "queue_full",
+            "table_full",
+            "local_full",
+            "prefix_bucket",
+            "prefix_refused",
+            "prefix_full");
+    assertThat(PrefixNetworks.LEVELS).containsExactly(1, 4, 16, 64, 256, 1_024, 2_048);
     assertThat(Arrays.stream(FailureClass.values()).map(FailureClass::label))
         .containsExactlyInAnyOrder("contended", "unavailable", "saturated");
   }
@@ -37,6 +43,7 @@ class RateLimitSignalsTest {
     signals.tableFull(bucketClass);
     signals.localFull(bucketClass);
     signals.prefixBucket(bucketClass);
+    signals.prefixRefused(bucketClass);
     signals.prefixFull(bucketClass);
     for (FailureClass failure : FailureClass.values()) {
       signals.storeFailure(bucketClass, failure);
@@ -44,17 +51,30 @@ class RateLimitSignalsTest {
 
     assertThat(results("okei.ratelimit.decision"))
         .containsExactlyInAnyOrder(
-            "queue_full", "table_full", "local_full", "prefix_bucket", "prefix_full");
+            "queue_full",
+            "table_full",
+            "local_full",
+            "prefix_bucket",
+            "prefix_refused",
+            "prefix_full");
     assertThat(results("okei.ratelimit.store_failure"))
         .containsExactlyInAnyOrder("contended", "unavailable", "saturated");
     assertThat(registry.getMeters())
-        .hasSize(8)
+        .hasSize(9)
         .allSatisfy(meter -> {
           assertThat(meter.getId().getTags())
               .extracting(Tag::getKey)
               .containsExactlyInAnyOrder("bucket", "result");
           assertThat(meter.getId().getTag("bucket")).isEqualTo(bucketClass.label());
         });
+  }
+
+  @Test
+  void theNumberOfNetworksCountsWithTheClassAndTheLevelOnly() {
+    signals.prefixNetworks(BucketClass.PUBLIC_SIGN, 64);
+
+    assertThat(registry.get("okei.ratelimit.prefix_networks").counter().getId().getTags())
+        .containsExactlyInAnyOrder(Tag.of("bucket", "public_sign"), Tag.of("at_least", "64"));
   }
 
   private List<String> results(String metric) {

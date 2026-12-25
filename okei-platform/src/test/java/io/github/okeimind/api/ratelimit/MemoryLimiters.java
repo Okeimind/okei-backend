@@ -33,6 +33,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
@@ -57,6 +58,12 @@ final class MemoryLimiters implements AutoCloseable {
       new MutableClock(Instant.parse("2026-12-24T10:00:00Z"), ZoneOffset.UTC);
   final SimpleMeterRegistry registry = new SimpleMeterRegistry();
   final Map<String, byte[]> rows = new ConcurrentHashMap<>();
+
+  /** Consultas e comandos que chegaram ao armazenamento. */
+  final AtomicInteger storeCalls = new AtomicInteger();
+
+  /** Com o armazenamento fora do ar, quem decide é o balde local. */
+  volatile boolean down;
 
   private final KeyCoalescer coalescer =
       new KeyCoalescer(new BucketStateRepository(new MemoryTable()), 4, 1_000);
@@ -135,11 +142,17 @@ final class MemoryLimiters implements AutoCloseable {
   }
 
   double decisions(BucketClass bucketClass, String result) {
+    return count("okei.ratelimit.decision", bucketClass, "result", result);
+  }
+
+  /** Blocos que chegaram a {@code networks} redes diferentes no minuto. */
+  double blocksWithAtLeast(BucketClass bucketClass, int networks) {
+    return count("okei.ratelimit.prefix_networks", bucketClass, "at_least", "" + networks);
+  }
+
+  private double count(String metric, BucketClass bucketClass, String tag, String value) {
     Counter counter =
-        registry
-            .find("okei.ratelimit.decision")
-            .tags("bucket", bucketClass.label(), "result", result)
-            .counter();
+        registry.find(metric).tags("bucket", bucketClass.label(), tag, value).counter();
     return counter == null ? 0 : counter.count();
   }
 
@@ -169,6 +182,10 @@ final class MemoryLimiters implements AutoCloseable {
   }
 
   private Connection connection() throws SQLException {
+    storeCalls.incrementAndGet();
+    if (down) {
+      throw new SQLException("store down");
+    }
     Connection connection = mock(Connection.class, withSettings().stubOnly());
     PreparedStatement statement = mock(PreparedStatement.class, withSettings().stubOnly());
     ResultSet row = mock(ResultSet.class, withSettings().stubOnly());
@@ -197,6 +214,10 @@ final class MemoryLimiters implements AutoCloseable {
 
     @Override
     protected synchronized <T> CommandResult<T> execute(byte[] key, Request<T> request) {
+      storeCalls.incrementAndGet();
+      if (down) {
+        throw new IllegalStateException("store down");
+      }
       MutableBucketEntry entry = new MutableBucketEntry(rows.get(id(key)));
       @Nullable Long now = request.getClientSideTime();
       CommandResult<T> result =

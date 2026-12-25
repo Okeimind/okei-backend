@@ -6,6 +6,7 @@ import static io.github.okeimind.api.ratelimit.MemoryLimiters.perMinute;
 import static io.github.okeimind.api.ratelimit.MemoryLimiters.property;
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import io.github.okeimind.api.ratelimit.BucketClass.WhenFull;
 import java.net.InetAddress;
 import java.time.Duration;
@@ -23,8 +24,9 @@ import org.springframework.context.annotation.Configuration;
 
 /**
  * O teto do mapa de blocos: um bloco ocupa um lugar, qualquer que seja o número de redes dele; no
- * teto, o bloco novo tem o destino da classe e não entra; o bloco que o tempo encheu de novo sai e
- * abre lugar. O valor fora do limite recusa a subida sem aparecer na mensagem.
+ * teto, o bloco novo não entra, e decide o balde da rede ou, sem linha para ela, o destino da
+ * classe; o bloco que o tempo encheu de novo sai e abre lugar. O valor fora do limite recusa a
+ * subida sem aparecer na mensagem.
  */
 class PrefixBucketCeilingTest {
 
@@ -71,10 +73,11 @@ class PrefixBucketCeilingTest {
     Map<String, String> properties = new HashMap<>();
     for (BucketClass each : MemoryLimiters.BY_ADDRESS) {
       properties.put(property(each, "max-new-buckets-per-minute.ipv6"), "1");
-      properties.put(property(each, "prefix-bucket-max-keys"), "1");
+      properties.put(property(each, "prefix-bucket-max-keys"), "2");
     }
-    properties.put(property(bucketClass, "prefix-bucket-max-keys"), "3");
+    properties.put(property(bucketClass, "prefix-bucket-max-keys"), "4");
     try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      // A única linha nova do minuto, que ocupa um lugar do mapa em cada classe.
       for (BucketClass each : MemoryLimiters.BY_ADDRESS) {
         limiters.consume(each, network(block(5_000), 0));
       }
@@ -111,6 +114,27 @@ class PrefixBucketCeilingTest {
     }
   }
 
+  /** Sem lugar para o bloco, a rede com linha segue só no balde dela. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withTheMapFullANetworkWithARowHasOnlyItsOwnBucket(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String known = network(block(1), 0);
+    try (MemoryLimiters limiters =
+        new MemoryLimiters(Map.of(property(bucketClass, "prefix-bucket-max-keys"), "1"))) {
+      limiters.consume(bucketClass, known);
+      limiters.clock.advance(Duration.ofSeconds(30));
+      limiters.consume(bucketClass, network(block(2), 0));
+
+      for (int i = 0; i < perMinute; i++) {
+        assertThat(limiters.consume(bucketClass, known)).as("request %d", i + 1).isEmpty();
+      }
+      assertThat(limiters.consume(bucketClass, known))
+          .contains(Duration.ofMinutes(1).dividedBy(perMinute));
+      assertThat(limiters.decisions(bucketClass, "prefix_full")).isEqualTo(perMinute + 1);
+    }
+  }
+
   @ParameterizedTest
   @ValueSource(
       strings = {
@@ -137,6 +161,33 @@ class PrefixBucketCeilingTest {
     assertRefused(property, "7731", message, "");
     started(property, "1", start -> assertThat(start).isNull());
     started(property, "1000", start -> assertThat(start).isNull());
+  }
+
+  /** O produto da classe pelo fator, até uma ficha por nanossegundo, também sem estourar o long. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void aBlockFasterThanATokenPerNanosecondRefusesTheStart(BucketClass bucketClass) {
+    String property = property(bucketClass, "per-minute");
+    String message =
+        property + " times okei.ratelimit.prefix-bucket-factor must be at most 60000000000";
+
+    assertRefused(property, "937500001", message, "");
+    assertRefused(property, "9223372036854775807", message, "");
+    started(property, "937500000", start -> assertThat(start).isNull());
+  }
+
+  /** No limite do produto o balde do bloco ainda decide. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void aBlockAtATokenPerNanosecondStillDecides(BucketClass bucketClass) {
+    Map<String, String> properties =
+        Map.of(
+            property(bucketClass, "per-minute"), "937500000",
+            property(bucketClass, "max-new-buckets-per-minute.ipv6"), "1");
+    try (MemoryLimiters limiters = new MemoryLimiters(properties)) {
+      assertThat(limiters.passed(bucketClass, block(0), 3)).isEqualTo(3);
+      assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(2);
+    }
   }
 
   private static void assertRefused(
@@ -169,16 +220,14 @@ class PrefixBucketCeilingTest {
     return limiters.limiters.prefixes(limiters.keys, BucketClass.PUBLIC_SIGN, policy, CEILING);
   }
 
-  /** Se o balde do bloco decidiu; falso quando não havia lugar para ele. */
+  /** Se havia lugar para o bloco no mapa; a ficha, quando há, é gasta. */
   private static boolean consume(PrefixBuckets buckets, String address) {
-    boolean[] full = new boolean[1];
-    buckets.consume(
-        ClientAddress.of(InetAddress.ofLiteral(address), 64),
-        () -> {
-          full[0] = true;
-          return new RateLimitDecision.Unlimited();
-        });
-    return !full[0];
+    LocalBuckets.Attempt attempt =
+        buckets.reserve(ClientAddress.of(InetAddress.ofLiteral(address), 64), new byte[32]);
+    if (attempt instanceof LocalBuckets.Held held) {
+      held.spend();
+    }
+    return !(attempt instanceof LocalBuckets.NoPlace);
   }
 
   @Configuration(proxyBeanMethods = false)

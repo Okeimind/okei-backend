@@ -2,7 +2,9 @@ package io.github.okeimind.api.ratelimit;
 
 import io.github.okeimind.shared.PublicRouteClass;
 import io.micrometer.core.instrument.MeterRegistry;
+import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -17,7 +19,8 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  *     sempre o endereço da conexão
  * @param ipv6Prefix bits do IPv6 que identificam o balde, de 1 a 128
  * @param prefixBucketFactor quantas vezes a política da classe vale o balde de um bloco de 48 bits
- *     do IPv6, de 1 a {@value #MAX_PREFIX_BUCKET_FACTOR}
+ *     do IPv6, de 1 a {@value #MAX_PREFIX_BUCKET_FACTOR}; vezes o valor por minuto de cada classe,
+ *     no máximo uma ficha por nanossegundo
  * @param publicRoutes limite de cada classe de rota pública; a classe sem valor usa o padrão dela
  * @param authFailures limites das falhas de autenticação da {@code /v1}
  */
@@ -25,11 +28,14 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
 record AddressRateLimitProperties(
     @DefaultValue List<String> trustedProxies,
     @DefaultValue("64") int ipv6Prefix,
-    @DefaultValue("16") int prefixBucketFactor,
+    @DefaultValue("64") int prefixBucketFactor,
     @DefaultValue Map<PublicRouteClass, RouteLimit> publicRoutes,
     @DefaultValue AuthFailures authFailures) {
 
   static final int MAX_PREFIX_BUCKET_FACTOR = 1_000;
+
+  /** Uma ficha por nanossegundo: acima disso, o tempo de uma ficha dá zero no balde local. */
+  private static final long MAX_PER_MINUTE = Duration.ofMinutes(1).toNanos();
 
   AddressRateLimitProperties {
     trustedProxies = List.copyOf(trustedProxies);
@@ -41,6 +47,13 @@ record AddressRateLimitProperties(
       throw new IllegalArgumentException(
           "okei.ratelimit.prefix-bucket-factor must be from 1 to " + MAX_PREFIX_BUCKET_FACTOR);
     }
+    for (PublicRouteClass each : PublicRouteClass.values()) {
+      blockRateFits(
+          perMinute(each, publicRoutes.get(each)),
+          prefixBucketFactor,
+          "public-routes." + each.name().toLowerCase(Locale.ROOT).replace('_', '-'));
+    }
+    blockRateFits(authFailures.perIp().perMinute(), prefixBucketFactor, "auth-failures.per-ip");
   }
 
   /**
@@ -51,8 +64,7 @@ record AddressRateLimitProperties(
    * @param localMaxKeys teto de chaves do mapa de baldes locais da classe
    * @param maxNewBucketsPerMinute linhas novas da classe que a instância cria por minuto em cada
    *     família de endereço; acima disso, o endereço novo dela não cria linha
-   * @param prefixBucketMaxKeys teto de blocos de 48 bits no mapa que decide o endereço IPv6 novo
-   *     acima do teto de linhas novas
+   * @param prefixBucketMaxKeys teto de blocos de 48 bits no mapa de baldes por bloco do IPv6
    */
   record RouteLimit(
       @Nullable Long perMinute,
@@ -98,8 +110,7 @@ record AddressRateLimitProperties(
    * @param maxNewBucketsPerMinute linhas novas da classe que a instância cria por minuto em cada
    *     família de endereço; acima disso, o IPv4 novo gasta do balde de transbordo, e o IPv6 novo,
    *     do balde do bloco dele
-   * @param prefixBucketMaxKeys teto de blocos de 48 bits no mapa que decide o endereço IPv6 novo
-   *     acima do teto de linhas novas
+   * @param prefixBucketMaxKeys teto de blocos de 48 bits no mapa de baldes por bloco do IPv6
    */
   record IpFailures(
       @DefaultValue("30") long perMinute,
@@ -145,9 +156,7 @@ record AddressRateLimitProperties(
   }
 
   PerMinutePolicy policyOf(PublicRouteClass routeClass) {
-    RouteLimit declared = publicRoutes.get(routeClass);
-    Long perMinute = declared == null ? null : declared.perMinute();
-    return new PerMinutePolicy(perMinute == null ? defaultPerMinute(routeClass) : perMinute);
+    return new PerMinutePolicy(perMinute(routeClass, publicRoutes.get(routeClass)));
   }
 
   int localMaxKeysOf(PublicRouteClass routeClass) {
@@ -174,6 +183,22 @@ record AddressRateLimitProperties(
   @Override
   public String toString() {
     return "AddressRateLimitProperties[redacted]";
+  }
+
+  /** O balde do bloco vale o fator vezes a classe; a divisão evita o estouro do produto. */
+  private static void blockRateFits(long perMinute, int factor, String bucketClass) {
+    if (perMinute > MAX_PER_MINUTE / factor) {
+      throw new IllegalArgumentException(
+          "okei.ratelimit."
+              + bucketClass
+              + ".per-minute times okei.ratelimit.prefix-bucket-factor must be at most "
+              + MAX_PER_MINUTE);
+    }
+  }
+
+  private static long perMinute(PublicRouteClass routeClass, @Nullable RouteLimit declared) {
+    Long perMinute = declared == null ? null : declared.perMinute();
+    return perMinute == null ? defaultPerMinute(routeClass) : perMinute;
   }
 
   private static long defaultPerMinute(PublicRouteClass routeClass) {

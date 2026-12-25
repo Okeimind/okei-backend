@@ -17,6 +17,9 @@ import org.jspecify.annotations.Nullable;
  * de novo. O mapa tem teto de chaves: sem lugar para uma chave nova, {@link Decision.Full}, e quem
  * chama decide entre seguir sem limite e gastar do balde de transbordo ({@link #decideOverflow}).
  *
+ * <p>Quem precisa de outro balde também aprovar reserva a ficha ({@link #reserve}) e a gasta ou
+ * devolve depois. A ficha reservada não aprova mais ninguém, e a devolvida volta inteira.
+ *
  * <p>As fichas gastas no balde local não chegam ao banco. Por isso o saldo visto depois delas não
  * substitui o local: o balde local fica com o saldo visto menos o que foi gasto só aqui e que o
  * tempo ainda não repôs. O saldo pode ficar negativo, até uma capacidade, quando o banco aprova
@@ -90,6 +93,42 @@ public final class LocalBuckets {
   }
 
   /**
+   * Reserva uma ficha do balde da chave. Quem recebe {@link Held} tem de gastá-la ou devolvê-la.
+   */
+  public Attempt reserve(byte[] key, long capacity, long perMinute) {
+    long now = clock.currentTimeNanos();
+    Key ref = new Key(key);
+    long perToken = NANOS_PER_MINUTE / perMinute;
+    while (true) {
+      Entry entry = entryFor(ref, capacity, perToken, now - capacity * perToken, now);
+      if (entry == null) {
+        return new NoPlace();
+      }
+      synchronized (entry) {
+        if (!entry.removed) {
+          long wait = entry.waitFor(now);
+          if (wait > 0) {
+            return new Refused(wait);
+          }
+          entry.held++;
+          return new Held(entry, clock);
+        }
+      }
+    }
+  }
+
+  /** Espera da próxima ficha pelo que o mapa sabe da chave, sem consumir; zero se há ficha. */
+  public long knownWait(byte[] key) {
+    Entry entry = entries.get(new Key(key));
+    if (entry == null) {
+      return 0;
+    }
+    synchronized (entry) {
+      return entry.waitFor(clock.currentTimeNanos());
+    }
+  }
+
+  /**
    * Consome uma ficha do balde de transbordo, um só para todas as chaves sem lugar no mapa. Ele
    * nasce cheio na primeira vez.
    */
@@ -140,11 +179,12 @@ public final class LocalBuckets {
       dues.poll();
       Entry entry = due.entry;
       synchronized (entry) {
-        if (entry.fullAt() <= now) {
+        if (entry.held == 0 && entry.fullAt() <= now) {
           entry.removed = true;
           entries.remove(due.key);
         } else {
-          dues.add(new Due(entry.fullAt(), due.key, entry));
+          // Com ficha reservada o balde cheio fica: gastá-la fora do mapa seria não contá-la.
+          dues.add(new Due(Math.max(entry.fullAt(), now + 1), due.key, entry));
         }
       }
       due = dues.peek();
@@ -164,6 +204,54 @@ public final class LocalBuckets {
     record Full() implements Decision {}
   }
 
+  /** Resultado de uma reserva. */
+  public sealed interface Attempt {}
+
+  /** Sem ficha livre: espera até a próxima. */
+  public record Refused(long nanosToNextToken) implements Attempt {}
+
+  /** Sem lugar para a chave no mapa. */
+  public record NoPlace() implements Attempt {}
+
+  /** Uma ficha reservada, que a primeira chamada gasta ou devolve. */
+  public static final class Held implements Attempt {
+    private final Entry entry;
+    private final TimeMeter clock;
+    private Decision.@Nullable Approved spent;
+    private boolean released;
+
+    private Held(Entry entry, TimeMeter clock) {
+      this.entry = entry;
+      this.clock = clock;
+    }
+
+    /** Gasta a ficha; repetida, só devolve o mesmo resultado. */
+    public Decision.Approved spend() {
+      synchronized (entry) {
+        Decision.Approved result = spent;
+        if (result == null) {
+          if (released) {
+            throw new IllegalStateException("rate limit token already released");
+          }
+          entry.held--;
+          result = entry.spend(clock.currentTimeNanos());
+          spent = result;
+        }
+        return result;
+      }
+    }
+
+    /** Devolve a ficha; não faz nada se ela já foi gasta ou devolvida. */
+    public void release() {
+      synchronized (entry) {
+        if (spent == null && !released) {
+          released = true;
+          entry.held--;
+        }
+      }
+    }
+  }
+
   /** Vencimento de uma chave: o instante em que o balde enchia quando ela entrou na fila. */
   private record Due(long at, Key key, Entry entry) {}
 
@@ -177,6 +265,9 @@ public final class LocalBuckets {
 
     /** O mesmo instante no balde global, pelo último saldo visto. */
     long seenZeroAt;
+
+    /** Fichas reservadas e ainda não gastas. */
+    int held;
 
     /** A chave saiu do mapa: quem ainda tem este objeto procura o balde de novo. */
     boolean removed;
@@ -207,19 +298,23 @@ public final class LocalBuckets {
       seenZeroAt = globalZeroAt;
     }
 
+    /** Espera até haver uma ficha que ninguém reservou; zero se já há. */
+    long waitFor(long now) {
+      long empty = Math.max(zeroAt, now - capacity * perToken);
+      return Math.max(0, empty + (held + 1) * perToken - now);
+    }
+
+    /** Gasta uma ficha; o que passou da capacidade se perde antes. */
+    Decision.Approved spend(long now) {
+      zeroAt = Math.max(zeroAt, now - capacity * perToken) + perToken;
+      long elapsed = now - zeroAt - held * perToken;
+      long remaining = Math.max(0, elapsed / perToken);
+      return new Decision.Approved(remaining, remaining > 0 ? 0 : perToken - elapsed);
+    }
+
     Decision consume(long now) {
-      long full = capacity * perToken;
-      if (now - zeroAt > full) {
-        zeroAt = now - full;
-      }
-      if (now - zeroAt < perToken) {
-        return new Decision.Rejected(zeroAt + perToken - now);
-      }
-      zeroAt += perToken;
-      long elapsed = now - zeroAt;
-      long remaining = elapsed / perToken;
-      long next = remaining > 0 ? 0 : perToken - elapsed;
-      return new Decision.Approved(remaining, next);
+      long wait = waitFor(now);
+      return wait > 0 ? new Decision.Rejected(wait) : spend(now);
     }
   }
 

@@ -13,13 +13,15 @@ import org.springframework.test.context.TestPropertySource;
 
 /**
  * Base dos testes do balde por bloco de 48 bits pelo servidor real e com o banco, com o teto de
- * linhas novas do IPv6 em 5 por classe. O endereço do cliente chega no {@code X-Forwarded-For} de
- * um proxy confiável, que aqui é a própria máquina.
+ * linhas novas do IPv6 em 5 por classe. O fator do bloco é 16, e não o padrão, para um ataque caber
+ * em 1.100 requisições; o padrão fica com o {@link PrefixBucketAggregateIT}. O endereço do cliente
+ * chega no {@code X-Forwarded-For} de um proxy confiável, que aqui é a própria máquina.
  */
 @Import({TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
     properties = {
       "okei.ratelimit.trusted-proxies=127.0.0.0/8,::1/128",
+      "okei.ratelimit.prefix-bucket-factor=16",
       "okei.ratelimit.public-routes.token-and-otp.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv6=5",

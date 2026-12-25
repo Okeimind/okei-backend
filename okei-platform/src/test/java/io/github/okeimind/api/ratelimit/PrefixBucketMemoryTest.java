@@ -2,6 +2,7 @@ package io.github.okeimind.api.ratelimit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.okeimind.api.internal.ratelimit.LocalBuckets;
 import java.lang.management.ManagementFactory;
 import java.net.InetAddress;
 import java.net.UnknownHostException;
@@ -11,8 +12,9 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A memória do mapa de blocos cheio com o teto padrão, medida no heap depois da coleta. São vinte
- * mapas cheios de uma vez, para o resto da JVM pesar pouco na média.
+ * A memória do mapa de blocos cheio com o teto padrão, com a contagem de redes cheia, medida no
+ * heap depois da coleta. São vinte mapas cheios de uma vez, para o resto da JVM pesar pouco na
+ * média.
  */
 class PrefixBucketMemoryTest {
 
@@ -53,7 +55,11 @@ class PrefixBucketMemoryTest {
           limiters.limiters.prefixes(
               limiters.keys, BucketClass.PUBLIC_SIGN, new PerMinutePolicy(480), maxKeys);
       for (ClientAddress address : addresses) {
-        buckets.consume(address, RateLimitDecision.Unlimited::new);
+        byte[] network =
+            limiters.keys.address(BucketClass.PUBLIC_SIGN, address, new PerMinutePolicy(30));
+        if (buckets.reserve(address, network) instanceof LocalBuckets.Held held) {
+          held.spend();
+        }
       }
       filled.add(buckets);
     }

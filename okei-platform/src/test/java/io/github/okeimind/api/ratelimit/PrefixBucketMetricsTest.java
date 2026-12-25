@@ -24,8 +24,8 @@ import org.junit.jupiter.params.provider.FieldSource;
 import org.slf4j.LoggerFactory;
 
 /**
- * As duas decisões do balde por bloco na métrica, aprovadas e recusadas, e nada do endereço no que
- * a aplicação escreve. O bloco vem sorteado e é procurado, em texto e em hexadecimal, em cada linha
+ * As decisões do balde por bloco e a contagem de redes na métrica, e nada do endereço no que a
+ * aplicação escreve. O bloco vem sorteado e é procurado, em texto e em hexadecimal, em cada linha
  * de log com o nível todo aberto, em cada métrica e no {@code toString} dos limitadores.
  */
 class PrefixBucketMetricsTest {
@@ -68,7 +68,7 @@ class PrefixBucketMetricsTest {
                 property(bucketClass, "max-new-buckets-per-minute.ipv6"),
                 "1",
                 property(bucketClass, "prefix-bucket-max-keys"),
-                "1"))) {
+                "2"))) {
       limiters.consume(bucketClass, network("2001:db8:1", 0));
 
       assertThat(limiters.passed(bucketClass, block, quota + 7)).isEqualTo(quota);
@@ -76,9 +76,16 @@ class PrefixBucketMetricsTest {
         limiters.consume(bucketClass, network("2001:db8:2", i));
       }
 
-      assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(quota + 7);
+      assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(quota);
+      assertThat(limiters.decisions(bucketClass, "prefix_refused")).isEqualTo(7);
       assertThat(limiters.decisions(bucketClass, "prefix_full")).isEqualTo(9);
       assertThat(limiters.decisions(bucketClass, "local_full")).isZero();
+
+      // Três blocos; só o do ataque passa de 16 redes, e nenhum chega a 256.
+      assertThat(limiters.blocksWithAtLeast(bucketClass, 1)).isEqualTo(3);
+      assertThat(limiters.blocksWithAtLeast(bucketClass, 4)).isEqualTo(2);
+      assertThat(limiters.blocksWithAtLeast(bucketClass, 16)).isEqualTo(1);
+      assertThat(limiters.blocksWithAtLeast(bucketClass, 256)).isZero();
 
       List<String> written = new ArrayList<>();
       logs.list.forEach(event -> {
@@ -95,7 +102,7 @@ class PrefixBucketMetricsTest {
           .noneMatch(line -> line.contains(canary.replace(":", "")));
       assertThat(limiters.registry.getMeters())
           .filteredOn(meter -> meter.getId().getName().equals("okei.ratelimit.decision"))
-          .hasSize(2)
+          .hasSize(3)
           .allSatisfy(meter ->
               assertThat(meter.getId().getTags())
                   .extracting(Tag::getKey)

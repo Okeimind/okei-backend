@@ -9,6 +9,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import org.junit.jupiter.api.BeforeAll;
@@ -52,22 +53,48 @@ class RateLimitDocsTest {
   void theBucketOfTheBlockIsDeclaredWithItsFactorItsCeilingAndItsMemory() {
     AddressRateLimitProperties defaults = AddressRateLimitPropertiesTest.bound(Map.of());
     int factor = defaults.prefixBucketFactor();
-    String section = section("## Balde por bloco `/48` acima do teto");
+    String section = section("## Balde por bloco `/48` do IPv6");
 
     assertThat(section)
-        .contains("só entra acima do teto e só para a rede sem linha")
+        .contains("toda requisição IPv6 precisa de duas fichas")
+        .contains("passa só com a ficha do bloco")
+        .contains("No modo degradado")
+        .contains("A recusa de um balde não gasta a ficha do outro")
+        .contains("sem consultar o banco")
+        .contains("a maior das duas esperas")
         .contains("`okei.ratelimit.prefix-bucket-factor` (" + factor + ") vezes a cota da classe")
         .contains("operadora móvel")
         .contains("`prefix-bucket-max-keys` (10.000 por classe e por instância)")
-        .contains("Um mapa cheio ocupa 1,9 MB")
+        .contains("ocupa 2 MB (196 bytes por bloco")
         .contains("`result=prefix_bucket`")
+        .contains("`result=prefix_refused`")
         .contains("`result=prefix_full`")
-        .contains("tem o destino da classe");
+        .contains("tem o destino da classe")
+        .contains("`okei.ratelimit.prefix_networks`")
+        .contains("os primeiros " + thousands(PrefixNetworks.MAX_BLOCKS) + " blocos")
+        .contains(
+            "acima de 60 bilhões por minuto, uma ficha por nanossegundo, a aplicação não sobe")
+        .contains("O bloco é sempre o `/48`, qualquer que seja o `okei.ratelimit.ipv6-prefix`")
+        .contains("tem " + factor + " vezes a cota da classe no lugar de uma")
+        .contains("uma rede `/40` tem 256");
     for (PublicRouteClass each : PublicRouteClass.values()) {
       long perMinute = defaults.policyOf(each).perMinute();
       assertThat(section).contains("| " + perMinute + " | " + factor * perMinute + " |");
     }
     assertThat(AddressRateLimitProperties.DEFAULT_PREFIX_BUCKET_MAX_KEYS).isEqualTo(10_000);
+  }
+
+  private static String thousands(int number) {
+    return String.format(Locale.GERMANY, "%,d", number);
+  }
+
+  /** O bloco sem lugar no mapa tem o destino da classe, mas não o resultado do mapa local cheio. */
+  @Test
+  void theBlockWithoutRoomHasItsOwnResult() {
+    assertThat(guide)
+        .contains(
+            "cujo bloco `/48` ficou sem lugar no mapa de blocos conta com `result=prefix_full`, e"
+                + " não com `local_full`");
   }
 
   /** O que sobra de um ataque em IPv6 fica escrito, com quem protege. */
@@ -76,7 +103,7 @@ class RateLimitDocsTest {
     assertThat(section("### O que o balde do bloco não resolve"))
         .contains("Quem divide o `/48` com o atacante divide o balde")
         .contains("também em assinar")
-        .contains("16 vezes a cota da classe")
+        .contains("também com linha, depois de o bloco gastar 64 vezes a cota da classe")
         .contains("Quem tem muitos `/48` tem um balde em cada um, e pode encher o mapa")
         .contains("Cada instância tem o seu mapa")
         .contains("Contra muitos `/48` e com muitas instâncias, a proteção é a de borda");

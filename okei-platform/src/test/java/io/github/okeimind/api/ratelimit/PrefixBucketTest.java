@@ -13,17 +13,20 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.FieldSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
- * O balde por bloco de 48 bits, com os limitadores da configuração de produção, a tabela em memória
- * e o teto de linhas novas em 2 no IPv6 e em 1 no IPv4. Acima do teto, as redes de 64 bits de um
- * bloco dividem um balde de 16 vezes a cota da classe, blocos vizinhos têm baldes diferentes, nada
- * disso cria linha, e o IPv4 e a rede que já tem linha seguem como antes.
+ * O balde por bloco de 48 bits, com os limitadores da configuração de produção e a tabela em
+ * memória. Toda requisição IPv6 precisa de uma ficha da rede dela e de uma do bloco, com linha ou
+ * sem linha, com o banco decidindo ou não, e a recusa de um balde não gasta a ficha do outro. O
+ * bloco vale 64 vezes a cota da classe no padrão; nos casos que não são sobre esse número o fator é
+ * 4, e o teto de linhas novas, 2 no IPv6 e 1 no IPv4.
  */
 class PrefixBucketTest {
 
   private static final int CEILING = 2;
-  private static final int FACTOR = 16;
+  private static final int DEFAULT_FACTOR = 64;
+  private static final int FACTOR = 4;
 
   /** O bloco que ocupa o teto de linhas novas. */
   private static final String FIRST = "2001:db8:1";
@@ -33,7 +36,7 @@ class PrefixBucketTest {
 
   private static final String NEIGHBOR = "2001:db8:11";
 
-  private final MemoryLimiters limiters = new MemoryLimiters(ceilings());
+  private final MemoryLimiters limiters = new MemoryLimiters(withFactor(ceilings()));
 
   private static Map<String, String> ceilings() {
     Map<String, String> properties = new HashMap<>();
@@ -44,6 +47,12 @@ class PrefixBucketTest {
     return properties;
   }
 
+  private static Map<String, String> withFactor(Map<String, String> properties) {
+    Map<String, String> all = new HashMap<>(properties);
+    all.put("okei.ratelimit.prefix-bucket-factor", "" + FACTOR);
+    return all;
+  }
+
   @AfterEach
   void close() {
     limiters.close();
@@ -51,23 +60,64 @@ class PrefixBucketTest {
 
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
-  void networksOfABlockShareSixteenTimesTheQuotaOfTheClass(BucketClass bucketClass) {
-    int quota = FACTOR * perMinute(bucketClass);
+  void networksOfABlockShareSixtyFourTimesTheQuotaOfTheClass(BucketClass bucketClass) {
+    int quota = DEFAULT_FACTOR * perMinute(bucketClass);
     Duration token = Duration.ofMinutes(1).dividedBy(quota);
-    exhaustTheCeiling(bucketClass);
+    try (MemoryLimiters defaults = new MemoryLimiters(ceilings())) {
+      assertThat(defaults.passed(bucketClass, FIRST, CEILING)).isEqualTo(CEILING);
 
-    // Cada requisição vem de uma rede de 64 bits diferente, como os aparelhos de uma operadora.
-    assertThat(limiters.passed(bucketClass, BLOCK, quota)).isEqualTo(quota);
-    assertThat(limiters.consume(bucketClass, network(BLOCK, quota))).contains(token);
-    assertThat(limiters.consume(bucketClass, network(BLOCK, 0))).contains(token);
+      // Cada requisição vem de uma rede de 64 bits diferente, como os aparelhos de uma operadora.
+      assertThat(defaults.passed(bucketClass, BLOCK, quota)).isEqualTo(quota);
+      assertThat(defaults.consume(bucketClass, network(BLOCK, quota))).contains(token);
+      assertThat(defaults.consume(bucketClass, network(BLOCK, 0))).contains(token);
 
-    limiters.clock.advance(token);
-    assertThat(limiters.consume(bucketClass, network(BLOCK, 1))).isEmpty();
-    assertThat(limiters.consume(bucketClass, network(BLOCK, 2))).contains(token);
+      defaults.clock.advance(token);
+      assertThat(defaults.consume(bucketClass, network(BLOCK, 1))).isEmpty();
+      assertThat(defaults.consume(bucketClass, network(BLOCK, 2))).contains(token);
 
-    limiters.clock.advance(Duration.ofSeconds(30));
-    assertThat(limiters.passed(bucketClass, BLOCK, quota)).isEqualTo(quota / 2);
-    assertThat(limiters.rows).hasSize(CEILING);
+      defaults.clock.advance(Duration.ofSeconds(30));
+      assertThat(defaults.passed(bucketClass, BLOCK, quota)).isEqualTo(quota / 2);
+      assertThat(defaults.rows).hasSize(CEILING);
+    }
+  }
+
+  /**
+   * As redes com linha não somam as cotas delas: o bloco tem a mesma cota em cada minuto, com cada
+   * vez mais linhas, e com o banco fora do ar também.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void aBlockFullOfRowsHasTheQuotaOfTheBlockInEveryMinute(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    int quota = FACTOR * perMinute;
+    for (boolean down : new boolean[] {false, true}) {
+      try (MemoryLimiters open = new MemoryLimiters(withFactor(Map.of()))) {
+        open.down = down;
+        for (int minute = 0; minute < 3; minute++) {
+          int passed = 0;
+          for (int i = 0; i < 3 * FACTOR; i++) {
+            passed += passedByOne(open, bucketClass, network(BLOCK, i + 10 * minute), perMinute);
+          }
+          assertThat(passed).as("minute %d, store down %s", minute, down).isEqualTo(quota);
+          open.clock.advance(Duration.ofMinutes(1));
+        }
+      }
+    }
+  }
+
+  /** Com o banco fora do ar e o mapa local cheio, a página de assinatura não fica sem limite. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void theBlockStillLimitsWithTheStoreDownAndTheLocalMapFull(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    Map<String, String> oneKey = Map.of(property(bucketClass, "local-max-keys"), "1");
+    try (MemoryLimiters degraded = new MemoryLimiters(withFactor(oneKey))) {
+      degraded.down = true;
+      assertThat(degraded.consume(bucketClass, network(NEIGHBOR, 0))).isEmpty();
+
+      assertThat(degraded.passed(bucketClass, BLOCK, 10 * perMinute))
+          .isEqualTo(bucketClass.whenFull() == WhenFull.OVERFLOW ? perMinute : FACTOR * perMinute);
+    }
   }
 
   /** O bloco de quem ataca não gasta do vizinho, e o vizinho não gasta do dele. */
@@ -100,28 +150,77 @@ class PrefixBucketTest {
     }
   }
 
-  /** A rede com linha segue no balde dela, com o bloco esgotado, e não gasta do balde do bloco. */
+  /**
+   * A rede continua com a cota dela dentro do bloco, com a espera da classe, e as recusas dela não
+   * gastam do bloco: o resto dele é das outras redes.
+   */
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
-  void aNetworkWithARowStaysInItsOwnBucket(BucketClass bucketClass) {
+  void refusalsOfANetworkCostNothingToTheBlock(BucketClass bucketClass) {
     int perMinute = perMinute(bucketClass);
-    int quota = FACTOR * perMinute;
-    String known = network(FIRST, 0);
-    exhaustTheCeiling(bucketClass);
-    for (int i = 1; i < perMinute; i++) {
-      assertThat(limiters.consume(bucketClass, known)).as("known %d", i + 1).isEmpty();
-    }
-    assertThat(limiters.consume(bucketClass, known))
-        .contains(Duration.ofMinutes(1).dividedBy(perMinute));
+    for (boolean down : new boolean[] {false, true}) {
+      try (MemoryLimiters open = new MemoryLimiters(withFactor(Map.of()))) {
+        open.down = down;
+        String attacker = network(BLOCK, 0);
+        assertThat(passedByOne(open, bucketClass, attacker, 1_000)).isEqualTo(perMinute);
+        assertThat(open.consume(bucketClass, attacker))
+            .contains(Duration.ofMinutes(1).dividedBy(perMinute));
 
-    // As redes de 2 em diante: o balde do bloco ainda está cheio.
+        int others = 0;
+        for (int i = 1; i <= FACTOR * perMinute; i++) {
+          others += open.consume(bucketClass, network(BLOCK, i)).isEmpty() ? 1 : 0;
+        }
+        assertThat(others).as("store down %s", down).isEqualTo((FACTOR - 1) * perMinute);
+      }
+    }
+  }
+
+  /** O bloco esgotado recusa a rede com linha sem consultar o banco nem gastar a ficha dela. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void refusalsOfTheBlockCostNothingToTheNetworkAndNeverReachTheStore(BucketClass bucketClass) {
+    int quota = FACTOR * perMinute(bucketClass);
+    exhaustTheCeiling(bucketClass);
+    String known = network(FIRST, 0);
     int passed = 0;
-    for (int i = CEILING; i < CEILING + quota + 10; i++) {
+    for (int i = CEILING; i < CEILING + quota; i++) {
       passed += limiters.consume(bucketClass, network(FIRST, i)).isEmpty() ? 1 : 0;
     }
-    assertThat(passed).isEqualTo(quota);
-    // A outra rede com linha ainda tem o que não gastou.
-    assertThat(limiters.consume(bucketClass, network(FIRST, 1))).isEmpty();
+    assertThat(passed).isEqualTo(quota - CEILING);
+
+    Map<String, byte[]> rows = new HashMap<>(limiters.rows);
+    int calls = limiters.storeCalls.get();
+    for (int i = 0; i < 50; i++) {
+      assertThat(limiters.consume(bucketClass, known))
+          .contains(Duration.ofMinutes(1).dividedBy(quota));
+    }
+
+    assertThat(limiters.storeCalls).hasValue(calls);
+    assertThat(limiters.rows).containsExactlyInAnyOrderEntriesOf(rows);
+    assertThat(limiters.decisions(bucketClass, "prefix_refused")).isEqualTo(50 + CEILING);
+  }
+
+  /** Com os dois baldes vazios, a espera é a maior, a da rede. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void withBothBucketsEmptyTheWaitIsTheLongest(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    for (boolean down : new boolean[] {false, true}) {
+      try (MemoryLimiters open = new MemoryLimiters(withFactor(Map.of()))) {
+        open.down = down;
+        for (int i = 0; i < FACTOR; i++) {
+          assertThat(passedByOne(open, bucketClass, network(BLOCK, i), perMinute))
+              .isEqualTo(perMinute);
+        }
+
+        assertThat(open.consume(bucketClass, network(BLOCK, 0)))
+            .as("both empty, store down %s", down)
+            .contains(Duration.ofMinutes(1).dividedBy(perMinute));
+        assertThat(open.consume(bucketClass, network(BLOCK, FACTOR)))
+            .as("only the block empty, store down %s", down)
+            .contains(Duration.ofMinutes(1).dividedBy(FACTOR * perMinute));
+      }
+    }
   }
 
   /** O IPv4 novo acima do teto dele segue no destino da classe, sem bloco. */
@@ -142,6 +241,57 @@ class PrefixBucketTest {
     assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isZero();
   }
 
+  /**
+   * Com o teto do IPv6 esgotado, cada IPv4 novo cria a linha dele, e o que passa da cota da classe
+   * recebe 429 do próprio balde: nem sem limite, nem no balde de um bloco.
+   */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void anIpv4AboveTheQuotaOfTheClassIsRefusedByItsOwnBucket(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    try (MemoryLimiters open =
+        new MemoryLimiters(
+            withFactor(Map.of(property(bucketClass, "max-new-buckets-per-minute.ipv6"), "1")))) {
+      open.passed(bucketClass, BLOCK, FACTOR * perMinute);
+      assertThat(open.consume(bucketClass, network(BLOCK, 1))).isPresent();
+
+      for (int i = 0; i < 300; i++) {
+        assertThat(open.consume(bucketClass, ipv4(i))).as("IPv4 %d", i + 1).isEmpty();
+      }
+      assertThat(open.rows).hasSize(1 + 300);
+
+      for (int i = 1; i < perMinute; i++) {
+        assertThat(open.consume(bucketClass, ipv4(0))).as("request %d", i + 1).isEmpty();
+      }
+      assertThat(open.consume(bucketClass, ipv4(0)))
+          .contains(Duration.ofMinutes(1).dividedBy(perMinute));
+      assertThat(open.consume(bucketClass, ipv4(1))).isEmpty();
+      assertThat(open.decisions(bucketClass, "local_full")).isZero();
+    }
+  }
+
+  /** O bloco continua em 48 bits quando a rede do balde é igual a ele ou maior. */
+  @ParameterizedTest
+  @ValueSource(ints = {40, 48})
+  void theBlockDoesNotFollowTheNetworkPrefix(int ipv6Prefix) {
+    int quota = FACTOR * perMinute(BucketClass.PUBLIC_SIGN);
+    try (MemoryLimiters wide =
+        new MemoryLimiters(
+            withFactor(
+                Map.of(
+                    "okei.ratelimit.ipv6-prefix",
+                    "" + ipv6Prefix,
+                    property(BucketClass.PUBLIC_SIGN, "max-new-buckets-per-minute.ipv6"),
+                    "1")))) {
+      wide.consume(BucketClass.PUBLIC_SIGN, network("2001:db8:1000", 0));
+
+      // O bloco e o vizinho são da mesma rede de 40 bits.
+      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, BLOCK, quota + 1)).isEqualTo(quota);
+      assertThat(wide.passed(BucketClass.PUBLIC_SIGN, NEIGHBOR, quota + 1)).isEqualTo(quota);
+      assertThat(wide.rows).hasSize(1);
+    }
+  }
+
   /** A rede nova que cabe no teto cria a linha e tem o balde da classe, também um minuto depois. */
   @Test
   void aNewNetworkWithinTheCeilingStillCreatesItsRow() {
@@ -154,6 +304,20 @@ class PrefixBucketTest {
     assertThat(limiters.consume(BucketClass.PUBLIC_SIGN, network(BLOCK, 0))).isEmpty();
     assertThat(limiters.rows).hasSize(CEILING + 1);
     assertThat(limiters.decisions(BucketClass.PUBLIC_SIGN, "prefix_bucket")).isEqualTo(10);
+  }
+
+  /** Quantas de {@code requests} requisições do mesmo endereço passam. */
+  private static int passedByOne(
+      MemoryLimiters limiters, BucketClass bucketClass, String address, int requests) {
+    int passed = 0;
+    for (int i = 0; i < requests; i++) {
+      passed += limiters.consume(bucketClass, address).isEmpty() ? 1 : 0;
+    }
+    return passed;
+  }
+
+  private static String ipv4(int i) {
+    return (i < 250 ? "198.51.100." : "203.0.113.") + (1 + i % 250);
   }
 
   private void exhaustTheCeiling(BucketClass bucketClass) {

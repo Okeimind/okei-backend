@@ -13,8 +13,8 @@ import org.junit.jupiter.params.provider.EnumSource;
 
 /**
  * O ataque por muitas redes de 64 bits de um bloco, em cada classe por endereço: o bloco de quem
- * ataca recebe 429 quando o balde dele acaba, e quem chega de outro bloco, em IPv4 ou já com linha
- * é atendido durante o ataque.
+ * ataca recebe 429 quando o balde dele acaba, com linha ou sem linha, e quem chega de outro bloco
+ * ou em IPv4 é atendido durante o ataque.
  */
 class PrefixBucketAttackIT extends PrefixBucketTestBase {
 
@@ -28,12 +28,13 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
     String known = "2001:db8:c33c:1::1";
     assertThat(served(route, known)).isTrue();
 
-    // As quatro primeiras redes ocupam o que resta do teto e têm o balde delas.
-    assertThat(served(route, ATTACKER, ATTACK)).isEqualTo(CEILING - 1 + route.blockQuota());
+    // As quatro primeiras redes ocupam o que resta do teto, e também gastam do bloco.
+    assertThat(served(route, ATTACKER, ATTACK)).isEqualTo(route.blockQuota());
     assertThat(db.rateLimitBucketKeys()).hasSize(CEILING);
     HttpResponse<String> refused = send(route, network(ATTACKER, ATTACK));
     assertThat(refused.statusCode()).isEqualTo(429);
     assertThat(refused.headers().firstValue("Retry-After")).contains("1");
+    assertThat(served(route, network(ATTACKER, 0))).as("a network with a row").isFalse();
 
     // Uma rede nova de outro bloco tem a cota inteira do bloco dela.
     int served = 0;
@@ -44,10 +45,18 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
 
     // Trezentos IPv4 novos, uma requisição de cada.
     for (int i = 0; i < VISITS; i++) {
-      assertThat(served(route, (i < 250 ? "198.51.100." : "203.0.113.") + (1 + i % 250)))
-          .as("IPv4 %d", i + 1)
-          .isTrue();
+      assertThat(served(route, ipv4(i))).as("IPv4 %d", i + 1).isTrue();
     }
+    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING + VISITS);
+
+    // Um deles passa da cota da classe: 429 do próprio balde, com a espera de uma ficha da classe.
+    for (int i = 1; i < route.perMinute; i++) {
+      assertThat(served(route, ipv4(0))).as("the same IPv4 %d", i + 1).isTrue();
+    }
+    HttpResponse<String> ownBucket = send(route, ipv4(0));
+    assertThat(ownBucket.statusCode()).isEqualTo(429);
+    assertThat(ownBucket.headers().firstValue("Retry-After")).contains("" + 60 / route.perMinute);
+    assertThat(served(route, ipv4(1))).isTrue();
 
     // Quem já tinha linha gasta o que resta do balde dela.
     for (int i = 1; i < route.perMinute; i++) {
@@ -66,13 +75,14 @@ class PrefixBucketAttackIT extends PrefixBucketTestBase {
     assertThat(authenticated.statusCode()).isEqualTo(200);
   }
 
+  private static String ipv4(int i) {
+    return (i < 250 ? "198.51.100." : "203.0.113.") + (1 + i % 250);
+  }
+
   /** O ataque a uma classe não gasta o balde do mesmo bloco em outra. */
   @ParameterizedTest
   @EnumSource
   void theAttackOnAClassLeavesTheBlockOpenInTheOthers(Route attacked) {
-    for (Route each : Route.values()) {
-      served(each, "2001:db8:c33c", CEILING);
-    }
     served(attacked, ATTACKER, attacked.blockQuota() + 1);
     assertThat(served(attacked, network(ATTACKER, 0))).isFalse();
 

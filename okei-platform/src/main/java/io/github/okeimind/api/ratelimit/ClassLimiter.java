@@ -56,6 +56,16 @@ final class ClassLimiter {
     return store.deadline();
   }
 
+  /** Se há armazenamento; sem ele a classe não limita. */
+  boolean limits() {
+    return store.coalescer() != null;
+  }
+
+  /** Espera do balde {@code key} pelo último saldo que a instância viu; zero se não sabe. */
+  long knownWait(byte[] key) {
+    return local.knownWait(key);
+  }
+
   /** Consome uma ficha do balde {@code key} até {@code deadlineNanos} e diz se passa. */
   RateLimitDecision consume(byte[] key, BucketPolicy policy, long deadlineNanos) {
     return consume(key, policy, deadlineNanos, admission, () -> withoutRow(policy, deadlineNanos));
@@ -124,7 +134,7 @@ final class ClassLimiter {
     return whenFull(policy);
   }
 
-  /** O destino que a classe dá à chave sem lugar: sem limite ou balde de transbordo. */
+  /** O mesmo destino, sem contar {@code local_full}: sem limite ou balde de transbordo. */
   RateLimitDecision whenFull(BucketPolicy policy) {
     return bucketClass.whenFull() == WhenFull.OVERFLOW
         ? fromLocal(policy, local.decideOverflow(policy.burst(), policy.perMinute()))
