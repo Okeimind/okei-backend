@@ -125,18 +125,23 @@ public class AnchorAutoConfiguration {
   }
 
   /**
-   * A primeira conferência de cada ambiente, pelo tempo que falta. Existe sempre que as tarefas
-   * agendadas existem, e nenhuma propriedade a desliga.
+   * A primeira conferência de cada ambiente, pelo tempo que falta, repetida até concluir. Existe
+   * sempre que as tarefas agendadas existem, e nenhuma propriedade a desliga.
    */
   @Bean
   @ConditionalOnBean(name = TaskManagementConfigUtils.SCHEDULED_ANNOTATION_PROCESSOR_BEAN_NAME)
   ControlStartupRun anchorConferenceStartupRun(
-      AnchorConferenceJob job, DataSource dataSource, Clock clock, AnchorProperties properties) {
+      AnchorConferenceJob job,
+      DataSource dataSource,
+      Clock clock,
+      AnchorProperties properties,
+      Environment environment) {
     return new ControlStartupRun(
         new ControlRuns(dataSource, clock),
         ControlRuns.Control.ANCHOR_CONFERENCE,
         AnchorJob.ENVIRONMENTS,
         properties::conferenceInterval,
+        ControlStartupRun.retryInterval(environment),
         job::conferAtStartup);
   }
 }

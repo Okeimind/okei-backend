@@ -1,9 +1,11 @@
 package io.github.okeimind.ops;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.LoggerContext;
+import io.github.okeimind.OkeiApplication;
 import io.github.okeimind.TestRoutesSecurity;
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
@@ -12,6 +14,7 @@ import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.notifications.internal.NotificationLogScan;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
+import io.github.okeimind.shared.RoleCatalogDriver;
 import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ServletException;
@@ -37,11 +40,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.WebApplicationType;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.logging.LoggingSystem;
 import org.springframework.boot.logging.logback.StructuredLogEncoder;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
@@ -393,6 +402,74 @@ class LogPiiScanTest {
         .contains("{\"field\":\"note\",\"reason\":\"too_long\"}")
         .contains("\"request_id\":\"")
         .doesNotContain(secret);
+  }
+
+  /**
+   * Subida recusada pela conferência do papel de conexão, na concessão a mais, na conexão, na
+   * consulta e na troca de papel: o driver de teste põe a URL, o usuário e a senha na mensagem
+   * dele, e nem o log nem a exceção da subida os traz.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "memberOf=app_migrator, role app_api is a member of app_migrator.",
+    "connect=refused, could not be checked (SQLSTATE 08001).",
+    "query=refused, could not be checked (SQLSTATE 42501).",
+    "query=broken, could not be checked (no SQLSTATE).",
+    "role=app_worker, acts as app_worker but its session belongs to app_api."
+  })
+  void startupRefusedByTheDatabaseRoleCheckTellsNoConnectionValue(String catalog, String reason) {
+    String databaseName = "db" + UUID.randomUUID().toString().replace("-", "");
+    String password = LogTestData.linkToken();
+    SpringApplicationBuilder application =
+        new SpringApplicationBuilder(OkeiApplication.class)
+            .profiles("api")
+            .web(WebApplicationType.NONE)
+            .properties(TestEnvironments.OUTSIDE_LOCAL_MODE)
+            .initializers(new ApiRole.Initializer());
+
+    Throwable failure;
+    List<String> logged;
+    try (CapturedLogs captured = CapturedLogs.start()) {
+      failure =
+          withTheLogAsItIs(() ->
+              catchThrowable(() ->
+                  application
+                      .run(
+                          "--spring.autoconfigure.exclude=",
+                          "--spring.flyway.enabled=false",
+                          "--spring.datasource.driver-class-name="
+                              + RoleCatalogDriver.class.getName(),
+                          "--spring.datasource.url="
+                              + RoleCatalogDriver.PREFIX
+                              + databaseName
+                              + "?"
+                              + catalog,
+                          "--spring.datasource.username=app_api",
+                          "--spring.datasource.password=" + password,
+                          "--okei.database.migration-role=okei_admin")
+                      .close()));
+      logged = captured.lines();
+    }
+
+    assertThat(failure).as("the api must not start").isNotNull();
+    StringBuilder told = new StringBuilder(String.join("", logged));
+    assertThat(told).contains("Refusing to start: ").contains(reason);
+    for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
+      told.append(cause);
+    }
+    Set<String> canaries = formsOf(password);
+    canaries.addAll(formsOf(databaseName));
+    assertThat(canaries).noneMatch(canary -> told.indexOf(canary) >= 0);
+  }
+
+  /** Sobe outra aplicação sem ela reconfigurar o Logback, que perderia o appender do teste. */
+  private static <T> T withTheLogAsItIs(Supplier<T> start) {
+    System.setProperty(LoggingSystem.SYSTEM_PROPERTY, LoggingSystem.NONE);
+    try {
+      return start.get();
+    } finally {
+      System.clearProperty(LoggingSystem.SYSTEM_PROPERTY);
+    }
   }
 
   @Test
@@ -774,6 +851,8 @@ class LogPiiScanTest {
                 + " failure=org.postgresql.util.PSQLException")
         .contains("control startup run: control=anchor_conference environment=sandbox result=now")
         .contains(
+            "control startup run: control=anchor_conference environment=sandbox"
+                + " result=retry_scheduled",
             "control startup run: control=anchor_conference environment=sandbox result=failed"
                 + " failure=java.lang.IllegalStateException")
         .contains(
@@ -944,6 +1023,40 @@ class LogPiiScanTest {
             scan.eventIds.stream()
                 .map(id -> "outbox write refused: reason=WRITE_FAILED type=otp.sent event_id=" + id)
                 .toList());
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /**
+   * Conferência dos gatilhos do banco principal com um gatilho a mais, um trocado, uma função
+   * alterada e a leitura do catálogo com erro. Quem altera o banco escolhe os nomes, o corpo e o
+   * dono: nada disso, nem o hash do corpo, chega ao log, à métrica ou ao resultado, que têm só a
+   * tabela e o item.
+   */
+  @Test
+  void mainTriggerGuardLeavesNoDefinitionBodyHashOrObjectNameInLogsOrMetrics() {
+    io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan scan =
+        io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan.run();
+
+    assertThat(scan.canaries).hasSize(9);
+    assertThat(String.join("", scan.read))
+        .as("controle: os canários chegam à conferência")
+        .contains(scan.canaries.values());
+    String output =
+        String.join("", scan.lines) + String.join("", scan.metrics) + String.join("", scan.results);
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    assertThat(found).as("database text found").isEmpty();
+    assertThat(output).doesNotContainPattern("[0-9a-f]{64}").doesNotContain("search_path");
+    assertThat(String.join("", scan.lines))
+        .contains("main_trigger_changed: table audit_event fails trigger")
+        .contains("main_trigger_changed: table outbox_event fails trigger")
+        .contains("main_trigger_changed: table control_run fails trigger_function")
+        .contains("main_trigger_changed: table other fails rule")
+        .contains("main_trigger_changed: table none fails role")
+        .contains("main trigger guard failed: failure=java.sql.SQLException");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }
@@ -1451,5 +1564,20 @@ class LogPiiScanTest {
       registration.addUrlPatterns(path);
       return registration;
     }
+  }
+
+  /**
+   * O corte da trava das tarefas agendadas, feito e com falha: sai só o nome da tarefa, sem o
+   * instante, o prazo nem a mensagem do banco.
+   */
+  @Test
+  void theLimitOfTheSchedulerLockLogsOnlyTheTask() {
+    SchedulerLockLogScan scan = SchedulerLockLogScan.run();
+
+    assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
+    assertThat(String.join("", scan.lines))
+        .contains("scheduler lock limited to the longest run of its task: task=audit-anchor")
+        .contains("scheduler lock limit failed: task=audit-anchor")
+        .doesNotContain(scan.canary, "lock_until", scan.instant, "PT37M", "2220000");
   }
 }

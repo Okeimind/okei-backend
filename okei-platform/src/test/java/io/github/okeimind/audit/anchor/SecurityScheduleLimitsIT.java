@@ -69,10 +69,11 @@ class SecurityScheduleLimitsIT {
                 "--spring.autoconfigure.exclude=" + excluded,
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=app_worker",
+                "--okei.database.migration-role=" + POSTGRES.getUsername(),
                 "--spring.datasource.password=" + rig.db.database.passwordOf("app_worker"),
                 "--spring.flyway.enabled=false",
                 "--okei.jobs.poll-interval=1h",
-                "--okei.keystore.maintenance.username=unused",
+                "--okei.keystore.maintenance.username=ks_maintainer",
                 "--okei.keystore.maintenance.password=unused"));
     for (String property : properties) {
       arguments.add("--" + property);
@@ -131,6 +132,10 @@ class SecurityScheduleLimitsIT {
         Arguments.of("okei.keystore.rewrite.retry-interval", "3600001ms"),
         Arguments.of("okei.keystore.rewrite.lock-timeout", "999us"),
         Arguments.of("okei.keystore.rewrite.lock-timeout", "5001ms"),
+        Arguments.of("okei.main-trigger-guard.interval", "3599999ms"),
+        Arguments.of("okei.main-trigger-guard.interval", "86400001ms"),
+        Arguments.of("okei.security.control.startup-retry-interval", "59999ms"),
+        Arguments.of("okei.security.control.startup-retry-interval", "3600001ms"),
         Arguments.of("okei.keystore.rewrite.cron", "-"),
         Arguments.of("okei.keystore.rewrite.cron", "0 0 0 1 * *"),
         Arguments.of("okei.privacy.destruction-verifier.cron", "-"),
@@ -205,6 +210,7 @@ class SecurityScheduleLimitsIT {
             "okei.audit.verify.max-stamp-delay=5m",
             "okei.keystore.rewrite.retry-interval=1h",
             "okei.keystore.rewrite.lock-timeout=5s",
+            "okei.main-trigger-guard.interval=1d",
             "okei.keystore.rewrite.cron=0 0 * * * *",
             "okei.privacy.destruction-verifier.cron=0 0 0 * * *")) {
       assertRuns(context);
@@ -219,7 +225,8 @@ class SecurityScheduleLimitsIT {
             "okei.audit.anchor.interval=10s",
             "okei.audit.anchor.conference-interval=1h",
             "okei.keystore.rewrite.retry-interval=1m",
-            "okei.keystore.rewrite.lock-timeout=1ms")) {
+            "okei.keystore.rewrite.lock-timeout=1ms",
+            "okei.main-trigger-guard.interval=1h")) {
       assertRuns(context);
     }
   }

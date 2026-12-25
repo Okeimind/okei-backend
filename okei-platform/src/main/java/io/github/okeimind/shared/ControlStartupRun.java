@@ -1,5 +1,6 @@
 package io.github.okeimind.shared;
 
+import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -17,6 +18,7 @@ import org.springframework.beans.factory.DisposableBean;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.ApplicationListener;
 import org.springframework.context.Lifecycle;
+import org.springframework.core.env.Environment;
 import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 /**
@@ -24,6 +26,11 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * conclusão gravada ({@link ControlRuns}): o intervalo menos o tempo decorrido, nunca menos que
  * zero. Sem conclusão gravada, ou com o intervalo já vencido, a rodada sai logo. O agendamento
  * normal do controle continua valendo.
+ *
+ * <p>Se a rodada termina sem uma conclusão nova, porque a trava está com outra instância ou porque
+ * o controle falhou, ela se repete a cada {@link #RETRY_INTERVAL} até a contagem de conclusões
+ * passar da que a subida leu. Uma conclusão por outro caminho também encerra a repetição. Sem a
+ * leitura inicial não há com que comparar, e é ela que se repete.
  *
  * <p>Sem isto, um {@code worker} que reinicia sempre antes de completar o intervalo nunca rodaria o
  * controle. Por isso nenhuma propriedade desliga esta rodada.
@@ -45,6 +52,11 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 public final class ControlStartupRun
     implements ApplicationListener<ApplicationReadyEvent>, Lifecycle, DisposableBean {
 
+  /** Intervalo da repetição, com piso e teto conferidos na subida fora do modo local. */
+  public static final String RETRY_INTERVAL = "okei.security.control.startup-retry-interval";
+
+  public static final Duration DEFAULT_RETRY_INTERVAL = Duration.ofMinutes(15);
+
   static final String THREAD_PREFIX = "okei-control-startup-";
 
   /** Quanto a parada espera a rodada interrompida terminar. */
@@ -65,27 +77,40 @@ public final class ControlStartupRun
   private final ControlRuns.Control control;
   private final List<String> environments;
   private final Supplier<Duration> interval;
+  private final Duration retry;
   private final Round round;
   private final Map<String, ScheduledFuture<?>> scheduled = new ConcurrentHashMap<>();
+  private final Map<String, ScheduledFuture<?>> retries = new ConcurrentHashMap<>();
   private @Nullable ThreadPoolTaskScheduler scheduler;
   private long stoppedAt;
-  private boolean stopped;
+  private volatile boolean stopped;
 
   /**
    * @param interval maior intervalo entre duas rodadas do agendamento normal, pedido uma vez, fora
    *     da thread da subida
+   * @param retry intervalo da repetição, de {@link #retryInterval}
    */
   public ControlStartupRun(
       ControlRuns runs,
       ControlRuns.Control control,
       List<String> environments,
       Supplier<Duration> interval,
+      Duration retry,
       Round round) {
     this.runs = Objects.requireNonNull(runs, "runs");
     this.control = Objects.requireNonNull(control, "control");
     this.environments = List.copyOf(environments);
     this.interval = Objects.requireNonNull(interval, "interval");
+    this.retry = Objects.requireNonNull(retry, "retry");
+    if (!retry.isPositive()) {
+      throw new IllegalArgumentException(RETRY_INTERVAL + " must be positive");
+    }
     this.round = Objects.requireNonNull(round, "round");
+  }
+
+  /** O intervalo configurado, ou o padrão. */
+  public static Duration retryInterval(Environment environment) {
+    return environment.getProperty(RETRY_INTERVAL, Duration.class, DEFAULT_RETRY_INTERVAL);
   }
 
   @Override
@@ -104,20 +129,60 @@ public final class ControlStartupRun
 
   private void plan(ThreadPoolTaskScheduler on) {
     Duration every = interval.get();
-    for (String environment : environments) {
-      Optional<ControlRuns.Conclusion> last = runs.last(control, environment);
-      Instant known = last.map(ControlRuns.Conclusion::at).orElse(null);
-      Duration delay = remaining(last, every);
-      scheduled.put(
-          environment,
-          on.getScheduledThreadPoolExecutor()
-              .schedule(() -> run(environment, known), delay.toNanos(), TimeUnit.NANOSECONDS));
-      LOG.info(
-          "control startup run: control={} environment={} result={}",
-          control.value(),
-          environment,
-          delay.isZero() ? "now" : "scheduled");
+    environments.forEach(environment -> plan(on, environment, every));
+  }
+
+  private void plan(ThreadPoolTaskScheduler on, String environment, Duration every) {
+    Optional<ControlRuns.Conclusion> last;
+    try {
+      last = runs.read(control, environment);
+    } catch (SQLException | RuntimeException e) {
+      ControlRuns.failed(control, environment, "read_failed", e);
+      retry(on, environment, () -> plan(on, environment, every));
+      return;
     }
+    Instant known = last.map(ControlRuns.Conclusion::at).orElse(null);
+    long count = last.map(ControlRuns.Conclusion::count).orElse(0L);
+    Duration delay = remaining(last, every);
+    scheduled.put(
+        environment, schedule(on, () -> runUntilConcluded(on, environment, known, count), delay));
+    log(environment, delay.isZero() ? "now" : "scheduled");
+  }
+
+  private void runUntilConcluded(
+      ThreadPoolTaskScheduler on, String environment, @Nullable Instant known, long count) {
+    if (!concludedSince(environment, count)) {
+      run(environment, known);
+      if (!stopped && !concludedSince(environment, count)) {
+        retry(on, environment, () -> runUntilConcluded(on, environment, known, count));
+      }
+    }
+  }
+
+  /** O controle concluiu, em qualquer instância e por qualquer caminho, desde a subida. */
+  private boolean concludedSince(String environment, long count) {
+    return runs.last(control, environment).filter(last -> last.count() > count).isPresent();
+  }
+
+  private void retry(ThreadPoolTaskScheduler on, String environment, Runnable step) {
+    if (!stopped) {
+      log(environment, "retry_scheduled");
+      retries.put(environment, schedule(on, step, retry));
+    }
+  }
+
+  private static ScheduledFuture<?> schedule(
+      ThreadPoolTaskScheduler on, Runnable step, Duration delay) {
+    return on.getScheduledThreadPoolExecutor()
+        .schedule(step, delay.toNanos(), TimeUnit.NANOSECONDS);
+  }
+
+  private void log(String environment, String result) {
+    LOG.info(
+        "control startup run: control={} environment={} result={}",
+        control.value(),
+        environment,
+        result);
   }
 
   /** O tempo que falta: zero sem conclusão, com o intervalo vencido ou com o instante no futuro. */
@@ -158,6 +223,13 @@ public final class ControlStartupRun
   public boolean firstRunFinished(String environment) {
     ScheduledFuture<?> future = scheduled.get(environment);
     return future != null && future.isDone();
+  }
+
+  /** Quanto falta para a próxima repetição do ambiente, ou vazio se não há repetição à espera. */
+  public Optional<Duration> untilRetry(String environment) {
+    return Optional.ofNullable(retries.get(environment))
+        .filter(future -> !future.isDone())
+        .map(future -> Duration.ofNanos(future.getDelay(TimeUnit.NANOSECONDS)));
   }
 
   /** Quem começa é o {@link ApplicationReadyEvent}, depois de a aplicação estar pronta. */

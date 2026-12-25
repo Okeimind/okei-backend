@@ -13,11 +13,11 @@ import org.springframework.context.annotation.Import;
  * autentica por chave, sem {@code UserDetailsService}, sem {@code PasswordEncoder} e sem senha
  * gerada no log.
  *
- * <p>A conferência da subida do {@code worker} é importada aqui, fora da configuração automática,
- * para que {@code spring.autoconfigure.exclude} não a desligue.
+ * <p>A conferência do papel de conexão e a da subida do {@code worker} são importadas aqui, fora da
+ * configuração automática, para que {@code spring.autoconfigure.exclude} não as desligue.
  */
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
-@Import(WorkerStartupConfiguration.class)
+@Import({DatabaseRoleStartupConfiguration.class, WorkerStartupConfiguration.class})
 public class OkeiApplication {
 
   public static void main(String[] args) {

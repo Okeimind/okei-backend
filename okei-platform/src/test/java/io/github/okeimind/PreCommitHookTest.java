@@ -5,12 +5,13 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.CappedCommand.Result;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /**
  * Exercita scripts/pre-commit.sh, instalado por scripts/install-hooks.sh, num repositório git
@@ -71,12 +72,107 @@ class PreCommitHookTest {
 
   @Test
   void blocksCommitWithSecretFoundByGitleaks() throws Exception {
-    Files.writeString(repo.resolve("config.txt"), "aws_access_key_id = " + fakeAwsKey() + "\n");
+    Files.writeString(
+        repo.resolve("config.txt"),
+        "aws_access_key_id = " + HookTestRepository.fakeAwsKey() + "\n");
 
     Result commit = git.stageAndCommit("config.txt");
 
     assertThat(commit.exitCode()).isNotZero();
     assertThat(commit.output()).contains("o gitleaks encontrou um possível segredo");
+  }
+
+  /** Com a cor forçada, o gitleaks não reconhece o diff do git. */
+  @ParameterizedTest
+  @ValueSource(strings = {"color.ui", "color.diff"})
+  void blocksASecretWithColorForcedInTheConfiguration(String key) throws Exception {
+    assertThat(git.run(List.of("git", "config", key, "always")).exitCode()).isZero();
+    stageSecret("config.txt");
+
+    assertBlockedByGitleaks(git.run(List.of("git", "commit", "-m", "teste")));
+  }
+
+  @Test
+  void blocksASecretWithColorForcedInTheCommandLine() throws Exception {
+    stageSecret("config.txt");
+
+    assertBlockedByGitleaks(
+        git.run(List.of("git", "-c", "color.diff=always", "commit", "-m", "teste")));
+  }
+
+  @Test
+  void blocksASecretWithColorForcedInTheEnvironment() throws Exception {
+    stageSecret("config.txt");
+
+    assertBlockedByGitleaks(
+        git.run(
+            List.of("git", "commit", "-m", "teste"),
+            Map.of(
+                "GIT_CONFIG_COUNT", "1",
+                "GIT_CONFIG_KEY_0", "color.diff",
+                "GIT_CONFIG_VALUE_0", "always")));
+  }
+
+  /** Sem a versão anterior do arquivo, o git diff falha, e o gitleaks sozinho sairia com 0. */
+  @Test
+  void blocksTheCommitWhenGitCannotReadTheStage() throws Exception {
+    git.loseObject("HEAD:README.md");
+    stageSecret("README.md");
+
+    Result commit = git.run(List.of("git", "commit", "-m", "teste"));
+
+    assertThat(commit.exitCode()).as(commit.output()).isNotZero();
+    assertThat(commit.output()).contains("não conseguiu ler o stage inteiro");
+  }
+
+  private void stageSecret(String file) throws Exception {
+    Files.writeString(
+        repo.resolve(file), "aws_access_key_id = " + HookTestRepository.fakeAwsKey() + "\n");
+    assertThat(git.run(List.of("git", "add", "--", file)).exitCode()).isZero();
+  }
+
+  private void assertBlockedByGitleaks(Result commit) throws Exception {
+    assertThat(commit.exitCode()).as(commit.output()).isNotZero();
+    assertThat(commit.output()).contains("o gitleaks encontrou um possível segredo");
+    assertThat(git.lastCommitSubject()).isEqualTo("inicial");
+  }
+
+  @Test
+  void blocksAForbiddenTermInALinkThatBecameAFile() throws Exception {
+    Files.createSymbolicLink(repo.resolve("nota.txt"), Path.of("README.md"));
+    assertThat(git.stageAndCommit("nota.txt").exitCode()).isZero();
+    Files.delete(repo.resolve("nota.txt"));
+    Files.writeString(repo.resolve("nota.txt"), "linha com " + term + "\n");
+
+    Result commit = git.stageAndCommit("nota.txt");
+
+    assertThat(commit.exitCode()).as(commit.output()).isNotZero();
+    assertThat(commit.output()).contains("termo proibido no conteúdo de nota.txt");
+  }
+
+  /** O stage de um merge traz a resolução do conflito, que não está em nenhum dos dois lados. */
+  @Test
+  void blocksTheMergeWhoseConflictWasResolvedWithASecret() throws Exception {
+    git.conflictingMerge("nota.txt");
+    Files.writeString(
+        repo.resolve("nota.txt"), "aws_access_key_id = " + HookTestRepository.fakeAwsKey() + "\n");
+
+    Result commit = git.stageAndCommit("nota.txt");
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output()).contains("o gitleaks encontrou um possível segredo");
+    assertThat(git.lastCommitSubject()).isEqualTo("principal");
+  }
+
+  @Test
+  void blocksTheMergeWhoseConflictWasResolvedWithAForbiddenTerm() throws Exception {
+    git.conflictingMerge("nota.txt");
+    Files.writeString(repo.resolve("nota.txt"), "linha com " + term + "\n");
+
+    Result commit = git.stageAndCommit("nota.txt");
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output()).contains("termo proibido no conteúdo de nota.txt");
   }
 
   @Test
@@ -99,16 +195,5 @@ class PreCommitHookTest {
 
     assertThat(commit.exitCode()).isNotZero();
     assertThat(commit.output()).contains("defina OKEI_FORBIDDEN_TERMS_FILE");
-  }
-
-  /** Chave no formato de um access key id da AWS, gerada a cada execução. */
-  private static String fakeAwsKey() {
-    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    SecureRandom random = new SecureRandom();
-    StringBuilder key = new StringBuilder("AK").append("IA");
-    for (int i = 0; i < 16; i++) {
-      key.append(alphabet.charAt(random.nextInt(alphabet.length())));
-    }
-    return key.toString();
   }
 }

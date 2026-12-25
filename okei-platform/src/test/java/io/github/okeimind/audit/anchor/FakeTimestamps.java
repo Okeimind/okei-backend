@@ -16,6 +16,7 @@ import java.util.Map;
 import org.bouncycastle.tsp.TSPAlgorithms;
 import org.bouncycastle.tsp.TimeStampRequestGenerator;
 import org.bouncycastle.tsp.TimeStampResponse;
+import org.jspecify.annotations.Nullable;
 
 /**
  * {@link TimestampPort} dos testes de unidade, sem rede: a {@code DevTsa} do {@code okei-devtools}
@@ -33,6 +34,7 @@ final class FakeTimestamps implements TimestampPort {
   private final Map<TimestampEnvironment, DevTsa> tsas = new EnumMap<>(TimestampEnvironment.class);
   final List<byte[]> digests = new ArrayList<>();
   volatile Mode mode = Mode.NORMAL;
+  private @Nullable Runnable duringNextStamp;
 
   FakeTimestamps(Clock clock) {
     AnchorTestPki pki = AnchorTestPki.get();
@@ -44,9 +46,19 @@ final class FakeTimestamps implements TimestampPort {
     return new DevTsa(pki.tsa(), pki.chainOf(pki.tsa()), clock);
   }
 
+  /** Roda uma vez, com o próximo pedido feito e ainda sem resposta. */
+  synchronized void duringNextStamp(Runnable action) {
+    duringNextStamp = action;
+  }
+
   @Override
   public synchronized TimestampResult timestamp(
       TimestampEnvironment environment, String digestAlgorithm, byte[] digest) {
+    Runnable meanwhile = duringNextStamp;
+    duringNextStamp = null;
+    if (meanwhile != null) {
+      meanwhile.run();
+    }
     digests.add(digest.clone());
     switch (mode) {
       case UNAVAILABLE ->

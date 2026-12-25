@@ -49,7 +49,10 @@ import org.slf4j.LoggerFactory;
  *
  * <p>Nenhuma transação do banco fica aberta, nem conexão reservada, durante o carimbo e a escrita
  * na WORM. A unicidade do id vem da escrita condicional da WORM: a rodada que perde a disputa pelo
- * id não grava nada e a seguinte lê o anterior da WORM.
+ * id não grava nada e a seguinte lê o anterior da WORM. O adaptador também lista a chave depois do
+ * carimbo, logo antes de gravar, e não grava se ela já aparece. Num provedor sem escrita
+ * condicional, ou que ignora a condição, isso estreita a corrida sem fechá-la: duas rodadas que
+ * listam a chave vazia gravam as duas, e a segunda versão para o ambiente.
  *
  * <p>Diante da WORM ({@link #reconcile}):
  *

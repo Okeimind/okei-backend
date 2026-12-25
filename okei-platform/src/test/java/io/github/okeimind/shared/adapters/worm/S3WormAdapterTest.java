@@ -18,6 +18,7 @@ import io.github.okeimind.shared.WormObjectExistsException;
 import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.WormRetention;
 import io.github.okeimind.shared.adapters.worm.S3WormProperties.WriteMode;
+import io.github.okeimind.shared.adapters.worm.SimulatedWorm.Provider;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Duration;
@@ -121,57 +122,57 @@ class S3WormAdapterTest {
 
     assertThat(server.stored(worm.production, KEY)).containsExactly(version);
     assertThat(port.read(KEY, version)).hasValue(FIRST);
-    SimulatedS3.Request put = server.requests().getFirst();
-    assertThat(put.operation()).isEqualTo("PutObject");
+    // Lista antes, para não gravar na chave que existe, e depois, para confirmar uma versão só
+    assertThat(server.requests())
+        .extracting(SimulatedS3.Request::operation)
+        .containsExactly(
+            "ListObjectVersions", "PutObject", "ListObjectVersions", "GetObjectVersion");
+    SimulatedS3.Request put = server.requests().get(1);
     assertThat(put.objectLockHeaders()).isEmpty();
     assertThat(put.headers().get("if-none-match"))
         .isEqualTo(mode == WriteMode.CONDITIONAL ? "*" : null);
-    assertThat(server.count("PutObject")).isEqualTo(1);
-    assertThat(server.count("ListObjectVersions")).isEqualTo(1);
   }
 
-  @Test
-  void theSecondWriteIsRefusedByTheProviderInTheConditionalMode() {
-    WormPort port = worm.conditional();
+  /** Nenhuma requisição de gravação sai, com o mesmo conteúdo ou com outro. */
+  @ParameterizedTest
+  @EnumSource(Provider.class)
+  void theSecondWriteIsRefusedByTheListingBeforeItWhateverTheProvider(Provider provider) {
+    WormPort port = worm.port(provider);
     String version = port.putIfAbsent(KEY, FIRST);
+    server.forgetRequests();
 
-    assertThatThrownBy(() -> port.putIfAbsent(KEY, SECOND))
-        .isInstanceOf(WormObjectExistsException.class);
+    for (byte[] content : List.of(FIRST, SECOND)) {
+      assertThatThrownBy(() -> port.putIfAbsent(KEY, content))
+          .isInstanceOf(WormObjectExistsException.class);
+    }
 
+    assertThat(server.count("PutObject")).isZero();
     assertThat(server.stored(worm.production, KEY)).containsExactly(version);
     assertThat(port.read(KEY, version)).hasValue(FIRST);
   }
 
-  @Test
-  void theSecondWriteCreatesAVersionAndIsRefusedByTheListingInTheUnconditionalMode() {
-    WormPort port = worm.unconditional();
-    String version = port.putIfAbsent(KEY, FIRST);
+  /** As duas listam a chave vazia, e a outra grava primeiro: só a condição evita a segunda. */
+  @ParameterizedTest
+  @EnumSource(Provider.class)
+  void twoWritesThatFoundTheKeyEmptyLeaveOneVersionOnlyWithTheCondition(Provider provider) {
+    WormPort port = worm.port(provider);
+    server.beforeNextWrite(() -> server.write(worm.production, KEY, SECOND));
 
-    assertThatThrownBy(() -> port.putIfAbsent(KEY, SECOND))
+    assertThatThrownBy(() -> port.putIfAbsent(KEY, FIRST))
         .isInstanceOf(WormObjectExistsException.class);
 
-    assertThat(server.stored(worm.production, KEY)).hasSize(2).first().isEqualTo(version);
-    assertThat(port.versions(KEY)).hasSize(2).first().isEqualTo(version);
+    assertThat(server.stored(worm.production, KEY))
+        .hasSize(provider == Provider.CONDITIONAL ? 1 : 2);
   }
 
   @ParameterizedTest
   @EnumSource(WriteMode.class)
   void aConcurrentVersionBetweenTheWriteAndTheListingRefusesTheWrite(WriteMode mode) {
-    server.beforeNextListing(() -> server.write(worm.production, KEY, SECOND));
+    server.beforeNextWrite(
+        () -> server.beforeNextListing(() -> server.write(worm.production, KEY, SECOND)));
 
     assertThatThrownBy(() -> adapter(mode).putIfAbsent(KEY, FIRST))
         .isInstanceOf(WormObjectExistsException.class);
-  }
-
-  @Test
-  void aProviderThatSilentlyIgnoresTheConditionIsCaughtByTheListing() {
-    server.ignoringTheWriteCondition();
-    WormPort port = worm.conditional();
-    port.putIfAbsent(KEY, FIRST);
-
-    assertThatThrownBy(() -> port.putIfAbsent(KEY, SECOND))
-        .isInstanceOf(WormObjectExistsException.class);
-    assertThat(server.stored(worm.production, KEY)).hasSize(2);
   }
 
   @ParameterizedTest
@@ -223,10 +224,30 @@ class S3WormAdapterTest {
   @ParameterizedTest
   @EnumSource(WriteMode.class)
   void aWriteWhoseListingFailsIsAFailure(WriteMode mode) {
-    server.failing("ListObjectVersions", 403, "AccessDenied", Integer.MAX_VALUE);
+    server.beforeNextWrite(
+        () -> server.failing("ListObjectVersions", 403, "AccessDenied", Integer.MAX_VALUE));
 
     assertThatThrownBy(() -> adapter(mode).putIfAbsent(KEY, FIRST))
         .isExactlyInstanceOf(WormException.class);
+    assertThat(server.count("PutObject")).isEqualTo(1);
+  }
+
+  /** Sem saber se a chave existe, nada é gravado. */
+  @ParameterizedTest
+  @CsvSource({
+    "CONDITIONAL, 403, AccessDenied",
+    "CONDITIONAL, 503, SlowDown",
+    "UNCONDITIONAL, 403, AccessDenied",
+    "UNCONDITIONAL, 503, SlowDown"
+  })
+  void aFailedListingBeforeTheWriteWritesNothing(WriteMode mode, int status, String code) {
+    server.failing("ListObjectVersions", status, code, Integer.MAX_VALUE);
+
+    assertThatThrownBy(() -> adapter(mode).putIfAbsent(KEY, FIRST))
+        .isExactlyInstanceOf(WormException.class);
+
+    assertThat(server.count("PutObject")).isZero();
+    assertThat(server.stored(worm.production, KEY)).isEmpty();
   }
 
   // Versões
@@ -732,7 +753,7 @@ class S3WormAdapterTest {
     server.healthy();
     assertThatThrownBy(() -> port.putIfAbsent(KEY, FIRST))
         .isInstanceOf(WormObjectExistsException.class);
-    assertThat(server.stored(worm.production, KEY)).hasSize(mode == WriteMode.CONDITIONAL ? 1 : 2);
+    assertThat(server.stored(worm.production, KEY)).hasSize(1);
   }
 
   @Test
@@ -740,9 +761,10 @@ class S3WormAdapterTest {
     WormPort port = worm.conditional();
     server.close();
 
+    // Quem falha primeiro é a listagem de antes da gravação
     assertThatThrownBy(() -> port.putIfAbsent(KEY, FIRST))
         .isExactlyInstanceOf(WormException.class)
-        .hasMessage("WORM put failed: status=none code=ConnectException");
+        .hasMessage("WORM list_versions failed: status=none code=ConnectException");
     assertThatThrownBy(() -> port.bucketLock(WormEnvironment.PRODUCTION))
         .isExactlyInstanceOf(WormException.class);
   }

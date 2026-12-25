@@ -3,6 +3,7 @@ package io.github.okeimind.ops.cli;
 import io.github.okeimind.ops.cli.CommandLine.Invocation;
 import io.github.okeimind.ops.cli.CommandLine.UsageException;
 import io.github.okeimind.ops.cli.OpsProfileGuard.OpsProfileRefusedException;
+import io.github.okeimind.shared.DatabaseRoleRefusedException;
 import io.github.okeimind.shared.MissingLocalCredentialsException;
 import java.io.PrintStream;
 import java.util.function.Consumer;
@@ -79,6 +80,7 @@ public final class OpsTool {
   private static @Nullable String refusal(Throwable failure) {
     for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
       if (cause instanceof OpsProfileRefusedException
+          || cause instanceof DatabaseRoleRefusedException
           || cause instanceof MissingLocalCredentialsException) {
         return cause.getMessage();
       }
