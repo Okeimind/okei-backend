@@ -23,8 +23,11 @@ import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.LongAdder;
+import java.util.concurrent.locks.LockSupport;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -148,6 +151,82 @@ class StartupRehearsalTest {
         .isInstanceOf(StartupRefusedException.class)
         .hasMessage("Refusing to start: the channel did not pass its own start-up rehearsal");
     assertThat(connections).hasValue(REHEARSAL_CONNECTIONS);
+  }
+
+  /**
+   * O cliente vê a recusa quando o socket fecha, e o ensaio segue para fechar o servidor. A classe
+   * se perde só depois disso, com a porta já fechada.
+   */
+  @Test
+  void aClassLostAfterTheListenerClosedAlsoRefusesTheStart() {
+    SealSignerServer.Connector late =
+        endingAfterTheClose(() -> {
+          throw new NoClassDefFoundError("nao-aparece");
+        });
+
+    assertThatThrownBy(() -> StartupRehearsal.run(DigestSigner::new, late))
+        .isInstanceOf(StartupRefusedException.class)
+        .hasMessage("Refusing to start: the channel did not pass its own start-up rehearsal");
+  }
+
+  /**
+   * O laço que só demora a terminar não reprova, nem a falha comum de uma conexão no fechamento.
+   */
+  @Test
+  void anOrdinaryFailureAfterTheListenerClosedDoesNotRefuseTheStart() {
+    SealSignerServer.Connector late =
+        endingAfterTheClose(() -> {
+          throw new IllegalStateException("nao-aparece");
+        });
+
+    assertThatCode(() -> StartupRehearsal.run(DigestSigner::new, late)).doesNotThrowAnyException();
+  }
+
+  /** Sem ver o fim do laço, o ensaio não sabe se uma classe se perdeu nele. */
+  @Test
+  void aServerThatDoesNotStopRefusesTheStart() {
+    CountDownLatch release = new CountDownLatch(1);
+    SealSignerServer.Connector stuck =
+        endingAfterTheClose(() -> {
+          try {
+            release.await();
+          } catch (InterruptedException e) {
+            throw new IllegalStateException(e);
+          }
+        });
+
+    try {
+      assertThatThrownBy(() -> StartupRehearsal.run(DigestSigner::new, stuck))
+          .isInstanceOf(StartupRefusedException.class);
+    } finally {
+      release.countDown();
+    }
+  }
+
+  /**
+   * Na última conexão do ensaio, fecha o socket, espera a porta do servidor fechar e só então
+   * termina. A pausa dá tempo de sobra para quem não espera o laço seguir em frente.
+   */
+  private static SealSignerServer.Connector endingAfterTheClose(Runnable end) {
+    AtomicInteger connections = new AtomicInteger();
+    TestListeners listeners = new TestListeners();
+    SealSignerServer.Connector real = SealSignerServer.Connector.standard();
+    return new SealSignerServer.Connector(
+        real.threads(),
+        socket -> {
+          if (connections.incrementAndGet() == REHEARSAL_CONNECTIONS) {
+            try {
+              socket.close();
+            } catch (IOException e) {
+              throw new UncheckedIOException(e);
+            }
+            listeners.awaitClosed();
+            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(500));
+            end.run();
+          }
+          return real.source().apply(socket);
+        },
+        listeners);
   }
 
   /** Nada é assinado com a chave de selo antes do primeiro pedido, nem entra no registro. */

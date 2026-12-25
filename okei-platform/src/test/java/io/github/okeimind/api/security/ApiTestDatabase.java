@@ -77,6 +77,7 @@ final class ApiTestDatabase {
     registry.add("spring.datasource.url", db.container::getJdbcUrl);
     registry.add("spring.datasource.username", () -> "app_api");
     registry.add("spring.datasource.password", () -> db.passwordOf("app_api"));
+    registry.add("okei.database.migration-role", db::migrationRole);
     registry.add("spring.datasource.hikari.maximum-pool-size", () -> Integer.toString(poolSize));
     // Os contextos do Spring ficam vivos até o fim da suíte e dividem o mesmo PostgreSQL.
     registry.add("spring.datasource.hikari.minimum-idle", () -> "1");
@@ -116,6 +117,11 @@ final class ApiTestDatabase {
         return result.getInt(1);
       }
     }
+  }
+
+  /** O administrador que aplicou as migrações. */
+  String migrationRole() {
+    return container.getUsername();
   }
 
   /** URL JDBC do banco, para uma segunda aplicação de teste no mesmo contêiner. */

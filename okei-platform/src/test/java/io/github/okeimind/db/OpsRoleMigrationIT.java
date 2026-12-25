@@ -93,13 +93,12 @@ class OpsRoleMigrationIT {
   }
 
   /**
-   * O papel criado por outro (como o script do Compose ou a equipe do banco) com os atributos
-   * certos passa sem que o administrador tenha {@code ADMIN} sobre ele: a migração não emite {@code
-   * ALTER ROLE} quando nada difere.
+   * O papel criado por um superusuário (como o script do Compose) com os atributos certos passa sem
+   * que o administrador tenha {@code ADMIN} sobre ele: a migração não emite {@code ALTER ROLE}
+   * quando nada difere.
    */
   @Test
-  void roleCreatedByAnotherAdministratorWithTheRightAttributesPassesWithoutAdminOverIt()
-      throws SQLException {
+  void roleCreatedByASuperuserWithTheRightAttributesPassesWithoutAdminOverIt() throws SQLException {
     String database = databaseAtTheVersionBefore();
     superuser("postgres", "CREATE ROLE app_ops LOGIN");
     assertThat(

@@ -34,13 +34,14 @@ record ContractBaseline(String commit, Optional<String> contract, Optional<Strin
   /** Lê a referência no repositório; a que não aponta um commit é erro, e não ausência. */
   static ContractBaseline read(Path repository, String reference) {
     String commit =
-        git(
-                repository,
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                "--end-of-options",
-                reference + "^{commit}")
+        output(
+                git(
+                    repository,
+                    "rev-parse",
+                    "--verify",
+                    "--quiet",
+                    "--end-of-options",
+                    reference + "^{commit}"))
             .map(String::strip)
             .orElseThrow(() ->
                 new IllegalStateException(
@@ -54,20 +55,40 @@ record ContractBaseline(String commit, Optional<String> contract, Optional<Strin
         file(repository, commit, Changelog.LOCATION));
   }
 
+  /**
+   * O arquivo no commit, ou vazio se o commit não o tem. O {@code ls-tree} lista o que existe e
+   * termina bem sem escrever nada quando o arquivo falta; qualquer outro fim é erro. O {@code
+   * rev-parse} não serve aqui: ele termina com 1 para o arquivo ausente e também para o commit
+   * ausente e para a árvore que não dá para ler, e o contrato passaria por primeiro.
+   */
   private static Optional<String> file(Path repository, String commit, String path) {
-    return git(repository, "rev-parse", "--verify", "--quiet", commit + ":" + path)
-        .map(String::strip)
-        .map(blob ->
-            git(repository, "cat-file", "blob", blob)
-                .orElseThrow(
-                    () -> new IllegalStateException("cannot read " + path + " of " + commit)));
+    Result listed = git(repository, "ls-tree", "--full-tree", "--object-only", commit, "--", path);
+    String blob =
+        output(listed)
+            .map(String::strip)
+            .orElseThrow(() -> unreadable(path, commit, listed.exitCode()));
+    if (blob.isEmpty()) {
+      return Optional.empty();
+    }
+    Result content = git(repository, "cat-file", "blob", blob);
+    return Optional.of(
+        output(content).orElseThrow(() -> unreadable(path, commit, content.exitCode())));
+  }
+
+  private static IllegalStateException unreadable(String path, String commit, int exitCode) {
+    return new IllegalStateException(
+        "cannot read " + path + " of " + commit + ": git exited with " + exitCode);
+  }
+
+  private static Optional<String> output(Result result) {
+    return result.exitCode() == 0 ? Optional.of(result.output()) : Optional.empty();
   }
 
   /**
-   * A saída do comando, ou vazio quando ele termina com erro. O {@link CappedCommand} junta o erro
-   * à saída, e um aviso do git entraria no contrato lido; por isso o shell o descarta antes.
+   * Roda o git sem a saída de erro. O {@link CappedCommand} junta o erro à saída, e um aviso do git
+   * entraria no contrato lido; por isso o shell o descarta antes.
    */
-  private static Optional<String> git(Path repository, String... arguments) {
+  private static Result git(Path repository, String... arguments) {
     List<String> command =
         new ArrayList<>(
             List.of("sh", "-c", "exec git \"$@\" 2>/dev/null", "git", "-C", repository.toString()));
@@ -75,8 +96,7 @@ record ContractBaseline(String commit, Optional<String> contract, Optional<Strin
     ProcessBuilder builder = new ProcessBuilder(command);
     builder.environment().keySet().removeIf(name -> name.startsWith("GIT_"));
     try {
-      Result result = CappedCommand.run(builder);
-      return result.exitCode() == 0 ? Optional.of(result.output()) : Optional.empty();
+      return CappedCommand.run(builder);
     } catch (IOException error) {
       throw new UncheckedIOException(error);
     } catch (InterruptedException interrupted) {

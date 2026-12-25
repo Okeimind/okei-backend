@@ -46,6 +46,11 @@ final class HoldingWorm implements WormPort {
     return worm;
   }
 
+  /** A WORM volta: a listagem deixa de falhar. */
+  void recover() {
+    failing = false;
+  }
+
   void release() {
     released.countDown();
   }

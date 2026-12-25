@@ -71,7 +71,7 @@ public record S3WormProperties(
   enum WriteMode {
     /** Com a condição ({@code If-None-Match: *}): o provedor recusa a chave que já existe. */
     CONDITIONAL,
-    /** Sem a condição, para o provedor que não a atende: a segunda gravação cria versão. */
+    /** Sem a condição, para o provedor que não a atende: duas gravações juntas criam versão. */
     UNCONDITIONAL
   }
 

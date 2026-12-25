@@ -22,14 +22,14 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Um {@code worker} que reinicia a cada 20 h, com os controles de 24 em 24 h. Contado da subida, o
  * intervalo inteiro nunca se completaria, e a rodada chegaria com 44 h. Pela conclusão gravada, ela
- * sai 4 h depois da subida, e a idade fica abaixo das 26 h do alerta. A idade máxima vai para um
+ * sai 4 h depois da subida, e a idade fica abaixo das 27 h do alerta. A idade máxima vai para um
  * relatório em {@code target/}.
  */
 @Testcontainers
 class ControlRestartLoopIT {
 
   private static final Duration UPTIME = Duration.ofHours(20);
-  private static final Duration ALERT = Duration.ofHours(26);
+  private static final Duration ALERT = Duration.ofHours(27);
   private static final Duration SLACK = Duration.ofMinutes(2);
   private static final Path REPORT = Path.of("target", "control-restart-loop.txt");
 

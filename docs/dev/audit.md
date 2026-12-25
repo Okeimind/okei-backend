@@ -244,7 +244,7 @@ Quem chama `audit.append` (e o outbox de webhooks) roda em transação. O métod
 
 ## Limites
 
-- Dono do banco: quem tem a credencial do `app_migrator` ou do administrador desliga os gatilhos (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`). Os papéis de runtime não conseguem (`42501`). Esse atacante é o da âncora externa, e a detecção é do verificador e da WORM.
+- Dono do banco: quem tem a credencial do `app_migrator` ou do administrador desliga os gatilhos (`ALTER TABLE ... DISABLE TRIGGER`, `session_replication_role`). Os papéis de runtime não conseguem (`42501`). Esse atacante é o da âncora externa, e a detecção do dado alterado é do verificador e da WORM. O `worker` confere uma vez por dia se os gatilhos e as funções deles ainda são os das migrações, sem ver o que entrou enquanto estiveram desligados (`docs/dev/gatilhos-do-banco.md`).
 - Hash errado bem encadeado: com SQL direto, o papel de runtime grava um evento com `seq` e `prev_hash` certos e o hash errado, porque o banco não calcula a JCS. O banco aceita; quem reprova é o verificador, que recalcula o hash.
 - O hash não prova que o evento veio de uma ação legítima, e o evento depois do último checkpoint fica sem âncora até o seguinte.
 - Cabeça de envelope de outro tenant: quem já sabe o UUIDv7 de um envelope de outra conta e tenta criar a cabeça com esse `scope_id` recebe `23505` quando o envelope já tem cadeia e `23503` quando não tem. A diferença diz se aquele id tem cadeia; o `append` não expõe o SQLSTATE fora do escritor, e nenhuma rota devolve id de envelope de terceiro.

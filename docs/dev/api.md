@@ -128,7 +128,7 @@ O contrato só é publicado quando não sobra nenhuma operação `planned`.
 
 ## Mudança no contrato e changelog
 
-O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. No pull request, o CI passa a branch de destino.
+O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, com ou sem commit, com os da versão de referência. A referência é um commit, o da propriedade `okei.contract.baseline-ref`, com `main` como padrão. Se ela não existir no repositório, o teste falha. O commit sem contrato conta como anterior à primeira versão; se o git não consegue ler o commit, o teste também falha. No pull request, o CI passa a branch de destino.
 
 No push para a `main`, a referência é o último commit que o CI comparou e deixou verde. O `scripts/contract-baseline.sh` anda pelos primeiros pais do commit enviado e para no primeiro cuja execução do `ci.yml`, a do push na `main`, terminou em `success` com os jobs `Build, licenças e segredos` e `Referência do contrato` também em `success`. Commit vermelho, cancelado, pulado por `[skip ci]` ou com a execução em andamento não serve, e a busca segue para trás. Assim, a quebra de um push que reprovou continua aparecendo no seguinte.
 
@@ -203,7 +203,7 @@ O `PublicDocsHygieneTest` recusa, no contrato e no changelog, identificador inte
 | `OpenApiConformanceTest` | Meta-esquema do OpenAPI 3.1, referências locais, servidor `/v1`, respostas, variáveis de caminho, `x-scopes`, `x-availability`, `Idempotency-Key` e `X-Request-Id`. Compara, nos dois sentidos, as rotas que o Spring MVC registra com as operações, pelo método e pelo caminho com o nome das variáveis, e o escopo do método do controller com o `x-scopes`. Na operação de listagem, compara o conjunto de parâmetros de consulta do contrato com o que o método declara no `@Listing` e em `@RequestParam`, e os valores de paginação do contrato com as constantes do código. |
 | `OpenApiLintTest` | Convenções (datas, paginação, conta-alvo, respostas 409, 413 e 429 e esquema `Error`), nomes de identificador, onde o `signing_url` aparece, propriedades com nome de link ou token, segredo em exemplo, corpo de requisição fechado e conteúdo que não pode ir a um repositório público (identificador de rastreio interno, URL de host real, IP, e-mail e telefone reais, número com formato de CPF e os termos da lista de `OKEI_FORBIDDEN_TERMS_FILE`, quando a variável aponta a lista). |
 | `ContractCompatibilityTest` | O contrato contra o da versão de referência, pelo documento com os `$ref` resolvidos; a tabela do que reprova e do que passa, cada caso com um controle; a linha `Incompatível` com e sem o aviso; chave repetida e alias no YAML. |
-| `ContractBaselineTest` | A referência é um commit: branch, tag, hash e branch do remoto; a que não existe reprova, e o primeiro contrato passa. |
+| `ContractBaselineTest` | A referência é um commit: branch, tag, hash e branch do remoto; a que não existe ou não dá para ler reprova, e o primeiro contrato passa. |
 | `ChangelogFormatTest` | O formato do changelog, com uma isca por regra. |
 | `ChangelogRuleTest` | Entrada nova com o nome de tudo o que mudou e histórico só de acréscimo. |
 | `PublicDocsHygieneTest` | Conteúdo que não pode sair no contrato nem no changelog. |

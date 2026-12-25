@@ -42,7 +42,7 @@ A leitura por `key_ref` toca só a partição dele: o plano poda as outras, e as
 
 ### Perfis e configuração
 
-O keystore e o `KeyService` existem só nos perfis `api`, `worker` e `seal`, que importam o `application-keystore.yml` (tamanho do pool e prazo de conexão). O pool vem de `okei.keystore.datasource.url`, `.username` e `.password`, com o papel `ks_app`; ele nunca é o `DataSource` primário, não entra no health e só abre conexão na primeira consulta. Sem URL, usuário e senha, sem nenhum `KmsPort`, ou com a URL igual à do banco principal, esses perfis não sobem. No perfil `validator` não há bean nem leitura de `okei.keystore.*`, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`, o keystore, a `KmsPort`, a `WormPort` ou o pacote `shared.adapters.worm`.
+O keystore e o `KeyService` existem só nos perfis `api`, `worker` e `seal`, que importam o `application-keystore.yml` (tamanho do pool e prazo de conexão). O pool vem de `okei.keystore.datasource.url`, `.username` e `.password`, com o papel `ks_app`; ele nunca é o `DataSource` primário, não entra no health e só abre conexão na primeira consulta. Sem URL, usuário e senha, sem nenhum `KmsPort`, ou com a URL igual à do banco principal, esses perfis não sobem. A subida confere também o papel da conexão, do `ks_app` e, no `worker`, do `ks_maintainer`, e fora do modo local exige `okei.keystore.migration-role`, o nome do papel que aplica as migrações do keystore (`docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos"). No perfil `validator` não há bean nem leitura de `okei.keystore.*`, e a regra transitiva do `ArchitectureTest` recusa qualquer caminho do `validator` até a `privacy`, o keystore, a `KmsPort`, a `WormPort` ou o pacote `shared.adapters.worm`.
 
 Com `okei.keystore.flyway.enabled=true`, a aplicação aplica as migrações de `db/keystore` na subida com o usuário de `okei.keystore.flyway.user` e `.password`. O perfil `local` liga isso com o administrador do keystore do Compose. Fora dele, as migrações do keystore rodam como um passo de implantação com o administrador do banco (`docs/dev/implantacao-das-migracoes.md`).
 
@@ -123,7 +123,7 @@ Esses pontos são conferidos no provedor real.
 
 A `KeyDestruction` (`privacy`, só no perfil `worker`, com o banco principal, o keystore e uma `WormPort`) destrói a chave do signatário em quatro passos, nesta ordem, cada um idempotente:
 
-1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir: a destruição lista as versões antes de gravar, e com uma já lá não grava nada (o que sobra no provedor sem escrita condicional está em `docs/dev/anchor.md`);
+1. objeto de lápide na WORM, `tombstones/{ambiente}/{key_ref}`, com o JCS de `key_ref`, `destroyed_at` (ISO-8601 em UTC, com milissegundos) e `reason`, gravado só se a chave não existir: o adaptador da WORM lista as versões antes de gravar, e com uma já lá não grava nada (o que sobra no provedor sem escrita condicional está em `docs/dev/anchor.md`);
 2. no banco principal, numa transação própria, a linha de `signer_key_tombstone` com `ON CONFLICT (key_ref) DO NOTHING` e a chamada do `KeyDestructionHook`, com `COMMIT` antes do passo 3;
 3. no keystore, numa transação, a função `destroy_signer_key`, que grava a lápide no `tombstone_log` e apaga a linha de `signer_key` juntas;
 4. depois do `COMMIT` do keystore, a chave sai do cache da instância.
@@ -202,6 +202,14 @@ A nova tentativa e o prazo da trava da reescrita também têm limite, inclusivo:
 Acima de 1 h, as novas tentativas de uma partição não cabem no dia; abaixo de 1 min, a reescrita disputa a trava do keystore sem parar. Enquanto a reescrita espera a trava exclusiva, as transações do keystore na mesma partição ficam na fila atrás dela, e por isso o prazo é curto. Ele chega ao servidor em milissegundos inteiros, e zero desliga o prazo: abaixo de 1 ms a espera não teria fim.
 
 A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure.exclude` não desliga a recusa. No modo local as quatro são livres. A recusa cobre a configuração e não o controle parado por outra causa, que aparece pela idade da última execução concluída (seção "Alertas e métricas"). A tabela com as propriedades da âncora e a conta da janela estão em `docs/dev/anchor.md`.
+
+### Trava das tarefas
+
+A reescrita (`keystore-rewrite`) e o verificador de destruição (`destruction-verifier`) rodam com uma trava do ShedLock no banco principal, de teto 30 minutos cada. Antes de cada tentativa, o `worker` corta para agora mais 30 minutos, com a hora do banco, a trava gravada além disso por um relógio adiantado, e soma um em `okei.scheduler.lock.clock.anomaly`. Quem corta agenda uma tentativa única para 1 minuto depois do novo prazo. O pior tempo sem rodar depois de corrigido o relógio, contado da primeira tentativa, é de 31 minutos nas duas tarefas. A primeira tentativa da reescrita vem em até 15 minutos; a do verificador, no horário dele ou na subida do `worker`, se ele estiver vencido.
+
+A rodada da subida do verificador se repete a cada 15 minutos até haver uma conclusão nova. Com a trava presa por uma queda, ele volta em até 45 minutos depois da subida.
+
+Com o relógio do banco atrasado e depois corrigido, a trava vence antes da hora, e duas instâncias podem rodar a mesma tarefa juntas, uma vez só. As duas toleram: a reescrita disputa a trava de cada partição, e a que perde a tenta de novo depois; o verificador só lê e grava a conclusão. O corte à mão fica só para o caso de um defeito no do `worker`. Os comandos e a tabela de todas as tarefas estão em `docs/dev/anchor.md`, seção "Trava presa e o pior tempo sem rodar".
 
 ### Estado da rodada
 

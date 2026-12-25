@@ -2,9 +2,7 @@ package io.github.okeimind.shared;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -51,7 +49,7 @@ class ControlStartupRunTest {
       Duration elapsed, Duration expected) {
     assertThat(
             ControlStartupRun.remaining(
-                Optional.of(new ControlRuns.Conclusion(ANY, elapsed)), Duration.ofDays(1)))
+                Optional.of(new ControlRuns.Conclusion(ANY, elapsed, 1)), Duration.ofDays(1)))
         .isEqualTo(expected);
   }
 
@@ -84,14 +82,13 @@ class ControlStartupRunTest {
   }
 
   private static ControlStartupRun running(SlowRound round) throws Exception {
-    DataSource down = mock(DataSource.class);
-    when(down.getConnection()).thenThrow(new SQLException("down", "08001"));
     ControlStartupRun startup =
         new ControlStartupRun(
-            new ControlRuns(down, Clock.systemUTC()),
+            FakeControlRuns.empty().runs(),
             ControlRuns.Control.DESTRUCTION_VERIFIER,
             List.of(ControlRuns.ALL),
             () -> Duration.ofDays(1),
+            ControlStartupRun.DEFAULT_RETRY_INTERVAL,
             round);
     startup.onApplicationEvent(mock(ApplicationReadyEvent.class));
     assertThat(round.started.await(30, TimeUnit.SECONDS)).isTrue();
@@ -148,6 +145,7 @@ class ControlStartupRunTest {
             ControlRuns.Control.DESTRUCTION_VERIFIER,
             List.of(ControlRuns.ALL),
             () -> Duration.ofDays(1),
+            ControlStartupRun.DEFAULT_RETRY_INTERVAL,
             (environment, known) -> ran.set(true));
     stopped.destroy();
     Set<Thread> before = startupThreads();

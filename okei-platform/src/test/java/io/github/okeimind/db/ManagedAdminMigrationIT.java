@@ -143,15 +143,15 @@ class ManagedAdminMigrationIT {
     assertThat(pendingMigrations(TWO)).isZero();
   }
 
-  // Papéis criados por outro administrador
+  // Papéis criados por um superusuário
 
   /**
-   * Os papéis já existem, criados por outro, com os atributos certos, e quem migra recebeu as
-   * filiações do guia: a cadeia termina sem {@code ADMIN} sobre nenhum deles, o que prova que
-   * nenhum {@code ALTER ROLE} e nenhum {@code GRANT} de papel foi emitido.
+   * Os papéis já existem, criados por um superusuário, com os atributos certos, e quem migra
+   * recebeu as filiações do guia: a cadeia termina sem {@code ADMIN} sobre nenhum deles, o que
+   * prova que nenhum {@code ALTER ROLE} e nenhum {@code GRANT} de papel foi emitido.
    */
   @Test
-  void rolesCreatedByAnotherAdministratorPassWithoutAdminOverThem() throws SQLException {
+  void rolesCreatedByASuperuserPassWithoutAdminOverThem() throws SQLException {
     for (String role : LOGIN_ROLES) {
       administrator.superuser("postgres", "CREATE ROLE " + role + " LOGIN");
     }
@@ -174,10 +174,13 @@ class ManagedAdminMigrationIT {
         .isEmpty();
   }
 
-  /** Sem a filiação no papel que outro criou, a recusa é a do PostgreSQL, que nomeia o papel. */
+  /**
+   * Sem a filiação no papel que o superusuário criou, a recusa é a do PostgreSQL, que nomeia o
+   * papel.
+   */
   @ParameterizedTest
   @CsvSource({"app_migrator, LOGIN", "app_bootstrap, BYPASSRLS", "app_queue, NOLOGIN"})
-  void ownerRoleCreatedByAnotherAdministratorNeedsTheGrantFirst(String role, String attributes)
+  void ownerRoleCreatedByASuperuserNeedsTheGrantFirst(String role, String attributes)
       throws SQLException {
     administrator.superuser("postgres", "CREATE ROLE " + role + " " + attributes);
 

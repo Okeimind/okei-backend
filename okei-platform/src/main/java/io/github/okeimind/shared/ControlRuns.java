@@ -43,7 +43,8 @@ public final class ControlRuns {
   private static final String LAST =
       "SELECT concluded_at,"
           + " (EXTRACT(EPOCH FROM pg_catalog.statement_timestamp() - concluded_at)"
-          + " * 1000000)::bigint"
+          + " * 1000000)::bigint,"
+          + " conclusions"
           + " FROM public.control_run WHERE control = ? AND environment = ?";
 
   /** Controles da tabela. */
@@ -62,8 +63,13 @@ public final class ControlRuns {
     }
   }
 
-  /** Uma conclusão gravada e o tempo decorrido até a leitura, calculado pelo banco. */
-  public record Conclusion(Instant at, Duration elapsed) {}
+  /**
+   * Uma conclusão gravada.
+   *
+   * @param elapsed tempo decorrido até a leitura, calculado pelo banco
+   * @param count quantas vezes o controle concluiu, contando esta; o banco só a faz avançar
+   */
+  public record Conclusion(Instant at, Duration elapsed, long count) {}
 
   private final DataSource dataSource;
   private final Clock clock;
@@ -96,6 +102,16 @@ public final class ControlRuns {
 
   /** Última conclusão gravada, ou vazio sem linha ou com o banco fora do ar. */
   public Optional<Conclusion> last(Control control, String environment) {
+    try {
+      return read(control, environment);
+    } catch (SQLException | RuntimeException e) {
+      failed(control, environment, "read_failed", e);
+      return Optional.empty();
+    }
+  }
+
+  /** Como {@link #last}, para quem precisa distinguir o banco fora do ar da falta de linha. */
+  Optional<Conclusion> read(Control control, String environment) throws SQLException {
     try (Connection connection = dataSource.getConnection();
         PreparedStatement statement = connection.prepareStatement(LAST)) {
       statement.setString(1, control.value());
@@ -105,12 +121,10 @@ public final class ControlRuns {
             ? Optional.of(
                 new Conclusion(
                     result.getTimestamp(1).toInstant(),
-                    Duration.of(result.getLong(2), ChronoUnit.MICROS)))
+                    Duration.of(result.getLong(2), ChronoUnit.MICROS),
+                    result.getLong(3)))
             : Optional.empty();
       }
-    } catch (SQLException | RuntimeException e) {
-      failed(control, environment, "read_failed", e);
-      return Optional.empty();
     }
   }
 
@@ -119,7 +133,7 @@ public final class ControlRuns {
     return last(control, environment).filter(last -> !last.at().equals(known)).isPresent();
   }
 
-  private static void failed(Control control, String environment, String result, Exception e) {
+  static void failed(Control control, String environment, String result, Exception e) {
     LOG.error(
         "control run: control={} environment={} result={} failure={}",
         control.value(),

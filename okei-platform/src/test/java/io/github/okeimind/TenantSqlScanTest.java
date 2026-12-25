@@ -9,8 +9,8 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.function.BinaryOperator;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeAll;
@@ -27,10 +27,11 @@ import org.junit.jupiter.api.Test;
  * constante de holdability do JDBC, que o compilador copia como número e a regra do {@code
  * ArchitectureTest} não enxerga.
  *
- * <p>Única exceção do contexto: a classe da trava do agendador põe a transação dela em UTC, com o
- * texto exato de {@link #LOCK_TIME_ZONE} na própria chamada que o executa, uma vez. Outro valor,
- * outra classe, uma repetição, outro comando na mesma string ou o texto alterado antes de executar
- * continuam reprovando.
+ * <p>Duas exceções do contexto: a classe da trava do agendador põe a transação dela em UTC, e a da
+ * conferência dos gatilhos fixa os ajustes que mudam o texto do catálogo. Cada uma só com o texto
+ * exato de {@link #PERMITTED} na própria chamada que o executa, uma vez. Outro valor, outra classe,
+ * uma repetição, outro comando na mesma string ou o texto alterado antes de executar continuam
+ * reprovando.
  *
  * <p>Localização da credencial de API: só o módulo {@code iam} chama a função {@code
  * resolve_credential}.
@@ -38,6 +39,8 @@ import org.junit.jupiter.api.Test;
  * <p>Trava consultiva: só a de transação que não espera ({@code pg_try_advisory_xact_lock}). A de
  * sessão fica presa na conexão devolvida ao pool, a que espera prende a conexão da requisição, e a
  * compartilhada não exclui a outra requisição.
+ *
+ * <p>Conferência dos gatilhos do banco principal: o SQL dela só cita tabela de {@code pg_catalog}.
  *
  * <p>As classes são lidas como bytes: as strings ficam no pool de constantes em UTF-8, e um texto
  * em várias linhas continua com os espaços entre as palavras.
@@ -53,13 +56,19 @@ class TenantSqlScanTest {
           "SET app.", Pattern.compile("(?i)\\b(re)?set\\s+(session\\s+|local\\s+)?app\\."),
           "pg_settings", Pattern.compile("(?i)\\bpg_settings\\b"));
 
-  private static final String LOCK_TIME_ZONE = "SET LOCAL TIME ZONE 'UTC'";
+  private static final List<String> LOCK_TIME_ZONE = List.of("SET LOCAL TIME ZONE 'UTC'");
 
-  /** O fonte da trava e a classe aninhada que guarda o texto depois de compilada. */
-  private static final Set<String> LOCK_FILES =
-      Set.of(
-          "ops/internal/jobs/SchedulerLocks.java",
-          "ops/internal/jobs/SchedulerLocks$UtcTransactions.class");
+  private static final List<String> CATALOG_SETTINGS =
+      List.of(
+          "SET LOCAL search_path = pg_catalog, pg_temp", "SET LOCAL quote_all_identifiers = off");
+
+  /** Os comandos permitidos em cada fonte e na classe que guarda o texto depois de compilada. */
+  private static final Map<String, List<String>> PERMITTED =
+      Map.of(
+          "ops/internal/jobs/SchedulerLocks.java", LOCK_TIME_ZONE,
+          "ops/internal/jobs/SchedulerLocks$UtcTransactions.class", LOCK_TIME_ZONE,
+          "ops/internal/guard/MainTriggerGuard.java", CATALOG_SETTINGS,
+          "ops/internal/guard/MainTriggerGuard.class", CATALOG_SETTINGS);
 
   private static final Map<String, Pattern> CREDENTIAL_LOOKUP =
       Map.of("resolve_credential", Pattern.compile("(?i)\\bresolve_credential\\b"));
@@ -82,6 +91,28 @@ class TenantSqlScanTest {
   private static final Map<String, Pattern> TRY_TRANSACTION_LOCK =
       Map.of("pg_try_advisory_xact_lock", Pattern.compile("(?i)\\bpg_try_advisory_xact_lock\\b"));
 
+  /** Tabela lida ou gravada sem ser do catálogo, na conferência dos gatilhos. */
+  private static final Map<String, Pattern> TABLE_OUTSIDE_THE_CATALOG =
+      Map.of(
+          "table outside pg_catalog",
+          Pattern.compile("\\b(?:FROM|JOIN|INTO|UPDATE|TABLE) (?!pg_catalog\\.)[a-z\"]"));
+
+  private static final Map<String, Pattern> CATALOG_TABLE =
+      Map.of("pg_trigger", Pattern.compile("\\bFROM pg_catalog\\.pg_trigger\\b"));
+
+  private static final Pattern UNICODE_ESCAPE = Pattern.compile("\\\\(?:\\\\|u+([0-9a-fA-F]{4}))");
+  private static final Pattern OCTAL_ESCAPE =
+      Pattern.compile("\\\\(?:\\\\|([0-3][0-7]{2}|[0-7]{1,2}))");
+
+  private static final String BETWEEN_LITERALS = "(?:[\\s()]++|//[^\\n]*+|/\\*(?s:.*?)\\*/)*+";
+  private static final Pattern JOINED_LITERALS =
+      Pattern.compile(
+          "(?:\"\"\"|\")"
+              + BETWEEN_LITERALS
+              + "\\+"
+              + BETWEEN_LITERALS
+              + "(?:\"\"\"[ \\t]*\\n\\s*|\")");
+
   private static Path module;
 
   @BeforeAll
@@ -98,11 +129,15 @@ class TenantSqlScanTest {
 
     assertThat(scanContext(sources, ".java")).isEmpty();
     assertThat(scanContext(classes, ".class")).isEmpty();
-    // Sem a exceção aparece só a trava: ela não esconde outro uso e ainda é necessária.
+    // Sem as exceções aparecem só as duas classes: elas não escondem outro uso e são necessárias.
     assertThat(scan(sources, ".java", CONTEXT_SQL, "tenancy"))
-        .containsExactly("ops/internal/jobs/SchedulerLocks.java: SET LOCAL");
+        .containsExactlyInAnyOrder(
+            "ops/internal/jobs/SchedulerLocks.java: SET LOCAL",
+            "ops/internal/guard/MainTriggerGuard.java: SET LOCAL");
     assertThat(scan(classes, ".class", CONTEXT_SQL, "tenancy"))
-        .containsExactly("ops/internal/jobs/SchedulerLocks$UtcTransactions.class: SET LOCAL");
+        .containsExactlyInAnyOrder(
+            "ops/internal/jobs/SchedulerLocks$UtcTransactions.class: SET LOCAL",
+            "ops/internal/guard/MainTriggerGuard.class: SET LOCAL");
     // A varredura enxerga o tenancy, que precisa da função.
     assertThat(scan(sources.resolve("tenancy"), ".java", CONTEXT_SQL, null))
         .anyMatch(finding -> finding.contains("open_tenant_context"));
@@ -168,14 +203,37 @@ class TenantSqlScanTest {
     assertThat(lockBait("repeated", ".java")).containsExactly(source);
 
     // O texto alterado em execução não aparece na classe compilada: só o fonte o acusa.
-    for (String altered : List.of("replaced", "variable", "readbyanother")) {
+    for (String altered :
+        List.of(
+            "replaced", "variable", "readbyanother", "split", "escaped", "splitreadbyanother")) {
       assertThat(lockBait(altered, ".java")).as(altered).containsExactly(source);
     }
   }
 
   private static List<String> lockBait(String name, String extension) throws IOException {
+    return bait("locktimezone/" + name, extension);
+  }
+
+  private static List<String> bait(String name, String extension) throws IOException {
     String base = extension.equals(".java") ? "src/test/java" : "target/test-classes";
-    return scanContext(module.resolve(base + "/archfixtures/locktimezone/" + name), extension);
+    return scanContext(module.resolve(base + "/archfixtures/" + name), extension);
+  }
+
+  @Test
+  void onlyTheExactSettingsOfTheTriggerGuardArePermitted() throws IOException {
+    for (String extension : List.of(".java", ".class")) {
+      assertThat(bait("catalogsettings/permitted", extension)).isEmpty();
+      assertThat(bait("catalogsettings/othervalue", extension))
+          .containsExactly("ops/internal/guard/MainTriggerGuard" + extension + ": SET LOCAL");
+      assertThat(bait("catalogsettings/otherclass", extension))
+          .containsExactly("ops/internal/guard/OtherGuard" + extension + ": SET LOCAL");
+    }
+    // O compilador junta os pedaços e traduz o escape: na classe sobra o texto permitido.
+    for (String altered : List.of("split", "escaped", "splitreadbyanother")) {
+      assertThat(bait("catalogsettings/" + altered, ".java"))
+          .as(altered)
+          .containsExactly("ops/internal/guard/MainTriggerGuard.java: SET LOCAL");
+    }
   }
 
   // Localização da credencial de API
@@ -279,6 +337,29 @@ class TenantSqlScanTest {
         .containsExactly("session_lock.sql: session advisory lock");
   }
 
+  // Conferência dos gatilhos
+
+  @Test
+  void theTriggerGuardReadsNoTableOutsideTheCatalog() throws IOException {
+    Path guard = module.resolve("target/classes/io/github/okeimind/ops/internal/guard");
+
+    assertThat(scan(guard, ".class", TABLE_OUTSIDE_THE_CATALOG, null)).isEmpty();
+    // A varredura enxerga o SQL dela.
+    assertThat(scan(guard, ".class", CATALOG_TABLE, null))
+        .containsExactly("MainTriggerGuard.class: pg_trigger");
+  }
+
+  @Test
+  void aTriggerGuardWithATableOfTheApplicationIsFoundInTheBaits() throws IOException {
+    assertThat(
+            scan(
+                module.resolve("target/test-classes/archfixtures/triggerguard"),
+                ".class",
+                TABLE_OUTSIDE_THE_CATALOG,
+                null))
+        .containsExactly("ops/internal/guard/TableReadingGuard.class: table outside pg_catalog");
+  }
+
   // Apoio
 
   /**
@@ -293,27 +374,49 @@ class TenantSqlScanTest {
 
   /** Varredura do contexto de tenant, com a exceção da trava do agendador. */
   private static List<String> scanContext(Path root, String extension) throws IOException {
-    return scan(root, extension, CONTEXT_SQL, "tenancy", TenantSqlScanTest::withoutTheLockTimeZone);
+    return scan(root, extension, CONTEXT_SQL, "tenancy", TenantSqlScanTest::withoutThePermitted);
   }
 
   /**
-   * O texto do arquivo da trava sem o primeiro uso do fuso; o que sobrar passa pela varredura. No
-   * fonte vale só a chamada inteira, porque a string solta pode virar outro comando antes de
-   * executar. Na classe vale a constante com o tamanho dela, que muda se o compilador juntar outro
-   * trecho.
+   * O texto do arquivo sem o primeiro uso de cada comando permitido nele; o que sobrar passa pela
+   * varredura. No fonte vale só a chamada inteira, porque a string solta pode virar outro comando
+   * antes de executar. Na classe vale a constante com o tamanho dela, que muda se o compilador
+   * juntar outro trecho.
    */
-  private static String withoutTheLockTimeZone(String file, String text) {
-    if (!LOCK_FILES.contains(file)) {
-      return text;
+  private static String withoutThePermitted(String file, String text) {
+    String rest = text;
+    for (String command : PERMITTED.getOrDefault(file, List.of())) {
+      String literal =
+          file.endsWith(".java")
+              ? " statement.execute(\"" + command + "\");"
+              : "\1\0" + (char) command.length() + command;
+      int found = rest.indexOf(literal);
+      if (found >= 0) {
+        rest = rest.substring(0, found) + ' ' + rest.substring(found + literal.length());
+      }
     }
-    String literal =
-        file.endsWith(".java")
-            ? " statement.execute(\"" + LOCK_TIME_ZONE + "\");"
-            : "\1\0" + (char) LOCK_TIME_ZONE.length() + LOCK_TIME_ZONE;
-    int found = text.indexOf(literal);
-    return found < 0
-        ? text
-        : text.substring(0, found) + ' ' + text.substring(found + literal.length());
+    return file.endsWith(".java") ? asCompiled(rest) : rest;
+  }
+
+  /**
+   * O fonte com as strings como o compilador as guarda: os pedaços somados viram um só, com quebra
+   * de linha, parêntese ou comentário entre eles, e os escapes viram o caractere. Sem isso, o texto
+   * partido some do fonte e aparece na classe como o permitido.
+   */
+  private static String asCompiled(String source) {
+    String joined = JOINED_LITERALS.matcher(translated(UNICODE_ESCAPE, 16, source)).replaceAll("");
+    return translated(OCTAL_ESCAPE, 8, joined).replace("\\s", " ");
+  }
+
+  /** A barra dupla é consumida junto, porque a segunda barra não começa um escape. */
+  private static String translated(Pattern escape, int radix, String text) {
+    return escape
+        .matcher(text)
+        .replaceAll(found ->
+            Matcher.quoteReplacement(
+                found.group(1) == null
+                    ? found.group()
+                    : String.valueOf((char) Integer.parseInt(found.group(1), radix))));
   }
 
   private static List<String> scan(
