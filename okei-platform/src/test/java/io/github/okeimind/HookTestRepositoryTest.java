@@ -15,6 +15,9 @@ import java.util.Set;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.opentest4j.AssertionFailedError;
 import org.opentest4j.TestAbortedException;
 
@@ -105,6 +108,79 @@ class HookTestRepositoryTest {
             "O comando não começou: [" + MISSING + ", argumento]: No such file");
   }
 
+  @Test
+  void aWarningBeforeTheFailureToStartDoesNotHideIt() throws Exception {
+    Files.writeString(outside.resolve("Aviso.pm"), "print STDERR qq(aviso\\n);\n1;\n");
+    ProcessBuilder builder = new ProcessBuilder(MISSING, "argumento");
+    builder.environment().put("PERL5LIB", outside.toString());
+    builder.environment().put("PERL5OPT", "-MAviso");
+
+    assertThatThrownBy(() -> CappedCommand.run(builder))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith(
+            "O comando não começou: [" + MISSING + ", argumento]: No such file");
+  }
+
+  /** O ps mostra os argumentos do líder, e a marca do comando que não começou é um deles. */
+  @Test
+  void aCommandThatListsTheLeaderIsNotAFailureToStart() throws Exception {
+    CappedCommand.Result listed =
+        CappedCommand.run(new ProcessBuilder("sh", "-c", "ps -ww -o command= -p $PPID"));
+
+    assertThat(listed.exitCode()).isZero();
+    assertThat(listed.output()).contains("setpgrp");
+  }
+
+  @Test
+  void aMissingLocaleDoesNotEnterTheOutput() throws Exception {
+    ProcessBuilder builder = new ProcessBuilder("echo", "saída");
+    builder.environment().remove("PERL_BADLANG");
+    builder.environment().put("LC_ALL", "xx_YY.UTF-8");
+
+    assertThat(CappedCommand.run(builder)).isEqualTo(new CappedCommand.Result(0, "saída\n"));
+  }
+
+  /** O comando pode rodar um perl, e o aviso dele não é do líder. */
+  @ParameterizedTest
+  @NullSource
+  @ValueSource(strings = {"", "0", "1"})
+  void theCommandAndTheBuilderKeepTheirEnvironment(String localeWarning) throws Exception {
+    ProcessBuilder builder = new ProcessBuilder("sh", "-c", "echo \"[${PERL_BADLANG-ausente}]\"");
+    builder.environment().remove("PERL_BADLANG");
+    if (localeWarning != null) {
+      builder.environment().put("PERL_BADLANG", localeWarning);
+    }
+    Map<String, String> before = Map.copyOf(builder.environment());
+
+    assertThat(CappedCommand.run(builder).output())
+        .isEqualTo("[" + (localeWarning == null ? "ausente" : localeWarning) + "]\n");
+    assertThat(builder.environment()).isEqualTo(before);
+  }
+
+  @Test
+  void theSameBuilderRunsAgain() throws Exception {
+    List<String> command = List.of("echo", "saída");
+    ProcessBuilder builder = new ProcessBuilder(command);
+
+    for (int i = 0; i < 2; i++) {
+      assertThat(CappedCommand.run(builder, CEILING))
+          .isEqualTo(new CappedCommand.Result(0, "saída\n"));
+      assertThat(builder.command()).isEqualTo(command);
+    }
+  }
+
+  /** O comando também volta ao builder quando nem o líder começa. */
+  @Test
+  void theBuilderKeepsItsCommandWhenTheLeaderDoesNotStart() {
+    List<String> command = List.of("echo", "saída");
+    ProcessBuilder builder =
+        new ProcessBuilder(command).directory(outside.resolve("ausente").toFile());
+
+    assertThatThrownBy(() -> CappedCommand.run(builder)).isInstanceOf(IOException.class);
+
+    assertThat(builder.command()).isEqualTo(command);
+  }
+
   /** Faz um commit que passa pelo hook dado e confere que o teto o encerrou. */
   private HookTestRepository assertEndedAtTheCeiling(String hook, String output) throws Exception {
     HookTestRepository git = HookTestRepository.create(repo, outside);
@@ -146,5 +222,15 @@ class HookTestRepositoryTest {
               .toList();
     }
     return alive;
+  }
+
+  /** Com repetição, uma chave de pouca variedade passaria pelo gitleaks de vez em quando. */
+  @Test
+  void theFakeKeyNeverRepeatsACharacter() {
+    for (int i = 0; i < 20; i++) {
+      String key = HookTestRepository.fakeAwsKey();
+      assertThat(key).matches("AK" + "IA[A-Z2-7]{16}");
+      assertThat(key.substring(4).chars().distinct().count()).isEqualTo(16);
+    }
   }
 }

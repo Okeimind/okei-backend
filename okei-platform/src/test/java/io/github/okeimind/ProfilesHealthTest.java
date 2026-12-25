@@ -22,6 +22,7 @@ import io.github.okeimind.privacy.crypto.ImageCrypto;
 import io.github.okeimind.privacy.crypto.TrailHmac;
 import io.github.okeimind.privacy.internal.keys.KeystoreDatabase;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
+import io.github.okeimind.shared.RoleCatalogDriver;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampPort;
 import io.github.okeimind.shared.WormPort;
@@ -108,8 +109,7 @@ class ProfilesHealthTest {
   /**
    * Fora do modo local, o worker só sobe com uma {@code WormPort} cujos buckets estão em modo
    * compliance e com os beans da âncora e das lápides, que precisam do banco principal. Aqui, a
-   * porta é o duplo que reporta compliance, e o pool do banco aponta para um endereço que nunca é
-   * aberto.
+   * porta é o duplo que reporta compliance, e o banco só responde à conferência do papel.
    */
   @Nested
   @ActiveProfiles("worker")
@@ -158,8 +158,8 @@ class ProfilesHealthTest {
   private static final Set<String> WITH_KEYSTORE = Set.of("api", "worker", "seal");
 
   /**
-   * Keystore configurado com um endereço que nunca é aberto: o pool só conecta na primeira
-   * consulta, e o health não olha o keystore.
+   * Keystore de mentira, que só responde à conferência do papel da subida. O health não olha o
+   * keystore.
    */
   static void registerKeystore(DynamicPropertyRegistry registry) {
     for (String property : KeystoreTestSupport.UNUSED_KEYSTORE) {
@@ -173,15 +173,20 @@ class ProfilesHealthTest {
     TestPdfGate.register((name, value) -> registry.add(name, () -> value));
   }
 
-  /** Banco principal preguiçoso, sem Flyway e fora do health; nenhuma tarefa roda no teste. */
+  /**
+   * Banco principal de mentira, que só responde à conferência do papel da subida, sem Flyway e fora
+   * do health; nenhuma tarefa roda no teste.
+   */
   static void registerUnusedDatabase(DynamicPropertyRegistry registry) {
     registry.add("spring.autoconfigure.exclude", () -> "");
-    registry.add("spring.datasource.url", () -> "jdbc:postgresql://127.0.0.1:9/unused");
-    registry.add("spring.datasource.username", () -> "unused");
+    registry.add("spring.datasource.url", () -> RoleCatalogDriver.PREFIX + "unused");
+    registry.add("spring.datasource.driver-class-name", RoleCatalogDriver.class::getName);
+    registry.add("okei.database.migration-role", () -> "okei_admin");
+    registry.add("spring.datasource.username", () -> "app_worker");
     registry.add("spring.datasource.password", () -> "unused");
     registry.add("spring.flyway.enabled", () -> "false");
     registry.add("okei.jobs.poll-interval", () -> "1h");
-    registry.add("okei.keystore.maintenance.username", () -> "unused");
+    registry.add("okei.keystore.maintenance.username", () -> "ks_maintainer");
     registry.add("okei.keystore.maintenance.password", () -> "unused");
     registry.add("management.health.db.enabled", () -> "false");
   }
@@ -280,7 +285,7 @@ class ProfilesHealthTest {
         roleApplication("api")
             .initializers(KeystoreTestSupport.inMemoryKms())
             .properties(KeystoreTestSupport.UNUSED_KEYSTORE)
-            .properties("spring.datasource.url=jdbc:postgresql://127.0.0.1:9/unused_keystore");
+            .properties("spring.datasource.url=" + KeystoreTestSupport.UNUSED_KEYSTORE_URL);
 
     assertThatThrownBy(() -> application.run().close())
         .rootCause()
@@ -419,6 +424,17 @@ class ProfilesHealthTest {
       }
     }
 
+    /** Fora do modo local, o worker não sobe sem ela; os outros papéis nem a têm. */
+    @Test
+    void theCheckOfTheMainTriggersExistsOnlyInTheWorker() {
+      assertThat(context.getBeanDefinitionNames())
+          .filteredOn(name -> {
+            Class<?> type = context.getType(name);
+            return type != null && type.getName().contains(".ops.internal.guard.MainTriggerGuard");
+          })
+          .hasSize(profile.equals("worker") ? 3 : 0);
+    }
+
     @Test
     void trailHmacAndFieldAndImageCryptoExistOnlyInApiWorkerAndSeal() {
       int expected = WITH_KEYSTORE.contains(profile) ? 1 : 0;
@@ -547,7 +563,8 @@ class ProfilesHealthTest {
 
     /**
      * As métricas dos controles periódicos de segurança só existem no worker. Nenhum instante de
-     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui.
+     * conclusão existe sem conclusão, com o banco e o keystore fora do ar como aqui, nem a série
+     * dos desvios dos gatilhos, que com 0 diria que a conferência passou.
      */
     @Test
     void securityControlMetersExistOnlyInTheWorker() {
@@ -561,13 +578,16 @@ class ProfilesHealthTest {
               "okei.security.control.clock.anomaly",
               "okei.keystore.rewrite.overdue.flag",
               "okei.keystore.wal.cycle.overdue.flag",
-              "okei.privacy.destruction.verifier.findings");
+              "okei.privacy.destruction.verifier.findings",
+              "okei.main.trigger.guard.failures");
       if (profile.equals("worker")) {
         assertThat(meters).containsAll(controls);
       } else {
         assertThat(meters).doesNotContainAnyElementsOf(controls);
       }
-      assertThat(meters).noneMatch(name -> name.endsWith(".last.success"));
+      assertThat(meters)
+          .noneMatch(name -> name.endsWith(".last.success"))
+          .doesNotContain("okei.main.trigger.guard.findings");
     }
 
     @Test

@@ -31,7 +31,17 @@ if [ ! -s "$patterns" ]; then
   exit 1
 fi
 
-if ! gitleaks git --staged --redact --no-banner --log-level warn .; then
+# O gitleaks sai com 0 quando o git falha. Este é o git diff que ele roda.
+if ! git diff -U0 --no-ext-diff --staged >/dev/null; then
+  echo "pre-commit: o git não conseguiu ler o stage inteiro." >&2
+  exit 1
+fi
+
+# Com a cor forçada na configuração, o gitleaks não reconhece o diff e não acha nada. O -c chega ao
+# git que ele chama e vale mais que os arquivos, o ambiente e o -c do próprio git commit.
+if ! git -c color.diff=false \
+  -c alias.staged-secrets='!gitleaks git --staged --redact --no-banner --log-level warn .' \
+  staged-secrets; then
   echo "pre-commit: o gitleaks encontrou um possível segredo no stage." >&2
   exit 1
 fi
@@ -46,7 +56,7 @@ while IFS= read -r -d '' file; do
     echo "pre-commit: termo proibido no conteúdo de $file" >&2
     found=1
   fi
-done < <(git diff --cached --name-only -z --diff-filter=ACMR)
+done < <(git diff --cached --name-only -z --diff-filter=ACMRT)
 
 for ident in GIT_AUTHOR_IDENT GIT_COMMITTER_IDENT; do
   if grep -qiF -f "$patterns" < <(git var "$ident"); then

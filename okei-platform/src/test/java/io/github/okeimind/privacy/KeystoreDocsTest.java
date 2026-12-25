@@ -195,4 +195,21 @@ class KeystoreDocsTest {
             "`database_time_function`")
         .doesNotContain("`SELECT`, `INSERT` e `UPDATE` na `maintenance_run`");
   }
+
+  /** O corte da trava das duas tarefas, o pior tempo de cada uma e a repetição tolerada. */
+  @Test
+  void guideDescribesTheLimitOfTheLockOfItsTasks() throws Exception {
+    assertThat(guide())
+        .contains(
+            "(`keystore-rewrite`)",
+            "(`destruction-verifier`)",
+            "`okei.scheduler.lock.clock.anomaly`",
+            "de teto 30 minutos cada",
+            "uma tentativa única para 1 minuto depois do novo prazo",
+            "O pior tempo sem rodar depois de corrigido o relógio",
+            "é de 31 minutos nas duas tarefas",
+            "se repete a cada 15 minutos até haver uma conclusão nova",
+            "a reescrita disputa a trava de cada partição")
+        .doesNotContain("48 horas");
+  }
 }

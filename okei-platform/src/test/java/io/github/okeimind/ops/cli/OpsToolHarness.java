@@ -102,6 +102,7 @@ public final class OpsToolHarness {
     properties.put("spring.datasource.url", database.container().getJdbcUrl());
     properties.put("spring.datasource.username", role);
     properties.put("spring.datasource.password", password);
+    properties.put("okei.database.migration-role", database.container().getUsername());
     properties.putAll(extraProperties);
     return builder ->
         builder

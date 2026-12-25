@@ -182,8 +182,11 @@ class S3WormAutoConfigurationTest {
         .withPropertyValues(PREFIX + "write-mode=unconditional")
         .run(context -> {
           context.getBean(WormPort.class).putIfAbsent("checkpoints/production/1", new byte[1]);
-          assertThat(worm.server.requests().getFirst().headers())
-              .doesNotContainKey("if-none-match");
+          // A primeira requisição é a listagem de antes da gravação
+          assertThat(worm.server.requests())
+              .filteredOn(request -> request.operation().equals("PutObject"))
+              .singleElement()
+              .satisfies(put -> assertThat(put.headers()).doesNotContainKey("if-none-match"));
         });
   }
 

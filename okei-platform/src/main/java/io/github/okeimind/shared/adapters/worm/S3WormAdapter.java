@@ -55,6 +55,11 @@ import software.amazon.awssdk.services.s3.model.PutObjectRequest;
  * chave e só devolve sucesso com uma versão, a que gravou: um provedor que ignora a condição em
  * silêncio cria a segunda, e é nessa listagem que ela aparece.
  *
+ * <p>Nos dois modos, ele também lista logo antes, e não grava se a chave já aparece na listagem: a
+ * segunda versão ficaria até o fim da retenção. Se essa listagem falha, nada é gravado. Listar e
+ * gravar são dois passos, e isso estreita a corrida sem fechá-la. Quem a fecha é a condição: num
+ * provedor sem ela, ou que a ignora, duas gravações que listam a chave vazia criam a segunda.
+ *
  * <p>Toda chave sai da listagem de versões. A listagem comum esconde a chave com marcador de
  * exclusão no topo, e o objeto continua lá. O marcador e a chave de outro ambiente achada num
  * bucket geram log de aviso com o ambiente e a contagem.
@@ -130,6 +135,9 @@ public final class S3WormAdapter implements WormPort {
   @Override
   public String putIfAbsent(String key, byte[] content) {
     Bucket bucket = bucketOf(key);
+    if (!versionsOf(bucket, key).isEmpty()) {
+      throw new WormObjectExistsException();
+    }
     // O resumo do corpo é exigido pela API na gravação em bucket com retenção padrão
     PutObjectRequest.Builder request =
         PutObjectRequest.builder().bucket(bucket.name()).key(key).contentMD5(md5(content));

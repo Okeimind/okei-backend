@@ -7,6 +7,7 @@ import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.privacy.InMemoryKms;
+import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampEnvironment;
@@ -47,9 +48,10 @@ import org.springframework.test.context.DynamicPropertySource;
     webEnvironment = SpringBootTest.WebEnvironment.NONE,
     properties = {
       TestEnvironments.OUTSIDE_LOCAL_MODE,
-      "okei.keystore.datasource.url=jdbc:postgresql://127.0.0.1:9/unused_keystore",
-      "okei.keystore.datasource.username=unused",
-      "okei.keystore.datasource.password=unused"
+      "okei.keystore.datasource.url=" + KeystoreTestSupport.UNUSED_KEYSTORE_URL,
+      "okei.keystore.datasource.username=ks_app",
+      "okei.keystore.datasource.password=unused",
+      "okei.keystore.migration-role=okei_keystore_admin"
     })
 @Import(InMemoryKms.class)
 @ActiveProfiles("api")

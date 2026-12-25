@@ -71,7 +71,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * governance ou com retenção curta, em qualquer dos dois ambientes, para recusar, com o ambiente na
  * mensagem. No modo local, o adaptador local continua atendendo. A recusa vale também quando {@code
  * spring.autoconfigure.exclude}, na linha de comando, tira a configuração automática da WORM, da
- * TSA, da âncora, das lápides ou do que elas precisam.
+ * TSA, da âncora, das lápides ou do que elas e a conferência dos gatilhos precisam.
  *
  * <p>O adaptador do provedor passa pelos mesmos estados sobre o servidor S3 simulado e sobre o
  * SeaweedFS do Compose, na subida e na leitura.
@@ -139,10 +139,11 @@ class WormComplianceIT {
       "--spring.autoconfigure.exclude=" + String.join(",", excluded),
       "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
       "--spring.datasource.username=app_worker",
+      "--okei.database.migration-role=" + POSTGRES.getUsername(),
       "--spring.datasource.password=" + rig.db.database.passwordOf("app_worker"),
       "--spring.flyway.enabled=false",
       "--okei.jobs.poll-interval=1h",
-      "--okei.keystore.maintenance.username=unused",
+      "--okei.keystore.maintenance.username=ks_maintainer",
       "--okei.keystore.maintenance.password=unused"
     };
   }
@@ -221,6 +222,7 @@ class WormComplianceIT {
     String anchor = "AnchorJob, AnchorConferenceJob";
     String destruction = "KeyDestruction, TombstoneUnion, DestructionVerifier";
     String schedules = "KeyMaintenanceSchedules";
+    String triggers = "MainTriggerGuardJob";
     return Stream.of(
         Arguments.of(
             "io.github.okeimind.shared.adapters.worm.S3WormAutoConfiguration",
@@ -239,14 +241,14 @@ class WormComplianceIT {
             "needs " + schedules + " outside the local mode"),
         Arguments.of(
             "io.github.okeimind.ops.internal.jobs.JobsAutoConfiguration",
-            "needs " + anchor + ", " + schedules + " outside the local mode"),
+            "needs " + String.join(", ", anchor, schedules, triggers) + " outside the local mode"),
         Arguments.of(
             "io.github.okeimind.ops.internal.jobs.JobsBackgroundAutoConfiguration",
-            "needs " + anchor + ", " + schedules + " outside the local mode"),
+            "needs " + String.join(", ", anchor, schedules, triggers) + " outside the local mode"),
         Arguments.of(
             "org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration",
             "needs "
-                + String.join(", ", anchor, destruction, schedules)
+                + String.join(", ", anchor, destruction, schedules, triggers)
                 + " outside the local mode"));
   }
 

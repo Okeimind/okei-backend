@@ -18,6 +18,11 @@ import org.junit.jupiter.params.provider.ValueSource;
  */
 class LocalModeTest {
 
+  /** Num ambiente implantado, completar o par ligaria o modo local. */
+  private static final String OTHER_NAME =
+      "Outside a development machine, give okei.environment a name other than local and test, and"
+          + " activate neither profile.";
+
   private static Deployment deployment(String profiles, String environment) {
     Map<String, String> variables = new HashMap<>();
     if (profiles != null) {
@@ -43,7 +48,7 @@ class LocalModeTest {
   void localOrTestProfileWithAnotherEnvironmentIsRefused(String profiles, String environment) {
     assertThatThrownBy(() -> deployment(profiles, environment))
         .isInstanceOf(StartupRefusedException.class)
-        .hasMessageContaining("the local mode needs the local or test profile")
+        .hasMessageContaining(OTHER_NAME)
         .hasMessageNotContaining(environment + "'");
   }
 
@@ -59,7 +64,7 @@ class LocalModeTest {
   void localOrTestEnvironmentWithoutTheProfileIsRefused(String profiles, String environment) {
     assertThatThrownBy(() -> deployment(profiles, environment))
         .isInstanceOf(StartupRefusedException.class)
-        .hasMessageContaining("the local mode needs the local or test profile");
+        .hasMessageContaining(OTHER_NAME);
   }
 
   @ParameterizedTest(name = "perfis [{0}], ambiente ''{1}''")
