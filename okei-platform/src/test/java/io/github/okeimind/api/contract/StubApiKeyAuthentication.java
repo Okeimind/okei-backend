@@ -3,6 +3,7 @@ package io.github.okeimind.api.contract;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantScope;
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -23,7 +24,7 @@ class StubApiKeyAuthentication {
   @Bean
   ApiKeyAuthenticator stubApiKeyAuthenticator() {
     RequestActor actor =
-        new RequestActor(
+        TestActors.of(
             UUID.randomUUID(),
             TenantScope.account("sandbox", UUID.randomUUID(), UUID.randomUUID()),
             null,

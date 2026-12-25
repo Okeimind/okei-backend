@@ -134,7 +134,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
       return Refusal.FORBIDDEN;
     }
     if (targetAccount == null) {
-      return new Authenticated(actor(credential, ownScope(credential), null));
+      return new Authenticated(actor(credential, presented, ownScope(credential), null));
     }
     Optional<UUID> target = parseAccount(targetAccount);
     if (target.isEmpty()) {
@@ -142,14 +142,15 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     if (ownAccount != null) {
       return ownAccount.equals(target.get())
-          ? new Authenticated(actor(credential, ownScope(credential), null))
+          ? new Authenticated(actor(credential, presented, ownScope(credential), null))
           : Refusal.NOT_FOUND;
     }
-    return actingFor(credential, target.get());
+    return actingFor(credential, presented, target.get());
   }
 
   /** Confere a conta-alvo no escopo {@code org} e, se ela vale, declara o escopo dela. */
-  private AuthenticationResult actingFor(ResolvedCredential credential, UUID target) {
+  private AuthenticationResult actingFor(
+      ResolvedCredential credential, PresentedKey presented, UUID target) {
     TenantScope org = TenantScope.org(credential.environment(), credential.organizationId());
     Optional<String> status =
         tenants.call(org, READ_ONLY, transaction -> targetAccounts.statusOf(target));
@@ -161,7 +162,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     TenantScope account =
         TenantScope.account(credential.environment(), credential.organizationId(), target);
-    return new Authenticated(actor(credential, account, target));
+    return new Authenticated(actor(credential, presented, account, target));
   }
 
   private boolean isExpired(@Nullable Instant expiresAt) {
@@ -176,12 +177,16 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
   }
 
   private static RequestActor actor(
-      ResolvedCredential credential, TenantScope scope, @Nullable UUID onBehalfOf) {
+      ResolvedCredential credential,
+      PresentedKey presented,
+      TenantScope scope,
+      @Nullable UUID onBehalfOf) {
     Set<String> apiScopes = new HashSet<>(credential.scopes());
     if (scope.level() != TenantScope.Level.ORG) {
       apiScopes.removeAll(ORGANIZATION_ONLY_SCOPES);
     }
-    return new RequestActor(credential.id(), scope, onBehalfOf, apiScopes);
+    return new RequestActor(
+        credential.id(), scope, onBehalfOf, apiScopes, credential.expiresAt(), presented.keyId());
   }
 
   private static Optional<UUID> parseAccount(String text) {

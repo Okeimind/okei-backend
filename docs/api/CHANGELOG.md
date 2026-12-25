@@ -6,6 +6,11 @@ O contrato ainda não foi publicado e pode mudar até lá.
 
 ## 2026-12-25
 
+- Adicionado: `Error`: o código `expiry_not_grantable`, do 403 de quem pede
+  para outra credencial um prazo maior que o seu.
+
+## 2026-12-25
+
 - Adicionado: `Error`: o código `scope_not_grantable`, do 403 de quem pede para
   outra credencial um escopo que não tem.
 

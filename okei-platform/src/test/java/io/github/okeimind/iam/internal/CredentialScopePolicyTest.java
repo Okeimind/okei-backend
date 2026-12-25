@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatIllegalArgumentException
 
 import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.iam.ScopeNotGrantableException;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.shared.DomainException;
 import io.github.okeimind.shared.ErrorStatus;
 import io.github.okeimind.shared.FieldViolation;
@@ -34,12 +35,12 @@ class CredentialScopePolicyTest {
   private static final UUID ACCOUNT = UUID.randomUUID();
 
   private static RequestActor organization(String... scopes) {
-    return new RequestActor(
+    return TestActors.of(
         UUID.randomUUID(), TenantScope.org("production", ORGANIZATION), null, Set.of(scopes));
   }
 
   private static RequestActor account(String... scopes) {
-    return new RequestActor(
+    return TestActors.of(
         UUID.randomUUID(),
         TenantScope.account("production", ORGANIZATION, ACCOUNT),
         null,
@@ -47,7 +48,7 @@ class CredentialScopePolicyTest {
   }
 
   private static RequestActor organizationActingForTheAccount(String... scopes) {
-    return new RequestActor(
+    return TestActors.of(
         UUID.randomUUID(),
         TenantScope.account("production", ORGANIZATION, ACCOUNT),
         ACCOUNT,

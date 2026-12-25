@@ -127,6 +127,42 @@ class KeyAuthenticatorTest {
     assertThat(actor.apiScopes()).containsExactlyInAnyOrder("envelopes:read", "envelopes:write");
   }
 
+  /** O prazo e a parte pública da chave acompanham o ator, com conta-alvo ou sem ela. */
+  @Test
+  void theActorCarriesTheRecordedTermAndTheKeyId() {
+    GeneratedApiKey permanent = KEYS.generate("production");
+    GeneratedApiKey temporary = KEYS.generate("production");
+    UUID target = UUID.randomUUID();
+    Instant term = NOW.plusSeconds(60);
+    store(permanent, accountCredential(permanent.secretHash()));
+    store(
+        temporary,
+        new ResolvedCredential(
+            UUID.randomUUID(),
+            organization,
+            null,
+            "production",
+            temporary.secretHash(),
+            List.of("credentials:manage"),
+            term,
+            null,
+            "active"));
+    when(targets.statusOf(target)).thenReturn(Optional.of("active"));
+
+    RequestActor own = actorOf(authenticate(bearer(permanent)));
+    RequestActor named = actorOf(authenticator.authenticate(bearer(permanent), account.toString()));
+    RequestActor org = actorOf(authenticate(bearer(temporary)));
+    RequestActor acting = actorOf(authenticator.authenticate(bearer(temporary), target.toString()));
+
+    assertThat(List.of(own, named)).extracting(RequestActor::expiresAt).containsOnlyNulls();
+    assertThat(List.of(own, named)).extracting(RequestActor::keyId).containsOnly(permanent.keyId());
+    assertThat(List.of(org, acting)).extracting(RequestActor::expiresAt).containsOnly(term);
+    assertThat(List.of(org, acting))
+        .extracting(RequestActor::keyId)
+        .containsOnly(temporary.keyId());
+    assertThat(own.toString()).doesNotContain(permanent.keyId());
+  }
+
   @Test
   void organizationCredentialWithoutTargetGetsTheOrgScope() {
     GeneratedApiKey key = KEYS.generate("production");

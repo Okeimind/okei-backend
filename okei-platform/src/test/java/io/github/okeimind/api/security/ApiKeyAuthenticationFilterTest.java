@@ -22,7 +22,7 @@ import io.github.okeimind.iam.AuthenticationResult.Authenticated;
 import io.github.okeimind.iam.AuthenticationResult.Refusal;
 import io.github.okeimind.iam.CredentialCheckpoint;
 import io.github.okeimind.iam.CredentialIdentity;
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantScope;
 import java.time.Duration;
 import java.util.Optional;
@@ -191,7 +191,7 @@ class ApiKeyAuthenticationFilterTest {
         .thenAnswer(call -> {
           assertThat(call.getArgument(2, CredentialCheckpoint.class).admit(identity)).isTrue();
           return new Authenticated(
-              new RequestActor(
+              TestActors.of(
                   identity.credentialId(),
                   TenantScope.org("production", organization),
                   null,

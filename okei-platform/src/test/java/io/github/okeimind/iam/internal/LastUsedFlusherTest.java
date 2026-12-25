@@ -6,7 +6,7 @@ import static org.mockito.Mockito.mock;
 
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.LastUsedWriter;
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -37,7 +37,7 @@ class LastUsedFlusherTest {
   private static LastUsedAccumulator accumulator(LastUsedWriter writer) {
     LastUsedAccumulator accumulator = new LastUsedAccumulator(writer, new SimpleMeterRegistry());
     accumulator.authenticated(
-        new RequestActor(
+        TestActors.of(
             UUID.randomUUID(),
             TenantScope.org("sandbox", UUID.randomUUID()),
             null,

@@ -2120,6 +2120,11 @@ components:
         - status: 403
           code: scope_not_grantable
           description: A credencial pediu para outra um escopo que ela mesma não tem.
+        - status: 403
+          code: expiry_not_grantable
+          description: >-
+            A credencial pediu para outra um prazo que passa do seu, ou nenhum
+            prazo quando ela tem um.
         - status: 404
           code: not_found
           description: Recurso ou caminho inexistente, de outra conta ou do outro ambiente.

@@ -91,7 +91,7 @@ O tempo de resposta ainda varia em dois pontos, sem compensação: o `key_id` ex
 
 ### Escopo de tenant e conta-alvo
 
-A autenticação devolve um `RequestActor`: a credencial (o ator), o `TenantScope` em que a requisição roda, a conta-alvo em `onBehalfOf` e os escopos de API. Nenhum cabeçalho, parâmetro nem corpo escolhe ambiente, organização ou ator.
+A autenticação devolve um `RequestActor`: a credencial (o ator), o `TenantScope` em que a requisição roda, a conta-alvo em `onBehalfOf`, os escopos de API, o prazo gravado da credencial e a parte pública da chave (`key_id`). Nenhum cabeçalho, parâmetro nem corpo escolhe ambiente, organização ou ator.
 
 | Credencial | Escopo de tenant |
 |---|---|

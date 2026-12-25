@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.iam.LastUsedWriter;
 import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantScope;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
@@ -68,7 +69,7 @@ class LastUsedAccumulatorTest {
   }
 
   private static RequestActor accountActor() {
-    return new RequestActor(
+    return TestActors.of(
         UUID.randomUUID(),
         TenantScope.account("production", ORGANIZATION, UUID.randomUUID()),
         null,
@@ -107,9 +108,9 @@ class LastUsedAccumulatorTest {
     UUID credential = UUID.randomUUID();
     UUID target = UUID.randomUUID();
     Set<String> scopes = Set.of("envelopes:read");
-    accumulator.authenticated(new RequestActor(credential, ORG, null, scopes), NOW);
+    accumulator.authenticated(TestActors.of(credential, ORG, null, scopes), NOW);
     accumulator.authenticated(
-        new RequestActor(
+        TestActors.of(
             credential, TenantScope.account("production", ORGANIZATION, target), target, scopes),
         NOW.plusSeconds(3));
 

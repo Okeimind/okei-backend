@@ -4,6 +4,7 @@ import io.github.okeimind.api.limits.RequestBodyLimitConfiguration;
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
 import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantScope;
 import jakarta.servlet.Filter;
 import jakarta.servlet.ReadListener;
@@ -63,7 +64,7 @@ public class ApiProbe {
   @Bean
   ApiKeyAuthenticator probeAuthenticator() {
     RequestActor actor =
-        new RequestActor(
+        TestActors.of(
             UUID.randomUUID(),
             TenantScope.account("production", UUID.randomUUID(), UUID.randomUUID()),
             null,

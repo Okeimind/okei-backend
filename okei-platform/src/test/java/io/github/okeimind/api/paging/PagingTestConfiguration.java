@@ -2,7 +2,7 @@ package io.github.okeimind.api.paging;
 
 import io.github.okeimind.iam.ApiKeyAuthenticator;
 import io.github.okeimind.iam.AuthenticationResult;
-import io.github.okeimind.iam.RequestActor;
+import io.github.okeimind.iam.TestActors;
 import io.github.okeimind.tenancy.TenantScope;
 import java.security.SecureRandom;
 import java.util.HexFormat;
@@ -89,7 +89,7 @@ public class PagingTestConfiguration {
             onBehalfOf = account;
           }
           return new AuthenticationResult.Authenticated(
-              new RequestActor(UUID.randomUUID(), scope, onBehalfOf, Set.of("envelopes:read")));
+              TestActors.of(UUID.randomUUID(), scope, onBehalfOf, Set.of("envelopes:read")));
         }
       }
       return AuthenticationResult.Refusal.UNAUTHENTICATED;
