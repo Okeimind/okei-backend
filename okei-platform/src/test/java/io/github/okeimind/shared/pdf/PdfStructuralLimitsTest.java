@@ -18,6 +18,7 @@ import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 
 /** Cada limite, com o arquivo logo acima dele e o logo abaixo. */
 @Timeout(60)
@@ -61,7 +62,7 @@ class PdfStructuralLimitsTest {
         Arguments.of("offset of zero width", "/W[1 0 2]/Size 5"),
         Arguments.of("two widths", "/W[1 4]/Size 5"),
         Arguments.of("negative width", "/W[1 -4 2]/Size 5"),
-        Arguments.of("entry wider than 20 bytes", "/W[1 18 2]/Size 5"),
+        Arguments.of("entry wider than 20 bytes", "/W[5 8 8]/Size 5"),
         Arguments.of(
             "widths whose sum does not fit in an int", "/W[1 2000000000 2000000000]/Size 5"),
         Arguments.of("width cut to 32 bits", "/W[1 4294967300 2]/Size 5"),
@@ -93,8 +94,15 @@ class PdfStructuralLimitsTest {
   }
 
   @Test
-  void anObjectStreamWithMoreObjectsThanBytesInTheFileIsMalformed() throws IOException {
-    for (String entries : List.of("/N 99999/First 4", "/N -1/First 4", "/N 1/First -4", "/N 1")) {
+  void anObjectStreamWhoseNumbersDoNotFitTheFileIsMalformed() throws IOException {
+    for (String entries :
+        List.of(
+            "/N 99999/First 4",
+            "/N -1/First 4",
+            "/N 1/First -4",
+            "/N 1",
+            "/N 4294967297/First 4",
+            "/N 1/First 4294967300")) {
       HostilePdfs.Writer pdf = pdf().body().stream(5, "/Type/ObjStm" + entries, ascii("6 0 [1]"));
       byte[] rows = pdf.rows(7, Map.of(6, new int[] {5, 0}));
       assertThat(refusal(pdf.references(7, "/W[1 4 2]/Size 8", rows), LIMITS))
@@ -212,5 +220,31 @@ class PdfStructuralLimitsTest {
       pdf.object(i, "<</Length " + (i + 1) + " 0 R>>\nstream\nx\nendstream");
     }
     assertThat(refusal(pdf.object(19, "1").table(), LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  /** Em qualquer ponto da leitura, o limite sai como limite, inclusive no meio da tabela. */
+  @ParameterizedTest
+  @ValueSource(booleans = {false, true})
+  void theLimitIsTheReasonWhereverItIsReached(boolean inStream) throws IOException {
+    HostilePdfs.Writer writer = new HostilePdfs.Writer().body();
+    byte[] content = inStream ? writer.tableInStream() : writer.table();
+    int refused = 0;
+    PdfRefusal refusal;
+    do {
+      PdfLimits limits =
+          new PdfLimits(
+              LIMITS.pages(),
+              LIMITS.objects(),
+              refused + 1,
+              LIMITS.memory(),
+              LIMITS.streamBytes(),
+              LIMITS.totalBytes(),
+              LIMITS.filters(),
+              LIMITS.depth());
+      refusal = refusal(content, limits);
+      assertThat(refusal).as("%d values", refused + 1).isIn(PdfRefusal.LIMIT_EXCEEDED, null);
+      refused++;
+    } while (refusal != null);
+    assertThat(refused).isGreaterThan(10);
   }
 }

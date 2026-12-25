@@ -1,23 +1,22 @@
 package io.github.okeimind.shared.pdf;
 
-import java.io.BufferedInputStream;
+import io.github.okeimind.shared.pdf.ReferenceRows.Row;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
-import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSNull;
 import org.apache.pdfbox.cos.COSNumber;
@@ -79,9 +78,6 @@ final class BoundedPdfParser extends PDFParser {
   /** Quanto do fim do arquivo o PDFBox lê para achar o último {@code startxref}. */
   private static final int TAIL = 2048;
 
-  /** Bytes de uma entrada da tabela em fluxo, o mesmo teto do PDFBox. */
-  private static final int WIDEST_ROW = 20;
-
   /** O que pode haver do último {@code startxref} em diante. */
   private static final Pattern END_OF_FILE =
       Pattern.compile(
@@ -90,8 +86,8 @@ final class BoundedPdfParser extends PDFParser {
   private final PdfLimits limits;
   private final long length;
 
-  /** Cada objeto da tabela e a seção mais nova que o define; a seção 0 é a última do arquivo. */
-  private final Map<COSObjectKey, Integer> objects = new HashMap<>();
+  /** Cada número da tabela, como a seção mais nova que o define o declara. */
+  private final Map<Long, Listed> listed = new HashMap<>();
 
   /** Os fluxos de objetos que cada seção da tabela aponta. */
   private final List<Set<Long>> containers = new ArrayList<>();
@@ -100,12 +96,10 @@ final class BoundedPdfParser extends PDFParser {
   private @Nullable Map<Long, COSObjectKey> objectOffsets;
   private long entries;
 
-  /** Números que a tabela em leitura já listou. Um arquivo híbrido tem duas tabelas por seção. */
+  /** Números que a seção em leitura já listou em uso, na tabela em texto ou na em fluxo. */
   private final Set<Long> tableNumbers = new HashSet<>();
 
-  private final Map<Long, Integer> generations = new HashMap<>();
-
-  private final Map<Long, Map<COSObjectKey, @Nullable COSBase>> objectStreams = new HashMap<>();
+  private final Map<Long, Map<COSObjectKey, COSBase>> objectStreams = new HashMap<>();
   private final Map<Long, Set<Long>> compressedNumbers = new HashMap<>();
 
   /** Bytes que cada possível fluxo de objetos ocupa descomprimido, com o que os filtros guardam. */
@@ -121,8 +115,21 @@ final class BoundedPdfParser extends PDFParser {
   private long nextRow;
   private long rowsLeft;
 
-  /** Número da linha da tabela em leitura, até o PDFBox a guardar; o que ele não guarda é livre. */
-  private long unusedRow = -1;
+  /** Linha da tabela em texto que o PDFBox ainda não entregou. */
+  private @Nullable Row textRow;
+
+  /** Entradas da tabela em fluxo que o PDFBox está entregando, e quantas em uso faltam. */
+  private @Nullable ReferenceRows streamRows;
+
+  private long undelivered;
+  private XrefTrailerResolver.@Nullable XRefType newerSection;
+  private boolean rootInTheLastTrailer;
+
+  /** Alguma seção já lida tem {@code /XRefStm}: a tabela em texto dela e outra em fluxo. */
+  private boolean hybrid;
+
+  private boolean hybridStreamNext;
+  private boolean inHybridStream;
 
   private final ValueBudget budget;
   private long decoded;
@@ -136,26 +143,61 @@ final class BoundedPdfParser extends PDFParser {
     super(content, "", null, null, cache);
     this.limits = limits;
     this.length = content.length();
-    this.budget =
-        new ValueBudget(
-            limits,
-            (number, generation) -> Integer.valueOf(generation).equals(generations.get(number)));
+    this.budget = new ValueBudget(limits, this::isListed);
     this.free = new FreeEntries(budget);
     this.xrefTrailerResolver = new CountingResolver();
   }
 
   // Quantidade de objetos e de valores
 
-  /** Conta as entradas antes de guardá-las. Cobre a tabela em texto e a em fluxo. */
+  /** O que a tabela diz de um número. A seção 0 é a última do arquivo. */
+  private record Listed(int generation, long place, int index, int section) {}
+
+  private boolean isListed(long number, int generation) {
+    Listed entry = listed.get(number);
+    return entry != null && entry.generation() == generation;
+  }
+
+  /**
+   * Conta as entradas antes de guardá-las e confere cada uma com o que o arquivo declara. Cobre a
+   * tabela em texto e a em fluxo.
+   */
   private final class CountingResolver extends XrefTrailerResolver {
 
+    /**
+     * O {@code /Prev} de uma tabela em fluxo só leva a outra em fluxo, e o de um arquivo híbrido
+     * nunca chega a uma. Fora disso, há leitor que abandona a tabela nova e mostra a revisão
+     * antiga.
+     */
     @Override
     public void nextXrefObj(long startBytePos, XRefType type) {
+      if (type == XRefType.TABLE ? newerSection == XRefType.STREAM : hybrid) {
+        throw malformed();
+      }
+      newerSection = type;
+      inHybridStream = false;
       budget.section();
       free.section(type == XRefType.STREAM);
       containers.add(new HashSet<>());
       sectionOffsets.add(startBytePos);
       super.nextXrefObj(startBytePos, type);
+    }
+
+    /** O PDFBox junta os dicionários das seções e usaria a raiz de uma revisão antiga. */
+    @Override
+    public void setTrailer(COSDictionary trailer) {
+      if (containers.size() == 1) {
+        rootInTheLastTrailer = trailer.containsKey(COSName.ROOT);
+      }
+      if (trailer.containsKey(COSName.XREF_STM)) {
+        ReferenceRows.wholeNumber(trailer.getDictionaryObject(COSName.XREF_STM));
+        if (newerSection == XRefType.TABLE) {
+          hybrid = true;
+          hybridStreamNext = true;
+          free.beforeHybridStream();
+        }
+      }
+      super.setTrailer(trailer);
     }
 
     @Override
@@ -165,17 +207,30 @@ final class BoundedPdfParser extends PDFParser {
       if (entries > length) {
         throw ValueBudget.exceeded();
       }
-      unusedRow = -1;
-      if (objects.putIfAbsent(key, containers.size() - 1) == null) {
-        if (objects.size() > limits.objects()) {
+      Row row = declared();
+      if (row.number() != key.getNumber()
+          || row.generation() != key.getGeneration()
+          || row.place() != offset
+          || row.index() != key.getStreamIndex()) {
+        throw malformed();
+      }
+      Listed entry =
+          new Listed(key.getGeneration(), offset, key.getStreamIndex(), containers.size() - 1);
+      Listed newer = listed.putIfAbsent(row.number(), entry);
+      if (!tableNumbers.add(row.number())
+          || (inHybridStream && free.freedInText(row.number()))
+          || (newer != null && newer.generation() != entry.generation())) {
+        throw malformed();
+      }
+      if (newer == null) {
+        if (listed.size() > limits.objects()) {
           throw ValueBudget.exceeded();
         }
-        if (free.freedLater(key.getNumber())) {
+        if (free.freedLater(row.number())) {
           budget.freed();
           freed.add(key);
         }
       }
-      requireOneEntry(key);
       if (offset < 0) {
         containers.getLast().add(-offset);
       }
@@ -183,27 +238,78 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
-  /**
-   * Recusa o número que a mesma tabela lista duas vezes e o que tem gerações diferentes no arquivo:
-   * cada leitor escolhe um dos objetos.
-   */
-  private void requireOneEntry(COSObjectKey key) {
-    Integer generation = generations.putIfAbsent(key.getNumber(), key.getGeneration());
-    if (!tableNumbers.add(key.getNumber())
-        || (generation != null && generation != key.getGeneration())) {
+  /** A próxima entrada em uso que o arquivo declara. */
+  private Row declared() {
+    Row row = textRow;
+    if (inTable) {
+      textRow = null;
+    } else {
+      row = nextStreamRow();
+      undelivered--;
+    }
+    if (row == null || row.isFree()) {
+      throw malformed();
+    }
+    return row;
+  }
+
+  private @Nullable Row nextStreamRow() {
+    if (streamRows == null) {
+      return null;
+    }
+    try {
+      Row row = streamRows.next();
+      while (row != null && row.isFree()) {
+        row = streamRows.next();
+      }
+      return row;
+    } catch (IOException e) {
       throw malformed();
     }
   }
 
+  private void requireStreamDelivered() throws IOException {
+    if (undelivered != 0) {
+      throw malformed();
+    }
+    if (streamRows != null) {
+      streamRows.close();
+      streamRows = null;
+    }
+  }
+
+  /**
+   * O PDFBox entregou exatamente o que as tabelas declaram, e a raiz é a da última revisão. Assim,
+   * um número que ele leia de outro jeito recusa o arquivo, sem depender de qual foi.
+   */
+  private void requireDeclaredTable() throws IOException {
+    requireStreamDelivered();
+    Map<COSObjectKey, Long> table = document.getXrefTable();
+    if (!rootInTheLastTrailer || table.size() != listed.size()) {
+      throw malformed();
+    }
+    table.forEach((key, place) -> {
+      Listed entry = listed.get(key.getNumber());
+      if (entry == null
+          || entry.generation() != key.getGeneration()
+          || entry.place() != place.longValue()) {
+        throw malformed();
+      }
+    });
+  }
+
   @Override
   protected boolean parseXrefTable(long startByteOffset) throws IOException {
+    requireStreamDelivered();
     tableNumbers.clear();
     inTable = true;
     rowsLeft = 0;
     try {
-      return super.parseXrefTable(startByteOffset);
-    } finally {
+      boolean parsed = super.parseXrefTable(startByteOffset);
+      // Fora do finally: a linha pendente trocaria o motivo de uma recusa no meio da tabela.
       closeRow();
+      return parsed;
+    } finally {
       inTable = false;
     }
   }
@@ -215,7 +321,7 @@ final class BoundedPdfParser extends PDFParser {
     if (rowsLeft > 0) {
       rowsLeft = parts.length < 3 ? 0 : rowsLeft - 1;
       if (parts.length >= 3) {
-        unusedRow = nextRow++;
+        textRow = row(nextRow++, parts);
       }
     } else if (parts.length == 2) {
       try {
@@ -227,10 +333,35 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
+  /** A posição zero, que alguns geradores dão ao número sem uso, o PDFBox também não guarda. */
+  private static Row row(long number, String[] parts) {
+    if (parts.length != 3) {
+      throw malformed();
+    }
+    boolean used = parts[2].equals("n");
+    long position = used ? digits(parts[0]) : 0;
+    return new Row(number, position == 0 ? 0 : digits(parts[1]), position, -1);
+  }
+
+  private static long digits(String text) {
+    long value = 0;
+    for (int i = 0; i < text.length(); i++) {
+      char digit = text.charAt(i);
+      if (digit < '0' || digit > '9' || value > Long.MAX_VALUE / 100) {
+        throw malformed();
+      }
+      value = value * 10 + digit - '0';
+    }
+    return value;
+  }
+
   private void closeRow() {
-    if (unusedRow >= 0) {
-      free.inTable(unusedRow);
-      unusedRow = -1;
+    if (textRow != null) {
+      if (!textRow.isFree()) {
+        throw malformed();
+      }
+      free.inTable(textRow.number());
+      textRow = null;
     }
   }
 
@@ -479,11 +610,15 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected @Nullable COSBase parseObjectStreamObject(long number, COSObjectKey key)
       throws IOException {
-    return objectStream(number).remove(key);
+    COSBase value = objectStream(number).remove(key);
+    if (value == null) {
+      throw malformed();
+    }
+    return value;
   }
 
-  private Map<COSObjectKey, @Nullable COSBase> objectStream(long number) throws IOException {
-    Map<COSObjectKey, @Nullable COSBase> content = objectStreams.get(number);
+  private Map<COSObjectKey, COSBase> objectStream(long number) throws IOException {
+    Map<COSObjectKey, COSBase> content = objectStreams.get(number);
     if (content == null) {
       COSObjectKey containerKey = getObjectKey(number, 0);
       COSBase container =
@@ -492,13 +627,17 @@ final class BoundedPdfParser extends PDFParser {
               : document.getObjectFromPool(containerKey).getObject();
       if (!(container instanceof COSStream stream)
           || !GENERAL_FILTERS.containsAll(filtersOf(stream))
-          || stream.getInt(COSName.N) > length
+          || ReferenceRows.wholeNumber(stream.getDictionaryObject(COSName.N)) > length
           || damagedStreams.contains(number)) {
         throw malformed();
       }
       budget.objectStream(expanded.getOrDefault(number, 0L));
       ObjectStreamParser parser = new ObjectStreamParser(stream, document);
-      content = parser.parseAllObjects();
+      content =
+          parser.contents(
+              number,
+              stream.getInt(COSName.N),
+              ReferenceRows.wholeNumber(stream.getDictionaryObject(COSName.FIRST)));
       objectStreams.put(number, content);
       compressedNumbers.put(number, parser.numbers);
     }
@@ -514,8 +653,8 @@ final class BoundedPdfParser extends PDFParser {
     for (int section = 0; section < containers.size(); section++) {
       Set<Long> seen = new HashSet<>();
       for (long container : containers.get(section)) {
-        Integer definedIn = objects.get(getObjectKey(container, 0));
-        if (definedIn == null || definedIn < section) {
+        Listed entry = listed.get(container);
+        if (entry == null || entry.generation() != 0 || entry.section() < section) {
           continue;
         }
         objectStream(container);
@@ -529,6 +668,8 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
+  private record Compressed(long number, long position) {}
+
   private final class ObjectStreamParser extends PDFObjectStreamParser {
 
     private final Set<Long> numbers = new HashSet<>();
@@ -537,15 +678,64 @@ final class BoundedPdfParser extends PDFParser {
       super(stream, document);
     }
 
-    /** O PDFBox só chama este método aqui para o cabeçalho do fluxo. */
-    @Override
-    protected long readObjectNumber() throws IOException {
-      budget.compressedNumber();
-      long number = super.readObjectNumber();
-      if (!numbers.add(number)) {
+    /**
+     * Lê cada objeto na posição que o cabeçalho do fluxo diz, e exige que ela seja a única leitura
+     * possível: dois objetos não começam no mesmo lugar, nenhum entra no seguinte, e o índice que a
+     * tabela de referências dá é o lugar do número no cabeçalho. Fora disso, alguns leitores
+     * mostram um objeto, outros mostram outro, e o PDFBox troca por nulo um dos que estão no mesmo
+     * lugar. As posições fora de ordem são aceitas.
+     */
+    Map<COSObjectKey, COSBase> contents(long container, int count, int first) throws IOException {
+      List<Compressed> objects = new ArrayList<>();
+      for (int index = 0; index < count; index++) {
+        budget.compressedNumber();
+        long number = readObjectNumber();
+        long offset = readLong();
+        if (!numbers.add(number) || offset < 0 || offset > Integer.MAX_VALUE) {
+          throw malformed();
+        }
+        requireIndex(container, number, index);
+        objects.add(new Compressed(number, first + offset));
+      }
+      if (source.getPosition() > first) {
         throw malformed();
       }
-      return number;
+      objects.sort(Comparator.comparingLong(Compressed::position));
+      Map<COSObjectKey, COSBase> contents = new HashMap<>();
+      long previous = -1;
+      for (Compressed object : objects) {
+        if (object.position() == previous) {
+          throw malformed();
+        }
+        previous = object.position();
+        startAt(previous);
+        COSBase value = parseDirObject();
+        if (value == null) {
+          throw malformed();
+        }
+        value.setDirect(false);
+        contents.put(getObjectKey(object.number(), 0), value);
+      }
+      return contents;
+    }
+
+    private void requireIndex(long container, long number, int index) {
+      Listed entry = listed.get(number);
+      if (entry != null && entry.place() == -container && entry.index() != index) {
+        throw malformed();
+      }
+    }
+
+    /** A leitura anterior pode já ter passado de espaços que antecedem este objeto. */
+    private void startAt(long position) throws IOException {
+      long reached = source.getPosition();
+      source.seek(position);
+      while (source.getPosition() < reached) {
+        if (!isWhitespace(source.read())) {
+          throw malformed();
+        }
+      }
+      source.seek(position);
     }
 
     /** O mapa de chaves da tabela é o mesmo para todos os fluxos, em vez de um para cada. */
@@ -629,7 +819,9 @@ final class BoundedPdfParser extends PDFParser {
     if (start < 0 || !END_OF_FILE.matcher(end.substring(start)).matches()) {
       throw malformed();
     }
-    return super.retrieveTrailer();
+    COSDictionary trailer = super.retrieveTrailer();
+    requireDeclaredTable();
+    return trailer;
   }
 
   /** Recusa qualquer {@code /Encrypt}, sem tentar senha, nem a vazia. */
@@ -663,8 +855,18 @@ final class BoundedPdfParser extends PDFParser {
     long position = source.getPosition();
     List<COSName> filters = filtersOf(stream);
     if (resolving == 0) {
-      requireReferenceStream(stream, filters);
-      tableNumbers.clear();
+      if (!GENERAL_FILTERS.containsAll(filters)) {
+        throw malformed();
+      }
+      ReferenceRows.requireCoherent(stream, length);
+      requireStreamDelivered();
+      // No arquivo híbrido as duas tabelas da seção não citam o mesmo número: os leitores divergem
+      // sobre qual delas vale.
+      inHybridStream = hybridStreamNext;
+      hybridStreamNext = false;
+      if (!inHybridStream) {
+        tableNumbers.clear();
+      }
     }
     measure(stream, filters);
     if (resolving == 0) {
@@ -672,106 +874,25 @@ final class BoundedPdfParser extends PDFParser {
         throw malformed();
       }
       budget.referenceStream(buffered);
-      readFreeEntries(stream);
+      expectRowsOf(stream);
     }
     source.seek(position);
     return stream;
   }
 
-  /**
-   * Os números da tabela em fluxo cabem entre si e no arquivo. A largura do segundo campo, que diz
-   * onde está o objeto, é obrigatória: sem byte por entrada, a quantidade viria só do {@code
-   * /Index}. A soma das larguras acima de 20 o PDFBox também recusa, mas só depois que a linha já
-   * foi reservada em {@link #readFreeEntries}.
-   */
-  private void requireReferenceStream(COSStream stream, List<COSName> filters) {
-    COSArray widths = stream.getCOSArray(COSName.W);
-    if (!GENERAL_FILTERS.containsAll(filters)
-        || widths == null
-        || widths.size() != 3
-        || widths.getInt(1) < 1
-        || rowOf(widths) > WIDEST_ROW) {
-      throw malformed();
-    }
-    long size = wholeNumber(stream.getDictionaryObject(COSName.SIZE));
-    COSArray index = stream.getCOSArray(COSName.INDEX);
-    if (index == null) {
-      return;
-    }
-    long counted = 0;
-    for (int i = 0; i + 1 < index.size(); i += 2) {
-      long first = wholeNumber(index.get(i));
-      long count = wholeNumber(index.get(i + 1));
-      counted += count;
-      if (first + count > size || (count == 0 && i > 0)) {
-        throw malformed();
-      }
-      if (counted > length) {
-        throw ValueBudget.exceeded();
-      }
-    }
-  }
-
-  private static long rowOf(COSArray widths) {
-    long row = 0;
-    for (int i = 0; i < widths.size(); i++) {
-      row += wholeNumber(widths.get(i));
-    }
-    return row;
-  }
-
-  /**
-   * Um inteiro que cabe em 31 bits. O PDFBox corta alguns números maiores e outros não, e a mesma
-   * tabela teria uma quantidade de entradas para ele e outra para esta leitura.
-   */
-  private static int wholeNumber(@Nullable COSBase value) {
-    if (value instanceof COSInteger number
-        && number.longValue() >= 0
-        && number.longValue() <= Integer.MAX_VALUE) {
-      return number.intValue();
-    }
-    throw malformed();
-  }
-
-  /**
-   * O primeiro campo da entrada diz o tipo: zero é livre. Sem ele, toda entrada está em uso. Se
-   * falta alguma das entradas que a tabela declara, ou se o tipo não é 0, 1 nem 2, o arquivo é
-   * recusado: o PDFBox corta o tipo em 32 bits e lê os desconhecidos como objeto em fluxo.
-   */
-  private void readFreeEntries(COSStream stream) throws IOException {
+  /** Lê a tabela inteira para saber o que está livre, e a abre de novo para a entrega do PDFBox. */
+  private void expectRowsOf(COSStream table) throws IOException {
     free.beforeStream();
-    COSArray widths = Objects.requireNonNull(stream.getCOSArray(COSName.W));
-    int type = widths.getInt(0);
-    byte[] row = new byte[(int) rowOf(widths)];
-    COSArray index = stream.getCOSArray(COSName.INDEX);
-    int ranges = index == null ? 1 : index.size() / 2;
-    try (InputStream rows = new BufferedInputStream(stream.createInputStream())) {
-      for (int i = 0; i < ranges; i++) {
-        long first = index == null ? 0 : index.getInt(2 * i);
-        long end = index == null ? stream.getInt(COSName.SIZE) : first + index.getInt(2 * i + 1);
-        for (long number = first; number < end; number++) {
-          if (rows.readNBytes(row, 0, row.length) < row.length) {
-            throw malformed();
-          }
-          if (type > 0 && typeOf(row, type) == 0) {
-            free.inStream(number);
-          }
+    try (ReferenceRows rows = new ReferenceRows(table)) {
+      for (Row row = rows.next(); row != null; row = rows.next()) {
+        if (row.isFree()) {
+          free.inStream(row.number());
+        } else {
+          undelivered++;
         }
       }
     }
-  }
-
-  private static int typeOf(byte[] row, int width) {
-    for (int i = 0; i < width - 1; i++) {
-      if (row[i] != 0) {
-        throw malformed();
-      }
-    }
-    int type = row[width - 1];
-    if (type < 0 || type > 2) {
-      throw malformed();
-    }
-    return type;
+    streamRows = new ReferenceRows(table);
   }
 
   /**

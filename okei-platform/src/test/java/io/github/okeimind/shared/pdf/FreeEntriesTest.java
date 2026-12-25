@@ -53,6 +53,24 @@ class FreeEntriesTest {
     assertThat(List.of(free.freedLater(4), free.freedLater(6))).containsExactly(true, false);
   }
 
+  /** Só a tabela em texto da mesma seção conta, e não a de outra seção híbrida. */
+  @Test
+  void theTextTableOfAHybridFileIsTheOneOfItsSection() {
+    FreeEntries free = entries();
+    free.section(false);
+    free.inTable(4);
+    free.inTable(9);
+    assertThat(free.freedInText(4)).as("before the stream is known").isFalse();
+    free.beforeHybridStream();
+    assertThat(List.of(free.freedInText(4), free.freedInText(9))).containsOnly(true);
+    assertThat(List.of(free.freedInText(3), free.freedInText(5))).containsOnly(false);
+
+    free.section(false);
+    free.inTable(6);
+    free.beforeHybridStream();
+    assertThat(List.of(free.freedInText(4), free.freedInText(6))).containsExactly(false, true);
+  }
+
   /** Faixas que se tocam, se cruzam e se repetem dão o mesmo que o conjunto de números. */
   @Test
   void theRangesAgreeWithTheSetOfNumbers() {

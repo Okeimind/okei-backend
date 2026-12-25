@@ -111,8 +111,14 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 - qualquer coisa além do número, do `%%EOF` e de espaço do último `startxref` em diante;
 - o número de objeto listado duas vezes na mesma tabela de referências, ou com duas gerações no arquivo;
 - o número de objeto repetido num fluxo de objetos, ou em dois fluxos de objetos da mesma revisão;
+- o fluxo de objetos em que dois objetos começam no mesmo lugar ou um entra no outro. O PDFBox leria um deles como nulo. As posições fora de ordem, sem sobreposição, são aceitas;
+- o objeto que a tabela põe num fluxo que não o tem, ou em outro lugar dele;
+- a tabela de referências em fluxo cujo `/Prev` aponta para uma tabela em texto. Há leitor que abandona a tabela nova e mostra a revisão antiga. O contrário, tabela em texto sobre tabela em fluxo, é aceito;
+- o arquivo híbrido, com tabela em texto e `/XRefStm`, em que a tabela em texto cita, livre ou em uso, um número que a tabela em fluxo da mesma seção define, ou que tem uma tabela em fluxo numa revisão mais antiga. Nos dois casos há leitores que mostram páginas diferentes. É aceita a forma com a seção em texto vazia (`xref 0 0`). O limite atinge também o arquivo que marca como livre, na mesma seção, o objeto que só a tabela em fluxo define, para os leitores antigos; nenhum gerador medido escreve arquivo híbrido, e os editores de texto e de planilha comuns ainda não foram medidos;
+- a última revisão sem `/Root`. O PDFBox usaria a raiz de uma revisão antiga;
 - a tabela de referências em fluxo e o fluxo de objetos cuja compressão está danificada ou acaba antes da marca de fim, e a tabela com menos entradas do que declara. O PDFBox ficaria com a parte lida, e outros leitores refazem a tabela pelo corpo do arquivo;
-- a tabela de referências em fluxo com um número que não cabe em 31 bits em `/W`, `/Index` ou `/Size`, ou com tipo de entrada fora de 0, 1 e 2. O PDFBox corta alguns desses números, e o objeto que uma revisão liberou voltaria a aparecer;
+- a tabela de referências em fluxo com um número que não cabe em 31 bits em `/W`, `/Index`, `/Size` ou `/XRefStm`, com campo de mais de 8 bytes ou com tipo de entrada fora de 0, 1 e 2. Com o campo mais largo, há leitor que abandona a tabela nova e mostra a revisão antiga, e outro que não abre o arquivo;
+- a entrada que o PDFBox lê de um jeito diferente do que está escrito. A porta lê cada entrada por conta própria, sem cortar nenhum número, e compara com a do PDFBox: número, geração e posição, ou fluxo e índice;
 - o `/Length` que não bate com o fluxo. O PDFBox procuraria o fim no conteúdo, mesmo no modo estrito.
 
 O mesmo dano no conteúdo de uma página não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.

@@ -10,7 +10,7 @@ import java.util.TreeMap;
  * que uma revisão liberou continuaria visível pela seção mais antiga.
  *
  * <p>As seções chegam da mais nova para a mais antiga. O arquivo híbrido tem duas tabelas na mesma
- * seção, e nele a tabela em texto lista como livre o que a outra define.
+ * seção, a em texto e a em fluxo.
  */
 final class FreeEntries {
 
@@ -18,6 +18,9 @@ final class FreeEntries {
 
   /** Faixas das seções mais novas que a atual, sem sobreposição: o começo e o fim, exclusivo. */
   private final TreeMap<Long, Long> newer = new TreeMap<>();
+
+  /** Faixas da tabela em texto de um arquivo híbrido, para a tabela em fluxo da mesma seção. */
+  private final TreeMap<Long, Long> inText = new TreeMap<>();
 
   private final List<Range> current = new ArrayList<>();
 
@@ -45,14 +48,32 @@ final class FreeEntries {
     if (!fromStream) {
       beforeStream();
     }
-    current.forEach(this::merge);
+    current.forEach(range -> merge(newer, range));
     current.clear();
     beforeStream();
   }
 
   /** Se uma revisão mais nova que a seção atual liberou o número. */
   boolean freedLater(long number) {
-    Map.Entry<Long, Long> range = newer.floorEntry(number);
+    return contains(newer, number);
+  }
+
+  /** A tabela em texto já lida tem uma em fluxo na mesma seção. */
+  void beforeHybridStream() {
+    inText.clear();
+    for (Range range : current) {
+      budget.freeRange();
+      merge(inText, range);
+    }
+  }
+
+  /** Se a tabela em texto do arquivo híbrido marca o número como livre. */
+  boolean freedInText(long number) {
+    return contains(inText, number);
+  }
+
+  private static boolean contains(TreeMap<Long, Long> ranges, long number) {
+    Map.Entry<Long, Long> range = ranges.floorEntry(number);
     return range != null && range.getValue() > number;
   }
 
@@ -65,21 +86,21 @@ final class FreeEntries {
     }
   }
 
-  private void merge(Range range) {
+  private static void merge(TreeMap<Long, Long> ranges, Range range) {
     long start = range.start();
     long end = range.end();
-    Map.Entry<Long, Long> before = newer.floorEntry(start);
+    Map.Entry<Long, Long> before = ranges.floorEntry(start);
     if (before != null && before.getValue() >= start) {
       start = before.getKey();
       end = Math.max(end, before.getValue());
     }
-    Map.Entry<Long, Long> next = newer.ceilingEntry(start);
+    Map.Entry<Long, Long> next = ranges.ceilingEntry(start);
     while (next != null && next.getKey() <= end) {
       end = Math.max(end, next.getValue());
-      newer.remove(next.getKey());
-      next = newer.ceilingEntry(start);
+      ranges.remove(next.getKey());
+      next = ranges.ceilingEntry(start);
     }
-    newer.put(start, end);
+    ranges.put(start, end);
   }
 
   private record Range(long start, long end) {}

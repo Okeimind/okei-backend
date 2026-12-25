@@ -17,6 +17,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Stream;
+import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObjectKey;
@@ -295,6 +296,66 @@ class StrictPdfParserTest {
   void aNumberInTwoObjectStreamsOfTheSameRevisionIsMalformed() throws IOException {
     assertThat(refusal(compressed("6 0 ", "[10]", List.of(6), List.of(7)), LIMITS)).isNull();
     assertThat(refusal(compressed("6 0 7 5 ", "[10] [20]", List.of(6), List.of(7)), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /**
+   * As posições fora de ordem existem em arquivo legítimo; sem sobreposição, a leitura é uma só.
+   */
+  @Test
+  void eachCompressedObjectIsReadWhereTheHeaderSays() throws IOException {
+    for (String[] file :
+        new String[][] {
+          {"6 0 7 4 ", "[10][20]"},
+          {"6 0 7 4 ", "[10]  [20]"},
+          {"6 1 7 8 ", " [10] 5 [20]"},
+          {"6 5 7 0 ", "[20] [10]"}
+        }) {
+      byte[] pdf = compressed(file[0], file[1], List.of(6, 7), List.of());
+      assertThat(refusal(pdf, LIMITS)).as(file[1]).isNull();
+      try (BoundedPdf opened = open(pdf, LIMITS)) {
+        assertThat(firstNumber(opened, 6)).as(file[1]).isEqualTo(10);
+        assertThat(firstNumber(opened, 7)).as(file[1]).isEqualTo(20);
+      }
+    }
+  }
+
+  /** O PDFBox troca por nulo um dos objetos que começam no mesmo lugar. */
+  @Test
+  void compressedObjectsThatOverlapAreRefused() throws IOException {
+    for (String[] file :
+        new String[][] {
+          {"6 0 7 0 ", "[20]"}, {"6 0 7 6 ", "[10 0 [20]]"}, {"6 6 7 0 ", "[10 0 [20]]"}
+        }) {
+      assertThat(refusal(compressed(file[0], file[1], List.of(6, 7), List.of()), LIMITS))
+          .as(file[0])
+          .isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
+  /** Há leitor que segue o lugar que a tabela dá, e não o número escrito no fluxo. */
+  @Test
+  void aCompressedObjectWithTheIndexOfAnotherIsRefused() throws IOException {
+    assertThat(refusal(compressed("6 0 7 5 ", "[10] [20]", List.of(6, 7), List.of()), LIMITS))
+        .isNull();
+    assertThat(refusal(compressed("6 0 7 5 ", "[10] [20]", List.of(7, 6), List.of()), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  private static int firstNumber(BoundedPdf pdf, long number) throws IOException {
+    COSBase value =
+        pdf.document().getDocument().getObjectFromPool(new COSObjectKey(number, 0)).getObject();
+    return value instanceof COSArray array ? array.getInt(0) : -1;
+  }
+
+  /**
+   * A tabela diz que o objeto está no fluxo, e o fluxo não o tem: cada leitor segue um dos dois.
+   */
+  @Test
+  void anObjectMissingFromItsStreamIsRefused() throws IOException {
+    assertThat(refusal(compressed("6 0 ", "[10]", List.of(6, 7), List.of()), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+    assertThat(refusal(compressed("6 0 7 90 ", "[10]", List.of(6, 7), List.of()), LIMITS))
         .isEqualTo(PdfRefusal.MALFORMED);
   }
 

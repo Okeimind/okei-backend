@@ -150,9 +150,12 @@ final class ValueBudget {
     require(decoded);
   }
 
-  /** O conteúdo decodificado da tabela em fluxo fica na heap enquanto as entradas são criadas. */
+  /**
+   * O conteúdo decodificado da tabela em fluxo fica na heap enquanto as entradas são criadas, uma
+   * vez para o PDFBox e outra para a conferência do que ele entrega.
+   */
   void referenceStream(long decoded) {
-    add(decoded);
+    add(2 * decoded);
   }
 
   void array() {

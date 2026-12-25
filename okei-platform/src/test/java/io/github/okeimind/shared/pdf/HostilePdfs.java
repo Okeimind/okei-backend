@@ -219,10 +219,16 @@ public final class HostilePdfs {
       return end(start);
     }
 
-    /** O mesmo com a tabela em fluxo, no primeiro número sem uso. */
+    /** A tabela em fluxo, no primeiro número sem uso. */
+    public byte[] tableInStream() {
+      int self = offsets.lastKey() + 1;
+      return references(self, "/W[1 4 2]/Size " + (self + 1), rows(self, Map.of()));
+    }
+
+    /** O mesmo que {@link #freeing}, com as duas tabelas em fluxo. */
     public byte[] freeingInStream(int number) {
       int previous = out.size();
-      table();
+      tableInStream();
       int self = offsets.lastKey() + 1;
       byte[] rows = new byte[12];
       rows[6] = 1;

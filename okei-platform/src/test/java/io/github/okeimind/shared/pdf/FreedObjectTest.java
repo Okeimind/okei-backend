@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
@@ -201,9 +202,9 @@ class FreedObjectTest {
     assertThat(refusal(pdf.bytes(), LIMITS)).isEqualTo(PdfRefusal.HIDDEN_OBJECT);
   }
 
-  /** No arquivo híbrido, a tabela em texto diz que é livre o que a tabela em fluxo define. */
+  /** A tabela em fluxo do arquivo híbrido redefine o objeto que a tabela antiga lista. */
   @Test
-  void aHybridFileDoesNotFreeWhatItsStreamDefines() throws IOException {
+  void aHybridFileRedefinesAnObjectInItsStream() throws IOException {
     HostilePdfs.Writer pdf = with("", "/Contents 4 0 R", "<<>>");
     int first = pdf.size();
     pdf.table();
@@ -215,25 +216,17 @@ class FreedObjectTest {
     pdf.raw("" + (char) (object >>> 8 & 255) + (char) (object & 255) + "\0");
     pdf.raw("\nendstream\nendobj\n");
     int start = pdf.size();
-    pdf.raw("xref\n4 1\n0000000000 00001 f \ntrailer\n<</Size 6/Root 1 0 R/Prev " + first);
+    pdf.raw("xref\n0 0\ntrailer\n<</Size 6/Root 1 0 R/Prev " + first);
     pdf.raw("/XRefStm " + stream + ">>\nstartxref\n" + start + "\n%%EOF\n");
     assertThat(refusal(pdf.bytes(), LIMITS)).isNull();
+
+    byte[] wrapped = replaced(pdf, "/XRefStm " + stream, "/XRefStm " + (stream + (1L << 32)));
+    assertThat(refusal(wrapped, LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
   }
 
-  /**
-   * Um tipo que não existe não esconde o objeto: o PDFBox corta em 32 bits o tipo de cinco bytes,
-   * lê zero e deixa à vista o objeto da revisão antiga.
-   */
-  @Test
-  void anUnknownEntryTypeIsRefused() throws IOException {
-    for (String type : new String[] {"\u0001\0\0\0\0", "\u0003", "\u00ff"}) {
-      HostilePdfs.Writer pdf = with("", "/Contents 4 0 R", "<<>>");
-      int previous = pdf.size();
-      pdf.table();
-      String widths = "/W[" + type.length() + " 1 0]/Index[4 1]/Size 6/Prev " + previous;
-      byte[] file = pdf.references(5, widths, HostilePdfs.ascii(type + "\0"));
-      assertThat(refusal(file, LIMITS)).as(type).isEqualTo(PdfRefusal.MALFORMED);
-    }
+  private static byte[] replaced(HostilePdfs.Writer pdf, String text, String other) {
+    return HostilePdfs.ascii(
+        new String(pdf.bytes(), StandardCharsets.ISO_8859_1).replace(text, other));
   }
 
   /** Depois de uma faixa vazia, o PDFBox troca o número de cada entrada da tabela em fluxo. */
