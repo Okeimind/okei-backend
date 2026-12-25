@@ -53,12 +53,24 @@ No pedido de parada, o laço não reivindica mais nada, nos dois modos. O que el
 
 | Modo | O que termina | O que não começa |
 |---|---|---|
-| Uma transação | O job em curso e os outros do lote, enquanto houver prazo | Os jobs do lote que sobram no fim do prazo. Eles ficam com o lease até vencer e perdem a tentativa, porque a reivindicação já a contou |
+| Uma transação | O job em curso e os outros do lote, enquanto houver prazo | Os jobs do lote que sobram no fim do prazo. A parada os devolve à fila sem gastar a tentativa, e outra instância os pega logo |
 | Três fases | O job em curso | Nenhum outro foi reivindicado: os seguintes continuam `pending`, sem lease, e outra instância os pega logo |
 
 O job que ainda roda no fim do prazo é interrompido. A transação dele é desfeita, e ele volta à fila com o backoff ou, se a falha não puder ser gravada, quando o lease vencer. Num job de três fases, a interrupção pode vir depois de a mensagem sair; vale o que está em "O que acontece depois de uma queda".
 
-A devolução do job que não começou sem gastar a tentativa não existe nesta versão.
+### A devolução do job que não começou
+
+A devolução vale para o modo de uma transação, que reivindica o lote inteiro de uma vez. O de três fases reivindica um job por vez, e não sobra job reivindicado sem começar.
+
+Depois da espera, a parada chama a função de transição `release_job` com o token do lease de cada job que não começou, no escopo da conta dele, numa transação por job, com prazo de 2 segundos. O job volta a `pending`, sem lease, com a contagem de tentativas de antes da reivindicação e na mesma vez da fila.
+
+O job já começado nunca é devolvido. Cada job do lote sai de reivindicado uma vez só, para começado ou para devolvido, numa troca atômica na memória do processo: o laço só chama o tratador do job que ele mesmo passou a começado, e a parada só devolve o que ela mesma passou a devolvido. Por trás disso há o token: a devolução o apaga, e um job devolvido por engano com o tratador em curso não conclui, porque a `complete_job` recusa o token antigo e a transação é desfeita.
+
+A devolução que falha, com o banco fora do ar ou a linha travada, não impede as outras. O job dela fica como numa queda bruta, em que o processo morre sem parada: o lease vence, a tentativa fica gasta e o job volta à fila ou, na última tentativa, vai a `failed` com `lease expired`. O mesmo acontece se a própria reivindicação ainda não tiver voltado do banco no fim do prazo.
+
+Cada devolução gera uma linha de log com o id, o tipo e o resultado, e soma no contador `okei.jobs.releases`, com as etiquetas `type` e `result`. O resultado é `released`, `refused`, quando o lease já é de outra reivindicação, ou `failed`, com a classe do erro só no log.
+
+A devolução serve à parada do processo. Quando o job não pode rodar agora por falta de vaga, use a `reschedule_job`, com atraso: devolvido, o mesmo job seria reivindicado de novo na hora, sem pausa e sem gastar tentativa.
 
 ## O valor que só existe em memória
 

@@ -16,7 +16,8 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * recorrentes não esperam por ele.
  *
  * <p>Na parada, o laço para de reivindicar e tem o prazo da fase do ciclo de vida para terminar o
- * que já reivindicou. O job que passa do prazo é interrompido, e o lease o devolve à fila.
+ * que já reivindicou. O job que passa do prazo é interrompido, e o lease o devolve à fila. O que
+ * não começou volta à fila pela mão da parada, sem gastar a tentativa.
  *
  * <p>O agendador não é bean: um {@code TaskScheduler} no contexto tomaria o lugar do agendador das
  * tarefas {@code @Scheduled}.
@@ -67,7 +68,7 @@ public class JobPolling implements SmartLifecycle {
     loop = new Loop(created.getScheduledExecutor(), stop);
   }
 
-  /** Para o laço e espera o que ele já reivindicou, até o prazo. */
+  /** Para o laço, espera o que ele já reivindicou, até o prazo, e devolve o que não começou. */
   @Override
   public void stop() {
     Loop stopping = requestStop();
@@ -116,6 +117,7 @@ public class JobPolling implements SmartLifecycle {
   }
 
   private void awaitEnd(Loop stopping) {
+    boolean interrupted = false;
     try {
       if (!stopping.executor().awaitTermination(stopDeadline.toMillis(), TimeUnit.MILLISECONDS)) {
         LOG.warn("job polling did not finish within the shutdown deadline");
@@ -123,6 +125,11 @@ public class JobPolling implements SmartLifecycle {
       }
     } catch (InterruptedException e) {
       stopping.executor().shutdownNow();
+      interrupted = true;
+    }
+    // Só depois da espera: antes dela, o job que ainda cabe no prazo não começaria.
+    runner.releaseNotStarted(stopping.stop());
+    if (interrupted) {
       Thread.currentThread().interrupt();
     }
   }

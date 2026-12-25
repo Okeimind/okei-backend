@@ -2,6 +2,7 @@ package io.github.okeimind.ops.internal.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -126,6 +127,70 @@ class JobPollingTest {
 
     assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
     await(interrupted);
+  }
+
+  /** A devolução vem depois do laço: antes, o job que ainda cabe no prazo não começaria. */
+  @Test
+  void theJobsThatDidNotStartAreReleasedOnlyAfterTheLoopEnds() throws Exception {
+    JobRunner runner = mock(JobRunner.class);
+    CountDownLatch working = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              working.countDown();
+              return release.await(30, TimeUnit.SECONDS);
+            })
+        .when(runner)
+        .drain(any());
+    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofSeconds(30));
+    polling.start();
+    try {
+      assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
+      polling.stop(stopped::countDown);
+      verify(runner, after(300).never()).releaseNotStarted(any());
+    } finally {
+      release.countDown();
+    }
+    assertThat(stopped.await(10, TimeUnit.SECONDS)).isTrue();
+
+    verify(runner).releaseNotStarted(any());
+  }
+
+  /** O job que passa do prazo não impede a devolução dos que nem começaram. */
+  @Test
+  void theJobsThatDidNotStartAreReleasedWhenTheDeadlineEnds() throws Exception {
+    JobRunner runner = mock(JobRunner.class);
+    CountDownLatch working = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    doAnswer(
+            invocation -> {
+              working.countDown();
+              awaitIgnoringInterruption(release);
+              return null;
+            })
+        .when(runner)
+        .drain(any());
+    JobPolling polling = new JobPolling(runner, Duration.ofMillis(10), Duration.ofMillis(200));
+    polling.start();
+    try {
+      assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
+      polling.stop();
+      verify(runner).releaseNotStarted(any());
+    } finally {
+      release.countDown();
+    }
+  }
+
+  private static void awaitIgnoringInterruption(CountDownLatch latch) {
+    while (true) {
+      try {
+        latch.await(30, TimeUnit.SECONDS);
+        return;
+      } catch (InterruptedException e) {
+        // O tratador de teste não atende à interrupção.
+      }
+    }
   }
 
   @Test

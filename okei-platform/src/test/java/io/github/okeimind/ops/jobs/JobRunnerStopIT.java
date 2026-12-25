@@ -80,9 +80,9 @@ class JobRunnerStopIT {
     }
   }
 
-  /** O segundo job gasta o prazo: ele termina, e o terceiro não começa e volta pelo lease. */
+  /** O segundo job gasta o prazo: ele termina, e o terceiro não começa e volta logo à fila. */
   @Test
-  void theJobThatDoesNotFitDoesNotStartAndComesBackWhenTheLeaseExpires() throws Exception {
+  void theJobThatDoesNotFitDoesNotStartAndGoesBackToTheQueueWithItsAttempt() throws Exception {
     List<UUID> batch = enqueue(SINGLE, 3);
 
     stopDuringTheFirstJob(
@@ -102,16 +102,12 @@ class JobRunnerStopIT {
       assertThat(jobs.job(job).status()).isEqualTo("done");
     }
     UUID notStarted = left.getFirst();
-    assertThat(jobs.job(notStarted).status()).isEqualTo("running");
-    assertThat(jobs.job(notStarted).leaseUntil()).isNotNull();
-    assertThat(jobs.job(notStarted).attempts()).isEqualTo(1);
+    assertUntouched(notStarted);
 
     var other = PhasedJobs.runner(pool, single(SINGLE, () -> {}));
-    assertThat(other.runOnce()).as("o lease ainda vale").isZero();
-    jobs.rewind(notStarted, PhasedJobs.LEASE.plusSeconds(1));
-    assertThat(other.runOnce()).isEqualTo(1);
+    assertThat(other.runOnce()).as("sem esperar o lease").isEqualTo(1);
     assertThat(jobs.job(notStarted).status()).isEqualTo("done");
-    assertThat(jobs.job(notStarted).attempts()).as("a tentativa foi gasta").isEqualTo(2);
+    assertThat(jobs.job(notStarted).attempts()).as("a tentativa não foi gasta").isEqualTo(1);
   }
 
   /** Em três fases só o job em curso está reivindicado: os outros ficam para outra instância. */

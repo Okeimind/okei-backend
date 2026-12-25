@@ -1,0 +1,277 @@
+package io.github.okeimind.ops.internal.jobs;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+import io.github.okeimind.ops.Job;
+import io.github.okeimind.ops.JobHandler;
+import io.github.okeimind.ops.JobPayload;
+import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
+import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
+import io.github.okeimind.tenancy.TenantContext;
+import io.github.okeimind.tenancy.TenantScope;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Meter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.time.Clock;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.Test;
+import org.springframework.dao.QueryTimeoutException;
+import org.springframework.transaction.TransactionDefinition;
+import org.springframework.transaction.support.SimpleTransactionStatus;
+import org.springframework.transaction.support.TransactionCallback;
+
+/**
+ * A devolução do job reivindicado que não começou, sem banco: quem decide, a ordem e o registro.
+ */
+class JobReleaseTest {
+
+  private static final String TYPE = "tests.single";
+  private static final Duration DEADLINE = Duration.ofSeconds(60);
+
+  private final JobStore store = mock(JobStore.class);
+  private final RecordingTenants tenants = new RecordingTenants();
+  private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+  private final AtomicLong elapsed = new AtomicLong();
+  private final JobStop stop = new JobStop(DEADLINE, elapsed::get);
+  private final List<UUID> handled = new ArrayList<>();
+
+  /** De quem começa e quem devolve ao mesmo tempo, só um recebe o job. */
+  @Test
+  void startAndReleaseNeverBothWin() throws Exception {
+    CyclicBarrier together = new CyclicBarrier(2);
+    try (ExecutorService other = Executors.newSingleThreadExecutor()) {
+      for (int i = 0; i < 3_000; i++) {
+        JobClaim claim = new JobClaim(claimed());
+        Future<Boolean> started =
+            other.submit(() -> {
+              together.await(10, TimeUnit.SECONDS);
+              return claim.start();
+            });
+        together.await(10, TimeUnit.SECONDS);
+        boolean released = claim.release();
+        assertThat(started.get(10, TimeUnit.SECONDS)).isNotEqualTo(released);
+      }
+    }
+  }
+
+  @Test
+  void aClaimLeavesTheClaimedStateOnlyOnce() {
+    JobClaim started = new JobClaim(claimed());
+    assertThat(started.start()).isTrue();
+    assertThat(started.start()).isFalse();
+    assertThat(started.release()).isFalse();
+
+    JobClaim released = new JobClaim(claimed());
+    assertThat(released.release()).isTrue();
+    assertThat(released.release()).isFalse();
+    assertThat(released.start()).isFalse();
+  }
+
+  /** Os que cabem terminam, e só os outros são devolvidos, cada um no escopo da conta dele. */
+  @Test
+  void onlyTheJobsThatDidNotStartAreReleased() {
+    List<ClaimedJob> batch = batch(5);
+    JobRunner runner =
+        runner(job -> {
+          if (handled.size() == 2) {
+            stop.request();
+            elapsed.addAndGet(DEADLINE.toNanos());
+          }
+        });
+
+    runner.drain(stop);
+    tenants.scopes.clear();
+    runner.releaseNotStarted(stop);
+    runner.releaseNotStarted(stop);
+
+    assertThat(handled).containsExactly(batch.get(0).id(), batch.get(1).id());
+    for (ClaimedJob job : batch.subList(0, 2)) {
+      verify(store, never()).release(job);
+    }
+    for (ClaimedJob job : batch.subList(2, 5)) {
+      verify(store).release(job);
+    }
+    assertThat(tenants.scopes)
+        .containsExactlyElementsOf(batch.subList(2, 5).stream().map(ClaimedJob::scope).toList());
+    assertThat(tenants.timeouts).containsOnly(2);
+    assertThat(releases("released")).isEqualTo(3);
+  }
+
+  /** O laço não chama o tratador do job que a parada já tomou. */
+  @Test
+  void theLoopSkipsTheJobAlreadyReleased() {
+    List<ClaimedJob> batch = batch(3);
+    JobRunner[] runner = new JobRunner[1];
+    runner[0] = runner(job -> runner[0].releaseNotStarted(stop));
+
+    runner[0].drain(stop);
+
+    assertThat(handled).containsExactly(batch.getFirst().id());
+    verify(store, never()).release(batch.getFirst());
+    verify(store).release(batch.get(1));
+    verify(store).release(batch.get(2));
+  }
+
+  /**
+   * Uma recusa e uma falha não param as outras, e o registro não traz token, conta nem mensagem.
+   */
+  @Test
+  void eachResultIsLoggedAndCountedWithoutSecrets() {
+    List<ClaimedJob> batch = batch(3);
+    when(store.release(batch.get(0))).thenReturn(false);
+    when(store.release(batch.get(1))).thenThrow(new QueryTimeoutException("canary message"));
+    JobRunner runner = runner(job -> {});
+    stop.batch(batch.stream().map(JobClaim::new).toList());
+
+    List<String> lines;
+    try (RunnerLogs captured = RunnerLogs.start()) {
+      runner.releaseNotStarted(stop);
+      lines = captured.lines();
+    }
+
+    assertThat(lines)
+        .filteredOn(line -> line.contains(id(batch, 0)))
+        .hasSize(1)
+        .first()
+        .asString()
+        .contains(TYPE, "refused");
+    assertThat(lines)
+        .filteredOn(line -> line.contains(id(batch, 1)))
+        .hasSize(1)
+        .first()
+        .asString()
+        .contains(TYPE, "failed", QueryTimeoutException.class.getName());
+    assertThat(lines)
+        .filteredOn(line -> line.contains(id(batch, 2)))
+        .hasSize(1)
+        .first()
+        .asString()
+        .contains(TYPE, "released");
+    for (ClaimedJob job : batch) {
+      assertThat(String.join("\n", lines))
+          .doesNotContain(
+              job.leaseToken().toString(),
+              job.accountId().toString(),
+              job.organizationId().toString(),
+              "canary message");
+    }
+    assertThat(releases("refused")).isEqualTo(1);
+    assertThat(releases("failed")).isEqualTo(1);
+    assertThat(releases("released")).isEqualTo(1);
+    assertThat(registry.getMeters())
+        .extracting(Meter::getId)
+        .allSatisfy(id ->
+            assertThat(id.getTags())
+                .extracting(tag -> tag.getKey())
+                .containsExactly("result", "type"));
+  }
+
+  private double releases(String result) {
+    Counter counter =
+        registry.find(JobRunner.RELEASES_METRIC).tags("type", TYPE, "result", result).counter();
+    return counter == null ? 0 : counter.count();
+  }
+
+  private static String id(List<ClaimedJob> batch, int index) {
+    return batch.get(index).id().toString();
+  }
+
+  /** Lote que a próxima reivindicação devolve, uma vez. */
+  private List<ClaimedJob> batch(int size) {
+    List<ClaimedJob> batch = new ArrayList<>();
+    for (int i = 0; i < size; i++) {
+      batch.add(claimed());
+    }
+    when(store.claim(eq(TYPE), anyInt(), any())).thenReturn(batch, List.of());
+    when(store.find(any()))
+        .thenReturn(Optional.of(new StoredJob(TYPE, JobPayload.empty(), "running", 1, 3)));
+    when(store.complete(any(), any())).thenReturn(true);
+    when(store.release(any())).thenReturn(true);
+    return batch;
+  }
+
+  private static ClaimedJob claimed() {
+    return new ClaimedJob(
+        UUID.randomUUID(),
+        TYPE,
+        UUID.randomUUID(),
+        UUID.randomUUID(),
+        "production",
+        1,
+        UUID.randomUUID());
+  }
+
+  private JobRunner runner(Consumer<Job> work) {
+    JobHandler handler =
+        new JobHandler() {
+          @Override
+          public String type() {
+            return TYPE;
+          }
+
+          @Override
+          public void handle(Job job) {
+            handled.add(job.id());
+            work.accept(job);
+          }
+        };
+    return new JobRunner(
+        store,
+        tenants,
+        List.of(handler),
+        Clock.systemUTC(),
+        new Backoff(Duration.ofSeconds(1), Duration.ofSeconds(2), 0.0, () -> 0.0),
+        10,
+        Duration.ofMinutes(1),
+        registry);
+  }
+
+  /** Contexto de tenant sem banco, que anota o escopo e o prazo de cada transação. */
+  private static final class RecordingTenants implements TenantContext {
+    private final List<TenantScope> scopes = new ArrayList<>();
+    private final List<Integer> timeouts = new ArrayList<>();
+
+    @Override
+    public <T extends @Nullable Object> T call(TenantScope scope, TransactionCallback<T> work) {
+      scopes.add(scope);
+      return work.doInTransaction(new SimpleTransactionStatus());
+    }
+
+    @Override
+    public <T extends @Nullable Object> T call(
+        TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work) {
+      timeouts.add(transaction.getTimeout());
+      return call(scope, work);
+    }
+
+    @Override
+    public TenantScope currentScope() {
+      throw new UnsupportedOperationException("not used by the job runner");
+    }
+
+    @Override
+    public <T extends @Nullable Object> T switchScope(TenantScope scope, Supplier<T> work) {
+      throw new UnsupportedOperationException("not used by the job runner");
+    }
+  }
+}

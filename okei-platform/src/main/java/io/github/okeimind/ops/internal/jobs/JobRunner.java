@@ -10,6 +10,8 @@ import io.github.okeimind.ops.TypedJobHandler;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import io.github.okeimind.tenancy.TenantContext;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
@@ -42,6 +44,10 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
  * O valor que passa entre as fases fica numa variável local desta classe e é descartado no fim.
  * Esses jobs são reivindicados um a um, para o lease de cada um contar só o tempo dele.
+ *
+ * <p>O job de uma transação só é reivindicado em lote. Cada um começa ou é devolvido à fila pela
+ * parada, nunca os dois ({@link JobClaim}). As transições da fila contam com o isolamento {@code
+ * READ COMMITTED}, o padrão do banco.
  */
 public class JobRunner {
 
@@ -49,8 +55,11 @@ public class JobRunner {
 
   static final String LEASE_EXPIRED = "lease expired";
 
-  /** Para quem chama o laço direto, sem parada. */
-  private static final JobStop RUNNING = new JobStop(Duration.ZERO, () -> 0L);
+  /** Devoluções na parada, por tipo de job e resultado. */
+  public static final String RELEASES_METRIC = "okei.jobs.releases";
+
+  /** Prazo da transação de cada devolução, em segundos: uma linha travada não segura as outras. */
+  private static final int RELEASE_TIMEOUT_SECONDS = 2;
 
   private final JobStore store;
   private final TenantContext tenants;
@@ -60,6 +69,7 @@ public class JobRunner {
   private final int batchSize;
   private final Duration lease;
   private final LongSupplier nanoTime;
+  private final MeterRegistry registry;
 
   public JobRunner(
       JobStore store,
@@ -69,7 +79,40 @@ public class JobRunner {
       Backoff backoff,
       int batchSize,
       Duration lease) {
-    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime);
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, new SimpleMeterRegistry());
+  }
+
+  public JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      MeterRegistry registry) {
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime, registry);
+  }
+
+  JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      LongSupplier nanoTime) {
+    this(
+        store,
+        tenants,
+        handlers,
+        clock,
+        backoff,
+        batchSize,
+        lease,
+        nanoTime,
+        new SimpleMeterRegistry());
   }
 
   /**
@@ -83,7 +126,8 @@ public class JobRunner {
       Backoff backoff,
       int batchSize,
       Duration lease,
-      LongSupplier nanoTime) {
+      LongSupplier nanoTime,
+      MeterRegistry registry) {
     this.store = store;
     this.tenants = tenants;
     this.handlers = byType(handlers);
@@ -92,6 +136,7 @@ public class JobRunner {
     this.batchSize = batchSize;
     this.lease = lease;
     this.nanoTime = nanoTime;
+    this.registry = registry;
     for (TypedJobHandler handler : this.handlers.values()) {
       if (handler instanceof PhasedJobHandler<?, ?> phased) {
         requireLeaseLongerThanTheDeadlines(phased, lease);
@@ -107,14 +152,19 @@ public class JobRunner {
   public int runOnce() {
     int claimed = 0;
     for (String type : handlers.keySet()) {
-      claimed += runOnce(type, RUNNING);
+      claimed += runOnce(type);
     }
     return claimed;
   }
 
   /** Busca e executa um lote do tipo. Devolve quantos jobs reivindicou. */
   public int runOnce(String type) {
-    return runOnce(type, RUNNING);
+    return runOnce(type, neverRequested());
+  }
+
+  /** Para quem chama o laço direto, sem parada. */
+  private static JobStop neverRequested() {
+    return new JobStop(Duration.ZERO, () -> 0L);
   }
 
   private int runOnce(String type, JobStop stop) {
@@ -127,13 +177,17 @@ public class JobRunner {
     }
     return switch (handler) {
       case JobHandler single -> {
-        var claimed = store.claim(type, batchSize, lease);
-        for (ClaimedJob job : claimed) {
+        var claimed = store.claim(type, batchSize, lease).stream().map(JobClaim::new).toList();
+        stop.batch(claimed);
+        for (JobClaim claim : claimed) {
           if (stop.expired()) {
-            // Não começa o que não termina: o job fica com o lease e volta à fila quando ele vence.
+            // Não começa o que não termina: a parada devolve o resto do lote à fila.
             break;
           }
-          process(job, () -> tenants.run(job.scope(), status -> execute(single, job)));
+          if (claim.start()) {
+            ClaimedJob job = claim.job();
+            process(job, () -> tenants.run(job.scope(), status -> execute(single, job)));
+          }
         }
         yield claimed.size();
       }
@@ -177,6 +231,52 @@ public class JobRunner {
         full |= runOnce(type, stop) == batchSize;
       }
     } while (full && !stop.requested());
+  }
+
+  /**
+   * Devolve à fila, sem gastar a tentativa, os jobs do lote que não começaram. Cada um vai numa
+   * transação própria, no escopo da conta dele. Se a devolução falhar, o job fica como numa queda:
+   * o lease vence e ele volta à fila com a tentativa gasta.
+   */
+  void releaseNotStarted(JobStop stop) {
+    for (JobClaim claim : stop.batch()) {
+      if (claim.release()) {
+        release(claim.job());
+      }
+    }
+  }
+
+  private void release(ClaimedJob job) {
+    ReleaseResult result;
+    try {
+      var transaction = new DefaultTransactionDefinition();
+      transaction.setTimeout(RELEASE_TIMEOUT_SECONDS);
+      boolean released = tenants.call(job.scope(), transaction, status -> store.release(job));
+      result = released ? ReleaseResult.RELEASED : ReleaseResult.REFUSED;
+      LOG.info("job {} of type {} did not start: {}", job.id(), job.type(), result.label);
+    } catch (RuntimeException e) {
+      result = ReleaseResult.FAILED;
+      LOG.warn(
+          "job {} of type {} did not start: {}, {}",
+          job.id(),
+          job.type(),
+          result.label,
+          e.getClass().getName());
+    }
+    registry.counter(RELEASES_METRIC, "type", job.type(), "result", result.label).increment();
+  }
+
+  private enum ReleaseResult {
+    RELEASED("released"),
+    /** O lease já era de outra reivindicação. */
+    REFUSED("refused"),
+    FAILED("failed");
+
+    private final String label;
+
+    ReleaseResult(String label) {
+      this.label = label;
+    }
   }
 
   private void process(ClaimedJob claimed, Runnable work) {
