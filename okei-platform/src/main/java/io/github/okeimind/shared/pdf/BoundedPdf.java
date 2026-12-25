@@ -13,6 +13,7 @@ import org.apache.pdfbox.cos.COSArray;
 import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
+import org.apache.pdfbox.cos.COSInteger;
 import org.apache.pdfbox.cos.COSName;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.io.RandomAccessRead;
@@ -188,60 +189,51 @@ public final class BoundedPdf implements AutoCloseable {
   }
 
   /**
-   * Páginas na ordem do documento, por percurso da árvore. O {@code /Count} não é usado. Um nó
-   * alcançado duas vezes, um {@code /Parent} que não é o nó de cima ou uma árvore sem página
-   * recusam o arquivo, e por isso a herança de atributos pelo {@code /Parent} termina.
+   * Páginas na ordem do documento, por percurso da árvore, que precisa estar escrita como na norma:
+   * o tipo de cada nó, o {@code /Parent} com o nó de cima e o {@code /Count} com as páginas que há
+   * abaixo. Fora disso, há leitor que não abre o arquivo ou não mostra a página. Um nó alcançado
+   * duas vezes e a árvore sem página também recusam o arquivo.
    */
   public List<COSDictionary> pages() {
     COSDictionary root =
         document.getDocumentCatalog().getCOSObject().getCOSDictionary(COSName.PAGES);
     List<COSDictionary> pages = new ArrayList<>();
     Set<COSDictionary> seen = Collections.newSetFromMap(new IdentityHashMap<>());
+    List<Node> nodes = new ArrayList<>();
     Deque<Node> pending = new ArrayDeque<>();
-    pending.push(new Node(require(root), 1));
+    pending.push(new Node(require(root), null));
     while (!pending.isEmpty()) {
       Node node = pending.pop();
-      if (!seen.add(node.dictionary())) {
+      if (!seen.add(node.dictionary)) {
         throw new PdfRefusedException(PdfRefusal.MALFORMED);
       }
-      if (node.depth() > limits.depth()) {
+      if (node.depth > limits.depth()) {
         throw new PdfRefusedException(PdfRefusal.LIMIT_EXCEEDED);
       }
-      if (isPage(node.dictionary())) {
+      if (node.isPage()) {
         if (pages.size() == limits.pages()) {
           throw new PdfRefusedException(PdfRefusal.LIMIT_EXCEEDED);
         }
-        pages.add(node.dictionary());
+        pages.add(node.dictionary);
+        node.countUp();
       } else {
+        nodes.add(node);
         pushKids(node, pending);
       }
     }
-    if (pages.isEmpty()) {
+    if (pages.isEmpty() || !nodes.stream().allMatch(Node::hasItsCount)) {
       throw new PdfRefusedException(PdfRefusal.MALFORMED);
     }
     return pages;
   }
 
-  private static boolean isPage(COSDictionary node) {
-    COSName type = node.getCOSName(COSName.TYPE);
-    if (COSName.PAGE.equals(type)) {
-      return true;
-    }
-    return !COSName.PAGES.equals(type) && !node.containsKey(COSName.KIDS);
-  }
-
   private static void pushKids(Node node, Deque<Node> pending) {
-    COSArray kids = node.dictionary().getCOSArray(COSName.KIDS);
+    COSArray kids = node.dictionary.getCOSArray(COSName.KIDS);
     if (kids == null) {
       throw new PdfRefusedException(PdfRefusal.MALFORMED);
     }
     for (int i = kids.size() - 1; i >= 0; i--) {
-      COSDictionary kid = require(kids.getObject(i));
-      COSBase parent = kid.getDictionaryObject(COSName.PARENT);
-      if (parent != null && parent != node.dictionary()) {
-        throw new PdfRefusedException(PdfRefusal.MALFORMED);
-      }
-      pending.push(new Node(kid, node.depth() + 1));
+      pending.push(new Node(require(kids.getObject(i)), node));
     }
   }
 
@@ -275,5 +267,42 @@ public final class BoundedPdf implements AutoCloseable {
     return ParsedNames.SHARED.memory();
   }
 
-  private record Node(COSDictionary dictionary, int depth) {}
+  /** Um nó da árvore de páginas, conferido com o de cima. */
+  private static final class Node {
+
+    private final COSDictionary dictionary;
+    private final @Nullable Node above;
+    private final int depth;
+    private int pages;
+
+    Node(COSDictionary dictionary, @Nullable Node above) {
+      this.dictionary = dictionary;
+      this.above = above;
+      this.depth = above == null ? 1 : above.depth + 1;
+      if (dictionary.getDictionaryObject(COSName.PARENT)
+          != (above == null ? null : above.dictionary)) {
+        throw new PdfRefusedException(PdfRefusal.MALFORMED);
+      }
+    }
+
+    boolean isPage() {
+      COSName type = dictionary.getCOSName(COSName.TYPE);
+      boolean page = !dictionary.containsKey(COSName.KIDS);
+      if (!(page ? COSName.PAGE : COSName.PAGES).equals(type)) {
+        throw new PdfRefusedException(PdfRefusal.MALFORMED);
+      }
+      return page;
+    }
+
+    void countUp() {
+      for (Node node = above; node != null; node = node.above) {
+        node.pages++;
+      }
+    }
+
+    boolean hasItsCount() {
+      return dictionary.getDictionaryObject(COSName.COUNT) instanceof COSInteger count
+          && count.longValue() == pages;
+    }
+  }
 }

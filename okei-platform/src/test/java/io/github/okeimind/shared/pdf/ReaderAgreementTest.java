@@ -67,6 +67,7 @@ class ReaderAgreementTest {
     hybrids(files);
     tables(files);
     trailers(files);
+    trees(files);
     pages(files);
     return files.stream();
   }
@@ -229,6 +230,25 @@ class ReaderAgreementTest {
             "/Prev as a reference",
             text -> text.replace("/Size 7", "/Size 7/Prev 5 0 R"),
             new Reading(null, OLD, NEW, NEW)));
+  }
+
+  /**
+   * A árvore de páginas com uma chave trocada por outra do mesmo tamanho, que não quer dizer nada.
+   */
+  private static void trees(List<Case> files) {
+    Reading unseen = new Reading(null, NONE, NONE, UNOPENED);
+    files.add(tree("tree without /Count", "/Count", "/Cxxxx", unseen));
+    Reading unopened = new Reading(null, NEW, NEW, UNOPENED);
+    files.add(tree("page without /Parent", "/Parent", "/Pxxxxx", unopened));
+    files.add(
+        tree("page without /Type", "/Type/Page/", "/Txxx/Page/", new Reading(null, NEW, NEW, NEW)));
+  }
+
+  private static Case tree(String name, String key, String other, Reading reading) {
+    Case decoy = decoy("decoy", text -> text, reading);
+    String text = new String(decoy.file(), StandardCharsets.ISO_8859_1);
+    assertThat(text).contains(key);
+    return new Case(name, ascii(text.replace(key, other)), reading);
   }
 
   /** O dicionário da página, no corpo e num fluxo de objetos. */

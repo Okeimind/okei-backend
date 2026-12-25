@@ -26,6 +26,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.Timeout;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
 /** A leitura estrita: o que segue o formato abre, e o que pediria reparo é recusado. */
@@ -42,10 +43,11 @@ class StrictPdfParserTest {
   }
 
   @Test
-  void pagesAreCountedByWalkingTheTreeAndNotByCount() throws IOException {
-    assertThat(refusal(pages(3, 9999), LIMITS)).isNull();
+  void pagesAreCountedByWalkingTheTree() throws IOException {
+    assertThat(refusal(pages(3, 3), LIMITS)).isNull();
+    assertThat(refusal(pages(3, 9999), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
     assertThat(refusal(pages(4, 1), LIMITS)).isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
-    assertThat(refusal(pages(0, 1), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+    assertThat(refusal(pages(0, 0), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
   }
 
   private static byte[] pages(int count, int declared) {
@@ -58,53 +60,76 @@ class StrictPdfParserTest {
     return pdf.object(2, "<</Type/Pages/Kids[" + kids + "]/Count " + declared + ">>").table();
   }
 
-  static Stream<Arguments> brokenTrees() {
-    String catalog = "<</Type/Catalog/Pages 2 0 R>>";
-    return Stream.of(
-        Arguments.of(
-            "loop",
-            pdf()
-                .object(1, catalog)
-                .object(2, "<</Type/Pages/Kids[3 0 R]>>")
-                .object(3, "<</Type/Pages/Kids[2 0 R]>>")
-                .table()),
-        Arguments.of(
-            "page listed twice",
-            pdf()
-                .object(1, catalog)
-                .object(2, "<</Type/Pages/Kids[3 0 R 3 0 R]>>")
-                .object(3, "<</Type/Page/Parent 2 0 R>>")
-                .table()),
-        Arguments.of(
-            "parent is another node",
-            pdf()
-                .object(1, catalog)
-                .object(2, "<</Type/Pages/Kids[3 0 R]>>")
-                .object(3, "<</Type/Page/Parent 3 0 R>>")
-                .table()),
-        Arguments.of(
-            "kid is not a dictionary",
-            pdf()
-                .object(1, catalog)
-                .object(2, "<</Type/Pages/Kids[3 0 R]>>")
-                .object(3, "7")
-                .table()));
+  private static final String NODE = "<</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count 1>>";
+  private static final String PAGE = "<</Type/Page/Parent 3 0 R>>";
+
+  /** Uma raiz, um nó e uma página, com um objeto trocado. */
+  private static byte[] tree(int number, String value) {
+    String[] objects = {
+      "<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Kids[3 0 R]/Count 1>>", NODE, PAGE, "1"
+    };
+    objects[number - 1] = value;
+    HostilePdfs.Writer pdf = pdf();
+    for (int i = 0; i < objects.length; i++) {
+      pdf.object(i + 1, objects[i]);
+    }
+    return pdf.table();
   }
 
-  @ParameterizedTest(name = "{0}")
-  @MethodSource("brokenTrees")
-  void aBrokenPageTreeIsMalformed(String name, byte[] pdf) throws IOException {
-    assertThat(refusal(pdf, LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  @ParameterizedTest(name = "{1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          3 | <</Type/Pages/Parent 2 0 R/Kids[2 0 R]/Count 1>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R 4 0 R]/Count 2>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R null]/Count 1>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids 4 0 R/Count 1>>
+          3 | <</Type/Pages/Parent 2 0 R/Count 1>>
+          3 | <</Type/Pages/Parent 1 0 R/Kids[4 0 R]/Count 1>>
+          3 | <</Type/Pages/Kids[4 0 R]/Count 1>>
+          3 | <</Type/Page/Parent 2 0 R/Kids[4 0 R]/Count 1>>
+          3 | <</Parent 2 0 R/Kids[4 0 R]/Count 1>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R]>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count 0>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count 2>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count -1>>
+          3 | <</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count 1.0>>
+          2 | <</Type/Pages/Kids[3 0 R]/Count 2>>
+          2 | <</Type/Pages/Kids[3 0 R]/Count 1/Parent 5 0 R>>
+          4 | <</Type/Page>>
+          4 | <</Type/Page/Parent null>>
+          4 | <</Type/Page/Parent 2 0 R>>
+          4 | <</Type/Page/Parent 4 0 R>>
+          4 | <</Type/Pages/Parent 3 0 R>>
+          4 | <</Type/Foo/Parent 3 0 R>>
+          4 | <</Parent 3 0 R>>
+          4 | 7
+          """)
+  void aBrokenPageTreeIsMalformed(int number, String value) throws IOException {
+    assertThat(refusal(tree(3, NODE), LIMITS)).isNull();
+    assertThat(refusal(tree(number, value), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  @Test
+  void theCountMayComeByReference() throws IOException {
+    byte[] pdf = tree(3, "<</Type/Pages/Parent 2 0 R/Kids[4 0 R]/Count 5 0 R>>");
+    assertThat(refusal(pdf, LIMITS)).isNull();
   }
 
   @Test
   void aDeepPageTreeIsRefused() throws IOException {
-    HostilePdfs.Writer pdf = pdf().object(1, "<</Type/Catalog/Pages 2 0 R>>");
-    for (int i = 2; i < 12; i++) {
-      pdf.object(i, "<</Type/Pages/Kids[" + (i + 1) + " 0 R]>>");
+    int deepest = LIMITS.depth();
+    for (int nodes : new int[] {deepest - 1, deepest}) {
+      HostilePdfs.Writer pdf = pdf().object(1, "<</Type/Catalog/Pages 2 0 R>>");
+      String parent = "";
+      for (int i = 2; i < nodes + 2; i++) {
+        pdf.object(i, "<</Type/Pages" + parent + "/Kids[" + (i + 1) + " 0 R]/Count 1>>");
+        parent = "/Parent " + i + " 0 R";
+      }
+      assertThat(refusal(pdf.object(nodes + 2, "<</Type/Page" + parent + ">>").table(), LIMITS))
+          .isEqualTo(nodes < deepest ? null : PdfRefusal.LIMIT_EXCEEDED);
     }
-    assertThat(refusal(pdf.object(12, "<</Type/Page>>").table(), LIMITS))
-        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
   }
 
   static Stream<Arguments> malformed() {
