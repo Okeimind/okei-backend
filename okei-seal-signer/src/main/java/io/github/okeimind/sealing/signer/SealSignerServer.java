@@ -10,6 +10,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
+import java.time.Duration;
 import java.util.Arrays;
 import java.util.Optional;
 import java.util.Set;
@@ -45,7 +46,7 @@ final class SealSignerServer implements AutoCloseable {
   private static final int TRAILING_BYTE_WAIT_MILLIS = 50;
 
   private static final int BACKLOG = 50;
-  private static final int CLOSE_WAIT_SECONDS = 5;
+  private static final long CLOSE_WAIT_NANOS = TimeUnit.SECONDS.toNanos(5);
 
   /** Sem descritores ou threads livres, a volta seguinte falharia na hora, e o laço giraria. */
   private static final long PAUSE_AFTER_FAILURE_NANOS = TimeUnit.MILLISECONDS.toNanos(20);
@@ -65,6 +66,9 @@ final class SealSignerServer implements AutoCloseable {
   private final ScheduledThreadPoolExecutor deadlines =
       new ScheduledThreadPoolExecutor(
           1, Thread.ofPlatform().daemon().name("seal-signer-deadline").factory());
+
+  private final Thread acceptor =
+      Thread.ofPlatform().name("seal-signer-accept").unstarted(this::acceptLoop);
 
   private volatile boolean closing;
 
@@ -111,7 +115,7 @@ final class SealSignerServer implements AutoCloseable {
     }
     SealSignerServer server =
         new SealSignerServer(listener, tls, handler, events, limits, seal, connector);
-    Thread.ofPlatform().name("seal-signer-accept").start(server::acceptLoop);
+    server.acceptor.start();
     return server;
   }
 
@@ -157,7 +161,15 @@ final class SealSignerServer implements AutoCloseable {
     return failure.isDone();
   }
 
-  /** Só volta se o servidor falhar; depois de {@link #close}, nunca. */
+  /**
+   * Nenhuma thread do servidor roda mais. Só então {@link #failed} é definitivo: {@link #close} tem
+   * um teto de espera e pode voltar antes.
+   */
+  boolean stopped() {
+    return !acceptor.isAlive() && connector.threads().isTerminated() && deadlines.isTerminated();
+  }
+
+  /** Só volta se o servidor falhar. A parada não conta como falha. */
   Failure awaitFailure() {
     return failure.join();
   }
@@ -179,8 +191,9 @@ final class SealSignerServer implements AutoCloseable {
           accept(listener.accept());
         } catch (Throwable e) {
           // Também Error, como a falta de threads do sistema: perde-se a conexão, e não o laço.
+          // Com a porta fechada também: a classe pode ter se perdido na última conexão aceita.
+          noticeLostClass(e);
           if (!listener.isClosed()) {
-            noticeLostClass(e);
             attempt(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
             LockSupport.parkNanos(PAUSE_AFTER_FAILURE_NANOS);
           }
@@ -380,7 +393,11 @@ final class SealSignerServer implements AutoCloseable {
     open.forEach(socket -> attempt(() -> closeQuietly(socket)));
   }
 
-  /** Para de aceitar, espera os pedidos em curso e fecha o que sobrar. */
+  /**
+   * Para de aceitar, espera os pedidos em curso e fecha o que sobrar. Espera também o laço de
+   * aceitação e a tarefa de prazo que estiver rodando, que ainda podem avisar uma classe perdida. O
+   * teto é um só para as três esperas.
+   */
   @Override
   public void close() {
     closing = true;
@@ -389,16 +406,22 @@ final class SealSignerServer implements AutoCloseable {
     } catch (IOException e) {
       // O laço de aceitação termina de qualquer forma.
     }
+    long end = System.nanoTime() + CLOSE_WAIT_NANOS;
     connector.threads().shutdown();
     try {
-      if (!connector.threads().awaitTermination(CLOSE_WAIT_SECONDS, TimeUnit.SECONDS)) {
+      if (!connector.threads().awaitTermination(CLOSE_WAIT_NANOS, TimeUnit.NANOSECONDS)) {
         closeOpen();
       }
+      if (Thread.currentThread() != acceptor) {
+        acceptor.join(Duration.ofNanos(end - System.nanoTime()));
+      }
+      deadlines.shutdownNow();
+      deadlines.awaitTermination(end - System.nanoTime(), TimeUnit.NANOSECONDS);
     } catch (InterruptedException e) {
       closeOpen();
+      deadlines.shutdownNow();
       Thread.currentThread().interrupt();
     }
-    deadlines.shutdownNow();
     refusals.flush();
   }
 
