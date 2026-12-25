@@ -27,6 +27,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.context.annotation.Import;
 import org.springframework.core.io.ClassPathResource;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.env.MockEnvironment;
 
 /**
@@ -205,6 +206,26 @@ class RoleMembershipStartupTest {
     return pool;
   }
 
+  /** O pool com {@code DataSource} próprio ignora a URL, e a conferência usa a conexão dele. */
+  @Test
+  void poolWithItsOwnDataSourceIsCheckedByTheConnectionItGives() {
+    try (HikariDataSource pool = pool("okei_admin", "connect=refused")) {
+      pool.setDataSource(new DriverManagerDataSource(RoleCatalogDriver.PREFIX + canary));
+      pool.setConnectionInitSql("SET SESSION AUTHORIZATION app_worker");
+      Process worker = new Process("worker");
+      worker.beans.addBean("dataSource", pool);
+
+      assertThat(worker.refusal())
+          .startsWith(
+              "the connection to the main database acts as app_worker but its session belongs to"
+                  + " okei_admin.");
+
+      Process api = new Process("api").main("okei_admin", "connect=refused");
+      api.beans.addBean("dataSource", pool);
+      assertThat(api.refusal()).startsWith("the rate limiter and the connection pool");
+    }
+  }
+
   // Conexão do limitador do api
 
   /** O limitador conecta com as propriedades comuns, e a conferência lê o papel do pool. */
@@ -270,13 +291,17 @@ class RoleMembershipStartupTest {
         .startsWith("the connection to the keystore acts as ks_maintainer but its session");
   }
 
-  /** O comando inicial do pool roda em toda conexão dele, e a conferência o roda na sua. */
-  @Test
-  void roleChangedByTheInitialCommandOfThePoolIsRefused() {
+  /**
+   * O comando inicial do pool roda em toda conexão dele, e a conferência o roda na sua. A troca da
+   * sessão inteira deixa o {@code session_user} igual ao papel.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"SET ROLE app_worker", "SET SESSION AUTHORIZATION app_worker"})
+  void roleChangedByTheInitialCommandOfThePoolIsRefused(String command) {
     try (HikariDataSource pool = pool("okei_admin", "")) {
       Process worker = new Process("worker").local();
       worker.beans.addBean("dataSource", pool);
-      pool.setConnectionInitSql("SET ROLE app_worker");
+      pool.setConnectionInitSql(command);
 
       assertThat(worker.refusal())
           .startsWith(
@@ -520,6 +545,12 @@ class RoleMembershipStartupTest {
   @Test
   void roleWithoutARowInTheCatalogIsRefused() {
     assertThat(new Process("api").main("app_api", "catalog=empty").refusal())
+        .isEqualTo("the connection role of the main database could not be checked (no SQLSTATE).");
+  }
+
+  @Test
+  void sessionThatDoesNotFindItselfInTheActivityIsRefused() {
+    assertThat(new Process("api").main("app_api", "activity=empty").refusal())
         .isEqualTo("the connection role of the main database could not be checked (no SQLSTATE).");
   }
 

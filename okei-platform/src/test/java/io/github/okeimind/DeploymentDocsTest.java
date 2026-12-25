@@ -205,7 +205,7 @@ class DeploymentDocsTest {
 
     assertThat(section)
         .contains("`pg_auth_members`", "`current_user`", "`ExpectedRoleMemberships`")
-        .contains("Com `session_user` diferente de `current_user`, o processo não sobe")
+        .contains("O `current_user`, o `session_user` e o `usename` da própria sessão")
         .contains("não têm filiação nem atributo além dos que a migração dá")
         .contains("Se o usuário ou o endereço dos dois for diferente, o `api` não sobe")
         .contains("vazia para todos, menos para o `ks_maintainer`", "só do `pg_checkpoint`")

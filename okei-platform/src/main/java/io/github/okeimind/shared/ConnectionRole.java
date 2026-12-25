@@ -46,10 +46,18 @@ record ConnectionRole(
       Set.of("LOGIN", "SUPERUSER", "BYPASSRLS", "REPLICATION", "CREATEROLE", "CREATEDB");
 
   /**
-   * A primeira coluna é o papel com que a conexão age. Cada uma das outras é uma fonte de quem ela
-   * é; fonte nova entra aqui, como mais uma coluna, e o valor nulo não conta.
+   * A primeira coluna é o papel com que a conexão age, e cada uma das outras, uma fonte de quem
+   * entrou. O {@code session_user} mostra a troca por {@code SET ROLE}, mas {@code SET SESSION
+   * AUTHORIZATION} o troca também; o {@code usename} da atividade continua sendo quem entrou.
    */
-  private static final String IDENTITY = "SELECT current_user, session_user";
+  private static final String IDENTITY =
+      """
+      SELECT current_user,
+             session_user,
+             (SELECT a.usename
+                FROM pg_catalog.pg_stat_activity a
+               WHERE a.pid = pg_catalog.pg_backend_pid())
+      """;
 
   private static final String ATTRIBUTES_OF =
       """
@@ -111,7 +119,10 @@ record ConnectionRole(
         SortedSet<String> others = new TreeSet<>();
         for (int source = 2; source <= result.getMetaData().getColumnCount(); source++) {
           String other = result.getString(source);
-          if (other != null && !other.equals(name)) {
+          if (other == null) {
+            throw new SQLException("the session has no user");
+          }
+          if (!other.equals(name)) {
             others.add(other);
           }
         }

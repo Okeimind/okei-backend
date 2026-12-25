@@ -22,14 +22,15 @@ import java.util.stream.Stream;
 
 /**
  * Driver JDBC de teste que só responde às consultas de papel da conferência da subida, para os
- * testes de contexto sem Docker. O papel é o usuário da conexão, até um {@code SET ROLE}. Qualquer
- * outro comando falha, como num banco fora do ar.
+ * testes de contexto sem Docker. O papel é o usuário da conexão, até um {@code SET ROLE} ou {@code
+ * SET SESSION AUTHORIZATION}. Qualquer outro comando falha, como num banco fora do ar.
  *
  * <p>A URL é {@code jdbc:okei-catalog:<nome>}, com o que o catálogo diz do papel depois do {@code
  * ?}, separado por {@code &}: {@code attribute=BYPASSRLS}, {@code memberOf=app_migrator}, {@code
  * member=<papel dono>/<membro>}, {@code ownerAttribute=<papel dono>/<atributo>} e {@code
  * ownerMemberOf=<papel dono>/<papel>}. Com {@code role=<papel>}, a sessão continua do usuário e age
- * com outro papel. {@code catalog=empty} não traz a linha do papel.
+ * com outro papel. {@code catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da
+ * sessão.
  *
  * <p>{@code connect=refused}, {@code query=refused} e {@code query=broken} falham na conexão e na
  * consulta, a última com uma exceção que não é de SQL, e com a URL, o usuário e a senha na
@@ -63,14 +64,17 @@ public final class RoleCatalogDriver implements Driver {
       throw new SQLException("connection refused: " + told, "08001");
     }
     boolean[] closed = new boolean[1];
-    String[] role = {catalog.getOrDefault("role", List.of(info.getProperty("user"))).getFirst()};
+    String user = info.getProperty("user");
+    // O papel com que a sessão age e o dono dela.
+    String[] names = {catalog.getOrDefault("role", List.of(user)).getFirst(), user};
     return proxy(
         Connection.class,
         (proxy, method, args) ->
             switch (method.getName()) {
-              case "createStatement" -> statement(Statement.class, catalog, info, told, null, role);
+              case "createStatement" ->
+                  statement(Statement.class, catalog, info, told, null, names);
               case "prepareStatement" ->
-                  statement(PreparedStatement.class, catalog, info, told, (String) args[0], role);
+                  statement(PreparedStatement.class, catalog, info, told, (String) args[0], names);
               case "close" -> {
                 closed[0] = true;
                 yield null;
@@ -87,7 +91,7 @@ public final class RoleCatalogDriver implements Driver {
       Properties info,
       String told,
       String sql,
-      String[] role) {
+      String[] names) {
     return proxy(
         type,
         (proxy, method, args) -> {
@@ -102,18 +106,25 @@ public final class RoleCatalogDriver implements Driver {
             throw new SQLException("query refused: " + told, "42501");
           }
           if (command.startsWith("SET ROLE ")) {
-            role[0] = command.substring("SET ROLE ".length());
+            names[0] = command.substring("SET ROLE ".length());
             return false;
           }
-          return rows(command, catalog, info.getProperty("user"), role[0]);
+          if (command.startsWith("SET SESSION AUTHORIZATION ")) {
+            Arrays.fill(names, command.substring("SET SESSION AUTHORIZATION ".length()));
+            return false;
+          }
+          return rows(command, catalog, info.getProperty("user"), names);
         });
   }
 
   private static ResultSet rows(
-      String sql, Map<String, List<String>> catalog, String user, String role) throws SQLException {
+      String sql, Map<String, List<String>> catalog, String user, String[] names)
+      throws SQLException {
     if (sql.contains("session_user")) {
-      return resultSet(List.<List<String>>of(List.of(role, user)));
+      String login = catalog.containsKey("activity") ? null : user;
+      return resultSet(List.<List<String>>of(Arrays.asList(names[0], names[1], login)));
     }
+    String role = names[0];
     if (sql.contains("rolbypassrls")) {
       List<List<String>> rows = new ArrayList<>();
       if (!catalog.containsKey("catalog")) {

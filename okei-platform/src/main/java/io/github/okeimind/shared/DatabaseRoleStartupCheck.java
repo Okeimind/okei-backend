@@ -132,7 +132,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
               + " spring.datasource.hikari.username.");
     }
     // O usuário também pode vir na URL, e lá ele vence a propriedade.
-    if (!Objects.equals(environment.getProperty(MAIN + "url"), checked.getJdbcUrl())) {
+    if (!Objects.equals(environment.getProperty(MAIN + "url"), addressOf(checked))) {
       throw new DatabaseRoleRefusedException(
           "the rate limiter and the connection pool of the main database have different addresses."
               + " Use the same one in spring.datasource.url and spring.datasource.hikari.jdbc-url.");
@@ -145,6 +145,13 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     } catch (SQLException failure) {
       return null;
     }
+  }
+
+  /** A URL do pool, ou nulo se ele conecta por um {@code DataSource} próprio, que a ignora. */
+  private static @Nullable String addressOf(HikariDataSource pool) {
+    return pool.getDataSource() == null && pool.getDataSourceClassName() == null
+        ? pool.getJdbcUrl()
+        : null;
   }
 
   private void addConfigured(
@@ -164,15 +171,13 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
   private static ConnectionSource sourceOf(DataSource pool) {
     return () -> {
       HikariDataSource hikari = hikariOf(pool);
-      if (hikari == null || hikari.getJdbcUrl() == null) {
+      String url = hikari == null ? null : addressOf(hikari);
+      if (url == null) {
         return pool.getConnection();
       }
       Connection connection =
           connect(
-              hikari.getJdbcUrl(),
-              hikari.getUsername(),
-              hikari.getPassword(),
-              hikari.getDataSourceProperties());
+              url, hikari.getUsername(), hikari.getPassword(), hikari.getDataSourceProperties());
       try {
         runInitialCommand(connection, hikari.getConnectionInitSql());
         return connection;

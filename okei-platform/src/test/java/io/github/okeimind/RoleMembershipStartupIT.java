@@ -567,10 +567,48 @@ class RoleMembershipStartupIT {
                 + " switcher.");
   }
 
-  /** O comando inicial do pool também troca o papel, e o modo local não o aceita. */
   @Test
-  void roleChangedByTheInitialCommandOfThePoolIsRefusedInTheLocalModeToo() throws SQLException {
-    String command = "spring.datasource.hikari.connection-init-sql=SET ROLE app_validator";
+  void roleChangedByTheConfigurationOfTheDatabaseIsRefused() throws SQLException {
+    main(
+        "ALTER DATABASE okei SET role = 'app_validator'",
+        "SET ROLE NONE; ALTER DATABASE okei RESET role");
+
+    assertThat(refusalOf(() -> start("validator", List.of("validator"), "okei_admin")))
+        .startsWith(
+            "the connection to the main database acts as app_validator but its session belongs to"
+                + " okei_admin.");
+  }
+
+  /** O pool sem URL conecta pelo {@code DataSource} do driver, e a conferência usa o pool. */
+  @Test
+  void sessionChangedByAPoolWithoutAnAddressIsRefused() throws SQLException {
+    assertThat(
+            refusalOf(() ->
+                start(
+                    "validator",
+                    List.of("validator"),
+                    "okei_admin",
+                    "spring.datasource.hikari.data-source-class-name="
+                        + "org.postgresql.ds.PGSimpleDataSource",
+                    "spring.datasource.hikari.data-source-properties.url=" + POSTGRES.getJdbcUrl(),
+                    "spring.datasource.hikari.username=okei_admin",
+                    "spring.datasource.hikari.password=" + POSTGRES.getPassword(),
+                    "spring.datasource.hikari.connection-init-sql="
+                        + "SET SESSION AUTHORIZATION app_validator")))
+        .startsWith(
+            "the connection to the main database acts as app_validator but its session belongs to"
+                + " okei_admin.");
+  }
+
+  /**
+   * O comando inicial do pool também troca o papel, e o modo local não o aceita. A troca da sessão
+   * inteira deixa o {@code session_user} igual ao papel.
+   */
+  @ParameterizedTest
+  @ValueSource(strings = {"SET ROLE app_validator", "SET SESSION AUTHORIZATION app_validator"})
+  void roleChangedByTheInitialCommandOfThePoolIsRefusedInTheLocalModeToo(String sql)
+      throws SQLException {
+    String command = "spring.datasource.hikari.connection-init-sql=" + sql;
     String reason =
         "the connection to the main database acts as app_validator but its session belongs to"
             + " okei_admin.";

@@ -242,7 +242,7 @@ A migração só vê o que existia quando ela rodou. Uma concessão feita depois
 
 O que a conferência olha em cada conexão:
 
-1. a sessão é do papel com que a conexão age. O PostgreSQL deixa entrar com um papel e agir com outro, por `options` na URL, por `ALTER ROLE ... SET role` ou pelo comando inicial do pool, e um `SET ROLE NONE` devolve o poder do primeiro. Com `session_user` diferente de `current_user`, o processo não sobe;
+1. a sessão é do papel com que a conexão age. O PostgreSQL deixa entrar com um papel e agir com outro, por `options` na URL, por `ALTER ROLE ... SET role`, por `ALTER DATABASE ... SET role` ou pelo comando inicial do pool, e um `SET ROLE NONE` devolve o poder do primeiro. O `current_user`, o `session_user` e o `usename` da própria sessão em `pg_stat_activity` precisam ser iguais, ou o processo não sobe;
 2. o papel é de runtime. Um administrador, um papel dono ou um papel desconhecido não serve;
 3. o papel não é membro direto (`pg_auth_members`) de outro papel, com qualquer opção da concessão. A lista é a mesma das migrações e do teste de catálogo, em `ExpectedRoleMemberships`: vazia para todos, menos para o `ks_maintainer`, que é membro só do `pg_checkpoint`;
 4. o papel não tem `SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`;
@@ -274,7 +274,7 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 | `role <papel> has the attribute <atributo>` | O mesmo, com `ALTER ROLE <papel> NO<atributo>`. |
 | `owner role <dono> is a member of <outro>` ou `owner role <dono> has the attribute <atributo>` | O mesmo das duas linhas acima, no papel dono. |
 | `owner role <dono> has the member <papel>` | Revogar como em "Quem concedeu uma filiação", se o membro não é quem aplica as migrações. Se é, a propriedade do administrador tem outro nome. |
-| `the connection to the <banco> acts as <papel> but its session belongs to <outro>` | A conexão entra com um papel e troca para outro. Conectar direto com o papel de runtime e tirar a troca da URL, do pool ou do `ALTER ROLE`. |
+| `the connection to the <banco> acts as <papel> but its session belongs to <outro>` | A conexão entra com um papel e troca para outro. Conectar direto com o papel de runtime e tirar a troca de onde ela está: a URL, o pool, o papel ou o banco. |
 | `the rate limiter connects to the main database as <papel> and the connection pool as <outro>`, ou `have different addresses` | Deixar o usuário e a URL só em `spring.datasource`, sem outro valor em `spring.datasource.hikari`. |
 | `role <papel> is not a known runtime role` | O processo está com a credencial errada. Usar a do papel de runtime dele. |
 | `<propriedade> is required outside the local mode` | Definir a propriedade com o nome do papel que aplica as migrações daquele banco. |
