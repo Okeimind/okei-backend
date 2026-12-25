@@ -4,6 +4,11 @@ Este arquivo registra toda mudança de `openapi.yaml`, da mais recente para a ma
 
 O contrato ainda não foi publicado e pode mudar até lá.
 
+## 2026-12-25
+
+- Adicionado: `Error`: o código `scope_not_grantable`, do 403 de quem pede para
+  outra credencial um escopo que não tem.
+
 ## 2026-12-24
 
 - Alterado: `AccountId`, `BadRequest` e `ValidationFailed`: o `account_id`
