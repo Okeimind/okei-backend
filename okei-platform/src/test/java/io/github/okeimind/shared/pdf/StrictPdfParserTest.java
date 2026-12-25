@@ -226,6 +226,59 @@ class StrictPdfParserTest {
     }
   }
 
+  // Tabela de referências
+
+  /** Dois objetos de verdade com o número 5, e a tabela que lista um ou os dois. */
+  private static byte[] twoObjects(int generation, boolean both, boolean update) {
+    HostilePdfs.Writer pdf =
+        pdf()
+            .body()
+            .object(4, "(first)")
+            .object(1, "<</Type/Catalog/Pages 2 0 R/Extra 4 0 R>>")
+            .raw("4 " + generation + " obj\n(second)\nendobj\n");
+    byte[] content = update ? pdf.update(1, "<</Type/Catalog/Pages 2 0 R>>") : pdf.table();
+    if (!both) {
+      return content;
+    }
+    String text = new String(content, StandardCharsets.ISO_8859_1);
+    String entry =
+        "4 1\n%010d %05d n \n"
+            .formatted(text.indexOf("4 " + generation + " obj\n(second)"), generation);
+    int at = text.lastIndexOf("trailer");
+    return ascii(text.substring(0, at) + entry + text.substring(at));
+  }
+
+  @Test
+  void aNumberTwiceInTheSameTableIsMalformed() throws IOException {
+    assertThat(refusal(twoObjects(0, false, false), LIMITS)).isNull();
+    assertThat(refusal(twoObjects(0, true, false), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+    // Na revisão seguinte, o mesmo número é uma redefinição.
+    assertThat(refusal(twoObjects(0, true, true), LIMITS)).isNull();
+  }
+
+  @Test
+  void aNumberWithTwoGenerationsIsMalformed() throws IOException {
+    assertThat(refusal(twoObjects(1, false, true), LIMITS)).isNull();
+    assertThat(refusal(twoObjects(1, true, false), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+    assertThat(refusal(twoObjects(1, true, true), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  @Test
+  void aNumberTwiceInAReferenceStreamIsMalformed() throws IOException {
+    for (String index : List.of("0 5", "0 5 3 1")) {
+      HostilePdfs.Writer pdf = pdf().body();
+      byte[] rows = pdf.rows(4, Map.of());
+      byte[] repeated =
+          index.equals("0 5")
+              ? rows
+              : HostilePdfs.concat(rows, java.util.Arrays.copyOfRange(rows, 21, 28));
+      byte[] content = pdf.references(4, "/W[1 4 2]/Size 5/Index[" + index + "]", repeated);
+      assertThat(refusal(content, LIMITS))
+          .as(index)
+          .isEqualTo(index.equals("0 5") ? null : PdfRefusal.MALFORMED);
+    }
+  }
+
   // Fluxos de objetos
 
   @Test

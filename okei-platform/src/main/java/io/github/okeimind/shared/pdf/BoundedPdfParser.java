@@ -90,6 +90,11 @@ final class BoundedPdfParser extends PDFParser {
   private @Nullable Map<Long, COSObjectKey> objectOffsets;
   private long entries;
 
+  /** Números que a tabela em leitura já listou. Um arquivo híbrido tem duas tabelas por seção. */
+  private final Set<Long> tableNumbers = new HashSet<>();
+
+  private final Map<Long, Integer> generations = new HashMap<>();
+
   private final Map<Long, Map<COSObjectKey, @Nullable COSBase>> objectStreams = new HashMap<>();
   private final Map<Long, Set<Long>> compressedNumbers = new HashMap<>();
   private final Set<COSName> names = new HashSet<>();
@@ -129,11 +134,30 @@ final class BoundedPdfParser extends PDFParser {
           && objects.size() > limits.objects()) {
         throw exceeded();
       }
+      requireOneEntry(key);
       if (offset < 0) {
         containers.getLast().add(-offset);
       }
       super.setXRef(key, offset);
     }
+  }
+
+  /**
+   * Recusa o número que a mesma tabela lista duas vezes e o que tem gerações diferentes no arquivo:
+   * cada leitor escolhe um dos objetos.
+   */
+  private void requireOneEntry(COSObjectKey key) {
+    Integer generation = generations.putIfAbsent(key.getNumber(), key.getGeneration());
+    if (!tableNumbers.add(key.getNumber())
+        || (generation != null && generation != key.getGeneration())) {
+      throw malformed();
+    }
+  }
+
+  @Override
+  protected boolean parseXrefTable(long startByteOffset) throws IOException {
+    tableNumbers.clear();
+    return super.parseXrefTable(startByteOffset);
   }
 
   /** O nome repetido no arquivo ocupa o mapa uma vez só, e só a primeira conta. */
@@ -467,6 +491,7 @@ final class BoundedPdfParser extends PDFParser {
     List<COSName> filters = filtersOf(stream);
     if (resolving == 0) {
       requireReferenceStream(stream, filters);
+      tableNumbers.clear();
     }
     measure(stream, filters);
     source.seek(position);

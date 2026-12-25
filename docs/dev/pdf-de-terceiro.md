@@ -95,8 +95,11 @@ Pela mesma razão, a referência a um objeto do corpo que falta na tabela é rec
 Também são recusados os arquivos que leitores comuns mostram de formas diferentes:
 
 - qualquer coisa além do número, do `%%EOF` e de espaço do último `startxref` em diante;
+- o número de objeto listado duas vezes na mesma tabela de referências, ou com duas gerações no arquivo;
 - o número de objeto repetido num fluxo de objetos, ou em dois fluxos de objetos da mesma revisão;
 - o `/Length` que não bate com o fluxo. O PDFBox procuraria o fim no conteúdo, mesmo no modo estrito.
+
+O PDFBox procura o último `startxref` nos 2 KB finais do arquivo. Mais do que isso de espaço depois do `%%EOF` também é recusa.
 
 Há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Uma tolerância nova entra do mesmo jeito, com nome e teste, e nunca pelo modo tolerante da biblioteca.
 

@@ -76,7 +76,7 @@ class PdfThirdPartyDocsTest {
   void theStrictReadingItsToleranceAndItsRefusalsAreExplained() {
     assertThat(section("Um documento, uma abertura"))
         .contains("modo tolerante", "falta na tabela", "vale nulo", "`endobj`")
-        .contains("`startxref`", "fluxo de objetos", "`/Length`");
+        .contains("`startxref`", "2 KB", "duas gerações", "fluxo de objetos", "`/Length`");
     assertThat(section("Memória dos nomes")).contains("pendente", "nunca segue sem a limpeza");
   }
 }
