@@ -46,13 +46,18 @@ public final class PdfUse implements AutoCloseable {
    * sem percorrê-lo inteiro.
    *
    * @param sha256 o {@link CheckedPdf#sha256()} registrado na entrada
-   * @throws PdfDigestMismatchException se o conteúdo for outro; nada é aberto
+   * @throws PdfDigestMismatchException se o conteúdo for outro ou o resumo for nulo; nada é aberto
    * @throws PdfRefusedException se o arquivo for recusado
    * @throws PdfBusyException se a limpeza da memória dos nomes esperou demais
    * @throws IOException se o conteúdo não puder ser lido
    */
   public synchronized CheckedPdf reopen(PdfIntake intake, String sha256, PdfCeilings ceilings)
       throws IOException {
+    // Quem chama lê o valor do banco; nulo, open() abriria sem conferir e sem percorrer o arquivo.
+    if (sha256 == null) {
+      intake.close();
+      throw new PdfDigestMismatchException();
+    }
     CheckedPdf pdf = open(intake, ceilings, sha256, false);
     openedThirdParty = true;
     return pdf;

@@ -103,6 +103,10 @@ class CheckedPdfTest {
                 () -> use.reopen(TestPdfGate.inFile(content), digest, TestPdfGate.CEILINGS))
             .isInstanceOf(PdfDigestMismatchException.class);
       }
+      PdfIntake unrecorded = TestPdfGate.inFile(content);
+      assertThatThrownBy(() -> use.reopen(unrecorded, null, TestPdfGate.CEILINGS))
+          .isInstanceOf(PdfDigestMismatchException.class);
+      assertThatThrownBy(unrecorded::finish).isInstanceOf(IllegalStateException.class);
       use.reopen(
               TestPdfGate.inFile(content),
               sha256(content).toUpperCase(Locale.ROOT),
