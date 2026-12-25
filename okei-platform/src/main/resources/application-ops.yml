@@ -12,8 +12,17 @@ spring:
     exclude: []
   datasource:
     username: app_ops
+    # Prazos do cliente. O pool conta milissegundos na espera por uma conexão livre, e o driver,
+    # segundos. O socketTimeout fica acima do statement_timeout do papel no servidor, e a subida
+    # recusa o contrário. Tabela em docs/dev/prazos-do-banco.md.
     hikari:
       maximum-pool-size: 2
+      connection-timeout: 10000
+      data-source-properties:
+        connectTimeout: 5
+        socketTimeout: 90
+        loginTimeout: 6
+        tcpKeepAlive: true
 
 okei:
   role: ops

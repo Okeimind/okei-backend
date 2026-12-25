@@ -3,10 +3,12 @@ package io.github.okeimind.privacy.internal.keys;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.privacy.KeyService;
 import io.github.okeimind.privacy.KmsPort;
+import io.github.okeimind.shared.PoolTimeouts;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
 import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -29,6 +31,13 @@ public class KeysAutoConfiguration {
 
   static final String DATASOURCE = "okei.keystore.datasource.";
   static final String FLYWAY = "okei.keystore.flyway.";
+  static final String MIGRATION_CONNECT_TIMEOUT = FLYWAY + "connect-timeout";
+
+  /** O de resposta fica acima do {@code statement_timeout} do {@code ks_app}. */
+  static final PoolTimeouts TIMEOUTS =
+      new PoolTimeouts(Duration.ofSeconds(2), Duration.ofSeconds(5), Duration.ofSeconds(3));
+
+  static final Duration CONNECTION_WAIT = Duration.ofSeconds(2);
 
   @Bean(destroyMethod = "close")
   KeystoreDatabase keystoreDatabase(Environment environment) {
@@ -40,14 +49,7 @@ public class KeysAutoConfiguration {
           DATASOURCE + "url must point to the keystore, not to the main database");
     }
     if (environment.getProperty(FLYWAY + "enabled", Boolean.class, false)) {
-      Flyway.configure()
-          .dataSource(
-              url,
-              required(environment, FLYWAY + "user"),
-              required(environment, FLYWAY + "password"))
-          .locations("classpath:db/keystore")
-          .load()
-          .migrate();
+      migrations(environment, url).load().migrate();
     }
     HikariDataSource dataSource = new HikariDataSource();
     dataSource.setPoolName("okei-keystore");
@@ -60,9 +62,22 @@ public class KeysAutoConfiguration {
         environment.getProperty(DATASOURCE + "maximum-pool-size", Integer.class, 4));
     dataSource.setConnectionTimeout(
         environment
-            .getProperty(DATASOURCE + "connection-timeout", Duration.class, Duration.ofSeconds(5))
+            .getProperty(DATASOURCE + "connection-timeout", Duration.class, CONNECTION_WAIT)
             .toMillis());
+    PoolTimeouts.of(environment, DATASOURCE, TIMEOUTS).applyTo(dataSource);
     return new KeystoreDatabase(dataSource);
+  }
+
+  static FluentConfiguration migrations(Environment environment, String url) {
+    return Flyway.configure()
+        .jdbcProperties(
+            PoolTimeouts.forMigrations(
+                MIGRATION_CONNECT_TIMEOUT,
+                environment.getProperty(
+                    MIGRATION_CONNECT_TIMEOUT, Duration.class, Duration.ofSeconds(10))))
+        .dataSource(
+            url, required(environment, FLYWAY + "user"), required(environment, FLYWAY + "password"))
+        .locations("classpath:db/keystore");
   }
 
   @Bean

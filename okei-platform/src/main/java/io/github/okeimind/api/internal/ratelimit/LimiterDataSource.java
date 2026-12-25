@@ -2,6 +2,7 @@ package io.github.okeimind.api.internal.ratelimit;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.okeimind.shared.PoolTimeouts;
 import java.time.Duration;
 
 /**
@@ -25,7 +26,7 @@ public final class LimiterDataSource {
 
   /**
    * O pool com até {@code size} conexões, das quais mantém {@code minimumIdle} sem uso (ou todas,
-   * no pool menor que isso), e os dois tempos máximos na sessão.
+   * no pool menor que isso), os dois tempos máximos na sessão e os prazos do cliente.
    */
   public static HikariDataSource create(
       String url,
@@ -34,7 +35,8 @@ public final class LimiterDataSource {
       int size,
       int minimumIdle,
       Duration lockTimeout,
-      Duration statementTimeout) {
+      Duration statementTimeout,
+      PoolTimeouts timeouts) {
     if (size < 1) {
       throw new IllegalArgumentException("okei.api.rate-limit.pool-size must be at least 1");
     }
@@ -59,6 +61,7 @@ public final class LimiterDataSource {
             + "ms -c statement_timeout="
             + millis(statementTimeout)
             + "ms");
+    timeouts.applyTo(config);
     return new HikariDataSource(config);
   }
 

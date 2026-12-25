@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.okeimind.shared.PoolTimeouts;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -106,7 +107,14 @@ class LimiterDataSourceTest {
 
   private static HikariDataSource pool(int size, int minimumIdle) {
     return LimiterDataSource.create(
-        URL, "nobody", "", size, minimumIdle, Duration.ofMillis(100), Duration.ofMillis(150));
+        URL,
+        "nobody",
+        "",
+        size,
+        minimumIdle,
+        Duration.ofMillis(100),
+        Duration.ofMillis(150),
+        new PoolTimeouts(Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1)));
   }
 
   /** Entrega conexões que não falam com banco nenhum. */

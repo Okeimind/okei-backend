@@ -1,14 +1,19 @@
 package io.github.okeimind.api.ratelimit;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.api.internal.ratelimit.BucketAdmission;
 import io.github.okeimind.api.internal.ratelimit.BucketCeiling;
 import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.NewKeyRateCeiling;
 import io.github.okeimind.api.internal.ratelimit.PostgresBucketTable;
 import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.NewBucketsPerMinute;
+import io.github.okeimind.shared.OwnsRuntimePool;
+import io.github.okeimind.shared.RoleDatabase;
+import io.github.okeimind.shared.RuntimePool;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
@@ -18,7 +23,7 @@ import org.jspecify.annotations.Nullable;
  * pool e o executor do limitador, e o prazo de cada requisição. Sem banco na aplicação, não há
  * coalescedor, e nenhuma classe limita.
  */
-final class LimiterStore implements AutoCloseable {
+final class LimiterStore implements OwnsRuntimePool, AutoCloseable {
 
   private final @Nullable KeyCoalescer coalescer;
   private final @Nullable DataSource rows;
@@ -71,6 +76,14 @@ final class LimiterStore implements AutoCloseable {
     return new AddressAdmission(
         new NewKeyRateCeiling(known, max.ipv4(), clock),
         new NewKeyRateCeiling(known, max.ipv6(), clock));
+  }
+
+  @Override
+  public Optional<RuntimePool> runtimePool() {
+    return rows instanceof HikariDataSource pool
+        ? Optional.of(
+            RuntimePool.of("rate limiter", RoleDatabase.MAIN, "okei.api.rate-limit.", pool))
+        : Optional.empty();
   }
 
   /** O prazo da requisição que chega agora, pelo {@link System#nanoTime}. */

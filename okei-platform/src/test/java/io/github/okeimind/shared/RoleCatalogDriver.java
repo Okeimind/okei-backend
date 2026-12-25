@@ -31,7 +31,8 @@ import java.util.stream.Stream;
  * ownerWithout=<papel dono>/<atributo>}, {@code ownerAbsent=<papel dono>} e {@code
  * ownerMemberOf=<papel dono>/<papel>}. Com {@code role=<papel>}, a sessão continua do usuário e age
  * com outro papel; com {@code session=<papel>}, só o {@code session_user} muda. {@code
- * catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da sessão.
+ * catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da sessão. {@code
+ * statementTimeout=<milissegundos>} é o prazo que o servidor dá à conexão, 100 se faltar.
  *
  * <p>{@code connect=refused}, {@code query=refused} e {@code query=broken} falham na conexão e na
  * consulta, a última com uma exceção que não é de SQL, e com a URL, o usuário e a senha na
@@ -137,6 +138,11 @@ public final class RoleCatalogDriver implements Driver {
       return resultSet(List.<List<String>>of(Arrays.asList(names[0], names[1], login)));
     }
     String role = names[0];
+    if (sql.contains("statement_timeout")) {
+      return resultSet(
+          List.of(
+              List.of(role, catalog.getOrDefault("statementTimeout", List.of("100")).getFirst())));
+    }
     if (sql.contains("rolbypassrls")) {
       List<List<String>> rows = new ArrayList<>();
       if (!catalog.containsKey("catalog")) {
