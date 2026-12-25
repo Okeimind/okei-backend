@@ -170,6 +170,10 @@ final class TestCa {
   }
 
   TestCa intermediate(String commonName, Marker marker) {
+    return intermediate(commonName, marker, SHA256);
+  }
+
+  TestCa intermediate(String commonName, Marker marker, String signature) {
     KeyPair own = newKeys(2048);
     return new TestCa(
         own,
@@ -183,7 +187,7 @@ final class TestCa {
                 NOT_AFTER,
                 marker,
                 null,
-                SHA256,
+                signature,
                 true)));
   }
 

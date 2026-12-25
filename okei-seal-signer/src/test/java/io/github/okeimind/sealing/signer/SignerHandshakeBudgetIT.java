@@ -7,6 +7,7 @@ import io.github.okeimind.sealing.protocol.SignResponseCodec;
 import io.github.okeimind.sealing.protocol.SignResult;
 import java.io.IOException;
 import java.net.Socket;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -18,6 +19,8 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import javax.net.ssl.SSLContext;
+import javax.net.ssl.SSLEngine;
+import javax.net.ssl.SSLSocket;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -278,6 +281,55 @@ class SignerHandshakeBudgetIT {
     }
 
     assertThat(signed(SEAL)).isTrue();
+  }
+
+  /** Seis pedidos em curso do mesmo endereço, que só pode ter quatro handshakes ao mesmo tempo. */
+  @Test
+  void anAcceptedConnectionGivesItsHandshakeBack() throws Exception {
+    rig.properties.put("okei.signer.read-timeout-ms", "20000");
+    rig.properties.put("okei.signer.handshake-timeout-ms", "15000");
+    rig.start();
+    List<SSLSocket> accepted = new ArrayList<>();
+    for (int i = 0; i < PER_ADDRESS + 2; i++) {
+      // No TLS 1.2 o servidor é o último a falar: quando o cliente termina, ele já foi aceito.
+      SSLSocket socket = sources.connect(attacker(0), rig.port(), seal, "TLSv1.2");
+      opened.add(socket);
+      socket.startHandshake();
+      accepted.add(socket);
+    }
+
+    for (SSLSocket socket : accepted) {
+      socket.getOutputStream().write(rig.message());
+      socket.getOutputStream().flush();
+      assertThat(SignResponseCodec.decode(SignerRig.drain(socket)).result())
+          .isEqualTo(SignResult.SIGNED);
+    }
+  }
+
+  /** Um ClientHello de verdade, um byte por vez: cada leitura anda, e o prazo não se renova. */
+  @Test
+  void aDrippedHandshakeDoesNotOutliveTheDeadline() throws Exception {
+    rig.properties.put("okei.signer.handshake-timeout-ms", "1000");
+    rig.start();
+    SSLEngine engine = seal.createSSLEngine();
+    engine.setUseClientMode(true);
+    ByteBuffer hello = ByteBuffer.allocate(engine.getSession().getPacketBufferSize());
+    engine.wrap(ByteBuffer.allocate(0), hello);
+    hello.flip();
+
+    try (LogCapture capture = new LogCapture()) {
+      Socket dripping = mute(attacker(0));
+      try {
+        while (hello.hasRemaining()) {
+          dripping.getOutputStream().write(hello.get());
+          Thread.sleep(50);
+        }
+      } catch (IOException e) {
+        // Derrubada no prazo.
+      }
+      assertThat(hello.remaining()).isPositive();
+      capture.await("reason=HANDSHAKE_TIMEOUT");
+    }
   }
 
   @Test

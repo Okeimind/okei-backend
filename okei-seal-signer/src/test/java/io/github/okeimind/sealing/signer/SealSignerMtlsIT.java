@@ -144,6 +144,11 @@ class SealSignerMtlsIT {
                   environment,
                   "assinado com SHA-1",
                   ca.issue(leaf(seal + own).signedWith("SHA1withRSA"))),
+              Arguments.of(
+                  environment,
+                  "intermediária assinada com SHA-1",
+                  ca.intermediate("AC intermediária do canal", TestCa.Marker.NONE, "SHA1withRSA")
+                      .issue(leaf(seal + own))),
               Arguments.of(environment, "seal sem ambiente", ca.issue(leaf("urn:okei:role:seal"))),
               Arguments.of(environment, "seal com sufixo", ca.issue(leaf(seal + own + ":x"))),
               Arguments.of(
@@ -188,6 +193,18 @@ class SealSignerMtlsIT {
     SignerRig rig = RIGS.get(environment);
 
     assertSigned(rig, SignerRig.clientContext(rig.sealClient()));
+  }
+
+  /** Controle do caso da intermediária com SHA-1: com SHA-256 a mesma cadeia passa. */
+  @Test
+  void aSealBelowAnIntermediateIsAccepted() {
+    SignerRig rig = RIGS.get(SealEnvironment.PRODUCTION);
+    TestCa.Issued client =
+        rig.channelCa
+            .intermediate("AC intermediária do canal", TestCa.Marker.NONE)
+            .issue(leaf("urn:okei:role:seal:production"));
+
+    assertSigned(rig, SignerRig.clientContext(client));
   }
 
   @ParameterizedTest

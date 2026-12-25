@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Set;
@@ -17,6 +18,7 @@ import java.util.concurrent.AbstractExecutorService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.net.ssl.SSLContext;
@@ -49,11 +51,15 @@ class SignerAcceptLoopIT {
 
   /**
    * Mais falhas do que vagas de handshake: se uma só não voltasse, o pedido seguinte seria
-   * recusado.
+   * recusado. Cada uma é contada, e o laço faz uma pausa antes de tentar de novo: com o sistema sem
+   * recursos ele giraria à toa.
    */
   @Test
   void anErrorCreatingTheThreadCostsOneConnection() throws Exception {
-    AtomicInteger failures = new AtomicInteger(LIMIT + 3);
+    AtomicInteger failures = new AtomicInteger(LIMIT + 18);
+    LongAdder counter =
+        HandshakeMetrics.counters(SealEnvironment.SANDBOX).get(HandshakeRefusal.NOT_ATTENDED);
+    long before = counter.sum();
     try (SignerRig rig = rig()) {
       rig.connector =
           real ->
@@ -62,6 +68,7 @@ class SignerAcceptLoopIT {
       SSLContext seal = SignerRig.clientContext(rig.sealClient());
 
       int connections = failures.get();
+      long start = System.nanoTime();
       for (int i = 0; i < connections; i++) {
         try (Socket refused = new Socket("127.0.0.1", rig.port())) {
           refused.setSoTimeout(10_000);
@@ -69,8 +76,12 @@ class SignerAcceptLoopIT {
         }
       }
 
+      // Pausa de 20 ms entre uma falha e a aceitação seguinte.
+      assertThat(Duration.ofNanos(System.nanoTime() - start))
+          .isGreaterThanOrEqualTo(Duration.ofMillis(20L * (connections - 1)));
       assertThat(failures).hasValue(0);
       assertSigned(rig, seal);
+      assertThat(counter.sum()).isEqualTo(before + connections);
     }
   }
 
