@@ -1902,6 +1902,7 @@ class RlsCatalogIT {
                 "fail_job(uuid,uuid,timestamp with time zone,text) app_queue",
                 "list_advanced_heads(text) app_bootstrap",
                 "list_destroyed_key_events(uuid,integer) app_bootstrap",
+                "release_job(uuid,uuid) app_queue",
                 "reschedule_job(uuid,uuid,interval,text) app_queue",
                 "resolve_credential(text) app_bootstrap");
         assertThat(tenantTablesWithoutForcedRls(second)).isEmpty();

@@ -73,6 +73,7 @@ class BootstrapCatalogIT {
   static final String FAIL_JOB =
       "public.fail_job(p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone,"
           + " p_error text)";
+  static final String RELEASE_JOB = "public.release_job(p_job_id uuid, p_lease_token uuid)";
   static final String RESOLVE_CREDENTIAL = "public.resolve_credential(p_key_id text)";
   static final String LIST_ADVANCED_HEADS = "public.list_advanced_heads(p_environment text)";
   static final String EVENT_HASH_AT =
@@ -756,8 +757,13 @@ class BootstrapCatalogIT {
                   admin,
                   "SELECT p.proname || ' ' || pg_catalog.pg_get_function_result(p.oid)"
                       + " FROM pg_catalog.pg_proc p WHERE p.proname IN"
-                      + " ('complete_job', 'reschedule_job', 'fail_job') ORDER BY 1"))
-          .containsExactly("complete_job boolean", "fail_job boolean", "reschedule_job boolean");
+                      + " ('complete_job', 'reschedule_job', 'fail_job', 'release_job')"
+                      + " ORDER BY 1"))
+          .containsExactly(
+              "complete_job boolean",
+              "fail_job boolean",
+              "release_job boolean",
+              "reschedule_job boolean");
     }
   }
 
@@ -1020,6 +1026,7 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "current_setting",
           RESCHEDULE_JOB, "current_setting",
           FAIL_JOB, "current_setting",
+          RELEASE_JOB, "current_setting",
           RESOLVE_CREDENTIAL, TEXT_EQUALITY,
           LIST_ADVANCED_HEADS, TEXT_EQUALITY,
           EVENT_HASH_AT, "cardinality",
@@ -1032,6 +1039,7 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "app_worker",
           RESCHEDULE_JOB, "app_worker",
           FAIL_JOB, "app_worker",
+          RELEASE_JOB, "app_worker",
           RESOLVE_CREDENTIAL, "app_api",
           LIST_ADVANCED_HEADS, "app_worker",
           EVENT_HASH_AT, "app_worker",
@@ -1050,6 +1058,7 @@ class BootstrapCatalogIT {
           COMPLETE_JOB, "returned=true status=done",
           RESCHEDULE_JOB, "returned=true status=pending runAtAhead=true",
           FAIL_JOB, "returned=true status=failed",
+          RELEASE_JOB, "returned=true status=pending attempts=0",
           RESOLVE_CREDENTIAL, "known=1 match=true revoked=0 unknown=0",
           LIST_ADVANCED_HEADS, "rows=1 seq=2 match=true",
           EVENT_HASH_AT, "rows=2 first=true second=null refused=true",
@@ -1076,6 +1085,11 @@ class BootstrapCatalogIT {
         worker ->
             transitionScenario(
                 worker, "public.fail_job(?, ?, pg_catalog.clock_timestamp(), 'attack')", ""));
+    scenarios.put(
+        RELEASE_JOB,
+        worker ->
+            transitionScenario(
+                worker, "public.release_job(?, ?)", " || ' attempts=' || attempts::text"));
     scenarios.put(RESOLVE_CREDENTIAL, BootstrapCatalogIT::resolveScenario);
     scenarios.put(LIST_ADVANCED_HEADS, BootstrapCatalogIT::advancedHeadsScenario);
     scenarios.put(EVENT_HASH_AT, BootstrapCatalogIT::eventHashScenario);
