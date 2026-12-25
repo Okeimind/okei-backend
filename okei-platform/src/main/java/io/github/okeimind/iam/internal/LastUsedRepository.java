@@ -31,7 +31,7 @@ public class LastUsedRepository implements TenantScoped {
   public int advance(UUID credentialId, Instant lastUsed) {
     return jdbc.update(
         """
-        UPDATE public.api_credential
+        UPDATE ONLY public.api_credential
            SET last_used_at = greatest(last_used_at, ?)
          WHERE id = (
                SELECT id FROM ONLY public.api_credential WHERE id = ? FOR NO KEY UPDATE NOWAIT)
