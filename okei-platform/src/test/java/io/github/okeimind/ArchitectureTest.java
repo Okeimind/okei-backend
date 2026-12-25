@@ -2329,7 +2329,7 @@ class ArchitectureTest {
             describe(
                 "are the list of the trigger guard",
                 (JavaClass type) -> {
-                  String name = type.getBaseComponentType().getName();
+                  String name = type.getName();
                   return name.equals(list) || name.startsWith(list + "$");
                 }));
   }
