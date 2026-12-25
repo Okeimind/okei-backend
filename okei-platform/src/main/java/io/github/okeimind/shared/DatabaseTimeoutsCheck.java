@@ -40,9 +40,12 @@ public final class DatabaseTimeoutsCheck implements SmartInitializingSingleton {
 
   private static final Logger LOG = LoggerFactory.getLogger(DatabaseTimeoutsCheck.class);
 
-  /** O valor em {@code pg_settings} vem em milissegundos, e o zero é sem prazo. */
+  /** O valor vem com a unidade ({@code 150ms}, {@code 1min}) e sai em milissegundos; zero é sem. */
   private static final String STATEMENT_TIMEOUT =
-      "SELECT current_user, setting FROM pg_catalog.pg_settings WHERE name = 'statement_timeout'";
+      """
+      SELECT current_user,
+             (extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint
+      """;
 
   private static final String UNCHECKED = "the timeouts of the {} pool were not checked: {}";
 
