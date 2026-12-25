@@ -659,11 +659,11 @@ class RoleMembershipStartupIT {
   void poolWithItsOwnDataSourceClassIsRefused() {
     assertThatThrownBy(() ->
             start(
-                    "validator",
+                    "api",
                     "spring.datasource.hikari.data-source-class-name="
                         + "org.postgresql.ds.PGSimpleDataSource",
                     "spring.datasource.hikari.data-source-properties.url="
-                        + switchedTo("app_validator", POSTGRES.getJdbcUrl()))
+                        + switchedTo("app_worker", POSTGRES.getJdbcUrl()))
                 .close())
         .hasStackTraceContaining(
             "Refusing to start: spring.datasource.hikari.data-source-class-name and");

@@ -238,6 +238,21 @@ class RoleMembershipStartupTest {
     }
   }
 
+  /** O usuário vai nas propriedades da fonte de dados, e o {@code username} segue o esperado. */
+  @Test
+  void poolOfTheApiWithAnotherUserInItsDataSourceClassIsRefused() {
+    try (HikariDataSource pool = pool("app_api", "")) {
+      pool.setDataSourceClassName("org.postgresql.ds.PGSimpleDataSource");
+      pool.addDataSourceProperty("user", "okei_admin");
+      Process api = new Process("api").main("app_api", "");
+      api.beans.addBean("dataSource", pool);
+
+      assertThat(api.refusal()).startsWith("spring.datasource.hikari.data-source-class-name and");
+      assertThat(api.local().refusal())
+          .startsWith("spring.datasource.hikari.data-source-class-name and");
+    }
+  }
+
   /** O usuário do pool sai daqui, e não do {@code username} dele. */
   public static final class AdministratorCredentials implements HikariCredentialsProvider {
     @Override
