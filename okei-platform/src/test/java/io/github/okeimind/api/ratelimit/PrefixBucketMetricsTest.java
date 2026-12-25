@@ -32,6 +32,9 @@ class PrefixBucketMetricsTest {
 
   private static final int FACTOR = 2;
 
+  /** Leva o bloco a 60 redes ou mais: perto de 16, a contagem estimada poderia ficar abaixo. */
+  private static final int REFUSED = 50;
+
   private final Logger root = (Logger) LoggerFactory.getLogger(Logger.ROOT_LOGGER_NAME);
   private final Logger product = (Logger) LoggerFactory.getLogger("io.github.okeimind");
   private final ListAppender<ILoggingEvent> logs = new ListAppender<>();
@@ -71,13 +74,13 @@ class PrefixBucketMetricsTest {
                 "2"))) {
       limiters.consume(bucketClass, network("2001:db8:1", 0));
 
-      assertThat(limiters.passed(bucketClass, block, quota + 7)).isEqualTo(quota);
+      assertThat(limiters.passed(bucketClass, block, quota + REFUSED)).isEqualTo(quota);
       for (int i = 0; i < 9; i++) {
         limiters.consume(bucketClass, network("2001:db8:2", i));
       }
 
       assertThat(limiters.decisions(bucketClass, "prefix_bucket")).isEqualTo(quota);
-      assertThat(limiters.decisions(bucketClass, "prefix_refused")).isEqualTo(7);
+      assertThat(limiters.decisions(bucketClass, "prefix_refused")).isEqualTo(REFUSED);
       assertThat(limiters.decisions(bucketClass, "prefix_full")).isEqualTo(9);
       assertThat(limiters.decisions(bucketClass, "local_full")).isZero();
 

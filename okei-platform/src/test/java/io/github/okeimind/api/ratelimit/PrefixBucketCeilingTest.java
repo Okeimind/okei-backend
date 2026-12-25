@@ -239,6 +239,27 @@ class PrefixBucketCeilingTest {
     }
   }
 
+  /** Com o mapa de blocos cheio, a recusa do transbordo não gasta nem prende a ficha da rede. */
+  @ParameterizedTest
+  @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
+  void refusalsOfTheOverflowCostNothingToTheNetwork(BucketClass bucketClass) {
+    int perMinute = perMinute(bucketClass);
+    String single = network(block(0), 0);
+    try (MemoryLimiters limiters = new MemoryLimiters(oneRow(bucketClass, 1_000, 1))) {
+      limiters.consume(bucketClass, network(block(9), 0));
+      passed(limiters, bucketClass, block(1), perMinute);
+      int passed = 0;
+      for (int i = 0; i < 50; i++) {
+        passed += limiters.consume(bucketClass, single).isEmpty() ? 1 : 0;
+      }
+      assertThat(passed).isEqualTo(bucketClass.whenFull() == WhenFull.OVERFLOW ? 0 : perMinute);
+
+      limiters.clock.advance(Duration.ofMinutes(1).dividedBy(perMinute));
+      assertThat(limiters.consume(bucketClass, single)).isEmpty();
+      assertThat(limiters.rows).hasSize(1);
+    }
+  }
+
   /**
    * Com o mapa de blocos cheio, o balde local da rede continua recusando, e o que ele recusa não
    * gasta do transbordo: as outras redes ficam com o resto.
