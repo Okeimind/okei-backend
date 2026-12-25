@@ -69,6 +69,7 @@ class EnvironmentCatalogIT {
           "public.file",
           "public.idempotency_record",
           "public.job",
+          "public.notification",
           "public.outbox_event",
           "public.signature_field",
           "public.signer",
@@ -153,6 +154,8 @@ class EnvironmentCatalogIT {
             tenant,
             EnvelopeFixtures.insertAll(
                 admin, IDS, LOCATIONS.get(tenant.environment()), tenant, now));
+        EnvelopeFixtures.insert(
+            admin, "notification", rowFor(admin, "public.notification", tenant, tenant));
         // A linha de outbox fica num envelope próprio, com a trilha dele gravada antes: o banco
         // não aceita outbox sem o evento de trilha, e a cabeça do envelope das iscas fica livre.
         UUID outboxEnvelope = EnvelopeFixtures.envelopeRow(admin, tenant, now);
@@ -531,11 +534,13 @@ class EnvironmentCatalogIT {
 
   // Apoio da leitura
 
-  /** O app_worker não lê signing_session nem api_credential; o app_api não lê job. */
+  /** O app_worker não lê signing_session, api_credential nem notification; o app_api não lê job. */
   private static boolean readable(String role, String table) {
     return switch (role) {
       case "app_worker" ->
-          !table.equals("public.signing_session") && !table.equals("public.api_credential");
+          !table.equals("public.signing_session")
+              && !table.equals("public.api_credential")
+              && !table.equals("public.notification");
       case "app_api" -> !table.equals("public.job");
       default -> true;
     };
@@ -702,6 +707,22 @@ class EnvironmentCatalogIT {
         yield row;
       }
       case "idempotency_record" -> idempotencyRow(tenant, now);
+      case "notification" -> {
+        Map<String, @Nullable Object> row = new LinkedHashMap<>();
+        row.put("id", IDS.next());
+        row.put("organization_id", tenant.organizationId());
+        row.put("account_id", tenant.accountId());
+        row.put("environment", tenant.environment());
+        row.put("signer_id", ENVELOPES.get(parents).signer());
+        row.put("channel", "email");
+        row.put("type", "otp");
+        row.put("masked_destination", "a***@***.com");
+        row.put("status", "sent");
+        row.put("provider", "local_sink");
+        row.put("provider_message_id", IDS.next().toString());
+        row.put("status_at", now);
+        yield row;
+      }
       case "outbox_event" -> {
         Map<String, @Nullable Object> row = new LinkedHashMap<>();
         row.put("event_id", IDS.next());

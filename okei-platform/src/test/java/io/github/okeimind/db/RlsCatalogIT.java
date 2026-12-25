@@ -98,7 +98,8 @@ class RlsCatalogIT {
           Map.entry("public.audit_chain", PolicyVariant.STANDARD),
           Map.entry("public.audit_event", PolicyVariant.STANDARD),
           Map.entry("public.idempotency_record", PolicyVariant.STANDARD),
-          Map.entry("public.outbox_event", PolicyVariant.STANDARD));
+          Map.entry("public.outbox_event", PolicyVariant.STANDARD),
+          Map.entry("public.notification", PolicyVariant.STANDARD));
 
   /** Tabelas de tenant com account_id, todas com a chave composta para account. Lista fixa. */
   private static final List<String> TENANT_TABLES_WITH_ACCOUNT_ID =
@@ -111,6 +112,7 @@ class RlsCatalogIT {
           "public.file",
           "public.idempotency_record",
           "public.job",
+          "public.notification",
           "public.outbox_event",
           "public.signature_field",
           "public.signer",
@@ -188,6 +190,13 @@ class RlsCatalogIT {
           "app_seal public.outbox_event SELECT",
           "app_worker public.outbox_event INSERT",
           "app_worker public.outbox_event SELECT");
+
+  /**
+   * Privilégios esperados dos papéis de runtime em notification: o app_worker só insere e o app_api
+   * só lê, os dois por coluna (o NotificationSchemaIT confere as colunas).
+   */
+  private static final List<String> NOTIFICATION_GRANTS =
+      List.of("app_api public.notification SELECT", "app_worker public.notification INSERT");
 
   /**
    * Privilégios esperados dos papéis de runtime nas tabelas da âncora, sem dado de tenant: o
@@ -617,6 +626,7 @@ class RlsCatalogIT {
               "21 true",
               "22 true",
               "23 true",
+              "24 true",
               "1000 true");
       assertThat(
               strings(
@@ -1180,6 +1190,39 @@ class RlsCatalogIT {
                 "app_api public.outbox_event DELETE",
                 "app_validator public.outbox_event SELECT"));
         assertThat(runtimeGrantsOn(admin, "public.outbox_event"))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesHaveExactlyTheNotificationGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, "public.notification"))
+          .containsExactlyInAnyOrderElementsOf(NOTIFICATION_GRANTS);
+    }
+  }
+
+  /** O worker que muda o estado ou lê, a API que grava e o validador aparecem na matriz. */
+  @Test
+  void notificationGrantCheckPointsToAnUpdateAReadAndTheValidator() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT UPDATE (status), SELECT ON public.notification TO app_worker");
+        statement.execute("GRANT INSERT ON public.notification TO app_api");
+        statement.execute("GRANT SELECT ON public.notification TO app_validator");
+
+        List<String> expected = new ArrayList<>(NOTIFICATION_GRANTS);
+        expected.addAll(
+            List.of(
+                "app_worker public.notification UPDATE",
+                "app_worker public.notification SELECT",
+                "app_api public.notification INSERT",
+                "app_validator public.notification SELECT"));
+        assertThat(runtimeGrantsOn(admin, "public.notification"))
             .containsExactlyInAnyOrderElementsOf(expected);
       } finally {
         admin.rollback();

@@ -552,7 +552,7 @@ class TimestampConfigTest {
     "production, worker",
     "production, worker local",
     "production, worker test",
-    "sandbox, seal test",
+    "staging, seal test",
     ", worker",
     ", worker local",
     ", seal test"
