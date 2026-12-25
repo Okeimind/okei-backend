@@ -3,6 +3,9 @@ package io.github.okeimind.shared;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
@@ -12,7 +15,9 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 
 /** A repetição da rodada da subida até haver uma conclusão nova, com a linha em memória. */
@@ -29,8 +34,22 @@ class ControlStartupRetryTest {
 
   private @Nullable ControlStartupRun startup;
 
+  private final Logger logger = (Logger) LoggerFactory.getLogger(ControlStartupRun.class);
+  private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
+
+  @BeforeEach
+  void captureTheLog() {
+    logged.start();
+    logger.addAppender(logged);
+  }
+
+  private List<String> lines() {
+    return List.copyOf(logged.list).stream().map(ILoggingEvent::getFormattedMessage).toList();
+  }
+
   @AfterEach
   void stop() {
+    logger.detachAppender(logged);
     if (startup != null) {
       startup.destroy();
     }
@@ -110,6 +129,7 @@ class ControlStartupRetryTest {
     assertThat(started.untilRetry(ControlRuns.ALL).orElseThrow())
         .isBetween(Duration.ofMinutes(14), Duration.ofMinutes(15));
     assertThat(rounds).hasSize(1);
+    assertThat(lines()).anyMatch(line -> line.contains("retry_scheduled"));
   }
 
   /** O agendamento normal concluiu enquanto a repetição esperava: ela para sem rodar. */
@@ -172,12 +192,14 @@ class ControlStartupRetryTest {
     assertThat(rounds).hasSizeLessThanOrEqualTo(100);
   }
 
+  /** Interrompida a rodada, a parada não lê o banco de novo nem anuncia uma repetição. */
   @Test
   void theShutdownInterruptsTheRunAndSchedulesNoRepetition() throws Exception {
     CountDownLatch running = new CountDownLatch(1);
+    FakeControlRuns runs = FakeControlRuns.empty();
     ControlStartupRun started =
         start(
-            FakeControlRuns.empty(),
+            runs,
             SHORT,
             () -> {
               running.countDown();
@@ -188,11 +210,46 @@ class ControlStartupRetryTest {
               }
             });
     assertThat(running.await(30, TimeUnit.SECONDS)).isTrue();
+    int before = runs.reads();
 
     started.destroy();
 
     Thread.sleep(LONG_ENOUGH);
     assertThat(rounds).hasSize(1);
     assertThat(waiting(started)).isFalse();
+    assertThat(runs.reads()).as("leituras depois da parada").isEqualTo(before);
+    assertThat(lines()).noneMatch(line -> line.contains("retry_scheduled"));
+  }
+
+  /** A leitura inicial falha porque o worker está parando: ela também não se repete. */
+  @Test
+  void aReadThatFailsDuringTheShutdownIsNotRepeated() throws Exception {
+    FakeControlRuns runs = FakeControlRuns.empty();
+    runs.down(true);
+    CountDownLatch reading = new CountDownLatch(1);
+    CountDownLatch stopped = new CountDownLatch(1);
+    runs.beforeEachRead(() -> {
+      reading.countDown();
+      boolean interrupted = false;
+      while (stopped.getCount() > 0) {
+        try {
+          stopped.await();
+        } catch (InterruptedException e) {
+          interrupted = true;
+        }
+      }
+      if (interrupted) {
+        Thread.currentThread().interrupt();
+      }
+    });
+    ControlStartupRun started = start(runs, SHORT, () -> {});
+    assertThat(reading.await(30, TimeUnit.SECONDS)).isTrue();
+
+    started.stop();
+    stopped.countDown();
+    started.destroy();
+
+    assertThat(runs.reads()).isEqualTo(1);
+    assertThat(lines()).noneMatch(line -> line.contains("retry_scheduled"));
   }
 }

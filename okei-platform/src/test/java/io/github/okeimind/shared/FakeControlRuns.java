@@ -12,6 +12,7 @@ import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.concurrent.atomic.AtomicInteger;
 import javax.sql.DataSource;
 
 /** Uma linha da {@code control_run} em memória, lida pelo {@link ControlRuns} de verdade. */
@@ -22,6 +23,8 @@ public final class FakeControlRuns {
   private volatile long count;
   private volatile Duration elapsed = Duration.ZERO;
   private volatile boolean down;
+  private volatile Runnable beforeRead = () -> {};
+  private final AtomicInteger reads = new AtomicInteger();
 
   /** Sem linha. */
   public static FakeControlRuns empty() {
@@ -45,6 +48,15 @@ public final class FakeControlRuns {
     down = value;
   }
 
+  /** Quantas vezes a linha foi lida, com ou sem resposta. */
+  int reads() {
+    return reads.get();
+  }
+
+  void beforeEachRead(Runnable step) {
+    beforeRead = step;
+  }
+
   long count() {
     return count;
   }
@@ -65,6 +77,8 @@ public final class FakeControlRuns {
   }
 
   private Connection connection() throws SQLException {
+    reads.incrementAndGet();
+    beforeRead.run();
     if (down) {
       throw new SQLException("down", "08001");
     }
