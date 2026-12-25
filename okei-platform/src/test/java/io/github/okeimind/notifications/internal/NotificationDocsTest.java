@@ -77,6 +77,7 @@ class NotificationDocsTest {
         .contains("o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar")
         .contains("`maxAttempts()` da fonte")
         .contains("- a resposta se perde depois que o texto foi enviado")
+        .contains("Se o aceite chegou e a conexão caiu depois, a mensagem conta como aceita")
         .contains("- o worker cai, ou o lease vence", "- a terceira fase falha");
   }
 

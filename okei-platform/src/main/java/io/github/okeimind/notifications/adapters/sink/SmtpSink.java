@@ -81,7 +81,7 @@ abstract class SmtpSink implements NotificationPort {
   /** Endereço do servidor SMTP da caixa de teste. */
   record SmtpServer(String host, int port) {}
 
-  private static JavaMailSenderImpl sender(SmtpServer server) {
+  static JavaMailSenderImpl sender(SmtpServer server) {
     var mail = new JavaMailSenderImpl();
     mail.setHost(server.host());
     mail.setPort(server.port());
@@ -129,6 +129,9 @@ abstract class SmtpSink implements NotificationPort {
       mail.send(message(id, request.destination(), content));
       return new Accepted(id);
     } catch (MailException | MessagingException e) {
+      if (failedOnlyToClose(e)) {
+        return new Accepted(id);
+      }
       refused = destinationRefused(e);
     }
     // Fora do catch: a exceção do SMTP não vira causa nem exceção suprimida.
@@ -153,6 +156,17 @@ abstract class SmtpSink implements NotificationPort {
     // Sem o cabeçalho, o cliente gera um com o nome da máquina.
     message.setHeader("Message-ID", "<" + id + "@okeimind.test>");
     return message;
+  }
+
+  /**
+   * O servidor aceitou a mensagem, e só a despedida falhou, como quando ele corta a conexão logo
+   * depois do aceite. O {@link JavaMailSenderImpl} põe na exceção cada mensagem que não saiu,
+   * também quando não consegue conectar, e a falha de autenticação é de outra classe. Sem nenhuma
+   * na lista, a exceção é do fechamento.
+   */
+  static boolean failedOnlyToClose(Exception failure) {
+    return failure instanceof MailSendException sending
+        && sending.getMessageExceptions().length == 0;
   }
 
   /**

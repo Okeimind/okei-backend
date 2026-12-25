@@ -47,7 +47,7 @@ Quem pede o envio implementa `NotificationContentSource`, com o limite de tentat
 
 No pior caso sai uma mensagem por tentativa do job, cada uma com um código, e só o último código vale. O limite é o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar, e o `maxAttempts()` da fonte. A tentativa que falha depois de a mensagem sair é repetida. Isso acontece quando:
 
-- a resposta se perde depois que o texto foi enviado: o servidor aceitou, mas o envio conta como indisponível;
+- a resposta se perde depois que o texto foi enviado: o servidor aceitou, mas o cliente não soube, e o envio conta como indisponível. Se o aceite chegou e a conexão caiu depois, a mensagem conta como aceita;
 - o worker cai, ou o lease vence, antes de a terceira fase gravar;
 - a terceira fase falha.
 

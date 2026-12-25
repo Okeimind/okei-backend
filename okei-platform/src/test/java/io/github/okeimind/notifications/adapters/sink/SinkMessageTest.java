@@ -8,6 +8,7 @@ import io.github.okeimind.notifications.NotificationPort;
 import io.github.okeimind.notifications.NotificationRejectedException;
 import io.github.okeimind.notifications.NotificationRequest;
 import io.github.okeimind.notifications.NotificationTestData;
+import io.github.okeimind.notifications.adapters.sink.FakeSmtpServer.Fault;
 import io.github.okeimind.notifications.adapters.sink.FakeSmtpServer.Recipient;
 import jakarta.mail.Header;
 import jakarta.mail.Session;
@@ -100,7 +101,7 @@ class SinkMessageTest {
   @MethodSource("sinks")
   void theAcceptedMessageStaysAcceptedWithoutTheAnswerToQuit(SinkFactory sinks) throws Exception {
     for (NotificationChannel channel : NotificationChannel.values()) {
-      try (FakeSmtpServer server = FakeSmtpServer.startSilentOnQuit()) {
+      try (FakeSmtpServer server = FakeSmtpServer.start(Fault.SILENT_ON_QUIT)) {
         String code = NotificationTestData.code();
 
         String id =
