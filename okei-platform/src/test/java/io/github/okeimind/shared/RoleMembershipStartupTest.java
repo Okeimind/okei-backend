@@ -548,6 +548,15 @@ class RoleMembershipStartupTest {
         .isEqualTo("the connection role of the main database could not be checked (no SQLSTATE).");
   }
 
+  /** Cada fonte da identidade conta sozinha. */
+  @Test
+  void sessionUserThatDiffersAloneIsRefused() {
+    assertThat(new Process("api").main("app_api", "session=okei_admin").refusal())
+        .startsWith(
+            "the connection to the main database acts as app_api but its session belongs to"
+                + " okei_admin.");
+  }
+
   @Test
   void sessionThatDoesNotFindItselfInTheActivityIsRefused() {
     assertThat(new Process("api").main("app_api", "activity=empty").refusal())

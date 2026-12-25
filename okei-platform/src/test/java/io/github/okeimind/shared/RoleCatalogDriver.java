@@ -29,8 +29,8 @@ import java.util.stream.Stream;
  * ?}, separado por {@code &}: {@code attribute=BYPASSRLS}, {@code memberOf=app_migrator}, {@code
  * member=<papel dono>/<membro>}, {@code ownerAttribute=<papel dono>/<atributo>} e {@code
  * ownerMemberOf=<papel dono>/<papel>}. Com {@code role=<papel>}, a sessão continua do usuário e age
- * com outro papel. {@code catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da
- * sessão.
+ * com outro papel; com {@code session=<papel>}, só o {@code session_user} muda. {@code
+ * catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da sessão.
  *
  * <p>{@code connect=refused}, {@code query=refused} e {@code query=broken} falham na conexão e na
  * consulta, a última com uma exceção que não é de SQL, e com a URL, o usuário e a senha na
@@ -66,7 +66,10 @@ public final class RoleCatalogDriver implements Driver {
     boolean[] closed = new boolean[1];
     String user = info.getProperty("user");
     // O papel com que a sessão age e o dono dela.
-    String[] names = {catalog.getOrDefault("role", List.of(user)).getFirst(), user};
+    String[] names = {
+      catalog.getOrDefault("role", List.of(user)).getFirst(),
+      catalog.getOrDefault("session", List.of(user)).getFirst()
+    };
     return proxy(
         Connection.class,
         (proxy, method, args) ->
