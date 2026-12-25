@@ -5,6 +5,7 @@ import io.github.okeimind.notifications.ProviderAdapter;
 import io.github.okeimind.notifications.adapters.sink.IntegrationSink;
 import io.github.okeimind.notifications.adapters.sink.LocalEmailSink;
 import io.github.okeimind.notifications.adapters.sink.LocalSmsSink;
+import io.github.okeimind.shared.DeploymentEnvironment;
 import io.github.okeimind.shared.LocalEnvironmentGuard;
 import java.util.List;
 import java.util.Set;
@@ -37,8 +38,11 @@ public final class NotificationEnvironment
   public static final String SINK_ENABLED = "okei.notifications.integration-sink.enabled";
 
   /** Valores de {@code okei.environment} em que nenhuma mensagem sai para uma pessoa. */
-  private static final Set<String> SINK_ONLY =
-      Set.of("local", "test", LocalEnvironmentGuard.INTEGRATION_ENVIRONMENT);
+  private static final Set<DeploymentEnvironment> SINK_ONLY =
+      Set.of(
+          DeploymentEnvironment.LOCAL,
+          DeploymentEnvironment.TEST,
+          DeploymentEnvironment.INTEGRATION);
 
   /** As únicas portas aceitas em {@link #SINK_ONLY}. */
   private static final Set<Class<?>> SINKS =
@@ -55,7 +59,7 @@ public final class NotificationEnvironment
   public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
     Environment current = environment();
     check(
-        current.getProperty(LocalEnvironmentGuard.ENVIRONMENT_PROPERTY),
+        isSinkOnly(current),
         isSinkEnabled(current),
         List.of(beanFactory.getBeanNamesForAnnotation(ProviderAdapter.class)));
   }
@@ -65,7 +69,7 @@ public final class NotificationEnvironment
   public Object postProcessAfterInitialization(Object bean, String beanName) {
     if (bean instanceof NotificationPort
         && !SINKS.contains(bean.getClass())
-        && isSinkOnly(environment().getProperty(LocalEnvironmentGuard.ENVIRONMENT_PROPERTY))) {
+        && isSinkOnly(environment())) {
       throw new IllegalStateException(
           "Refusing to start: notification port ["
               + beanName
@@ -83,13 +87,12 @@ public final class NotificationEnvironment
     return environment;
   }
 
-  private static boolean isSinkOnly(@Nullable String okeiEnvironment) {
-    return okeiEnvironment != null && SINK_ONLY.contains(okeiEnvironment);
+  /** Nome fora da lista de {@link DeploymentEnvironment} é recusado na leitura. */
+  private static boolean isSinkOnly(Environment environment) {
+    return DeploymentEnvironment.of(environment).filter(SINK_ONLY::contains).isPresent();
   }
 
-  static void check(
-      @Nullable String okeiEnvironment, boolean sinkEnabled, List<String> providerAdapters) {
-    boolean sinkOnly = isSinkOnly(okeiEnvironment);
+  private static void check(boolean sinkOnly, boolean sinkEnabled, List<String> providerAdapters) {
     if (sinkEnabled && !sinkOnly) {
       throw new IllegalStateException(
           "Refusing to start: "
@@ -127,7 +130,8 @@ public final class NotificationEnvironment
 
   /** Se a aplicação roda no ambiente de integração. */
   public static boolean isIntegration(Environment environment) {
-    return LocalEnvironmentGuard.INTEGRATION_ENVIRONMENT.equals(
-        environment.getProperty(LocalEnvironmentGuard.ENVIRONMENT_PROPERTY));
+    return DeploymentEnvironment.of(environment)
+        .filter(DeploymentEnvironment.INTEGRATION::equals)
+        .isPresent();
   }
 }

@@ -175,6 +175,7 @@ O `application-local.yml` importa o `.okei-local/roles/<papel>.env` do papel e o
 O perfil não define `okei.environment`, e nenhum outro perfil define. Modo local é o perfil `local` ou `test` ativo e, junto, `okei.environment` igual a `local` ou `test` (`LocalEnvironmentGuard.isLocalMode`), e é o único critério para ligar um adaptador local ou desligar uma guarda. O `LocalEnvironmentGuard` recusa a inicialização sem `okei.environment`, com uma mensagem que diz a propriedade e não traz valor, e em toda combinação parcial:
 
 - sem `okei.environment`, em qualquer perfil: `--spring.profiles.active=local` sem `OKEI_ENVIRONMENT` e `--spring.profiles.active=worker` sem a propriedade não sobem;
+- `okei.environment` fora da lista fechada `local`, `test`, `integration`, `staging` e `production` (`DeploymentEnvironment`). O nome é comparado como foi escrito: maiúscula ou espaço a mais também não sobe, em papel nenhum, e a mensagem não repete o valor;
 - perfil `local` ou `test` com `okei.environment` diferente de `local` e `test`: `--spring.profiles.active=local --okei.environment=production` não sobe;
 - `okei.environment` `local` ou `test` sem o perfil `local` nem o `test`: `--spring.profiles.active=worker --okei.environment=local` não sobe;
 - bean anotado com `@LocalAdapter` fora do modo local;

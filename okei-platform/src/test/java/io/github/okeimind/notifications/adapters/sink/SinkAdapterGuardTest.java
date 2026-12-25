@@ -16,6 +16,8 @@ import io.github.okeimind.shared.LocalEnvironmentGuard;
 import io.github.okeimind.shared.UuidV7Generator;
 import java.time.Clock;
 import java.time.Duration;
+import java.util.List;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -30,6 +32,7 @@ import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.GenericApplicationContext;
+import org.springframework.core.env.MapPropertySource;
 
 /**
  * Onde cada sink e cada adaptador de provedor podem subir. Os casos usam as classes de montagem do
@@ -147,7 +150,7 @@ class SinkAdapterGuardTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {"production", "staging", "sandbox", "INTEGRATION", "integration-2"})
+  @ValueSource(strings = {"production", "staging"})
   void integrationSinkIsRefusedInAnyOtherEnvironmentWithoutTheValue(String environment) {
     integration(ENABLED)
         .withSystemProperties("okei.environment=" + environment)
@@ -378,6 +381,47 @@ class SinkAdapterGuardTest {
           assertThat(started).hasNotFailed();
           assertThat(started).hasSingleBean(NotificationPort.class);
         });
+  }
+
+  /**
+   * Com um nome parecido com {@code integration}, nem o provedor nem o sink sobem. A guarda do
+   * módulo recusa sozinha, sem depender da guarda global.
+   */
+  @ParameterizedTest(name = "okei.environment=''{0}'', {1}")
+  @CsvSource({
+    "INTEGRATION, MarkedBehindTheInterface",
+    "'integration ', MarkedBehindTheInterface",
+    "' integration', UnmarkedBehindTheInterface",
+    "' integration ', MarkedBehindTheInterface",
+    "'integration\\n', MarkedBehindTheInterface",
+    "Local, MarkedBehindTheInterface",
+    "integration-2, UnmarkedBehindTheInterface",
+    "Local, BehindAFactory",
+    "sandbox, BehindAFactory"
+  })
+  void environmentOutsideTheListIsRefusedByTheModuleAlone(String environment, String provider) {
+    for (boolean sink : List.of(true, false)) {
+      new ApplicationContextRunner()
+          // O withPropertyValues tiraria os espaços do valor.
+          .withInitializer(started ->
+              started
+                  .getEnvironment()
+                  .getPropertySources()
+                  .addFirst(
+                      new MapPropertySource(
+                          "deployment",
+                          Map.of(
+                              "okei.environment",
+                              environment,
+                              "okei.notifications.integration-sink.enabled",
+                              Boolean.toString(sink)))))
+          .withConfiguration(AutoConfigurations.of(NotificationsAutoConfiguration.class))
+          .withUserConfiguration(configuration(provider))
+          .run(started ->
+              assertThat(started.getStartupFailure())
+                  .hasMessageStartingWith("Refusing to start: okei.environment must be exactly one")
+                  .hasMessageNotContaining("'"));
+    }
   }
 
   // Aplicação inteira

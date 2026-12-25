@@ -101,7 +101,7 @@ O SMS chega à caixa como um e-mail para `sms@okeimind.test`, com `X-Okei-Channe
 
 ### Ambiente de integração
 
-O valor `integration` de `okei.environment` é reservado a esse ambiente. Ele não liga o modo local.
+O valor `integration` de `okei.environment` é reservado a esse ambiente. Ele não liga o modo local. `INTEGRATION` e `integration` com espaço não contam como outro ambiente: a lista de nomes é fechada (`docs/dev/ambiente-local.md`).
 
 | Propriedade | Uso |
 |---|---|
@@ -117,6 +117,7 @@ Valem em todos os papéis. A mensagem nomeia a propriedade ou o bean e não repe
 |---|---|---|---|
 | `local`, `test` | Sobe | Aceita, mas quem sobe é o sink local | Recusado |
 | `integration` | Recusado | Sobe | Recusado |
-| Qualquer outro, ou ausente | Recusado | Recusado | Aceito |
+| `staging`, `production` | Recusado | Recusado | Aceito |
+| Outro nome, ou ausente | A subida é recusada | A subida é recusada | A subida é recusada |
 
 O adaptador de provedor real leva `@ProviderAdapter`, a anotação que a guarda procura antes de criar os beans. O método `@Bean` que devolve `NotificationPort` esconde a anotação; por isso, em `local`, `test` e `integration`, a guarda confere também a classe de cada porta na criação do bean e recusa toda porta que não é um dos sinks, com ou sem a anotação.

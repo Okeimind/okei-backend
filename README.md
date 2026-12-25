@@ -435,7 +435,7 @@ OKEI_ENVIRONMENT=production java -jar okei-platform/target/okei-platform-0.1.0-S
   --spring.profiles.active=api
 ```
 
-Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda; sem ela, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
+Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda: `local`, `test`, `integration`, `staging` ou `production`, exatamente assim. Sem ela, ou com outro nome, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
 
 | Perfil | Papel |
 |---|---|
