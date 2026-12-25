@@ -959,7 +959,7 @@ class LogPiiScanTest {
     io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan scan =
         io.github.okeimind.ops.internal.guard.MainTriggerGuardLogScan.run();
 
-    assertThat(scan.canaries).hasSize(6);
+    assertThat(scan.canaries).hasSize(9);
     assertThat(String.join("", scan.read))
         .as("controle: os canários chegam à conferência")
         .contains(scan.canaries.values());
@@ -974,6 +974,8 @@ class LogPiiScanTest {
         .contains("main_trigger_changed: table audit_event fails trigger")
         .contains("main_trigger_changed: table outbox_event fails trigger")
         .contains("main_trigger_changed: table control_run fails trigger_function")
+        .contains("main_trigger_changed: table other fails rule")
+        .contains("main_trigger_changed: table none fails role")
         .contains("main trigger guard failed: failure=java.sql.SQLException");
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());

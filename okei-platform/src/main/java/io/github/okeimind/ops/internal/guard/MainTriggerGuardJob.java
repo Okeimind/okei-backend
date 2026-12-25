@@ -31,7 +31,7 @@ public class MainTriggerGuardJob {
   static final String DEFAULT_INTERVAL = "PT24H";
   static final String LOCK_NAME = "main-trigger-guard";
 
-  /** Folga larga sobre os dois prazos de consulta da conferência. */
+  /** Folga larga sobre os quatro prazos de consulta da conferência. */
   static final String LOCK_AT_MOST_FOR = "PT10M";
 
   /** Conferências que não chegaram ao fim. */

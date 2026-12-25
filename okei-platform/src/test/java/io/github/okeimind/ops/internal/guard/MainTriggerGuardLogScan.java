@@ -3,6 +3,8 @@ package io.github.okeimind.ops.internal.guard;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.ops.internal.guard.MainTriggers.Trigger;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.FunctionRow;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RoleRow;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RuleRow;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.security.SecureRandom;
 import java.sql.SQLException;
@@ -17,9 +19,9 @@ import java.util.Map;
 
 /**
  * Os caminhos de desvio e de falha da conferência dos gatilhos para a varredura de log, sem Docker:
- * gatilho a mais, trocado e desligado, função com outro corpo, ajuste e dono, e a leitura do
- * catálogo que falha com o texto do banco. Cada nome e cada texto que quem ataca escolhe leva um
- * canário gerado por código.
+ * gatilho a mais, trocado e desligado, função com outro corpo, ajuste e dono, regra numa tabela
+ * fora da lista, papel que pode pôr a sessão em réplica, e a leitura do catálogo que falha com o
+ * texto do banco. Cada nome e cada texto que quem ataca escolhe leva um canário gerado por código.
  */
 public final class MainTriggerGuardLogScan {
 
@@ -71,11 +73,15 @@ public final class MainTriggerGuardLogScan {
     catalog.functions.put(
         "control_run_database_time",
         new FunctionRow(
-            "control_run_database_time",
+            "control_run_database_time()",
             "BEGIN RETURN NEW; END -- " + canary("function body"),
             true,
             List.of("search_path=" + canary("function setting")),
             canary("function owner")));
+    catalog.rules.add(new RuleRow(canary("table with a rule"), "r", canary("rule name")));
+    catalog.roles.add(new RoleRow(canary("role name"), true, true));
+    catalog.rules.forEach(row -> read.add(row.toString()));
+    catalog.roles.forEach(row -> read.add(row.toString()));
     catalog.triggers.values().forEach(row -> read.add(row.toString()));
     catalog.functions.values().forEach(row -> read.add(row.toString()));
 

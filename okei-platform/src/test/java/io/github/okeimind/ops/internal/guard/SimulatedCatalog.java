@@ -17,6 +17,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeMap;
@@ -37,16 +38,42 @@ final class SimulatedCatalog {
   /** Uma linha do {@code pg_trigger} com a função dela. */
   record TriggerRow(Trigger trigger, boolean conditional) {}
 
-  /** Uma linha do {@code pg_proc}. */
+  /** Uma linha do {@code pg_proc}, com o nome e os tipos dos argumentos. */
   record FunctionRow(
-      String name, @Nullable String body, boolean definer, List<String> config, String owner) {}
+      String signature, @Nullable String body, boolean definer, List<String> config, String owner) {
+
+    String name() {
+      return signature.substring(0, signature.indexOf('('));
+    }
+  }
+
+  /** Uma linha do {@code pg_rewrite}, com o nome e o {@code relkind} da tabela dela. */
+  record RuleRow(String table, String kind, String rule) {}
+
+  /**
+   * Um papel que a conferência olha: se ele é, ou alcança, um superusuário, e se tem, ou alcança, o
+   * privilégio no parâmetro.
+   */
+  record RoleRow(String name, boolean superuser, boolean parameter) {}
 
   private static final Pattern FUNCTION =
       Pattern.compile(
-          "CREATE FUNCTION public\\.(\\w+)\\(\\).*?AS \\$\\$(.*?)\\$\\$;", Pattern.DOTALL);
+          "CREATE FUNCTION public\\.(\\w+)\\([^)]*\\).*?AS \\$\\$(.*?)\\$\\$;", Pattern.DOTALL);
+
+  /** {@code V2} antes de {@code V10}. */
+  private static final Comparator<Path> BY_VERSION =
+      Comparator.comparingInt((Path file) ->
+              Integer.parseInt(file.getFileName().toString().replaceAll("^V(\\d+)__.*|.*", "0$1")))
+          .thenComparing(Path::getFileName);
 
   final Map<String, TriggerRow> triggers = new TreeMap<>();
   final Map<String, FunctionRow> functions = new TreeMap<>();
+
+  /** As regras de {@code public}: numa cadeia sem visão, nenhuma. */
+  final List<RuleRow> rules = new ArrayList<>();
+
+  /** Os papéis que o banco devolve à consulta deles. */
+  final List<RoleRow> roles = new ArrayList<>();
 
   /** Os comandos que a verificação mandou, na ordem. */
   final List<String> statements = new ArrayList<>();
@@ -64,12 +91,14 @@ final class SimulatedCatalog {
       catalog.functions.put(
           function.name(),
           new FunctionRow(
-              function.name(),
+              function.signature(),
               bodies.get(function.name()),
               function.definer(),
               function.config(),
               function.owner()));
     }
+    catalog.roles.add(new RoleRow("app_worker", false, false));
+    catalog.roles.add(new RoleRow("administrator", false, false));
     return catalog;
   }
 
@@ -77,13 +106,14 @@ final class SimulatedCatalog {
     triggers.put(trigger.name() + " on " + trigger.table(), new TriggerRow(trigger, false));
   }
 
-  private static Map<String, String> bodies() {
+  /** O corpo de cada função das migrações, na ordem delas: fica o último. */
+  static Map<String, String> bodies() {
     Path migrations =
         Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
             .resolve("src/main/resources/db/migration");
     Map<String, String> bodies = new TreeMap<>();
     try (Stream<Path> files = Files.list(migrations)) {
-      for (Path file : files.toList()) {
+      for (Path file : files.sorted(BY_VERSION).toList()) {
         try (InputStream content = Files.newInputStream(file)) {
           Matcher functions =
               FUNCTION.matcher(new String(content.readAllBytes(), StandardCharsets.UTF_8));
@@ -133,9 +163,22 @@ final class SimulatedCatalog {
           if (failure != null) {
             throw failure;
           }
-          return result(sql.contains("pg_catalog.pg_trigger") ? triggers(names) : functions(names));
+          return result(rows(sql, names));
         });
     return statement;
+  }
+
+  private List<Object[]> rows(String sql, List<Object> names) throws SQLException {
+    if (sql.contains("pg_catalog.pg_trigger")) {
+      return triggers(names);
+    }
+    if (sql.contains("pg_catalog.pg_rewrite")) {
+      return rules.stream().map(row -> new Object[] {row.table(), row.kind(), row.rule()}).toList();
+    }
+    if (sql.contains("pg_catalog.pg_parameter_acl")) {
+      return roles.stream().map(row -> new Object[] {row.superuser(), row.parameter()}).toList();
+    }
+    return functions(names);
   }
 
   private List<Object[]> triggers(List<Object> tables) throws SQLException {
@@ -182,6 +225,7 @@ final class SimulatedCatalog {
         rows.add(
             new Object[] {
               row.name(),
+              row.signature().substring(row.name().length() + 1, row.signature().length() - 1),
               row.body(),
               row.definer(),
               array(row.config().toArray(String[]::new)),

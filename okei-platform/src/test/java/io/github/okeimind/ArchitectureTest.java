@@ -2289,16 +2289,14 @@ class ArchitectureTest {
 
   /**
    * Regra 26: a conferência dos gatilhos do banco principal ({@code ops.internal.guard}) lê só o
-   * catálogo. Da aplicação, usa o próprio pacote, o gauge da última conclusão e a configuração do
-   * laço de tarefas; nenhum repositório, módulo de negócio ou contexto de tenant. O SQL do próprio
-   * pacote fica com o {@code TenantSqlScanTest}.
+   * catálogo. Da aplicação, usa o próprio pacote, o gauge da última conclusão e a lista fixa dos
+   * papéis; nenhum repositório, módulo de negócio ou contexto de tenant. O SQL do próprio pacote
+   * fica com o {@code TenantSqlScanTest}.
    */
   static ArchRule triggerGuardUsesNothingThatReadsTables(String root) {
     String guard = root + ".ops.internal.guard";
     Set<String> allowed =
-        Set.of(
-            root + ".shared.LastSuccessGauge",
-            root + ".ops.internal.jobs.JobsBackgroundAutoConfiguration");
+        Set.of(root + ".shared.LastSuccessGauge", root + ".shared.ExpectedRoleMemberships");
     return classes()
         .that()
         .resideInAPackage(guard)

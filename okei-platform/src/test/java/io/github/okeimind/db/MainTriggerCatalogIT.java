@@ -9,17 +9,21 @@ import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Item;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.Connection;
 import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -28,7 +32,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * Todo gatilho de {@code public} que não é interno do sistema está na lista que o {@code worker}
  * confere ou na de exceção daqui. O gatilho que uma migração cria sem entrar em nenhuma reprova com
- * o nome e a tabela, e a entrada que não existe mais no banco também.
+ * o nome e a tabela, e a entrada que não existe mais no banco também. A função de {@code public}
+ * que as dos gatilhos chamam, em qualquer salto, está na lista. Nenhuma tabela tem regra, e nenhum
+ * papel da aplicação, nem quem migra, pode pôr a sessão em réplica.
  */
 @Testcontainers
 class MainTriggerCatalogIT {
@@ -55,8 +61,8 @@ class MainTriggerCatalogIT {
   private String url;
 
   @BeforeAll
-  static void migrate() {
-    database = MigratedPostgres.migrate(POSTGRES);
+  static void migrate() throws SQLException {
+    database = MigratedPostgres.migrateAsManagedAdministrator(POSTGRES);
   }
 
   @BeforeEach
@@ -160,19 +166,222 @@ class MainTriggerCatalogIT {
             "unused exception: removed_exception on file");
   }
 
-  /** O gatilho novo numa tabela da lista também aparece na conferência do {@code worker}. */
-  @Test
-  void theRuntimeCheckFlagsANewTriggerOnATableOfTheListOnly() throws SQLException {
+  private MainTriggerGuard guard() throws SQLException {
     PGSimpleDataSource worker = new PGSimpleDataSource();
     worker.setUrl(url);
     worker.setUser("app_worker");
     worker.setPassword(database.passwordOf("app_worker"));
-    MainTriggerGuard guard = new MainTriggerGuard(worker, new SimpleMeterRegistry());
+    return new MainTriggerGuard(worker, new SimpleMeterRegistry());
+  }
+
+  /** O gatilho novo numa tabela da lista também aparece na conferência do {@code worker}. */
+  @Test
+  void theRuntimeCheckFlagsANewTriggerOnATableOfTheListOnly() throws SQLException {
+    MainTriggerGuard guard = guard();
 
     execute(FUNCTION, NEW_TRIGGER);
     assertThat(guard.verify()).as("organization não tem gatilho na lista").isEmpty();
 
     execute(NEW_TRIGGER.replace("public.organization", "public.file"));
     assertThat(guard.verify()).containsExactly(new Finding("file", Item.TRIGGER));
+  }
+
+  // Funções chamadas
+
+  /** O que reprova entre as chamadas dos corpos do banco do teste e a lista dada. */
+  private List<String> callProblems(Set<String> listed) throws SQLException {
+    Map<String, String> bodies = new TreeMap<>();
+    try (Connection admin =
+            DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword());
+        Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT p.proname, string_agg(p.prosrc"
+                    + " || coalesce(pg_get_function_sqlbody(p.oid), ''), ' ')"
+                    + " FROM pg_proc p WHERE p.pronamespace = 'public'::regnamespace"
+                    + " GROUP BY p.proname")) {
+      while (result.next()) {
+        bodies.put(result.getString(1), result.getString(2));
+      }
+    }
+    return MainTriggerExpectations.callProblems(
+        bodies, MainTriggerExpectations.triggerFunctionNames(), listed);
+  }
+
+  private static Set<String> listAnd(String... names) {
+    Set<String> list = new TreeSet<>(MainTriggerExpectations.functionNames());
+    list.addAll(List.of(names));
+    return list;
+  }
+
+  private static String called(String name, String body) {
+    return "CREATE FUNCTION public."
+        + name
+        + "() RETURNS void LANGUAGE plpgsql AS $$ BEGIN "
+        + body
+        + " END; $$";
+  }
+
+  /** O corpo novo de uma função de gatilho da lista. */
+  private static String fileGuard(String body) {
+    return "CREATE OR REPLACE FUNCTION public.file_guard() RETURNS trigger LANGUAGE plpgsql"
+        + " SET search_path = pg_catalog, pg_temp AS $$ BEGIN "
+        + body
+        + " RETURN NEW; END; $$";
+  }
+
+  @Test
+  void everyFunctionCalledByTheTriggerFunctionsIsInTheListAndNoneIsLeftOver() throws SQLException {
+    assertThat(MainTriggerExpectations.functionNames()).hasSize(17);
+    assertThat(callProblems(MainTriggerExpectations.functionNames())).isEmpty();
+  }
+
+  @Test
+  void aCalledFunctionOutsideTheListFailsWithBothNames() throws SQLException {
+    Set<String> withoutTheTransitions = listAnd();
+    withoutTheTransitions.remove("status_transition_allowed");
+    assertThat(callProblems(withoutTheTransitions))
+        .containsExactlyInAnyOrder(
+            "document_guard calls status_transition_allowed, which is not in the list",
+            "envelope_guard calls status_transition_allowed, which is not in the list",
+            "signer_guard calls status_transition_allowed, which is not in the list",
+            "signing_link_guard calls status_transition_allowed, which is not in the list");
+
+    execute(called("first_hop", ""), fileGuard("PERFORM public.first_hop();"));
+    assertThat(callProblems(listAnd()))
+        .containsExactly("file_guard calls first_hop, which is not in the list");
+  }
+
+  @Test
+  void aFunctionTwoHopsAwayFailsToo() throws SQLException {
+    execute(
+        called("second_hop", ""),
+        called("first_hop", "PERFORM public.second_hop();"),
+        fileGuard("PERFORM public.first_hop();"));
+
+    assertThat(callProblems(listAnd("first_hop")))
+        .containsExactly("first_hop calls second_hop, which is not in the list");
+    assertThat(callProblems(listAnd("first_hop", "second_hop"))).isEmpty();
+  }
+
+  /** A busca é pelo nome: acusa também o que não é chamada. */
+  @Test
+  void aNameOnlyInACommentIsReportedAsACall() throws SQLException {
+    execute(called("first_hop", ""), fileGuard("/* first_hop */"));
+
+    assertThat(callProblems(listAnd()))
+        .containsExactly("file_guard calls first_hop, which is not in the list");
+  }
+
+  @Test
+  void aListedFunctionThatNoTriggerReachesFails() throws SQLException {
+    execute(called("first_hop", ""));
+
+    assertThat(callProblems(listAnd("first_hop", "removed_function")))
+        .containsExactly("unused in the list: first_hop", "unused in the list: removed_function");
+  }
+
+  // Regras
+
+  /** Toda regra de {@code public}, menos a que faz de uma visão uma visão. */
+  private List<String> rules() throws SQLException {
+    try (Connection admin =
+        DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword())) {
+      return EnvelopeFixtures.strings(
+          admin,
+          "SELECT r.rulename || ' on ' || c.relname FROM pg_catalog.pg_rewrite r"
+              + " JOIN pg_catalog.pg_class c ON c.oid = r.ev_class"
+              + " WHERE c.relnamespace = 'public'::regnamespace"
+              + " AND NOT (r.rulename = '_RETURN' AND c.relkind IN ('v', 'm')) ORDER BY 1");
+    }
+  }
+
+  @Test
+  void noTableOfTheMigratedDatabaseHasARule() throws SQLException {
+    assertThat(rules()).isEmpty();
+    assertThat(guard().verify()).isEmpty();
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @CsvSource({
+    "any_rule on organization, organization",
+    "any_rule on parent, parent",
+    "any_rule on child, child",
+    "_RETURN on organization, organization"
+  })
+  void aRuleOnAnyKindOfTableFailsHereAndAtRuntime(String rule, String table) throws SQLException {
+    String name = rule.substring(0, rule.indexOf(' '));
+    execute(
+        "CREATE TABLE public.parent (id int) PARTITION BY LIST (id)",
+        "CREATE TABLE public.child PARTITION OF public.parent FOR VALUES IN (1)",
+        "CREATE RULE \"" + name + "\" AS ON INSERT TO public." + table + " DO INSTEAD NOTHING");
+
+    assertThat(rules()).containsExactly(rule);
+    assertThat(guard().verify()).containsExactly(new Finding("other", Item.RULE));
+  }
+
+  @Test
+  void theRuleOfAViewPasses() throws SQLException {
+    execute(
+        "CREATE VIEW public.some_view AS SELECT 1 AS id",
+        "CREATE MATERIALIZED VIEW public.some_copy AS SELECT 1 AS id");
+
+    assertThat(rules()).isEmpty();
+    assertThat(guard().verify()).isEmpty();
+  }
+
+  // Papéis
+
+  /** Os papéis do banco principal, escritos aqui; quem migra é somado pelo nome. */
+  private static final List<String> ROLES =
+      List.of(
+          "app_migrator",
+          "app_api",
+          "app_worker",
+          "app_seal",
+          "app_validator",
+          "app_bootstrap",
+          "app_queue",
+          "app_ops");
+
+  /** Dos papéis dados, os que são superusuário ou podem mudar o parâmetro na própria sessão. */
+  private List<String> replicaRoles(String administrator) throws SQLException {
+    List<String> found = new ArrayList<>();
+    try (Connection admin =
+        DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword())) {
+      for (String role : ROLES) {
+        found.addAll(replicaRole(admin, role));
+      }
+      found.addAll(replicaRole(admin, administrator));
+    }
+    return found;
+  }
+
+  private static List<String> replicaRole(Connection admin, String role) throws SQLException {
+    List<String> flags =
+        EnvelopeFixtures.strings(
+            admin,
+            "SELECT (rolsuper OR has_parameter_privilege(oid, 'session_replication_role', 'SET'))"
+                + "::text FROM pg_catalog.pg_roles WHERE rolname = ?",
+            role);
+    assertThat(flags).as("o papel existe: " + role).hasSize(1);
+    return flags.contains("true") ? List.of(role) : List.of();
+  }
+
+  @Test
+  void noRoleOfTheApplicationNorTheAdministratorCanSetTheSessionToReplica() throws SQLException {
+    assertThat(replicaRoles(database.migrationUser())).isEmpty();
+  }
+
+  /** O superusuário do contêiner prova que a consulta enxerga; o privilégio dado, também. */
+  @Test
+  void aRoleWithThePrivilegeAndASuperuserAreFound() throws SQLException {
+    assertThat(replicaRoles(POSTGRES.getUsername())).containsExactly(POSTGRES.getUsername());
+    try {
+      execute("GRANT SET ON PARAMETER session_replication_role TO app_api");
+      assertThat(replicaRoles(database.migrationUser())).containsExactly("app_api");
+    } finally {
+      execute("REVOKE SET ON PARAMETER session_replication_role FROM app_api");
+    }
   }
 }

@@ -28,9 +28,12 @@ class MainTriggerGuardDocsTest {
   @Test
   void whatIsChecked() throws IOException {
     assertThat(section("O que é conferido"))
-        .contains("25 gatilhos em 14 tabelas", "16 funções", "`MainTriggers`", "`pg_trigger`")
+        .contains("25 gatilhos em 14 tabelas", "17 funções", "`MainTriggers`", "`pg_trigger`")
         .contains("`trigger`", "`trigger_function`", "SHA-256 do `prosrc`", "`proconfig`")
         .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
+        .contains("`rule`", "`CREATE RULE`", "partição", "`_RETURN` das visões", "`other`")
+        .contains("`status_transition_allowed`", "`role`", "`none`", "`pg_parameter_acl`")
+        .contains("O estado (`tgenabled`) esperado é `O`")
         .contains(MainTriggerExpectations.TABLES.stream().map(name -> "`" + name + "`").toList());
   }
 
@@ -50,7 +53,9 @@ class MainTriggerGuardDocsTest {
   void howToChangeAFunctionOfTheList() throws IOException {
     assertThat(section("Como mudar um gatilho ou uma função da lista"))
         .contains("no mesmo commit", "`MainTriggers`", "`MainTriggerExpectations`")
-        .contains("`MainTriggerCatalogIT`", "lista de exceção", "com o motivo por escrito");
+        .contains("`MainTriggerCatalogIT`", "lista de exceção", "com o motivo por escrito")
+        .contains("`MainTriggers.CALLS`", "citado só num comentário do corpo também reprova")
+        .contains("montado em tempo de execução, com `EXECUTE`, escapa");
   }
 
   @Test
@@ -59,7 +64,17 @@ class MainTriggerGuardDocsTest {
         .contains("enquanto um gatilho esteve desligado e foi religado")
         .contains("A janela entre duas rodadas")
         .contains("superusuário", "`session_replication_role = replica`")
-        .contains("`status_transition_allowed`", "`CREATE RULE`");
+        .contains("política de RLS, restrição e grant", "outro esquema")
+        .contains("### Por que não `ENABLE ALWAYS`", "replicação lógica")
+        .contains("já é superusuário ou recebeu de um o privilégio");
+  }
+
+  @Test
+  void theDeploymentGuideAsksForAnAdministratorThatCannotTurnTheTriggersOff() throws IOException {
+    assertThat(read("docs/dev/implantacao-das-migracoes.md"))
+        .contains("fora do ambiente local o administrador não pode tê-lo")
+        .contains("`SET` ou `ALTER SYSTEM` no parâmetro `session_replication_role`")
+        .contains("`main_trigger_changed: table none fails role`", "que ali é esperado");
   }
 
   /** O comentário da migração admite que o dono desliga o gatilho; os guias apontam para cá. */

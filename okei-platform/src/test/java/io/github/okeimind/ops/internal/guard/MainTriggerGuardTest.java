@@ -6,6 +6,8 @@ import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Finding;
 import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Item;
 import io.github.okeimind.ops.internal.guard.MainTriggers.Trigger;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.FunctionRow;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RoleRow;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RuleRow;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.TriggerRow;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.sql.SQLException;
@@ -16,6 +18,7 @@ import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
@@ -36,7 +39,7 @@ class MainTriggerGuardTest {
   @Test
   void theMigratedDefinitionsPass() throws SQLException {
     assertThat(verify()).isEmpty();
-    assertThat(catalog.statements).hasSize(2);
+    assertThat(catalog.statements).hasSize(4);
   }
 
   /** Um atributo mudado de cada vez no {@code control_run_database_time}, com o mesmo nome. */
@@ -120,7 +123,8 @@ class MainTriggerGuardTest {
       throws SQLException {
     catalog.functions.computeIfPresent(
         "control_run_database_time",
-        (key, row) -> new FunctionRow(key, row.body() + appended, definer, config, owner));
+        (key, row) ->
+            new FunctionRow(row.signature(), row.body() + appended, definer, config, owner));
 
     assertThat(verify()).containsExactly(new Finding("control_run", Item.TRIGGER_FUNCTION));
   }
@@ -134,6 +138,94 @@ class MainTriggerGuardTest {
         .containsExactly(
             new Finding("document", Item.TRIGGER_FUNCTION),
             new Finding("signer", Item.TRIGGER_FUNCTION));
+  }
+
+  // Função chamada pelas dos gatilhos
+
+  private static final List<Finding> TABLES_OF_THE_CALLED_FUNCTION =
+      Stream.of("document", "envelope", "signer", "signing_link")
+          .map(table -> new Finding(table, Item.TRIGGER_FUNCTION))
+          .toList();
+
+  /** Ela não tem gatilho próprio: o desvio sai em cada tabela cuja guarda a chama. */
+  @Test
+  void aChangedCalledFunctionIsFlaggedOnEveryTableOfItsCallers() throws SQLException {
+    catalog.functions.computeIfPresent(
+        "status_transition_allowed",
+        (key, row) ->
+            new FunctionRow(
+                row.signature(), row.body() + " ", row.definer(), row.config(), row.owner()));
+
+    assertThat(verify()).isEqualTo(TABLES_OF_THE_CALLED_FUNCTION);
+  }
+
+  @Test
+  void aMissingCalledFunctionIsFlagged() throws SQLException {
+    catalog.functions.remove("status_transition_allowed");
+
+    assertThat(verify()).isEqualTo(TABLES_OF_THE_CALLED_FUNCTION);
+  }
+
+  /** Com o mesmo nome e outros argumentos, a chamada pode ir para a segunda. */
+  @Test
+  void aSecondFunctionWithTheNameOfAListedOneIsFlagged() throws SQLException {
+    FunctionRow original = catalog.functions.get("status_transition_allowed");
+    catalog.functions.put(
+        "second",
+        new FunctionRow(
+            "status_transition_allowed(text, character varying, text)",
+            original.body(),
+            original.definer(),
+            original.config(),
+            original.owner()));
+
+    assertThat(verify()).isEqualTo(TABLES_OF_THE_CALLED_FUNCTION);
+  }
+
+  // Regras
+
+  /** Tabela comum, particionada e partição; o tipo da regra não importa. */
+  @ParameterizedTest
+  @ValueSource(strings = {"r", "p", "f"})
+  void aRuleOnATableOfTheListIsFlaggedOnIt(String kind) throws SQLException {
+    catalog.rules.add(new RuleRow("control_run", kind, "any_rule"));
+
+    assertThat(verify()).containsExactly(new Finding("control_run", Item.RULE));
+  }
+
+  @Test
+  void aRuleOutsideTheListIsFlaggedWithoutTheNameOfTheTable() throws SQLException {
+    catalog.rules.add(new RuleRow("organization", "r", "any_rule"));
+
+    assertThat(verify()).containsExactly(new Finding("other", Item.RULE));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"v", "m"})
+  void theRuleOfAViewPassesAndASecondOneOnItIsFlagged(String kind) throws SQLException {
+    catalog.rules.add(new RuleRow("some_view", kind, "_RETURN"));
+    assertThat(verify()).isEmpty();
+
+    catalog.rules.add(new RuleRow("some_view", kind, "any_rule"));
+    assertThat(verify()).containsExactly(new Finding("other", Item.RULE));
+  }
+
+  @Test
+  void aRuleWithTheNameOfTheOneOfAViewOnATableIsFlagged() throws SQLException {
+    catalog.rules.add(new RuleRow("control_run", "r", "_RETURN"));
+
+    assertThat(verify()).containsExactly(new Finding("control_run", Item.RULE));
+  }
+
+  // Papéis
+
+  @ParameterizedTest(name = "superusuário {0}, privilégio no parâmetro {1}")
+  @CsvSource({"true, false", "false, true", "true, true"})
+  void aRoleThatCanTurnTheTriggersOffInItsSessionIsFlagged(boolean superuser, boolean parameter)
+      throws SQLException {
+    catalog.roles.addFirst(new RoleRow("app_api", superuser, parameter));
+
+    assertThat(verify()).containsExactly(new Finding("none", Item.ROLE));
   }
 
   /** Só o catálogo, com o esquema em cada tabela e em cada comparação. */

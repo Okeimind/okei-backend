@@ -7,6 +7,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Item;
 import io.github.okeimind.ops.internal.guard.MainTriggers.Trigger;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RoleRow;
+import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RuleRow;
 import io.github.okeimind.shared.MutableClock;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
@@ -15,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
 
@@ -55,17 +58,27 @@ class MainTriggerGuardMetricsTest {
     List<Meter.Id> ids =
         registry.find(FINDINGS).gauges().stream().map(gauge -> gauge.getId()).toList();
 
-    assertThat(ids).hasSize(28);
+    assertThat(ids).hasSize(44);
     assertThat(ids)
         .allSatisfy(id ->
             assertThat(id.getTags())
                 .extracting(tag -> tag.getKey())
                 .containsExactly("item", "table"));
-    assertThat(ids).extracting(id -> id.getTag("item")).containsOnly("trigger", "trigger_function");
     assertThat(ids)
+        .extracting(id -> id.getTag("item"))
+        .containsOnly("trigger", "trigger_function", "rule", "role");
+    assertThat(ids)
+        .filteredOn(id -> !Set.of("other", "none").contains(id.getTag("table")))
+        .hasSize(42)
         .extracting(id -> id.getTag("table"))
         .containsOnlyElementsOf(MainTriggerExpectations.TABLES);
-    assertThat(Item.values()).hasSize(2);
+    assertThat(registry.get(FINDINGS).tag("table", "other").gauges())
+        .extracting(gauge -> gauge.getId().getTag("item"))
+        .containsExactly("rule");
+    assertThat(registry.get(FINDINGS).tag("table", "none").gauges())
+        .extracting(gauge -> gauge.getId().getTag("item"))
+        .containsExactly("role");
+    assertThat(Item.values()).hasSize(4);
   }
 
   @Test
@@ -87,7 +100,7 @@ class MainTriggerGuardMetricsTest {
     job.verify();
 
     assertThat(findings("control_run", "trigger")).isZero();
-    assertThat(registry.find(FINDINGS).gauges()).as("nenhuma série nova").hasSize(28);
+    assertThat(registry.find(FINDINGS).gauges()).as("nenhuma série nova").hasSize(44);
   }
 
   /** Conclui com ou sem achado; antes da primeira conclusão a série não existe. */
@@ -135,6 +148,8 @@ class MainTriggerGuardMetricsTest {
   void theLogNamesTheTableAndTheItem() {
     disableTheDatabaseTime();
     catalog.functions.remove("envelope_guard");
+    catalog.rules.add(new RuleRow("organization", "r", "any_rule"));
+    catalog.roles.add(new RoleRow("app_api", true, false));
 
     Logger logger = (Logger) LoggerFactory.getLogger(MainTriggerGuard.class.getPackageName());
     ListAppender<ILoggingEvent> log = new ListAppender<>();
@@ -151,6 +166,8 @@ class MainTriggerGuardMetricsTest {
         .containsExactly(
             "main_trigger_changed: table control_run fails trigger",
             "main_trigger_changed: table envelope fails trigger_function",
-            "main trigger guard: findings=2");
+            "main_trigger_changed: table none fails role",
+            "main_trigger_changed: table other fails rule",
+            "main trigger guard: findings=4");
   }
 }

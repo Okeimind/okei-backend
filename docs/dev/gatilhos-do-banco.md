@@ -6,7 +6,7 @@ O `worker` confere em execução se essas definições ainda são as das migraç
 
 ## O que é conferido
 
-A lista fixa está em `MainTriggers`: 25 gatilhos em 14 tabelas de `public`, com 16 funções.
+A lista fixa está em `MainTriggers`: 25 gatilhos em 14 tabelas de `public`, com 17 funções. Dessas, 16 são executadas pelos gatilhos, e a `status_transition_allowed` é chamada pelas guardas de `envelope`, `document`, `signer` e `signing_link`.
 
 | Tabelas | O que os gatilhos impõem |
 |---|---|
@@ -16,12 +16,16 @@ A lista fixa está em `MainTriggers`: 25 gatilhos em 14 tabelas de `public`, com
 | `outbox_event` | Evento de trilha correspondente (`docs/dev/outbox.md`) |
 | `control_run` | Hora do banco e nenhuma remoção (`docs/dev/anchor.md`) |
 
-De cada tabela, são lidos todos os gatilhos do `pg_trigger`, menos os internos do sistema, das chaves estrangeiras. O achado tem um de dois itens:
+De cada tabela, são lidos todos os gatilhos do `pg_trigger`, menos os internos do sistema, das chaves estrangeiras. O achado tem um de quatro itens:
 
 - `trigger`: gatilho a mais numa dessas tabelas, ou um da lista que falta ou tem outro momento, evento, nível, condição, função ou adiamento. O estado (`tgenabled`) esperado é `O`, o que o `CREATE TRIGGER` deixa: desligado (`D`), só em réplica (`R`) e sempre (`A`) são desvio.
-- `trigger_function`: função de um gatilho da lista que falta, ou com outro corpo, outro `SECURITY`, outro ajuste (`proconfig`) ou outro dono. O corpo é comparado pelo SHA-256 do `prosrc`. A função usada em duas tabelas aparece nas duas.
+- `trigger_function`: função da lista que falta, ou com outro corpo, outro `SECURITY`, outro ajuste (`proconfig`) ou outro dono. O corpo é comparado pelo SHA-256 do `prosrc`. A função usada em duas tabelas aparece nas duas, e a função chamada aparece em todas as tabelas de quem a chama. Outra função de `public` com o mesmo nome e outros argumentos também é desvio, porque poderia receber a chamada.
+- `rule`: regra (`CREATE RULE`) em qualquer tabela de `public`, dentro ou fora da lista, comum, particionada ou partição. Uma regra troca ou acrescenta comandos antes de o gatilho agir, sem tocar nele. Só passa a `_RETURN` das visões. Numa tabela fora da lista, o rótulo é `other`.
+- `role`: papel que pode pôr a própria sessão em `session_replication_role = replica`, em que os gatilhos com `tgenabled` `O` não disparam. O rótulo da tabela é `none`.
 
-A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só tabelas de `pg_catalog`, que todo papel lê. Não há grant, migração nem dado de tenant envolvido.
+O item `role` olha os papéis da aplicação (`ExpectedRoleMemberships`), o dono do banco e os membros diretos do `app_migrator`, que são quem migra. Nenhum deles pode ser superusuário, nem ter `SET` ou `ALTER SYSTEM` no parâmetro (`pg_parameter_acl`), dado direto, a `PUBLIC` ou por filiação. O administrador do Compose local é superusuário, e por isso o `worker` local acusa esse item (`docs/dev/implantacao-das-migracoes.md`).
+
+A leitura usa a conexão do próprio `worker`, com o papel `app_worker`, e só tabelas e funções de `pg_catalog`, que todo papel lê. Não há grant, migração nem dado de tenant envolvido.
 
 ## Quando roda e o que publica
 
@@ -31,11 +35,11 @@ Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configu
 
 | Métrica | Tipo | Rótulos |
 |---|---|---|
-| `okei.main.trigger.guard.findings` | gauge | `table`, uma das 14 tabelas, e `item`, `trigger` ou `trigger_function`; 1 com desvio na última conferência, 0 sem ele |
+| `okei.main.trigger.guard.findings` | gauge | `table` e `item`: `trigger`, `trigger_function` e `rule` em cada uma das 14 tabelas, `rule` em `other` e `role` em `none`; 1 com desvio na última conferência, 0 sem ele |
 | `okei.main.trigger.guard.failures` | contador | nenhum; conferências que não chegaram ao fim |
 | `okei.main.trigger.guard.last.success` | gauge | nenhum; instante da última conferência concluída, com ou sem achado |
 
-Cada achado sai também numa linha de log `ERROR`, `main_trigger_changed: table <tabela> fails <item>`. Nem o log nem a métrica trazem a definição, o corpo, o hash ou o nome do objeto alterado, que é escolhido por quem altera. Para ver o que mudou, compare o catálogo (`\d+ <tabela>` e `\sf <função>` no `psql`) com a migração.
+Cada achado sai também numa linha de log `ERROR`, `main_trigger_changed: table <tabela> fails <item>`. Nem o log nem a métrica trazem a definição, o corpo, o hash ou o nome do objeto alterado, que é escolhido por quem altera. Para ver o que mudou, compare o catálogo (`\d+ <tabela>`, que mostra também as regras, e `\sf <função>` no `psql`) com a migração. Para as regras de tabelas fora da lista, consulte `pg_rules`; para os papéis, `\du` e `\dconfig+ session_replication_role`.
 
 A falha da conferência, como o banco fora do ar, conta em `failures`, sai no log pela classe da exceção e não derruba o `worker`. A rodada seguinte tenta de novo, e até lá os gauges ficam com o último resultado. O `last.success` só existe depois da primeira conclusão do processo: a conferência não grava nada no banco, e por isso roda em toda subida. Com mais de uma instância, cada uma publica o que ela mesma viu, e basta uma com 1 para haver desvio. A regra do alerta fica no monitoramento, fora deste código, e ainda não está configurada.
 
@@ -46,6 +50,8 @@ A migração que cria, muda ou remove um gatilho de `public`, ou muda a função
 1. a linha em `MainTriggers`, com o SHA-256 do corpo novo se a função mudou;
 2. o mesmo valor, escrito à mão, em `MainTriggerExpectations`, no teste.
 
+Se a função passa a chamar outra de `public`, a chamada entra em `MainTriggers.CALLS`, e a função chamada entra na lista de funções das duas classes, com os tipos dos argumentos.
+
 O SHA-256 é o do texto entre os `$$` da função, como o banco o guarda:
 
 ```sql
@@ -55,24 +61,33 @@ SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex')
 
 O `MainTriggerCatalogIT` lê o catálogo do banco migrado e reprova o gatilho de `public` que não está na lista, citando o nome e a tabela. Um gatilho que a conferência não precisa vigiar entra na lista de exceção desse teste, com o motivo por escrito. Ela está vazia. Entrada sem uso, nas duas listas, também reprova.
 
+O PostgreSQL não registra a chamada feita dentro de um corpo em PL/pgSQL. O mesmo teste procura, no `prosrc` de cada função da lista, o nome das outras funções de `public`, segue as que encontra e reprova a que não está na lista. A busca é pelo nome: um nome citado só num comentário do corpo também reprova, e nesse caso o comentário muda. Um nome montado em tempo de execução, com `EXECUTE`, escapa.
+
+Ele também reprova qualquer regra numa tabela de `public`. Uma migração que precise de regra muda antes esta conferência.
+
 Durante a implantação, um `worker` da versão anterior acusa a definição nova até ser trocado.
 
 ## O que ela não vê
 
 - O dado gravado enquanto um gatilho esteve desligado e foi religado antes da rodada seguinte. A conferência olha a definição no momento da leitura, e não o que entrou na tabela.
 - A janela entre duas rodadas, de até um dia no padrão. O desvio feito logo depois de uma rodada só aparece na seguinte.
-- O que um superusuário faz sem mudar a definição. Com `session_replication_role = replica`, os gatilhos não disparam na sessão dele, e o catálogo continua igual.
-- As outras defesas das mesmas tabelas: a função que a função do gatilho chama (`status_transition_allowed`, nas de envelope), regra (`CREATE RULE`), política de RLS, restrição e grant. Esta conferência não as lê; os testes da compilação conferem as das migrações.
+- O que um superusuário de fora da lista de papéis faz sem mudar a definição. Com `session_replication_role = replica`, os gatilhos não disparam na sessão dele, e o catálogo continua igual. Ele também pode deixar o parâmetro gravado num papel ou no banco (`ALTER ROLE ... SET`, `ALTER DATABASE ... SET`) ou na configuração do servidor, e a conferência não lê essas configurações.
+- A função de outro esquema chamada por uma da lista. As da lista têm `search_path` fixo e hoje só chamam `public` e `pg_catalog`.
+- As outras defesas das mesmas tabelas: política de RLS, restrição e grant. Esta conferência não as lê; os testes da compilação conferem as das migrações.
 - O próprio `worker` parado ou trocado. A idade do `last.success` é o que mostra a conferência que deixou de rodar.
+
+### Por que não `ENABLE ALWAYS`
+
+Com `ENABLE ALWAYS`, os gatilhos disparariam também numa sessão em `replica`. Disparariam também quando a replicação lógica aplica as linhas, o que serviços gerenciados usam para atualizar o PostgreSQL ou trocar de instância, e a cópia pararia na regra de um dado que já passou por ela. Quem consegue pôr uma sessão em `replica` já é superusuário ou recebeu de um o privilégio, e por isso a conferência olha os papéis.
 
 Para a trilha, a detecção de dado alterado é do verificador e da WORM (`docs/dev/audit-verify.md`), que não dependem dos gatilhos.
 
 ## Testes
 
-- `MainTriggersTest`: a lista do código é a escrita no teste.
+- `MainTriggersTest`: a lista do código é a escrita no teste, e as chamadas dela são as dos corpos das migrações.
 - `MainTriggerGuardTest`: cada atributo mudado sozinho é desvio, sobre um catálogo simulado, e o SQL só cita `pg_catalog`.
-- `MainTriggerGuardIT`: o banco migrado passa; gatilho desligado, só em réplica, trocado, removido e função alterada, com o dano mostrado antes, pelo administrador sem superusuário.
-- `MainTriggerCatalogIT`: todo gatilho de `public` está numa das listas, e nenhuma entrada sobra.
+- `MainTriggerGuardIT`: o banco migrado passa; gatilho desligado, só em réplica, trocado, removido, função alterada, regra e papel que põe a sessão em réplica, com o dano mostrado antes. Os ataques aos objetos são do administrador sem superusuário, e `SET session_replication_role = replica` dá `permission denied` a ele e aos papéis da aplicação.
+- `MainTriggerCatalogIT`: todo gatilho de `public` está numa das listas, toda função chamada está na lista, nenhuma entrada sobra, nenhuma tabela tem regra e nenhum papel pode pôr a sessão em réplica.
 - `MainTriggerGuardJobIT`: a rodada da subida com o `app_worker`, a trava entre duas instâncias, a falha e a rodada seguinte.
 - `MainTriggerGuardRequiredIT`: a aplicação inteira no `worker`, com a conferência, sem ela e no modo local.
 - `MainTriggerGuardConfigTest` e `MainTriggerGuardMetricsTest`: onde existe, a cadência, os limites e as séries.

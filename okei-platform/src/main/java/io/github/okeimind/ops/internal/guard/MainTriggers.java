@@ -1,6 +1,9 @@
 package io.github.okeimind.ops.internal.guard;
 
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
@@ -29,14 +32,21 @@ public final class MainTriggers {
       String table, String name, String firing, String function, String enabled) {}
 
   /**
-   * A função de um gatilho, sem argumentos.
+   * A função de um gatilho, ou uma função de {@code public} que ela chama.
    *
+   * @param signature nome e tipos dos argumentos, sem o esquema
    * @param bodySha256 SHA-256 do corpo ({@code prosrc}), em UTF-8
    * @param definer {@code SECURITY DEFINER}
    * @param config {@code proconfig}, na forma em que o catálogo o guarda
    */
   public record Function(
-      String name, String bodySha256, boolean definer, List<String> config, String owner) {}
+      String signature, String bodySha256, boolean definer, List<String> config, String owner) {
+
+    /** O nome sem os argumentos. */
+    public String name() {
+      return signature.substring(0, signature.indexOf('('));
+    }
+  }
 
   private static final String ROW_WRITE = "BEFORE ROW INSERT UPDATE";
   private static final String ROW_INSERT = "BEFORE ROW INSERT";
@@ -131,7 +141,7 @@ public final class MainTriggers {
               "BEFORE STATEMENT DELETE TRUNCATE",
               "control_run_no_removal"));
 
-  /** As funções dos gatilhos, uma vez cada. */
+  /** As funções dos gatilhos e as que elas chamam, uma vez cada. */
   public static final Set<Function> FUNCTIONS =
       Set.of(
           function(
@@ -177,7 +187,23 @@ public final class MainTriggers {
               "94f25c4c8912b8313014121c09e52119ede1dd23372dc37fb521cc59559e0cfd"),
           function(
               "control_run_no_removal",
-              "ac5fccaac68c9b686148c912e885f2e8155813a4692b577c68f23adfcd884a3e"));
+              "ac5fccaac68c9b686148c912e885f2e8155813a4692b577c68f23adfcd884a3e"),
+          // Chamada pelas funções dos gatilhos
+          called(
+              "status_transition_allowed(text, text, text)",
+              "48c1a69ad76acee804c4a69179ed96c6e2fee869836a6d9b4856e10ac395a3a2"));
+
+  /**
+   * Quem chama quem: o nome da função da lista e os das funções de {@code public} que o corpo dela
+   * chama. O banco não guarda a chamada feita dentro de um corpo em texto, e por isso ela fica
+   * escrita; o teste que lê o catálogo a procura nos corpos.
+   */
+  static final Map<String, Set<String>> CALLS =
+      Map.of(
+          "envelope_guard", Set.of("status_transition_allowed"),
+          "document_guard", Set.of("status_transition_allowed"),
+          "signer_guard", Set.of("status_transition_allowed"),
+          "signing_link_guard", Set.of("status_transition_allowed"));
 
   /** As tabelas com gatilho na lista, em ordem: os rótulos possíveis de um achado. */
   static final Set<String> TABLES =
@@ -190,14 +216,34 @@ public final class MainTriggers {
     return new Trigger(table, name, firing, signature(function), "O");
   }
 
-  /** Todas são {@code SECURITY INVOKER} do dono das tabelas, com o {@code search_path} fixo. */
+  /** A função de um gatilho nunca tem argumentos. */
   private static Function function(String name, String bodySha256) {
+    return called(name + "()", bodySha256);
+  }
+
+  /** Todas são {@code SECURITY INVOKER} do dono das tabelas, com o {@code search_path} fixo. */
+  private static Function called(String signature, String bodySha256) {
     return new Function(
-        name, bodySha256, false, List.of("search_path=pg_catalog, pg_temp"), "app_migrator");
+        signature, bodySha256, false, List.of("search_path=pg_catalog, pg_temp"), "app_migrator");
   }
 
   /** A função de {@code public} sem argumentos, como a conferência a lê do gatilho. */
   static String signature(String function) {
     return "public." + function + "()";
+  }
+
+  /** Os nomes das funções que o gatilho executa: a dele e as que ela chama, em qualquer salto. */
+  static Set<String> executedBy(Trigger trigger) {
+    String function = trigger.function();
+    Set<String> executed = new TreeSet<>();
+    Deque<String> pending = new ArrayDeque<>();
+    pending.add(function.substring(function.indexOf('.') + 1, function.indexOf('(')));
+    while (!pending.isEmpty()) {
+      String name = pending.remove();
+      if (executed.add(name)) {
+        pending.addAll(CALLS.getOrDefault(name, Set.of()));
+      }
+    }
+    return executed;
   }
 }

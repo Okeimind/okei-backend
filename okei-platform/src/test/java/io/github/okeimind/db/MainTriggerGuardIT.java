@@ -31,10 +31,12 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * Ataques aos gatilhos do banco principal pelo administrador sem superusuário, que herda o dono das
- * tabelas, um por teste. Cada um mostra que o banco recusa o dano com a definição da migração e o
- * aceita com o desvio, tudo desfeito, e só então grava o desvio, que a conferência aponta pela
- * conexão do {@code app_worker}. O desvio é desfeito no fim, e a conferência volta a passar.
+ * Ataques aos gatilhos do banco principal, às funções que eles executam, às tabelas por regra e à
+ * sessão em réplica. Os dos objetos são feitos pelo administrador sem superusuário, que herda o
+ * dono das tabelas, um por teste; os de papel pedem um superusuário para dar o privilégio. Cada um
+ * mostra que o banco recusa o dano com a definição da migração e o aceita com o desvio, tudo
+ * desfeito, e só então grava o desvio, que a conferência aponta pela conexão do {@code app_worker}.
+ * O desvio é desfeito no fim, e a conferência volta a passar.
  */
 @Testcontainers
 class MainTriggerGuardIT {
@@ -132,14 +134,14 @@ class MainTriggerGuardIT {
   }
 
   private static void attack(
-      List<String> apply, List<String> undo, Damage damage, String refusal, Finding expected)
+      List<String> apply, List<String> undo, Damage damage, String refusal, Finding... expected)
       throws SQLException {
     assertThat(damageAfter(List.of(), damage)).as("com a definição da migração").isEqualTo(refusal);
     assertThat(damageAfter(apply, damage)).as("o ataque funciona").isEqualTo(PASSES);
     flagged(apply, undo, expected);
   }
 
-  private static void flagged(List<String> apply, List<String> undo, Finding expected)
+  private static void flagged(List<String> apply, List<String> undo, Finding... expected)
       throws SQLException {
     assertThat(verify()).as("antes do desvio").isEmpty();
     try {
@@ -469,6 +471,326 @@ class MainTriggerGuardIT {
         List.of(alter + change),
         List.of(alter + undo),
         new Finding("control_run", Item.TRIGGER_FUNCTION));
+  }
+
+  // Função chamada pelas dos gatilhos
+
+  private static final Finding[] CALLERS_OF_THE_TRANSITIONS =
+      Stream.of("document", "envelope", "signer", "signing_link")
+          .map(table -> new Finding(table, Item.TRIGGER_FUNCTION))
+          .toArray(Finding[]::new);
+
+  /** Um documento pendente dado como concluído, sem passar pelo selo. */
+  private static final Damage DOCUMENT_COMPLETED_WITHOUT_THE_SEAL =
+      connection -> {
+        UUID created = EnvelopeFixtures.envelopeWithDocument(connection, tenant, NOW);
+        assertThat(
+                update(
+                    connection,
+                    "UPDATE public.document SET status = 'completed' WHERE envelope_id = ?",
+                    created))
+            .isEqualTo(1);
+      };
+
+  private static final String TRANSITIONS = "public.status_transition_allowed";
+
+  @Test
+  void theReplacedBodyOfTheTransitionsLetsADocumentSkipTheSealAndIsFlagged() throws SQLException {
+    attack(
+        List.of(
+            "CREATE OR REPLACE FUNCTION "
+                + TRANSITIONS
+                + "(p_machine text, p_from text, p_to text) RETURNS boolean LANGUAGE sql"
+                + " IMMUTABLE SET search_path = pg_catalog, pg_temp AS $$ SELECT true $$"),
+        List.of(definitionOf("status_transition_allowed")),
+        DOCUMENT_COMPLETED_WITHOUT_THE_SEAL,
+        "EN001",
+        CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  /** O banco deixa apagar: ele não sabe que os corpos a chamam. */
+  @Test
+  void theDroppedFunctionOfTheTransitionsIsFlagged() throws SQLException {
+    flagged(
+        List.of("DROP FUNCTION " + TRANSITIONS + "(text, text, text)"),
+        List.of(
+            definitionOf("status_transition_allowed"),
+            "ALTER FUNCTION " + TRANSITIONS + "(text, text, text) OWNER TO app_migrator",
+            "GRANT EXECUTE ON FUNCTION "
+                + TRANSITIONS
+                + "(text, text, text) TO app_api, app_worker, app_seal"),
+        CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  @Test
+  void aSecondFunctionWithTheNameOfTheTransitionsIsFlagged() throws SQLException {
+    flagged(
+        List.of(
+            "CREATE FUNCTION "
+                + TRANSITIONS
+                + "(text, varchar, text) RETURNS boolean LANGUAGE sql AS 'SELECT true'"),
+        List.of("DROP FUNCTION " + TRANSITIONS + "(text, varchar, text)"),
+        CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  // Regras
+
+  /** A regra troca o comando antes de o gatilho existir para ele: a conclusão some sem erro. */
+  @Test
+  void aRuleInsteadOfTheInsertLosesTheConclusionAndIsFlagged() throws SQLException {
+    attack(
+        List.of("CREATE RULE loses AS ON INSERT TO public.control_run DO INSTEAD NOTHING"),
+        List.of("DROP RULE loses ON public.control_run"),
+        connection -> {
+          update(
+              connection,
+              "INSERT INTO public.control_run (control, environment)"
+                  + " VALUES ('destruction_verifier', 'all')");
+          requireNone(
+              connection,
+              "SELECT 'kept' FROM public.control_run WHERE control = 'destruction_verifier'");
+        },
+        "KEPT",
+        new Finding("control_run", Item.RULE));
+  }
+
+  /** O evento entra como antes, com a trilha conferida, e uma cópia sai para fora da RLS. */
+  @Test
+  void aRuleThatAlsoCopiesTheRowIsFlagged() throws SQLException {
+    attack(
+        List.of(
+            "CREATE TABLE public.copied (payload jsonb)",
+            "ALTER TABLE public.copied OWNER TO app_migrator",
+            "CREATE RULE copies AS ON INSERT TO public.outbox_event"
+                + " DO ALSO INSERT INTO public.copied VALUES (NEW.payload)"),
+        List.of("DROP RULE copies ON public.outbox_event", "DROP TABLE public.copied"),
+        connection -> {
+          UUID event = new UuidV7Generator(Clock.fixed(NOW, ZoneOffset.UTC)).next();
+          update(
+              connection,
+              "INSERT INTO public.outbox_event (event_id, organization_id, account_id,"
+                  + " environment, envelope_id, sequence, type, payload, created_at)"
+                  + " VALUES (?, ?, ?, 'production', ?, 1, 'envelope.created', ?::jsonb, now())",
+              event,
+              tenant.organizationId(),
+              tenant.accountId(),
+              envelope,
+              EnvelopeFixtures.outboxPayload(
+                  event, "envelope.created", envelope, tenant.accountId()));
+          assertThat(
+                  EnvelopeFixtures.strings(
+                      connection, "SELECT payload ->> 'event_id' FROM public.copied"))
+              .containsExactly(event.toString());
+        },
+        // Sem a regra não há a tabela da cópia
+        "42P01",
+        new Finding("outbox_event", Item.RULE));
+  }
+
+  /** A tabela não tem gatilho na lista, e o rótulo não traz o nome dela. */
+  @Test
+  void aRuleOnATableOutsideTheListIsFlagged() throws SQLException {
+    UUID organization = UUID.randomUUID();
+    attack(
+        List.of("CREATE RULE loses AS ON INSERT TO public.organization DO INSTEAD NOTHING"),
+        List.of("DROP RULE loses ON public.organization"),
+        connection -> {
+          TenantFixtures.createOrganization(connection, organization, "Organização teste", NOW);
+          requireNone(
+              connection, "SELECT 'kept' FROM public.organization WHERE id = ?", organization);
+        },
+        "KEPT",
+        new Finding("other", Item.RULE));
+  }
+
+  private static void requireNone(Connection connection, String sql, Object... parameters)
+      throws SQLException {
+    if (!EnvelopeFixtures.strings(connection, sql, parameters).isEmpty()) {
+      throw new SQLException("the row is in the table", "KEPT");
+    }
+  }
+
+  // Sessão em réplica
+
+  private static final String SET_REPLICA = "SET LOCAL session_replication_role = replica";
+  private static final Finding REPLICA_ROLE = new Finding("none", Item.ROLE);
+
+  /** O que o {@code app_worker} pode pedir e só o gatilho recusa. */
+  private static final Damage CONCLUSIONS_FROM_NOWHERE =
+      connection ->
+          assertThat(
+                  update(
+                      connection,
+                      "UPDATE public.control_run SET conclusions = conclusions + 100"
+                          + " WHERE control = 'anchor_conference'"))
+              .isEqualTo(1);
+
+  /** SQLSTATE do dano na conexão dada, depois dos comandos, tudo desfeito. */
+  private static String damageIn(Connection opened, List<String> statements, Damage damage)
+      throws SQLException {
+    try (opened) {
+      opened.setAutoCommit(false);
+      try {
+        execute(opened, statements);
+        damage.run(opened);
+        return PASSES;
+      } catch (SQLException e) {
+        return e.getSQLState();
+      } finally {
+        opened.rollback();
+      }
+    }
+  }
+
+  private static void superuser(List<String> statements) throws SQLException {
+    try (Connection superuser = database.admin()) {
+      execute(superuser, statements);
+    }
+  }
+
+  private static void roleFlagged(List<String> grant, List<String> undo, Attempt attempt)
+      throws SQLException {
+    assertThat(attempt.run()).as("sem o privilégio").isNotEqualTo(PASSES);
+    assertThat(verify()).as("antes do desvio").isEmpty();
+    try {
+      superuser(grant);
+      assertThat(attempt.run()).as("com o privilégio").isEqualTo(PASSES);
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+    } finally {
+      superuser(undo);
+    }
+    assertThat(verify()).as("desfeito o desvio").isEmpty();
+  }
+
+  /** O dano pela sessão em réplica, com o SQLSTATE dele. */
+  @FunctionalInterface
+  private interface Attempt {
+    String run() throws SQLException;
+  }
+
+  /** Sem superusuário e sem o privilégio, ninguém que conecta põe a própria sessão em réplica. */
+  @Test
+  void neitherTheRolesOfTheApplicationNorTheAdministratorCanSetTheSessionToReplica()
+      throws SQLException {
+    List<String> roles;
+    try (Connection admin = database.admin()) {
+      roles =
+          EnvelopeFixtures.strings(
+              admin,
+              "SELECT rolname FROM pg_roles WHERE rolcanlogin AND starts_with(rolname, 'app_')"
+                  + " ORDER BY rolname");
+    }
+    assertThat(roles)
+        .containsExactly("app_api", "app_ops", "app_seal", "app_validator", "app_worker");
+    for (String role : roles) {
+      try (Connection connection = database.connectAs(role)) {
+        assertThat(
+                EnvelopeFixtures.sqlState(
+                    () -> execute(connection, List.of("SET session_replication_role = replica"))))
+            .as(role)
+            .isEqualTo("42501");
+      }
+    }
+    try (Connection administrator = database.migrationAdministrator()) {
+      assertThat(
+              EnvelopeFixtures.sqlState(
+                  () -> execute(administrator, List.of("SET session_replication_role = replica"))))
+          .isEqualTo("42501");
+    }
+  }
+
+  /** Quem recebe o privilégio, por qual caminho, e os comandos que o {@code app_worker} dá. */
+  static Stream<Arguments> waysToTheParameter() {
+    String set = "GRANT SET ON PARAMETER session_replication_role TO ";
+    String revoke = "REVOKE SET ON PARAMETER session_replication_role FROM ";
+    String holder = "CREATE ROLE replica_holder NOLOGIN";
+    String drop = "DROP ROLE replica_holder";
+    return Stream.of(
+        Arguments.of(
+            "direto",
+            List.of(set + "app_worker"),
+            List.of(revoke + "app_worker"),
+            List.of(SET_REPLICA)),
+        Arguments.of(
+            "a todos", List.of(set + "PUBLIC"), List.of(revoke + "PUBLIC"), List.of(SET_REPLICA)),
+        Arguments.of(
+            "herdado por filiação",
+            List.of(holder, set + "replica_holder", "GRANT replica_holder TO app_worker"),
+            List.of(revoke + "replica_holder", drop),
+            List.of(SET_REPLICA)),
+        Arguments.of(
+            "por filiação sem herança, com SET ROLE",
+            List.of(
+                holder,
+                set + "replica_holder",
+                "GRANT replica_holder TO app_worker WITH INHERIT FALSE, SET TRUE"),
+            List.of(revoke + "replica_holder", drop),
+            List.of("SET LOCAL ROLE replica_holder", SET_REPLICA, "RESET ROLE")),
+        Arguments.of(
+            "superusuário",
+            List.of("ALTER ROLE app_worker SUPERUSER"),
+            List.of("ALTER ROLE app_worker NOSUPERUSER"),
+            List.of(SET_REPLICA)),
+        Arguments.of(
+            "membro de um superusuário",
+            List.of(holder + " SUPERUSER", "GRANT replica_holder TO app_worker"),
+            List.of(drop),
+            List.of("SET LOCAL ROLE replica_holder", SET_REPLICA, "RESET ROLE")));
+  }
+
+  @ParameterizedTest(name = "{0}")
+  @MethodSource("waysToTheParameter")
+  void aRoleOfTheApplicationThatCanSetTheSessionToReplicaIsFlagged(
+      String name, List<String> grant, List<String> undo, List<String> session)
+      throws SQLException {
+    assertThat(damageIn(database.connectAs("app_worker"), List.of(), CONCLUSIONS_FROM_NOWHERE))
+        .as("na sessão comum, o gatilho recusa")
+        .isEqualTo("CR002");
+
+    roleFlagged(
+        grant,
+        undo,
+        () -> damageIn(database.connectAs("app_worker"), session, CONCLUSIONS_FROM_NOWHERE));
+  }
+
+  @Test
+  void theAdministratorThatCanSetTheSessionToReplicaIsFlagged() throws SQLException {
+    String administrator = database.migrationUser();
+
+    roleFlagged(
+        List.of("GRANT SET ON PARAMETER session_replication_role TO " + administrator),
+        List.of("REVOKE SET ON PARAMETER session_replication_role FROM " + administrator),
+        () ->
+            damageIn(
+                database.migrationAdministrator(), List.of(SET_REPLICA), CONCLUSION_IN_THE_FUTURE));
+  }
+
+  /** Outro papel com a posse das tabelas também migra, mesmo sem ser o dono do banco. */
+  @Test
+  void aSecondOwnerOfTheTablesThatIsASuperuserIsFlagged() throws SQLException {
+    assertThat(verify()).as("antes do desvio").isEmpty();
+    try {
+      superuser(
+          List.of("CREATE ROLE second_admin SUPERUSER", "GRANT app_migrator TO second_admin"));
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+    } finally {
+      superuser(List.of("DROP ROLE second_admin"));
+    }
+    assertThat(verify()).as("desfeito o desvio").isEmpty();
+  }
+
+  /** {@code ALTER SYSTEM} não vale na sessão, mas muda o padrão de todas. */
+  @Test
+  void theRightToChangeTheDefaultOfTheParameterIsFlagged() throws SQLException {
+    assertThat(verify()).as("antes do desvio").isEmpty();
+    try {
+      superuser(List.of("GRANT ALTER SYSTEM ON PARAMETER session_replication_role TO app_worker"));
+      assertThat(verify()).containsExactly(REPLICA_ROLE);
+    } finally {
+      superuser(
+          List.of("REVOKE ALTER SYSTEM ON PARAMETER session_replication_role FROM app_worker"));
+    }
+    assertThat(verify()).as("desfeito o desvio").isEmpty();
   }
 
   /** O {@code app_worker} faz a conferência sem poder desligar o que ela confere. */
