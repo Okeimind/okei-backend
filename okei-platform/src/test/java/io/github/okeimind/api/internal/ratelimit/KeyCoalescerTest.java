@@ -126,26 +126,32 @@ class KeyCoalescerTest {
     assertThat(store.order).containsExactly(id(key(22)));
   }
 
-  /** A admissão que falha conta como falha do armazenamento e devolve a vaga. */
+  /**
+   * A admissão que falha conta como falha do armazenamento e devolve a vaga. As duas requisições
+   * levam a mesma admissão: a resposta sai antes de a chave deixar o mapa, e a segunda ainda pode
+   * entrar no grupo da primeira.
+   */
   @Test
   void failingAdmissionIsAStoreFailure() {
     GateStore store = new GateStore();
     store.open.countDown();
     KeyCoalescer coalescer = coalescer(store, 1);
     long deadline = System.nanoTime() + FAR;
+    AtomicInteger checks = new AtomicInteger();
+    BucketAdmission failsOnce =
+        key -> {
+          if (checks.incrementAndGet() == 1) {
+            throw new IllegalStateException("count failed");
+          }
+          return true;
+        };
 
-    assertThat(
-            coalescer.decide(
-                key(21),
-                100,
-                600,
-                deadline,
-                key -> {
-                  throw new IllegalStateException("count failed");
-                }))
+    assertThat(coalescer.decide(key(21), 100, 600, deadline, failsOnce))
         .isEqualTo(new StoreResult.Failed(StoreResult.FailureClass.UNAVAILABLE));
-    assertThat(coalescer.decide(key(21), 100, 600, deadline))
+    assertThat(store.commands.get()).isZero();
+    assertThat(coalescer.decide(key(21), 100, 600, deadline, failsOnce))
         .isInstanceOf(StoreResult.Measured.class);
+    assertThat(checks.get()).isEqualTo(2);
   }
 
   @Test
