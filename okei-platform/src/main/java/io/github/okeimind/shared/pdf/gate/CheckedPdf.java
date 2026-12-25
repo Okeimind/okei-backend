@@ -5,6 +5,7 @@ import io.github.okeimind.shared.pdf.PdfLimits;
 import io.github.okeimind.shared.pdf.PdfRefusedException;
 import java.io.IOException;
 import java.util.List;
+import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.io.IOUtils;
 import org.apache.pdfbox.pdmodel.PDDocument;
@@ -41,6 +42,16 @@ public final class CheckedPdf implements AutoCloseable {
   /** Páginas pelo percurso da árvore ({@link BoundedPdf#pages}). */
   public List<COSDictionary> pages() {
     return document.pages();
+  }
+
+  /**
+   * Valor antigo dos objetos liberados e ainda referenciados, só para a conferência de conteúdo
+   * ativo ({@link BoundedPdf#freedObjects}).
+   *
+   * @throws IllegalStateException se o arquivo não entrou por {@code admit}
+   */
+  public List<COSBase> freedObjects() {
+    return document.freedObjects();
   }
 
   /** Os bytes, para copiar ou resumir um trecho, e não para abrir de novo. */

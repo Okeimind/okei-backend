@@ -68,7 +68,7 @@ A subida também exige que a heap do processo (`-Xmx`) comporte `reserved-heap` 
 | `MALFORMED` | A estrutura não segue o formato, ou só abriria com reparo |
 | `ENCRYPTED` | Há `/Encrypt`, com ou sem senha de abertura; nenhuma senha é tentada |
 | `LIMIT_EXCEEDED` | A leitura passou de um limite |
-| `HIDDEN_OBJECT` | Uma referência aponta para objeto que está no corpo do arquivo e falta na tabela de referências |
+| `HIDDEN_OBJECT` | Uma referência aponta para objeto que está no corpo do arquivo e falta na tabela de referências, ou para objeto que uma revisão liberou |
 | `INTERRUPTED` | A thread que lia foi interrompida |
 
 A `PdfRefusedException` leva só o motivo. A exceção do PDFBox nunca vai junto.
@@ -81,7 +81,7 @@ O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no h
 
 A memória é estimada valor a valor, antes de cada um ser criado. Vetor, dicionário, entrada de dicionário, número, texto, nome, objeto e fluxo somam um custo fixo pelo tipo, e o texto soma também o tamanho. O nome repetido e a referência a um objeto da tabela custam só o lugar que tomam. Os custos ficam no `ValueBudget` e são maiores que o tamanho real medido. O `PdfMemoryEstimateIT` monta, para cada tipo, o arquivo que enche o teto só com ele e o abre com 224 MiB de heap; o mesmo arquivo com uma revisão aberta junto passa com 352 MiB. Os 32 MiB que faltam para o piso são a parte de cada uso nos nomes que esperam a limpeza.
 
-A quantidade de valores e a de objetos só limitam o tempo: quem recusa pelo tamanho é a memória. Use 300.000 objetos em produção; com 100.000, uma tabela marcada de 12.000 linhas seria recusada com 126 MB. Treze milhões de números de um algarismo, o que cabe num arquivo de 25 MB, abrem em menos de 3 segundos.
+A quantidade de valores e a de objetos só limitam o tempo: quem recusa pelo tamanho é a memória. Use 300.000 objetos em produção; com 100.000, uma tabela marcada de 108 mil objetos seria recusada com 126 MB. Treze milhões de números de um algarismo, o que cabe num arquivo de 25 MB, abrem em menos de 3 segundos.
 
 Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`.
 
@@ -96,6 +96,15 @@ O que os limites não cobrem:
 A leitura é estrita e o arquivo é aberto uma vez só. O modo tolerante, padrão do `Loader` do PDFBox, procura no corpo do arquivo o objeto que falta na tabela. Um arquivo pode então passar limpo na leitura estrita e mostrar outro texto, um JavaScript ou um anexo num leitor tolerante. Conferir de um jeito e abrir de outro deixa essa porta aberta; por isso não existe "conferir e abrir de novo".
 
 Pela mesma razão, a referência a um objeto do corpo que falta na tabela é recusada. A referência a um objeto que não existe em lugar nenhum vale nulo, como manda o formato.
+
+O objeto que uma revisão marcou como livre e que outro ainda referencia também vale nulo no formato, mas o PDFBox e outros leitores mostram o conteúdo antigo. O arquivo é recusado com o mesmo motivo quando a referência vem de algo que muda o que se vê, o que se executa ou o que se assina: páginas, anotações e as aparências delas, ações, qualquer entrada do catálogo e, no formulário, tudo menos a lista de campos. O campo de assinatura liberado é recusado sempre. Os objetos de um fluxo de objetos liberado contam como liberados.
+
+Alguns editores deixam essa referência ao apagar um link ou um campo. Por isso ela é aceita, e lida como nulo, quando vem só:
+
+- da árvore de estrutura, inclusive pelo `/SE` de um item do sumário;
+- da lista de um campo que não é de assinatura, no `/Fields` ou no `/Kids`.
+
+Nesses dois casos os leitores divergem, sem mudar o que é desenhado nem o que é assinado. `CheckedPdf.freedObjects` devolve o conteúdo antigo só para a conferência de conteúdo ativo, porque um leitor que siga o objeto antigo executaria a ação dele. O `PdfGateRuleTest` recusa qualquer outro uso.
 
 Também são recusados os arquivos que leitores comuns mostram de formas diferentes:
 
@@ -124,7 +133,19 @@ Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 
 
 O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido e a dos 2 KB finais não recusaram nenhum.
 
-O recusado do navegador é uma tabela marcada para acessibilidade, com 9.300 linhas e 24 MB. Nela cada célula vira dois objetos, e o arquivo passa do teto de memória: seriam 261 MB. O motivo é `LIMIT_EXCEEDED`, e quem responde ao cliente diz que o documento é complexo demais, nunca que o arquivo é inválido. A saída é imprimir sem a marcação de acessibilidade ou dividir o documento. A tabela de 5.600 linhas, com 15 MB, usa 157 dos 160 MB e é aceita; sem a marcação ela usa 0,4 MB, e a de 9.300 linhas tem 1,4 MB e também é aceita.
+O recusado do navegador é uma tabela marcada para acessibilidade, com 24 MB, 159 mil objetos e 4,3 milhões de valores, que ocuparia 261 MB. O motivo é `LIMIT_EXCEEDED`, e quem responde ao cliente diz que o documento é complexo demais, nunca que o arquivo é inválido. A saída é imprimir sem a marcação de acessibilidade ou dividir o documento.
+
+O que pesa é a quantidade de objetos e o tamanho de cada um, e não a de linhas, porque cada produtor marca a tabela de um jeito. Com 8 colunas:
+
+| Tabela marcada | Objetos por linha | Memória por objeto | Total | Resultado |
+|---|---|---|---|---|
+| Navegador, 5.600 linhas | 17 | 1,7 KB | 96 mil objetos, 157 MB | Aceita |
+| Navegador, 9.300 linhas | 17 | 1,7 KB | 159 mil objetos, 261 MB | Recusada |
+| Biblioteca, 12.000 linhas | 9 | 1,2 KB | 108 mil objetos, 126 MB | Aceita |
+
+O navegador escreve dois objetos por célula, e a biblioteca, um. Sem a marcação, a tabela de 5.600 linhas do navegador ocupa 0,4 MB e a de 9.300 ocupa 0,6 MB: as duas são aceitas.
+
+A referência a objeto liberado não apareceu em nenhum desses arquivos. Para medi-la, 43 arquivos foram salvos por duas ferramentas de edição que acrescentam uma revisão, com links, anotações, campos e opções criados ou apagados. Só é recusado o que teve o campo de assinatura apagado.
 
 A digitalização por aplicativo de celular e por scanner de mesa ainda não foi medida, nem o PDF exportado por editor de texto e planilha instalados: falta amostra.
 

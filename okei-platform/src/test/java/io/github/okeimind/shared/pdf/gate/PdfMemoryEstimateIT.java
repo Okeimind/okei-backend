@@ -76,6 +76,39 @@ class PdfMemoryEstimateIT {
     assertThat(GateProcess.run(DOCUMENT, "admit", over)).startsWith("LIMIT_EXCEEDED");
   }
 
+  /** O campo de formulário passa por outro percurso, com coleções próprias. */
+  @Test
+  void aFormFullOfFieldsOpensInTheFloor() throws Exception {
+    byte[] form =
+        new HostilePdfs.Writer()
+            .body()
+            .object(1, "<</Type/Catalog/Pages 2 0 R/AcroForm 4 0 R>>")
+            .object(4, "<</Fields[" + "<<>>".repeat(660_000) + "]>>")
+            .table();
+    Path file = Files.write(directory.resolve("form.pdf"), form);
+
+    assertThat(GateProcess.run(DOCUMENT, "admit", file)).startsWith("opened 1");
+  }
+
+  /** Cada número livre isolado é uma faixa guardada até o fim da leitura da tabela. */
+  @Test
+  void aTableOfScatteredFreeNumbersOpensInTheFloor() throws Exception {
+    for (int count : new int[] {980_000, 1_060_000}) {
+      HostilePdfs.Writer pdf = new HostilePdfs.Writer().body();
+      int previous = pdf.size();
+      pdf.table();
+      int start = pdf.size();
+      StringBuilder rows = new StringBuilder("xref\n");
+      IntStream.range(5, count).forEach(i -> rows.append(2 * i).append(" 1\n0 1 f\n"));
+      pdf.raw(rows + "trailer\n<</Size 9/Root 1 0 R/Prev " + previous + ">>\n");
+      pdf.raw("startxref\n" + start + "\n%%EOF\n");
+      Path file = Files.write(directory.resolve("free.pdf"), pdf.bytes());
+
+      assertThat(GateProcess.run(DOCUMENT, "admit", file))
+          .startsWith(count < 1_000_000 ? "opened 1" : "LIMIT_EXCEEDED");
+    }
+  }
+
   /** O selo e a validação leem uma revisão com o documento aberto: a heap deles é maior. */
   @Test
   void theWorstFileAndItsRevisionNeedTheLargerFloor() throws Exception {

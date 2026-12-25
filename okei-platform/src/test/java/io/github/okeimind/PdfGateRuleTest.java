@@ -77,7 +77,9 @@ class PdfGateRuleTest {
       Map.of(
           PdfUse.class.getName() + ".reopen", List.of("files", "envelopes", "sealing"),
           PdfUse.class.getName() + ".openProduced", List.of("sealing"),
-          PdfIntake.class.getName() + ".inMemory", List.of("validator", "sealing"));
+          PdfIntake.class.getName() + ".inMemory", List.of("validator", "sealing"),
+          CheckedPdf.class.getName() + ".freedObjects", List.of("files"),
+          BoundedPdf.class.getName() + ".freedObjects", List.of());
 
   /** O que cada método entrega aberto, e que quem chama precisa fechar. */
   private static final Map<String, String> OPENED =
@@ -359,6 +361,7 @@ class PdfGateRuleTest {
   void aShortcutOutsideTheListIsRejected() {
     assertOnly(
         onlyTheListedModulesTakeAShortcut(FIXTURES),
+        "envelopes.FreedReader",
         "envelopes.MemoryUpload",
         "envelopes.OwnProduct",
         "validator.PublicReopen");

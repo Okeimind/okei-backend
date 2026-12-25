@@ -1,5 +1,6 @@
 package io.github.okeimind.shared.pdf;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -30,6 +31,7 @@ import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
 import org.apache.pdfbox.pdfparser.PDFObjectStreamParser;
 import org.apache.pdfbox.pdfparser.PDFParser;
 import org.apache.pdfbox.pdfparser.XrefTrailerResolver;
+import org.apache.pdfbox.util.StringUtil;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -101,6 +103,16 @@ final class BoundedPdfParser extends PDFParser {
   /** Bytes que cada possível fluxo de objetos ocupa descomprimido, com o que os filtros guardam. */
   private final Map<Long, Long> expanded = new HashMap<>();
 
+  private final FreeEntries free;
+  private final Set<COSObjectKey> freed = new HashSet<>();
+  private final Map<COSObjectKey, @Nullable COSBase> freedValues = new HashMap<>();
+  private boolean inTable;
+  private long nextRow;
+  private long rowsLeft;
+
+  /** Número da linha da tabela em leitura, até o PDFBox a guardar; o que ele não guarda é livre. */
+  private long unusedRow = -1;
+
   private final ValueBudget budget;
   private long decoded;
   private long buffered;
@@ -116,6 +128,7 @@ final class BoundedPdfParser extends PDFParser {
         new ValueBudget(
             limits,
             (number, generation) -> Integer.valueOf(generation).equals(generations.get(number)));
+    this.free = new FreeEntries(budget);
     this.xrefTrailerResolver = new CountingResolver();
   }
 
@@ -127,6 +140,7 @@ final class BoundedPdfParser extends PDFParser {
     @Override
     public void nextXrefObj(long startBytePos, XRefType type) {
       budget.section();
+      free.section(type == XRefType.STREAM);
       containers.add(new HashSet<>());
       sectionOffsets.add(startBytePos);
       super.nextXrefObj(startBytePos, type);
@@ -139,9 +153,15 @@ final class BoundedPdfParser extends PDFParser {
       if (entries > length) {
         throw ValueBudget.exceeded();
       }
-      if (objects.putIfAbsent(key, containers.size() - 1) == null
-          && objects.size() > limits.objects()) {
-        throw ValueBudget.exceeded();
+      unusedRow = -1;
+      if (objects.putIfAbsent(key, containers.size() - 1) == null) {
+        if (objects.size() > limits.objects()) {
+          throw ValueBudget.exceeded();
+        }
+        if (free.freedLater(key.getNumber())) {
+          budget.freed();
+          freed.add(key);
+        }
       }
       requireOneEntry(key);
       if (offset < 0) {
@@ -166,7 +186,40 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected boolean parseXrefTable(long startByteOffset) throws IOException {
     tableNumbers.clear();
-    return super.parseXrefTable(startByteOffset);
+    inTable = true;
+    rowsLeft = 0;
+    try {
+      return super.parseXrefTable(startByteOffset);
+    } finally {
+      closeRow();
+      inTable = false;
+    }
+  }
+
+  /** Segue a leitura do PDFBox: a linha que não é entrada diz o primeiro número e quantos são. */
+  private void tableLine(String line) {
+    closeRow();
+    String[] parts = StringUtil.splitOnSpace(line);
+    if (rowsLeft > 0) {
+      rowsLeft = parts.length < 3 ? 0 : rowsLeft - 1;
+      if (parts.length >= 3) {
+        unusedRow = nextRow++;
+      }
+    } else if (parts.length == 2) {
+      try {
+        nextRow = Long.parseLong(parts[0]);
+        rowsLeft = Integer.parseInt(parts[1]);
+      } catch (NumberFormatException e) {
+        throw malformed();
+      }
+    }
+  }
+
+  private void closeRow() {
+    if (unusedRow >= 0) {
+      free.inTable(unusedRow);
+      unusedRow = -1;
+    }
   }
 
   private static PdfRefusedException malformed() {
@@ -242,7 +295,11 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected String readLine() throws IOException {
     budget.word(source, this::isEOL);
-    return super.readLine();
+    String line = super.readLine();
+    if (inTable) {
+      tableLine(line);
+    }
+    return line;
   }
 
   // Leitura de objeto
@@ -258,6 +315,47 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected synchronized COSBase parseObjectDynamically(
       COSObjectKey key, boolean requireExistingNotCompressedObj) throws IOException {
+    return isFreed(key) ? null : read(key, () -> parse(key, requireExistingNotCompressedObj));
+  }
+
+  /**
+   * Se a revisão mais nova que fala do número o marcou como livre, ou se liberou o fluxo de objetos
+   * em que ele está. A referência a ele vale nulo, como manda o formato.
+   */
+  boolean isFreed(COSObjectKey key) {
+    if (freed.isEmpty()) {
+      return false;
+    }
+    if (freed.contains(key)) {
+      return true;
+    }
+    Long offset = document.getXrefTable().get(key);
+    return offset != null && offset < 0 && freed.contains(getObjectKey(-offset, 0));
+  }
+
+  /** O valor que o objeto liberado tinha. */
+  synchronized @Nullable COSBase freedValue(COSObjectKey key) {
+    if (!freedValues.containsKey(key)) {
+      Long offset = document.getXrefTable().get(key);
+      freedValues.put(
+          key,
+          offset == null || offset == 0
+              ? null
+              : read(
+                  key,
+                  () ->
+                      offset > 0
+                          ? parseObjectAt(offset, key)
+                          : parseObjectStreamObject(-offset, key)));
+    }
+    return freedValues.get(key);
+  }
+
+  private interface Reading {
+    @Nullable COSBase run() throws IOException;
+  }
+
+  private @Nullable COSBase read(COSObjectKey key, Reading reading) {
     resolving++;
     int outerNesting = nesting;
     nesting = 0;
@@ -265,16 +363,7 @@ final class BoundedPdfParser extends PDFParser {
       if (resolving > limits.depth()) {
         throw ValueBudget.exceeded();
       }
-      Long offset = document.getXrefTable().get(key);
-      COSObject reference = document.getObjectFromPool(key);
-      if (offset == null || offset <= 0 || !reference.isObjectNull()) {
-        return super.parseObjectDynamically(key, requireExistingNotCompressedObj);
-      }
-      COSBase value = parseObjectAt(offset, key);
-      if (value instanceof COSNull) {
-        reference.setToNull();
-      }
-      return value;
+      return reading.run();
     } catch (PdfRefusedException e) {
       throw e;
     } catch (IOException | RuntimeException e) {
@@ -283,6 +372,20 @@ final class BoundedPdfParser extends PDFParser {
       nesting = outerNesting;
       resolving--;
     }
+  }
+
+  private @Nullable COSBase parse(COSObjectKey key, boolean requireExistingNotCompressedObj)
+      throws IOException {
+    Long offset = document.getXrefTable().get(key);
+    COSObject reference = document.getObjectFromPool(key);
+    if (offset == null || offset <= 0 || !reference.isObjectNull()) {
+      return super.parseObjectDynamically(key, requireExistingNotCompressedObj);
+    }
+    COSBase value = parseObjectAt(offset, key);
+    if (value instanceof COSNull) {
+      reference.setToNull();
+    }
+    return value;
   }
 
   private COSBase parseObjectAt(long offset, COSObjectKey key) throws IOException {
@@ -367,7 +470,11 @@ final class BoundedPdfParser extends PDFParser {
   private Map<COSObjectKey, @Nullable COSBase> objectStream(long number) throws IOException {
     Map<COSObjectKey, @Nullable COSBase> content = objectStreams.get(number);
     if (content == null) {
-      COSBase container = document.getObjectFromPool(getObjectKey(number, 0)).getObject();
+      COSObjectKey containerKey = getObjectKey(number, 0);
+      COSBase container =
+          isFreed(containerKey)
+              ? freedValue(containerKey)
+              : document.getObjectFromPool(containerKey).getObject();
       if (!(container instanceof COSStream stream)
           || !GENERAL_FILTERS.containsAll(filtersOf(stream))
           || stream.getInt(COSName.N) > length) {
@@ -546,6 +653,7 @@ final class BoundedPdfParser extends PDFParser {
     measure(stream, filters);
     if (resolving == 0) {
       budget.referenceStream(buffered);
+      readFreeEntries(stream);
     }
     source.seek(position);
     return stream;
@@ -574,13 +682,49 @@ final class BoundedPdfParser extends PDFParser {
       long first = index.getInt(i);
       long count = index.getInt(i + 1);
       counted += count;
-      if (first < 0 || count < 0 || first + count > size) {
+      if (first < 0 || count < 0 || first + count > size || (count == 0 && i > 0)) {
         throw malformed();
       }
       if (counted > length) {
         throw ValueBudget.exceeded();
       }
     }
+  }
+
+  /** O primeiro campo da entrada diz o tipo: zero é livre. Sem ele, toda entrada está em uso. */
+  private void readFreeEntries(COSStream stream) throws IOException {
+    free.beforeStream();
+    COSArray widths = stream.getCOSArray(COSName.W);
+    int type = widths == null ? 0 : widths.getInt(0);
+    if (type < 1) {
+      return;
+    }
+    byte[] row = new byte[type + widths.getInt(1) + Math.max(widths.getInt(2), 0)];
+    COSArray index = stream.getCOSArray(COSName.INDEX);
+    int ranges = index == null ? 1 : index.size() / 2;
+    try (InputStream rows = new BufferedInputStream(stream.createInputStream())) {
+      for (int i = 0; i < ranges; i++) {
+        long first = index == null ? 0 : index.getInt(2 * i);
+        long end = index == null ? stream.getInt(COSName.SIZE) : first + index.getInt(2 * i + 1);
+        for (long number = first; number < end; number++) {
+          if (rows.readNBytes(row, 0, row.length) < row.length) {
+            return;
+          }
+          if (isZero(row, type)) {
+            free.inStream(number);
+          }
+        }
+      }
+    }
+  }
+
+  private static boolean isZero(byte[] row, int length) {
+    for (int i = 0; i < length; i++) {
+      if (row[i] != 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /**

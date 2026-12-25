@@ -76,14 +76,17 @@ class PdfThirdPartyDocsTest {
             "não foi medida",
             "medida parcial",
             "sem a marcação de acessibilidade",
-            "dividir");
+            "dividir",
+            "e não a de linhas");
   }
 
   @Test
   void theStrictReadingItsToleranceAndItsRefusalsAreExplained() {
     assertThat(section("Um documento, uma abertura"))
         .contains("modo tolerante", "falta na tabela", "vale nulo", "`endobj`")
-        .contains("`startxref`", "2 KB", "duas gerações", "fluxo de objetos", "`/Length`");
+        .contains("`startxref`", "2 KB", "duas gerações", "fluxo de objetos", "`/Length`")
+        .contains("marcou como livre", "árvore de estrutura", "`/SE`", "leitores divergem")
+        .contains("campo de assinatura liberado é recusado sempre", "`CheckedPdf.freedObjects`");
     assertThat(section("Memória dos nomes")).contains("pendente", "nunca segue sem a limpeza");
   }
 }

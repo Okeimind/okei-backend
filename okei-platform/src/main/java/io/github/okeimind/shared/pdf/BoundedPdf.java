@@ -5,10 +5,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
-import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.pdfbox.cos.COSArray;
@@ -16,7 +14,6 @@ import org.apache.pdfbox.cos.COSBase;
 import org.apache.pdfbox.cos.COSDictionary;
 import org.apache.pdfbox.cos.COSDocument;
 import org.apache.pdfbox.cos.COSName;
-import org.apache.pdfbox.cos.COSObject;
 import org.apache.pdfbox.cos.COSObjectKey;
 import org.apache.pdfbox.io.RandomAccessRead;
 import org.apache.pdfbox.io.RandomAccessStreamCache.StreamCacheCreateFunction;
@@ -37,6 +34,7 @@ public final class BoundedPdf implements AutoCloseable {
   private final PDDocument document;
   private final RandomAccessRead content;
   private final PdfLimits limits;
+  private @Nullable List<COSBase> freed;
   private final AtomicBoolean closed = new AtomicBoolean();
 
   private BoundedPdf(
@@ -140,8 +138,9 @@ public final class BoundedPdf implements AutoCloseable {
    *
    * <p>Uma referência a objeto que não existe vale nulo, como manda o formato. Se o objeto está no
    * corpo do arquivo e só falta na tabela, o arquivo é recusado: um leitor que procura objetos no
-   * corpo mostraria conteúdo que esta leitura não viu. Também é recusado o número de objeto que
-   * está em dois fluxos de objetos da mesma revisão.
+   * corpo mostraria conteúdo que esta leitura não viu. O objeto que uma revisão liberou e que ainda
+   * é referenciado é recusado pelo mesmo motivo, com as exceções de {@link DocumentWalk}. Também é
+   * recusado o número de objeto que está em dois fluxos de objetos da mesma revisão.
    *
    * @throws PdfRefusedException se o arquivo for recusado
    * @throws IOException se o conteúdo não puder ser lido
@@ -152,9 +151,26 @@ public final class BoundedPdf implements AutoCloseable {
       objects.getObjectFromPool(key).getObject();
     }
     requireEachCompressedNumberOnce();
-    if (ObjectHeaders.anyIn(content, unlistedReferences(objects))) {
+    DocumentWalk walk = new DocumentWalk(parser, objects, limits.depth());
+    walk.run();
+    if (ObjectHeaders.anyIn(content, walk.unlisted())) {
       throw new PdfRefusedException(PdfRefusal.HIDDEN_OBJECT);
     }
+    freed = walk.freed();
+  }
+
+  /**
+   * Valor antigo de cada objeto que uma revisão liberou e que a árvore de estrutura ou um campo
+   * comum ainda referencia. No documento essas referências valem nulo. Só a conferência de conteúdo
+   * ativo usa esta lista, porque um leitor que siga o objeto antigo executaria a ação dele.
+   *
+   * @throws IllegalStateException se o arquivo não passou por {@link #checkWholeFile}
+   */
+  public List<COSBase> freedObjects() {
+    if (freed == null) {
+      throw new IllegalStateException("The whole file has not been checked");
+    }
+    return freed;
   }
 
   /** Aqui a {@link IOException} é do arquivo, e não da leitura dele. */
@@ -163,38 +179,6 @@ public final class BoundedPdf implements AutoCloseable {
       parser.requireEachCompressedNumberOnce();
     } catch (IOException e) {
       throw new PdfRefusedException(PdfRefusal.MALFORMED);
-    }
-  }
-
-  /** Números dos objetos que o documento referencia e a tabela não lista. */
-  private static Set<Long> unlistedReferences(COSDocument objects) {
-    Map<COSObjectKey, Long> table = objects.getXrefTable();
-    Set<Long> unlisted = new HashSet<>();
-    Set<COSBase> seen = Collections.newSetFromMap(new IdentityHashMap<>());
-    Deque<COSBase> pending = new ArrayDeque<>();
-    pending.push(objects.getTrailer());
-    while (!pending.isEmpty()) {
-      COSBase value = pending.pop();
-      if (value instanceof COSObject reference) {
-        if (!table.containsKey(reference.getKey())) {
-          unlisted.add(reference.getKey().getNumber());
-          continue;
-        }
-        value = reference.getObject();
-      }
-      if (value instanceof COSArray array && seen.add(array)) {
-        array.forEach(item -> pushIfContainer(pending, item));
-      } else if (value instanceof COSDictionary dictionary && seen.add(dictionary)) {
-        dictionary.getValues().forEach(item -> pushIfContainer(pending, item));
-      }
-    }
-    return unlisted;
-  }
-
-  /** Só o que leva a outro valor, para a pilha não crescer com os números e os nomes. */
-  private static void pushIfContainer(Deque<COSBase> pending, @Nullable COSBase value) {
-    if (value instanceof COSObject || value instanceof COSArray || value instanceof COSDictionary) {
-      pending.push(value);
     }
   }
 

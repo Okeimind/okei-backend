@@ -45,6 +45,12 @@ final class ValueBudget {
   /** Entrada da tabela de referências, com o objeto que ela cria. */
   private static final int ENTRY = 488;
 
+  /** Faixa de números livres, com o lugar dela nas duas coleções por que passa. */
+  private static final int FREE_RANGE = 160;
+
+  /** Lugar do objeto liberado nas coleções que o guardam. */
+  private static final int FREED = 160;
+
   /** Lugar de um objeto no índice por posição, que só o arquivo sem algum {@code endobj} cria. */
   private static final int OFFSET = 80;
 
@@ -115,6 +121,14 @@ final class ValueBudget {
 
   void offsets(int objects) {
     add((long) objects * OFFSET);
+  }
+
+  void freeRange() {
+    add(FREE_RANGE);
+  }
+
+  void freed() {
+    add(FREED);
   }
 
   void section() {

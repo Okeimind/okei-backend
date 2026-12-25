@@ -206,10 +206,47 @@ public final class HostilePdfs {
       return end(start);
     }
 
+    /** Fecha o arquivo e acrescenta uma revisão cuja tabela só marca os números como livres. */
+    public byte[] freeing(int... numbers) {
+      int previous = out.size();
+      table();
+      int start = out.size();
+      raw("xref\n");
+      for (int number : numbers) {
+        raw(number + " 1\n0000000000 00001 f \n");
+      }
+      raw("trailer\n<</Size " + (offsets.lastKey() + 1) + "/Root 1 0 R/Prev " + previous + ">>\n");
+      return end(start);
+    }
+
+    /** O mesmo com a tabela em fluxo, no primeiro número sem uso. */
+    public byte[] freeingInStream(int number) {
+      int previous = out.size();
+      table();
+      int self = offsets.lastKey() + 1;
+      byte[] rows = new byte[12];
+      rows[6] = 1;
+      for (int i = 0; i < 4; i++) {
+        rows[7 + i] = (byte) (out.size() >>> (24 - 8 * i));
+      }
+      return references(
+          self,
+          "/W[1 4 1]/Index[%d 1 %d 1]/Size %d/Prev %d".formatted(number, self, self + 1, previous),
+          rows);
+    }
+
     /** Escreve bytes que nenhuma tabela aponta. */
     public Writer raw(String text) {
       out.writeBytes(ascii(text));
       return this;
+    }
+
+    public int size() {
+      return out.size();
+    }
+
+    public byte[] bytes() {
+      return out.toByteArray();
     }
 
     public Writer trailer(String entries) {
