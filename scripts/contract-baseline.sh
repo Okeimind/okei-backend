@@ -12,7 +12,8 @@
 # push na main   o ancestral mais próximo, só pelos primeiros pais, que o CI já
 #                comparou: a execução do ci.yml do push dele na main terminou em
 #                success, e cada job de JOBS também. Execução em andamento não
-#                conta. Sem nenhum até CONTRACT_COMPARED_SINCE, vale esse commit
+#                conta. Sem nenhum até CONTRACT_COMPARED_SINCE, vale esse commit.
+#                O push forçado reprova: um verde pode ter saído da história
 # outro push     o commit anterior ou, na branch nova, a main
 #
 # Sai com 1, sem escrever commit nenhum, se a consulta falha, se a resposta não
@@ -114,6 +115,23 @@ compared() {
   done <<<"$JOBS"
 }
 
+# O push forçado tira commits da main, e o que só existia neles deixaria de ser
+# comparado. O evento é o do próprio push também numa nova tentativa, então uma
+# execução antiga é conferida com o commit anterior a ela, e não com a main de hoje.
+refuse_forced_push() {
+  local event before forced
+  event="$(jq -er 'if (.before | type) == "string" and (.forced | type) == "boolean"
+      then [.before, .forced] | @tsv else error("incompleto") end' \
+    "${GITHUB_EVENT_PATH:-}" 2>/dev/null)" ||
+    broken "o evento do push não diz o commit anterior ou se o push foi forçado."
+  IFS=$'\t' read -r before forced <<<"$event"
+  [[ "$before" =~ ^[0-9a-f]{40}$ ]] || broken "o commit anterior do evento não é um SHA."
+  if [ "$forced" = true ] ||
+    ! git merge-base --is-ancestor "$before" "$GITHUB_SHA" 2>/dev/null; then
+    broken "push forçado na main: o commit anterior, $before, saiu da história ou o evento veio como forçado. Antes de outro push, traga-o de volta com git merge $before e envie sem forçar."
+  fi
+}
+
 pushed_to_main() {
   local since="${CONTRACT_COMPARED_SINCE:-}" line commit
   [[ "$since" =~ ^[0-9a-f]{40}$ ]] ||
@@ -123,6 +141,7 @@ pushed_to_main() {
 
   line="$(git rev-list --first-parent "${GITHUB_SHA:-}" -- 2>/dev/null | tail -n +2)" ||
     broken "o commit ${GITHUB_SHA:-} não existe no clone."
+  refuse_forced_push
   grep -qxF -- "$since" <<<"$line" ||
     broken "$since não está entre os primeiros pais de ${GITHUB_SHA:-}. O clone tem o histórico completo?"
   while IFS= read -r commit; do

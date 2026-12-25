@@ -132,7 +132,9 @@ O build compara o contrato e o `docs/api/CHANGELOG.md` da árvore de trabalho, c
 
 No push para a `main`, a referência é o último commit que o CI comparou e deixou verde. O `scripts/contract-baseline.sh` anda pelos primeiros pais do commit enviado e para no primeiro cuja execução do `ci.yml`, a do push na `main`, terminou em `success` com os jobs `Build, licenças e segredos` e `Referência do contrato` também em `success`. Commit vermelho, cancelado, pulado por `[skip ci]` ou com a execução em andamento não serve, e a busca segue para trás. Assim, a quebra de um push que reprovou continua aparecendo no seguinte.
 
-A busca não passa do commit fixado em `CONTRACT_COMPARED_SINCE`, no `ci.yml`, de onde saiu a mudança que ligou a comparação. Antes dele nada foi comparado; sem nenhum verde depois, ele é a referência. Se a API do GitHub falha ou responde pela metade, o job reprova e basta rodá-lo de novo. O merge na `main` precisa manter esse commit entre os primeiros pais: se ele sair dali, o job reprova.
+A busca não passa do commit fixado em `CONTRACT_COMPARED_SINCE`, no `ci.yml`, de onde saiu a mudança que ligou a comparação. Antes dele nada foi comparado; sem nenhum verde depois, ele é a referência. Push forçado na `main` também reprova, porque um commit verde pode ter saído da história e o que só existia nele não seria comparado. Antes de outro push, traga o commit que a mensagem mostra com `git merge` e envie sem forçar. O push seguinte sem esse merge não acusa mais nada.
+
+Se a API do GitHub falha ou responde pela metade, o job reprova e basta rodá-lo de novo. O merge na `main` precisa manter esse commit entre os primeiros pais: se ele sair dali, o job reprova.
 
 Para mudar o contrato:
 

@@ -153,9 +153,14 @@ class ContractBaselineScriptTest {
     env.put("GITHUB_REF", "refs/heads/main");
     env.put("GITHUB_SHA", pushed);
     env.put("GITHUB_BASE_REF", "");
-    env.put("GITHUB_EVENT_PATH", "");
     env.put("CONTRACT_COMPARED_SINCE", since);
     env.putAll(changes);
+    if (!env.containsKey("GITHUB_EVENT_PATH")) {
+      Result parent = run(List.of("git", "rev-parse", env.get("GITHUB_SHA") + "^"), Map.of());
+      env.put(
+          "GITHUB_EVENT_PATH",
+          event(parent.exitCode() == 0 ? parent.output().strip() : before, "false"));
+    }
     Result result =
         run(
             List.of(
@@ -163,6 +168,15 @@ class ContractBaselineScriptTest {
             env);
     assertThat(result.output()).doesNotContain(canary);
     return result;
+  }
+
+  /** Grava o evento do push, com o commit que a branch tinha antes, e devolve o arquivo. */
+  private String event(String previous, String forced) throws IOException {
+    return event("{\"before\": \"%s\", \"forced\": %s}".formatted(previous, forced));
+  }
+
+  private String event(String json) throws IOException {
+    return Files.writeString(temporary.resolve("event.json"), json).toString();
   }
 
   private Result run(List<String> command, Map<String, String> extra) throws Exception {
@@ -366,6 +380,100 @@ class ContractBaselineScriptTest {
 
     assertChosen(second, Map.of("GITHUB_SHA", last));
     assertThat(Files.readString(answers.resolve("calls"))).doesNotContain(merged);
+  }
+
+  /**
+   * Num clone como o do CI, feito depois do push forçado: o commit que a main tinha antes, verde,
+   * não veio, e o verde mais antigo não pode ficar no lugar dele em silêncio.
+   */
+  @Test
+  void aForcedPushThatDroppedTheCommitBeforeItFails() throws Exception {
+    green(first);
+    green(second);
+    green(pushed);
+    Path origin = temporary.resolve("origin.git");
+    git("init", "-q", "--bare", "-b", "main", origin.toString());
+    git("push", "-q", origin.toUri().toString(), "main");
+    git("reset", "-q", "--hard", first);
+    String rewritten = commit("reescrito");
+    git("push", "-q", "--force", origin.toUri().toString(), "main");
+    Path clone = temporary.resolve("clone");
+    git("clone", "-q", origin.toUri().toString(), clone.toString());
+    dir = clone;
+    assertThat(run(List.of("git", "cat-file", "-e", pushed), Map.of()).exitCode()).isNotZero();
+
+    for (String forced : List.of("true", "false")) {
+      assertFails(
+          "push forçado na main: o commit anterior, " + pushed,
+          Map.of("GITHUB_SHA", rewritten, "GITHUB_EVENT_PATH", event(pushed, forced)));
+    }
+    assertThat(
+            choose(Map.of("GITHUB_SHA", rewritten, "GITHUB_EVENT_PATH", event(pushed, "true")))
+                .output())
+        .contains("git merge " + pushed);
+    assertThat(answers.resolve("calls")).doesNotExist();
+  }
+
+  /** O commit anterior ainda está no clone, por outra branch, mas não na história do novo. */
+  @Test
+  void aCommitBeforeThePushOutsideTheHistoryOfTheNewOneFails() throws Exception {
+    green(first);
+    git("branch", "guardada", pushed);
+    git("reset", "-q", "--hard", second);
+    String rewritten = commit("reescrito");
+
+    assertFails(
+        "push forçado na main",
+        Map.of("GITHUB_SHA", rewritten, "GITHUB_EVENT_PATH", event(pushed, "false")));
+  }
+
+  @Test
+  void anEventMarkedAsForcedFailsEvenWhenTheCommitBeforeItIsAnAncestor() throws Exception {
+    green(second);
+
+    assertFails("push forçado na main", Map.of("GITHUB_EVENT_PATH", event(second, "true")));
+  }
+
+  /** Depois do merge que a mensagem pede, o push normal volta a ter referência. */
+  @Test
+  void bringingTheDroppedCommitBackWithAMergeAllowsTheNextPush() throws Exception {
+    green(first);
+    git("reset", "-q", "--hard", first);
+    String rewritten = commit("reescrito");
+    git("merge", "-q", "--no-ff", "-m", "volta", pushed);
+    String merge = git("rev-parse", "HEAD");
+
+    assertChosen(
+        first, Map.of("GITHUB_SHA", merge, "GITHUB_EVENT_PATH", event(rewritten, "false")));
+  }
+
+  /** A main de hoje já andou, até por um push forçado; o evento da execução antiga é o dela. */
+  @Test
+  void aNewAttemptOfAnOldRunIsNotTakenForAForcedPush() throws Exception {
+    green(first);
+    git("update-ref", "refs/remotes/origin/main", pushed);
+
+    assertChosen(first, Map.of("GITHUB_SHA", second, "GITHUB_EVENT_PATH", event(first, "false")));
+  }
+
+  @Test
+  void aPushEventThatDoesNotSayWhatCameBeforeFails() throws Exception {
+    green(second);
+
+    for (String json :
+        List.of(
+            "",
+            "{}",
+            "not json",
+            "{\"before\": \"" + second + "\"}",
+            "{\"before\": \"" + second + "\", \"forced\": null}",
+            "{\"forced\": false}")) {
+      assertFails("o evento do push não diz", Map.of("GITHUB_EVENT_PATH", event(json)));
+    }
+    assertFails("o evento do push não diz", Map.of("GITHUB_EVENT_PATH", ""));
+    assertFails("não é um SHA", Map.of("GITHUB_EVENT_PATH", event("--all", "false")));
+    assertFails(
+        "push forçado na main", Map.of("GITHUB_EVENT_PATH", event("0".repeat(40), "false")));
   }
 
   @Test
