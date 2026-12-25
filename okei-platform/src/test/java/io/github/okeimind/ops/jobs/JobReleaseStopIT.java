@@ -26,6 +26,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.BooleanSupplier;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -187,6 +188,102 @@ class JobReleaseStopIT {
     for (UUID job : left) {
       assertState(job, "pending", 0);
     }
+  }
+
+  /** Na reserva, os que não começaram voltam à fila, e o job em curso ainda termina e grava. */
+  @Test
+  void theJobInProgressFinishesDuringTheReserve() throws Exception {
+    List<Enqueued> batch = enqueue(3);
+    CountDownLatch stopped = new CountDownLatch(1);
+    JobPolling polling = pollingWithALongReserve(store, pool);
+    polling.start();
+    try {
+      assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
+      polling.stop(stopped::countDown);
+      await(() -> store.releases().size() == 2);
+      assertThat(stopped.getCount()).as("a parada espera o job em curso").isEqualTo(1);
+    } finally {
+      proceed.countDown();
+      polling.stop();
+    }
+    assertThat(stopped.await(30, TimeUnit.SECONDS)).isTrue();
+
+    assertThat(handled).hasSize(1);
+    List<UUID> left = left(batch);
+    assertThat(store.releases()).containsExactlyInAnyOrderElementsOf(left);
+    for (Enqueued enqueued : batch) {
+      boolean ran = handled.contains(enqueued.job());
+      assertState(enqueued.job(), ran ? "done" : "pending", ran ? 1 : 0);
+      assertThat(jobs.challenge(enqueued.challenge()).recordedBy()).isEqualTo(ran ? 1 : 0);
+    }
+  }
+
+  /** O job em curso tem a única conexão: a devolução desiste logo, e o lease fica com o resto. */
+  @Test
+  void withoutAFreeConnectionTheJobsWaitForTheLease() throws Exception {
+    List<Enqueued> batch = enqueue(3);
+    CountDownLatch stopped = new CountDownLatch(1);
+    try (HikariDataSource single = jobs.workerPool(1);
+        RunnerLogs captured = RunnerLogs.start()) {
+      CountingStore singleStore = new CountingStore(single);
+      JobPolling polling = pollingWithALongReserve(singleStore, single);
+      polling.start();
+      try {
+        assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
+        polling.stop(stopped::countDown);
+        await(() -> captured.lines().stream().filter(line -> line.contains("failed")).count() == 2);
+      } finally {
+        proceed.countDown();
+        polling.stop();
+      }
+      assertThat(stopped.await(30, TimeUnit.SECONDS)).isTrue();
+      assertThat(singleStore.releases()).isEmpty();
+    }
+
+    assertThat(handled).hasSize(1);
+    assertState(handled.getFirst(), "done", 1);
+    for (UUID job : left(batch)) {
+      assertThat(jobs.job(job).status()).isEqualTo("running");
+      assertThat(jobs.job(job).attempts()).isEqualTo(1);
+    }
+  }
+
+  /** Reserva mais longa que o teste: o que ele espera acontece no começo dela, ou não acontece. */
+  private JobPolling pollingWithALongReserve(CountingStore releasing, HikariDataSource worker) {
+    JobHandler waiting =
+        new JobHandler() {
+          @Override
+          public String type() {
+            return type;
+          }
+
+          @Override
+          public void handle(Job job) throws Exception {
+            handled.add(job.id());
+            new JdbcTemplate(worker)
+                .update(
+                    "UPDATE phases_test.challenge"
+                        + " SET recorded_by = coalesce(recorded_by, 0) + 1 WHERE id = ?",
+                    job.payload().uuid("challengeId"));
+            working.countDown();
+            assertThat(proceed.await(60, TimeUnit.SECONDS)).isTrue();
+          }
+        };
+    Duration reserve = Duration.ofSeconds(60);
+    return JobLoops.polling(
+        PhasedJobs.runner(releasing, worker, List.of(waiting)),
+        Duration.ofMillis(20),
+        reserve.plusMillis(300),
+        reserve,
+        System::nanoTime);
+  }
+
+  private static void await(BooleanSupplier condition) throws InterruptedException {
+    long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
+    while (!condition.getAsBoolean() && System.nanoTime() < giveUp) {
+      Thread.sleep(10);
+    }
+    assertThat(condition.getAsBoolean()).isTrue();
   }
 
   /**

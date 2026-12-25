@@ -131,6 +131,35 @@ class JobRunnerStopIT {
     }
   }
 
+  /** A reserva não encurta o job de três fases: ele a atravessa, termina e grava. */
+  @Test
+  void theThreePhaseJobInProgressCrossesTheReserve() throws Exception {
+    UUID job = enqueue(NEXT, 1).getFirst();
+    Duration reserve = Duration.ofSeconds(60);
+    JobPolling polling =
+        JobLoops.polling(
+            PhasedJobs.runner(pool, List.of(phased(NEXT))),
+            Duration.ofMillis(20),
+            reserve.plusMillis(200),
+            reserve,
+            System::nanoTime);
+    CountDownLatch stopped = new CountDownLatch(1);
+    polling.start();
+    try {
+      assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
+      polling.stop(stopped::countDown);
+      assertThat(stopped.await(1, TimeUnit.SECONDS)).as("já dentro da reserva").isFalse();
+    } finally {
+      release.countDown();
+      polling.stop();
+    }
+    assertThat(stopped.await(30, TimeUnit.SECONDS)).isTrue();
+
+    assertThat(handled).containsExactly(job);
+    assertThat(jobs.job(job).status()).isEqualTo("done");
+    assertThat(jobs.job(job).attempts()).isEqualTo(1);
+  }
+
   /** O tipo seguinte, em cada modo, não é reivindicado depois do pedido de parada. */
   @ParameterizedTest(name = "tipo seguinte em três fases: {0}")
   @ValueSource(booleans = {false, true})
