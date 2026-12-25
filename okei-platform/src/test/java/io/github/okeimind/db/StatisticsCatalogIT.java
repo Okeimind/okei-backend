@@ -54,6 +54,8 @@ class StatisticsCatalogIT {
           "idempotency_record.idempotency_key_sha256",
           "idempotency_record.request_sha256",
           "job.lease_token",
+          "notification.masked_destination",
+          "notification.provider_message_id",
           "operator.display_name",
           "outbox_event.payload",
           "rate_limit_bucket.key_hmac",
@@ -80,7 +82,11 @@ class StatisticsCatalogIT {
   /** Colunas da regra que não seguem um nome da lista acima. */
   private static final List<String> RULE_COLUMNS_BY_NAME =
       List.of(
-          "audit_event.payload", "document.name", "operator.display_name", "outbox_event.payload");
+          "audit_event.payload",
+          "document.name",
+          "notification.provider_message_id",
+          "operator.display_name",
+          "outbox_event.payload");
 
   /** Colunas com nome da regra que não são da regra, cada uma com o motivo. */
   private static final Map<String, String> NAMES_OUTSIDE_THE_RULE =
@@ -129,6 +135,9 @@ class StatisticsCatalogIT {
         runningJob(admin, organization, account);
       }
       UUID envelope = envelope(admin, organization, account);
+      if (hasTable(admin, "notification")) {
+        notification(admin, envelope);
+      }
       if (hasTable(admin, "audit_event")) {
         trail(admin, organization, account, envelope);
       }
@@ -303,6 +312,24 @@ class StatisticsCatalogIT {
               + account
               + "\", \"channel\": \"email\", \"masked_destination\": \"c***@example.com\"}");
       statement.executeUpdate();
+    }
+  }
+
+  /** Uma notificação enviada ao signatário do envelope, com destino e identificador distintos. */
+  private static void notification(Connection admin, UUID envelope) throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "INSERT INTO public.notification (id, organization_id, account_id, environment,"
+                + " signer_id, channel, type, masked_destination, status, provider,"
+                + " provider_message_id, status_at)"
+                + " SELECT ?, organization_id, account_id, environment, id, 'email', 'otp', ?,"
+                + " 'sent', 'local_sink', ?, now() FROM public.signer WHERE envelope_id = ?")) {
+      UUID id = UUID.randomUUID();
+      statement.setObject(1, id);
+      statement.setString(2, id.toString().charAt(0) + "***@***.com");
+      statement.setString(3, id.toString());
+      statement.setObject(4, envelope);
+      assertThat(statement.executeUpdate()).isEqualTo(1);
     }
   }
 

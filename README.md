@@ -436,7 +436,7 @@ OKEI_ENVIRONMENT=production java -jar okei-platform/target/okei-platform-0.1.0-S
   --spring.profiles.active=api
 ```
 
-Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda; sem ela, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
+Toda subida precisa de `okei.environment` (variável `OKEI_ENVIRONMENT`), que diz onde a aplicação roda: `local`, `test`, `integration`, `staging` ou `production`, exatamente assim. Sem ela, ou com outro nome, a aplicação não sobe em nenhum perfil. Nenhum `application*.yml` do artefato define a propriedade: o valor vem do comando de execução ou da implantação.
 
 | Perfil | Papel |
 |---|---|
@@ -483,7 +483,9 @@ A `V22__operator_and_ops_role.sql` cria a tabela `operator`, dos operadores da p
 
 A `V23__control_run.sql` cria a tabela `control_run`, sem tenant, com a última conclusão da conferência diária da âncora, por ambiente, e do verificador de destruição de chave. O instante é da hora do banco, posto por um gatilho que recusa o de quem grava; só o `app_worker` a lê e grava. Na subida, o `worker` tira dela a idade dos dois controles e agenda a primeira rodada pelo tempo que falta. O guia está em `docs/dev/anchor.md`.
 
-O `worker` confere na subida e uma vez por dia se os 25 gatilhos de `public`, as funções deles e as que elas chamam ainda são os das migrações, contra uma lista fixa, só pelo catálogo. Confere também que nenhuma tabela de `public` tem regra e que nenhum papel da aplicação, nem quem migra, pode pôr a sessão em `replica`. Fora do modo local, ele não sobe sem essa conferência. O desvio sai no log e na métrica com a tabela e o item. A migração que cria ou muda um gatilho muda a lista no mesmo commit. O que é conferido, como mudar a lista e o que escapa estão em `docs/dev/gatilhos-do-banco.md`.
+A `V24__notification.sql` cria a tabela `notification`, de tenant, com RLS forçada, uma linha por envio de e-mail ou SMS com resultado do provedor, presa ao signatário por chave composta. O destino fica só mascarado, sem estatística do planejador, como o identificador da mensagem no provedor. O `app_worker` só insere; o `app_api` só lê, sem as colunas do provedor. O guia está em `docs/dev/notificacoes.md`.
+
+O `worker` confere na subida e uma vez por dia se os 26 gatilhos de `public`, as funções deles e as que elas chamam ainda são os das migrações, contra uma lista fixa, só pelo catálogo. Confere também que nenhuma tabela de `public` tem regra e que nenhum papel da aplicação, nem quem migra, pode pôr a sessão em `replica`. Fora do modo local, ele não sobe sem essa conferência. O desvio sai no log e na métrica com a tabela e o item. A migração que cria ou muda um gatilho muda a lista no mesmo commit. O que é conferido, como mudar a lista e o que escapa estão em `docs/dev/gatilhos-do-banco.md`.
 
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
@@ -504,6 +506,7 @@ Os testes com banco abaixo guardam o isolamento:
 | `StatisticsCatalogIT` | Cada coluna da lista fixa da regra de estatísticas tem estatística 0, a lista é exatamente o conjunto de colunas com estatística 0 e nenhuma coluna com nome da regra fica fora dela; depois de `ANALYZE`, `pg_stats` não tem amostra de nenhuma delas, a amostra que existia antes da regra some, e cada papel de runtime vê zero linhas das tabelas de tenant, com uma tabela sem RLS como controle. |
 | `TenantJobIT` | O job roda no escopo `account` dele e não vê conta irmã nem outra organização; jobs em sequência na mesma conexão e thread não herdam contexto, nem depois de exceção do tratador; job com ambiente inválido não chega ao tratador; a reivindicação roda sem contexto. |
 | `SchemaConstraintsIT` | Colunas, tipos, índices únicos e de consulta e `CHECK` das tabelas do envelope, de `idempotency_record` e de `outbox_event` contra listas fixas, com isca e controle; colunas de texto permitidas; nenhuma coluna de corpo nem de estado no registro; a mesma chave em produção e no sandbox; trio de tenant incoerente recusado pela chave; colunas sensíveis sem estatística; falha de gravação sem a linha na exceção nem no log. |
+| `NotificationSchemaIT` | Colunas e grants de `notification` contra listas fixas; pelo papel real, a linha que não começa em `sent` ou `failed`, o destino sem máscara, o identificador do provedor repetido, o signatário de outra conta e a leitura, a mudança e a remoção pelos papéis que não as têm são recusados. |
 | `IdempotencyAttackIT` | Como `app_api`, por SQL direto, o escopo `account` vê só os registros da conta, o `org` os da organização no ambiente, a gravação com outro dono ou tenant é recusada, o `UPDATE` é recusado e o `DELETE` de outro tenant não apaga nada; os ataques por HTTP estão em "Idempotência". |
 | `EnvelopeTenantIsolationIT` | Linhas criadas pelos repositórios no `TenantContext`; `app_api` e `app_worker` na conta irmã, em outra organização e em `sandbox` não leem, não mudam, não apagam e não gravam as linhas da conta. |
 | `EnvelopeTransitionIT` | Todos os pares das quatro máquinas por `UPDATE` direto; instantes incoerentes recusados; 16 transações concorrentes de cancelamento e conclusão por rodada, 200 rodadas, três execuções, com um vencedor por rodada. |
@@ -531,12 +534,19 @@ A fila só liga quando a aplicação tem `DataSource`. O laço e as tarefas reco
 | `okei.jobs.lease` | `5m` | Reserva de um job reivindicado; vencida, o job volta à fila |
 | `okei.jobs.batch-size` | `10` | Jobs reivindicados por vez, por tipo; no modo de três fases, um por vez, até esse total por volta |
 | `okei.jobs.poll-interval` | `1s` | Espera entre buscas quando a fila esvazia |
+| `spring.lifecycle.timeout-per-shutdown-phase` | `60s` no `worker` | Prazo da parada: o laço não reivindica mais e termina nele o que já reivindicou |
 | `okei.jobs.backoff-base` | `10s` | Espera depois da primeira falha; dobra a cada nova falha |
 | `okei.jobs.backoff-max` | `1h` | Teto da espera, de até 1 dia (o teto da `reschedule_job`) |
 | `okei.jobs.backoff-jitter` | `0.2` | Fração da espera sorteada para baixo |
 | `okei.jobs.max-attempts` | `8` | Tentativas antes do estado `failed` |
 
 O `JobQueueIT` cria a organização e a conta de cada tenant antes dos jobs, porque `job` referencia `account`, e confere 4 workers concorrentes com 1.000 jobs sem duplicar nenhum, o retorno do job depois do lease, que o worker de lease vencido não conclui, não reagenda nem encerra como falha a tentativa seguinte (a cerca é o token de lease), que o token não aparece no log da fila, no `last_error` nem no payload, o backoff até o limite de tentativas, a tarefa recorrente com duas instâncias e as permissões da tabela e da função.
+
+O laço percorre os tipos numa ordem fixa, com o envio do código de uso único em primeiro. A ordem não interrompe um job que já começou.
+
+## Notificações
+
+O módulo `notifications` manda o código de uso único por e-mail e SMS pela `NotificationPort`, num job de três fases do papel `worker`. Não há provedor real: no modo local, os sinks entregam ao Mailpit; com `okei.environment=integration` e `okei.notifications.integration-sink.enabled=true`, o sink entrega na caixa de teste do ambiente. O SMS não leva link, e nenhuma mensagem tem imagem remota nem rastreador. O destino e o código não vão para log, métrica nem exceção. Enquanto a porta ou a fonte de conteúdo não existe, o `worker` avisa na subida e o gauge `okei.notifications.handler.registered` fica em 0. O guia é `docs/dev/notificacoes.md`.
 
 ## Storage de objetos
 

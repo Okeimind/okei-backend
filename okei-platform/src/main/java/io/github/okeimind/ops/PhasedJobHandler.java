@@ -53,8 +53,8 @@ public non-sealed interface PhasedJobHandler<V, R> extends TypedJobHandler {
   }
 
   /**
-   * Prazo máximo de {@link #call}, somados os prazos do cliente que ela usa. Quem o faz valer é o
-   * cliente; aqui ele entra na conta do lease.
+   * Prazo de {@link #call}, somados os prazos do cliente que ela usa. Quem o faz valer é o cliente;
+   * aqui ele entra na conta do lease. Com prazo só por leitura, uma resposta lenta passa da soma.
    */
   Duration callDeadline();
 

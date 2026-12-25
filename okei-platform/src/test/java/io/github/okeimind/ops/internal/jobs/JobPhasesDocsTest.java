@@ -71,7 +71,8 @@ class JobPhasesDocsTest {
     assertThat(section(guide, "O lease e a soma dos prazos"))
         .contains("`prepareDeadline()`", "`callDeadline()`", "`applyDeadline()`")
         .contains("`okei.jobs.lease`", "maior que a soma dos três", "a aplicação não sobe")
-        .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez");
+        .contains("o `JobRunner` não interrompe a chamada", "reivindicados um por vez")
+        .contains("só é um teto se o cliente tiver prazo total");
   }
 
   @Test
@@ -80,11 +81,38 @@ class JobPhasesDocsTest {
         .contains("uma thread só na instância, para todos os tipos");
   }
 
+  @Test
+  void theOneTimeCodeComesFirstOnlyBetweenPasses() {
+    assertThat(section(guide, "A ordem dos tipos"))
+        .contains("primeiro `notifications.send_otp`", "ordem alfabética", "`JobTypeOrder`")
+        .contains("A ordem vale entre passadas", "espera esse job e o resto do lote dele")
+        .contains("Não há concorrência por tipo");
+  }
+
+  @Test
+  void theStopFinishesWhatFitsAndSaysWhatLosesTheAttempt() {
+    assertThat(section(guide, "A parada do worker"))
+        .contains("não reivindica mais nada, nos dois modos")
+        .contains("`spring.lifecycle.timeout-per-shutdown-phase`", "60 s")
+        .contains("ficam com o lease até vencer e perdem a tentativa")
+        .contains("continuam `pending`, sem lease")
+        .contains("sem gastar a tentativa não existe nesta versão");
+  }
+
   /** Sem queda, a ordem de chegada dos dois valores não diz qual deles vale. */
   @Test
   void validValueMayArriveBeforeTheOtherOne() {
     assertThat(section(guide, "O que acontece depois de uma queda"))
         .contains("também acontece sem queda", "pode chegar antes do que não vale");
+  }
+
+  /** O pior caso, com o limite, e a entrega repetida pela resposta que se perdeu. */
+  @Test
+  void everyAttemptMayDeliverAnotherValue() {
+    assertThat(section(guide, "O que acontece depois de uma queda"))
+        .contains("tantas entregas quantas tentativas", "Só o último valor vale")
+        .contains("o menor entre `okei.jobs.max-attempts`, de 8 se nada o mudar")
+        .contains("a resposta do serviço se perder depois de ele aceitar a chamada");
   }
 
   @Test

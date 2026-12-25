@@ -1,6 +1,10 @@
 package io.github.okeimind.ops.internal.jobs;
 
 import java.time.Duration;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.function.LongSupplier;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.SmartLifecycle;
@@ -10,6 +14,9 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * Laço da fila num agendador próprio, de um thread, separado do agendador do Spring que roda as
  * tarefas recorrentes. Com a fila cheia o {@link JobRunner#drain} emenda lotes, e as tarefas
  * recorrentes não esperam por ele.
+ *
+ * <p>Na parada, o laço para de reivindicar e tem o prazo da fase do ciclo de vida para terminar o
+ * que já reivindicou. O job que passa do prazo é interrompido, e o lease o devolve à fila.
  *
  * <p>O agendador não é bean: um {@code TaskScheduler} no contexto tomaria o lugar do agendador das
  * tarefas {@code @Scheduled}.
@@ -22,42 +29,107 @@ public class JobPolling implements SmartLifecycle {
 
   private final JobRunner runner;
   private final Duration pollInterval;
-  private ThreadPoolTaskScheduler scheduler;
+  private final Duration stopDeadline;
+  private final LongSupplier nanoTime;
+  private @Nullable Loop loop;
 
-  public JobPolling(JobRunner runner, Duration pollInterval) {
+  /**
+   * @param stopDeadline prazo da parada, o mesmo da fase do ciclo de vida
+   */
+  public JobPolling(JobRunner runner, Duration pollInterval, Duration stopDeadline) {
+    this(runner, pollInterval, stopDeadline, System::nanoTime);
+  }
+
+  /**
+   * @param nanoTime relógio monotônico que decide se um job do lote ainda começa
+   */
+  public JobPolling(
+      JobRunner runner, Duration pollInterval, Duration stopDeadline, LongSupplier nanoTime) {
     this.runner = runner;
     this.pollInterval = pollInterval;
+    this.stopDeadline = stopDeadline;
+    this.nanoTime = nanoTime;
   }
+
+  private record Loop(ScheduledExecutorService executor, JobStop stop) {}
 
   @Override
   public synchronized void start() {
-    if (scheduler != null) {
+    if (loop != null) {
       return;
     }
+    JobStop stop = new JobStop(stopDeadline, nanoTime);
     ThreadPoolTaskScheduler created = new ThreadPoolTaskScheduler();
     created.setPoolSize(1);
     created.setThreadNamePrefix(THREAD_PREFIX);
     created.initialize();
-    created.scheduleWithFixedDelay(this::drain, pollInterval);
-    scheduler = created;
+    created.scheduleWithFixedDelay(() -> drain(stop), pollInterval);
+    loop = new Loop(created.getScheduledExecutor(), stop);
   }
 
+  /** Para o laço e espera o que ele já reivindicou, até o prazo. */
   @Override
-  public synchronized void stop() {
-    if (scheduler != null) {
-      scheduler.shutdown();
-      scheduler = null;
+  public void stop() {
+    Loop stopping = requestStop();
+    if (stopping != null) {
+      awaitEnd(stopping);
     }
+  }
+
+  /** Como {@link #stop()}, sem prender os outros beans da mesma fase durante a espera. */
+  @Override
+  public void stop(Runnable callback) {
+    Loop stopping = requestStop();
+    if (stopping == null) {
+      callback.run();
+      return;
+    }
+    Thread.ofPlatform()
+        .name(THREAD_PREFIX + "stop")
+        .start(() -> {
+          try {
+            awaitEnd(stopping);
+          } finally {
+            callback.run();
+          }
+        });
   }
 
   @Override
   public synchronized boolean isRunning() {
-    return scheduler != null;
+    return loop != null;
   }
 
-  private void drain() {
+  Duration stopDeadline() {
+    return stopDeadline;
+  }
+
+  private synchronized @Nullable Loop requestStop() {
+    Loop stopping = loop;
+    if (stopping != null) {
+      stopping.stop().request();
+      // Sem interrupção: o job em curso segue, e a próxima volta do laço é cancelada.
+      stopping.executor().shutdown();
+      loop = null;
+    }
+    return stopping;
+  }
+
+  private void awaitEnd(Loop stopping) {
     try {
-      runner.drain();
+      if (!stopping.executor().awaitTermination(stopDeadline.toMillis(), TimeUnit.MILLISECONDS)) {
+        LOG.warn("job polling did not finish within the shutdown deadline");
+        stopping.executor().shutdownNow();
+      }
+    } catch (InterruptedException e) {
+      stopping.executor().shutdownNow();
+      Thread.currentThread().interrupt();
+    }
+  }
+
+  private void drain(JobStop stop) {
+    try {
+      runner.drain(stop);
     } catch (RuntimeException e) {
       // A próxima volta do laço tenta de novo; só a classe vai para o log.
       LOG.error("job polling failed: {}", e.getClass().getName());

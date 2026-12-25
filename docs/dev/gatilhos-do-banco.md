@@ -6,13 +6,14 @@ O `worker` confere em execução se essas definições ainda são as das migraç
 
 ## O que é conferido
 
-A lista fixa está em `MainTriggers`: 25 gatilhos em 14 tabelas de `public`, com 17 funções. Dessas, 16 são executadas pelos gatilhos, e a `status_transition_allowed` é chamada pelas guardas de `envelope`, `document`, `signer` e `signing_link`.
+A lista fixa está em `MainTriggers`: 26 gatilhos em 15 tabelas de `public`, com 18 funções. Dessas, 17 são executadas pelos gatilhos, e a `status_transition_allowed` é chamada pelas guardas de `envelope`, `document`, `signer` e `signing_link`.
 
 | Tabelas | O que os gatilhos impõem |
 |---|---|
 | `envelope`, `document`, `signer`, `signing_link`, `signature_field`, `file` | Máquinas de estado e imutabilidade (`docs/dev/envelopes.md`) |
 | `audit_event`, `audit_chain` | Trilha encadeada e só de acréscimo (`docs/dev/audit.md`) |
 | `audit_checkpoint`, `audit_checkpoint_leaf`, `audit_anchor_halt`, `audit_anchor_halt_ack` | Checkpoint e parada da âncora só de acréscimo (`docs/dev/anchor.md`) |
+| `notification` | A linha nasce enviada ou recusada, e nunca já expurgada (`docs/dev/tenant-isolation.md`) |
 | `outbox_event` | Evento de trilha correspondente (`docs/dev/outbox.md`) |
 | `control_run` | Hora do banco e nenhuma remoção (`docs/dev/anchor.md`) |
 
@@ -35,7 +36,7 @@ Fora do modo local, o `worker` não sobe sem a conferência. Ela não é configu
 
 | Métrica | Tipo | Rótulos |
 |---|---|---|
-| `okei.main.trigger.guard.findings` | gauge | `table` e `item`: `trigger`, `trigger_function` e `rule` em cada uma das 14 tabelas, `rule` em `other` e `role` em `none`; 1 com desvio, 0 sem ele; a série não existe antes da primeira conferência concluída |
+| `okei.main.trigger.guard.findings` | gauge | `table` e `item`: `trigger`, `trigger_function` e `rule` em cada uma das 15 tabelas, `rule` em `other` e `role` em `none`; 1 com desvio, 0 sem ele; a série não existe antes da primeira conferência concluída |
 | `okei.main.trigger.guard.failures` | contador | nenhum; rodadas em que alguma leitura falhou |
 | `okei.main.trigger.guard.last.success` | gauge | nenhum; instante da última conferência concluída, com ou sem achado |
 
@@ -115,6 +116,7 @@ Quem faz isso é o dono das tabelas ou o administrador, que também reescreve as
 | `audit_event`, `audit_chain`, `audit_checkpoint`, `audit_checkpoint_leaf` | A verificação completa contra a WORM (`WormVerifier`, em `docs/dev/anchor.md`). Ela recalcula o hash de cada evento, compara com a folha do checkpoint e compara o checkpoint com o objeto da WORM. Vale para o evento coberto por um checkpoint. O gravado depois do último pode ser trocado sem deixar sinal até o checkpoint seguinte, e a janela é de até 5 minutos com a âncora funcionando |
 | `audit_anchor_halt`, `audit_anchor_halt_ack` | Nada acusa a parada apagada ou o reconhecimento falso. Enquanto a divergência de conteúdo existir, a conferência diária da âncora grava a parada de novo |
 | `envelope`, `document`, `signer`, `signing_link`, `signature_field`, `file` | Nada. Nenhum job compara o estado com a trilha |
+| `notification` | Nada. Nenhum job compara a linha com a trilha nem com o provedor |
 | `outbox_event` | Nada. A entrega que confere o evento da trilha antes de cada envio ainda não existe |
 | `control_run` | Nada. O dado falso só afeta o alerta de idade dos controles |
 

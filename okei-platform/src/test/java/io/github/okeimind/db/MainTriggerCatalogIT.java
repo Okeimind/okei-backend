@@ -119,7 +119,7 @@ class MainTriggerCatalogIT {
 
   @Test
   void everyTriggerOfTheMigratedDatabaseIsInAListAndNoEntryIsLeftOver() throws SQLException {
-    assertThat(MainTriggerExpectations.names()).hasSize(25);
+    assertThat(MainTriggerExpectations.names()).hasSize(26);
     assertThat(problems(MainTriggerExpectations.names(), EXCEPTIONS)).isEmpty();
   }
 
@@ -232,7 +232,7 @@ class MainTriggerCatalogIT {
 
   @Test
   void everyFunctionCalledByTheTriggerFunctionsIsInTheListAndNoneIsLeftOver() throws SQLException {
-    assertThat(MainTriggerExpectations.functionNames()).hasSize(17);
+    assertThat(MainTriggerExpectations.functionNames()).hasSize(18);
     assertThat(callProblems(MainTriggerExpectations.functionNames())).isEmpty();
   }
 

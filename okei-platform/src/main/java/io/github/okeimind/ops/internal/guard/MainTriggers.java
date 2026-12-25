@@ -76,6 +76,9 @@ public final class MainTriggers {
               ROW_INSERT,
               "signature_field_insert_guard"),
           trigger("file", "file_guard", "BEFORE ROW UPDATE", "file_guard"),
+          // Notificações
+          trigger(
+              "notification", "notification_insert_guard", ROW_INSERT, "notification_insert_guard"),
           // Trilha encadeada
           trigger("audit_event", "audit_event_immutable", ROW_CHANGE, "audit_event_immutable"),
           trigger(
@@ -195,6 +198,9 @@ public final class MainTriggers {
           function(
               "control_run_no_removal",
               "9b17b9421f49e6a9bb1b178b3b35b3e6c81b4f1087b385307e3c625b6e2249ae"),
+          function(
+              "notification_insert_guard",
+              "97e67051d79fb34dc690dd9f3e956456e1cf9cb4f625a171a98793eb7002ca55"),
           // Chamada pelas funções dos gatilhos
           called(
               "status_transition_allowed(text, text, text)",

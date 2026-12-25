@@ -266,8 +266,8 @@ class LocalEnvironmentIT {
   /**
    * O {@code worker} reivindica, roda e conclui um job enfileirado pelo {@code app_api}, o único
    * papel que grava na fila, sem nenhuma troca de usuário no teste. O laço da fila roda já na
-   * subida, em outra thread, e pode pegar o job antes do {@code drain} daqui: o teste espera o job
-   * terminar.
+   * subida, em outra thread, e pode pegar o job antes do {@code runOnce} daqui: o teste espera o
+   * job terminar.
    */
   @Test
   void workerProcessesAJobAsItsOwnDatabaseUser() throws Exception {
@@ -282,7 +282,7 @@ class LocalEnvironmentIT {
     enqueueAsTheApi(job, organization, account);
 
     try (ConfigurableApplicationContext worker = start("worker", CurrentUserHandler.class)) {
-      worker.getBean(JobRunner.class).drain();
+      worker.getBean(JobRunner.class).runOnce();
 
       assertThat(finalStatus(job)).isEqualTo("done");
       assertThat(worker.getBean(CurrentUserHandler.class).users).containsEntry(job, "app_worker");

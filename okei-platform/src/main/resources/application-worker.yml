@@ -1,6 +1,9 @@
 spring:
   config:
     import: classpath:application-keystore.yml
+  # Prazo da parada: o laço da fila termina nele o que já reivindicou.
+  lifecycle:
+    timeout-per-shutdown-phase: 60s
 
 okei:
   role: worker

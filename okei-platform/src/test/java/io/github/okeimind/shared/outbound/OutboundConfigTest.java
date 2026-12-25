@@ -201,7 +201,7 @@ class OutboundConfigTest {
     "api, production, true",
     "seal, production, true",
     "validator, production, true",
-    "worker, sandbox, true",
+    "worker, staging, true",
     "worker, production, TRUE",
     "worker, production, on",
     "worker, production, yes",

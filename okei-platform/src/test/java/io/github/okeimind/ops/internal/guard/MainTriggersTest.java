@@ -12,14 +12,14 @@ class MainTriggersTest {
 
   @Test
   void theListOfTheCodeIsTheListOfTheTest() {
-    assertThat(MainTriggerExpectations.triggers()).hasSize(25).doesNotHaveDuplicates();
+    assertThat(MainTriggerExpectations.triggers()).hasSize(26).doesNotHaveDuplicates();
     assertThat(byName(MainTriggers.TRIGGERS)).isEqualTo(byName(MainTriggerExpectations.triggers()));
-    assertThat(MainTriggers.TRIGGERS).hasSize(25);
+    assertThat(MainTriggers.TRIGGERS).hasSize(26);
   }
 
   @Test
   void theFunctionsOfTheCodeAreTheFunctionsOfTheTest() {
-    assertThat(MainTriggerExpectations.functions()).hasSize(17).doesNotHaveDuplicates();
+    assertThat(MainTriggerExpectations.functions()).hasSize(18).doesNotHaveDuplicates();
     assertThat(MainTriggers.FUNCTIONS)
         .containsExactlyInAnyOrderElementsOf(MainTriggerExpectations.functions());
   }
