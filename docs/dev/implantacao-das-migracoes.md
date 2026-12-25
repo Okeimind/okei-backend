@@ -317,7 +317,7 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 | `role <papel> is a member of <outro>` | A concessão a mais veio do administrador, ou de quem usou a credencial dele. Descobrir quem a deu e por quê, revogar como em "Quem concedeu uma filiação" e subir de novo. Sem explicação, seguir "Suspeita de vazamento da credencial". |
 | `role <papel> has the attribute <atributo>` | O mesmo, com `ALTER ROLE <papel> NO<atributo>`. |
 | `owner role <dono> is a member of <outro>` ou `owner role <dono> has the attribute <atributo>` | O mesmo das duas linhas acima, no papel dono. |
-| `owner role app_bootstrap lacks the attribute BYPASSRLS` | Descobrir quem o tirou e dar de novo, com `ALTER ROLE app_bootstrap BYPASSRLS`, por quem tem o atributo e `ADMIN` sobre o papel, ou por um superusuário. Aplicar as migrações de novo não o repõe. |
+| `owner role app_bootstrap lacks the attribute BYPASSRLS` | Descobrir quem o tirou e dar de novo, com `ALTER ROLE app_bootstrap BYPASSRLS`, por quem tem `CREATEROLE`, o próprio `BYPASSRLS` e `ADMIN` sobre o papel, ou por um superusuário. Aplicar as migrações de novo não o repõe. |
 | `owner role <dono> has the member <papel>` | Revogar como em "Quem concedeu uma filiação", se o membro não é quem aplica as migrações. Se é, a propriedade do administrador tem outro nome. |
 | `the connection to the <banco> acts as <papel> but its session belongs to <outro>` | A conexão entra com um papel e troca para outro. Conectar direto com o papel de runtime e tirar a troca de onde ela está: a URL, o pool, o papel ou o banco. |
 | `spring.datasource.hikari.data-source-class-name and [...] are not supported` | Tirar as duas propriedades e conectar com `spring.datasource.url`, `username` e `password`. |
