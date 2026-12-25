@@ -55,13 +55,13 @@ final class StartupRehearsal {
   }
 
   static void run() {
-    run(DigestSigner::new);
+    run(DigestSigner::new, SealSignerServer.Connector.standard());
   }
 
-  static void run(Function<SealKey, DigestSigning> signer) {
+  static void run(Function<SealKey, DigestSigning> signer, SealSignerServer.Connector connector) {
     char[] password = password();
     try {
-      rehearse(password, signer);
+      rehearse(password, signer, connector);
     } catch (IOException | GeneralSecurityException | RuntimeException e) {
       throw new StartupRefusedException("the channel did not pass its own start-up rehearsal");
     } finally {
@@ -69,7 +69,10 @@ final class StartupRehearsal {
     }
   }
 
-  private static void rehearse(char[] password, Function<SealKey, DigestSigning> signer)
+  private static void rehearse(
+      char[] password,
+      Function<SealKey, DigestSigning> signer,
+      SealSignerServer.Connector connector)
       throws IOException, GeneralSecurityException {
     Clock clock = Clock.systemUTC();
     DisposableCertificates certificates = new DisposableCertificates(clock.instant());
@@ -88,7 +91,7 @@ final class StartupRehearsal {
               events,
               LIMITS,
               SealNetworks.none(),
-              SealSignerServer.Connector.standard());
+              connector);
       try (server) {
         SSLContext seal =
             client(
@@ -112,6 +115,9 @@ final class StartupRehearsal {
       }
       // O aviso de falha também: se a classe dele se perdesse, o processo não sairia.
       server.noticeLostClass(new NoClassDefFoundError());
+      if (!server.failed()) {
+        throw new IllegalStateException("the rehearsal server did not notice the failure");
+      }
       events.failed(server.awaitFailure());
     }
   }
@@ -167,7 +173,7 @@ final class StartupRehearsal {
     }
   }
 
-  private static void requireRefused(InetSocketAddress server, SSLContext anonymous) {
+  static void requireRefused(InetSocketAddress server, SSLContext anonymous) {
     byte[] response;
     try {
       response = exchange(server, anonymous, ChannelTls.PROTOCOLS.getFirst(), request());
