@@ -10,8 +10,6 @@ import java.net.URLEncoder;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Base64;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -160,27 +158,10 @@ class ApiKeyLogScanIT extends ApiTestBase {
     SecurityLoggerLevels.assertInfoOrAbove("default");
   }
 
-  /** Chave, segredo, key_id e hash, inteiros e em pedaços, em texto e codificados. */
   private Set<String> sensitiveValues() {
     Set<String> values = new LinkedHashSet<>();
     for (Credential credential : List.of(valid, revoked, f.xOffKey, f.xOrgKey)) {
-      String key = credential.key();
-      String secret = credential.secret();
-      byte[] hash = credential.secretHash();
-      values.add(key);
-      values.add(URLEncoder.encode(key, StandardCharsets.UTF_8));
-      values.add(secret);
-      values.add(secret.substring(0, 16));
-      values.add(credential.keyId());
-      values.add(credential.keyId().substring(0, 16));
-      values.add(HexFormat.of().formatHex(hash).substring(0, 16));
-      values.add(HexFormat.of().withUpperCase().formatHex(hash).substring(0, 16));
-      values.add(Base64.getEncoder().encodeToString(hash).substring(0, 16));
-      values.add(Base64.getUrlEncoder().withoutPadding().encodeToString(hash).substring(0, 16));
-      values.add(
-          Base64.getEncoder()
-              .encodeToString(key.getBytes(StandardCharsets.US_ASCII))
-              .substring(0, 16));
+      values.addAll(credential.traces());
     }
     return values;
   }

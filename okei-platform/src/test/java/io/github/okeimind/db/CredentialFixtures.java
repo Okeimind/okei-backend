@@ -3,13 +3,19 @@ package io.github.okeimind.db;
 import io.github.okeimind.iam.ApiKeys;
 import io.github.okeimind.iam.GeneratedApiKey;
 import io.github.okeimind.iam.internal.SecureApiKeyGenerator;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Instant;
+import java.util.Base64;
+import java.util.HexFormat;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 
@@ -40,6 +46,30 @@ public final class CredentialFixtures {
     /** Segredo: o texto da chave depois do ponto. */
     public String secret() {
       return key.substring(key.indexOf('.') + 1);
+    }
+
+    /**
+     * O que uma varredura de log procura: chave, segredo, {@code key_id} e hash, inteiros e em
+     * pedaços, em texto e codificados.
+     */
+    public Set<String> traces() {
+      Set<String> traces = new LinkedHashSet<>();
+      traces.add(key);
+      traces.add(URLEncoder.encode(key, StandardCharsets.UTF_8));
+      traces.add(secret());
+      traces.add(secret().substring(0, 16));
+      traces.add(keyId);
+      traces.add(keyId.substring(0, 16));
+      traces.add(HexFormat.of().formatHex(secretHash).substring(0, 16));
+      traces.add(HexFormat.of().withUpperCase().formatHex(secretHash).substring(0, 16));
+      traces.add(Base64.getEncoder().encodeToString(secretHash).substring(0, 16));
+      traces.add(
+          Base64.getUrlEncoder().withoutPadding().encodeToString(secretHash).substring(0, 16));
+      traces.add(
+          Base64.getEncoder()
+              .encodeToString(key.getBytes(StandardCharsets.US_ASCII))
+              .substring(0, 16));
+      return traces;
     }
 
     @Override

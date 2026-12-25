@@ -165,7 +165,7 @@ Nos dois primeiros casos nada é gravado, e a repetição com `Idempotency-Key` 
 
 Sobra uma corrida, que nada trava: a revogação confirmada depois da nova leitura e antes do fim da transação deixa valer a gravação que já estava em curso. A janela é a duração da transação. Quem revoga uma chave vazada confere depois o que ela criou.
 
-O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca. O `CredentialWriteRevalidationIT` revoga a credencial e desativa a conta e a organização no banco, com a linha ainda no cache.
+O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca. O `CredentialWriteRevalidationIT` revoga a credencial e desativa a conta e a organização no banco, com a linha ainda no cache, também com `Idempotency-Key` e com a credencial de organização agindo numa conta, e procura a chave, o segredo, o hash e o `key_id` no log da recusa.
 
 ### Último uso
 
@@ -182,7 +182,7 @@ O valor é atrasado:
 
 O contador `okei.iam.last_used.writes` tem só o rótulo `result`: `written`, `postponed` (a gravação falhou e volta na rodada seguinte) e `missing` (o escopo não enxerga a credencial, o que não deve acontecer e sai também no log, sem identificador).
 
-O `CredentialLastUsedIT` confere no PostgreSQL a precisão do instante, o maior valor entre duas instâncias, a linha presa e o volume; o `CredentialLastUsedApiIT`, a gravação única depois de 100 requisições e a do desligamento.
+O `CredentialLastUsedIT` confere no PostgreSQL a precisão do instante, o maior valor entre duas instâncias, a linha presa e o volume; o `CredentialLastUsedApiIT`, a gravação única depois de 100 requisições, a do desligamento e o log das gravações que falham, sem nada que aponte a credencial.
 
 ### Log
 

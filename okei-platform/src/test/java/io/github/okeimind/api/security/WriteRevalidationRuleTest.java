@@ -150,7 +150,6 @@ class WriteRevalidationRuleTest {
     assertThat(violations(mapping)).isEmpty();
   }
 
-  /** Rotas de teste com cada escopo, um autenticador e uma nova leitura controlados pelo teste. */
   /** Com a mesma ordem, quem vem antes dependeria do registro dos beans. */
   @Test
   void theOrderOfTheNewReadIsStrictlyBeforeTheIdempotency(
@@ -159,6 +158,7 @@ class WriteRevalidationRuleTest {
     assertThat(((Ordered) newRead).getOrder()).isLessThan(((Ordered) idempotency).getOrder());
   }
 
+  /** Rotas de teste com cada escopo, um autenticador e uma nova leitura controlados pelo teste. */
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
   @SpringBootTest(

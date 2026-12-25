@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.db.CredentialFixtures.Credential;
+import io.github.okeimind.ops.CapturedLogs;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -13,6 +14,7 @@ import java.sql.Statement;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.List;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -96,6 +98,41 @@ class CredentialLastUsedApiIT extends ApiTestBase {
     flush();
 
     assertThat(lastUsed(credential)).isEqualTo(clock.instant());
+  }
+
+  /**
+   * As duas gravações que falham e vão para o log: a linha presa por outra transação e a linha que
+   * sumiu depois da requisição. O log diz o que houve, sem nada que aponte a credencial.
+   */
+  @Test
+  void theFailedWritesLeaveNothingOfTheCredentialInTheLog() throws Exception {
+    Credential locked = db.createCredential(ApiFixtures.account(f.orgX, f.x1, "production"));
+    Credential gone = db.createCredential(ApiFixtures.account(f.orgX, f.x1, "production"));
+    flush();
+    List<String> lines;
+    try (CapturedLogs captured = CapturedLogs.start();
+        Connection business = db.admin();
+        Statement statement = business.createStatement()) {
+      assertThat(http.get(PATH, bearer(locked)).statusCode()).isEqualTo(200);
+      assertThat(http.get(PATH, bearer(gone)).statusCode()).isEqualTo(200);
+      statement.execute("DELETE FROM public.api_credential WHERE id = '" + gone.id() + "'");
+      business.setAutoCommit(false);
+      statement.execute(
+          "SELECT id FROM public.api_credential WHERE id = '" + locked.id() + "' FOR UPDATE");
+
+      flush();
+
+      business.rollback();
+      lines = captured.lines();
+    }
+
+    assertThat(lines).anyMatch(line -> line.contains("last use of a credential postponed"));
+    assertThat(lines).anyMatch(line -> line.contains("last use of a credential matched no row"));
+    for (Credential credential : List.of(locked, gone)) {
+      assertThat(credential.traces())
+          .allSatisfy(trace -> assertThat(lines).noneMatch(line -> line.contains(trace)));
+      assertThat(lines).noneMatch(line -> line.contains(credential.id().toString()));
+    }
   }
 
   /** No desligamento, o pool ainda está aberto quando a última gravação corre. */
