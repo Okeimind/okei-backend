@@ -2,6 +2,8 @@ package io.github.okeimind.privacy;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariConfig;
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.StatementDurations;
 import io.github.okeimind.db.StatementDurations.Longest;
@@ -91,11 +93,19 @@ class KeystoreTimeoutMeasureIT {
             .isLessThan(LIMITS.get(role)));
   }
 
+  /** Numa conexão só: uma por chamada seriam milhares, e a medição contaria a abertura delas. */
   private static void useKeys(KeystorePostgres keystore) throws SQLException {
-    JdbcSignerKeyRepository repository =
-        new JdbcSignerKeyRepository(dataSource(keystore, "ks_app"));
+    HikariConfig config = new HikariConfig();
+    config.setDataSource(dataSource(keystore, "ks_app"));
+    config.setMaximumPoolSize(1);
+    try (HikariDataSource pool = new HikariDataSource(config)) {
+      useKeys(new JdbcSignerKeyRepository(pool), KeystoreLoad.sample(keystore, 1_000));
+    }
+  }
+
+  private static void useKeys(JdbcSignerKeyRepository repository, List<List<UUID>> sample) {
     List<UUID> known = new ArrayList<>();
-    KeystoreLoad.sample(keystore, 1_000).forEach(known::addAll);
+    sample.forEach(known::addAll);
     known.forEach(repository::signerKey);
     for (int i = 0; i < 500; i++) {
       repository.insertSignerKey(

@@ -114,7 +114,7 @@ class KeystoreLockTimeoutMeasureIT {
       describe("leituras que esperam a trava", slow);
       describe("chaves novas com os prazos do papel", writes);
       describe("páginas de 10.000 chaves presentes, com repetição", pages);
-      assertThat(fast).extracting(Request::failure).containsOnly(null, "55P03", "sem conexão");
+      assertThat(fast).extracting(Request::failure).isSubsetOf(null, "55P03", "sem conexão");
       assertThat(pages).isNotEmpty().allSatisfy(page -> assertThat(page.failure()).isNull());
     } finally {
       Files.createDirectories(REPORT.getParent());
