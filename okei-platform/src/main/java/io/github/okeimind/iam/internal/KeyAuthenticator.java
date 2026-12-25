@@ -10,7 +10,6 @@ import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -113,7 +112,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     ResolvedCredential credential = resolved.get();
     if (!credential.environment().equals(presented.environment())
-        || isExpired(credential.expiresAt())) {
+        || credential.expiredAt(clock.instant())) {
       checkpoint.failed(presented.keyId());
       return Refusal.UNAUTHENTICATED;
     }
@@ -126,13 +125,10 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     if (!checkpoint.admit(identity)) {
       return Refusal.LIMITED;
     }
-    if (!ResolvedCredential.ACTIVE.equals(credential.organizationStatus())) {
+    if (credential.deactivated()) {
       return Refusal.FORBIDDEN;
     }
     UUID ownAccount = credential.accountId();
-    if (ownAccount != null && !ResolvedCredential.ACTIVE.equals(credential.accountStatus())) {
-      return Refusal.FORBIDDEN;
-    }
     if (targetAccount == null) {
       return new Authenticated(actor(credential, presented, ownScope(credential), null));
     }
@@ -163,10 +159,6 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     TenantScope account =
         TenantScope.account(credential.environment(), credential.organizationId(), target);
     return new Authenticated(actor(credential, presented, account, target));
-  }
-
-  private boolean isExpired(@Nullable Instant expiresAt) {
-    return expiresAt != null && !clock.instant().isBefore(expiresAt);
   }
 
   private static TenantScope ownScope(ResolvedCredential credential) {

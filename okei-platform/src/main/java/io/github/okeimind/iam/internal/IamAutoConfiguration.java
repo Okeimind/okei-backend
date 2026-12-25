@@ -1,6 +1,7 @@
 package io.github.okeimind.iam.internal;
 
 import io.github.okeimind.iam.ApiKeyAuthenticator;
+import io.github.okeimind.iam.CredentialRecheck;
 import io.github.okeimind.iam.LastUsedWriter;
 import io.github.okeimind.tenancy.TenantContext;
 import io.micrometer.core.instrument.MeterRegistry;
@@ -64,6 +65,12 @@ public class IamAutoConfiguration {
         tenants,
         clock,
         uses.stream().map(CredentialUses.class::cast).findFirst().orElse(CredentialUses.NONE));
+  }
+
+  @Bean
+  @ConditionalOnBean(CredentialResolver.class)
+  CredentialRecheck credentialRecheck(CredentialResolver resolver, Clock clock) {
+    return new DatabaseCredentialRecheck(resolver, clock);
   }
 
   @Bean

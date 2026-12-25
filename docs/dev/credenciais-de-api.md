@@ -149,6 +149,24 @@ Revogação, conta desativada e organização desativada valem em até 15 segund
 
 A autenticação não escreve em `api_credential`.
 
+### Nova leitura antes de mudar acesso
+
+O efeito de algumas gravações sobrevive à credencial que as fez: uma credencial emitida, uma conta criada, um destino de webhook. Com o cache, uma chave vazada e já revogada ainda faria uma dessas por até 15 segundos, ou revogaria as chaves boas da organização.
+
+Por isso toda operação que não é de leitura e exige `credentials:manage`, `accounts:manage` ou `webhooks:manage` lê a credencial de novo, sem o cache, na transação da gravação e antes de gravar. A classe sai do escopo exigido pela rota, e a rota nova entra sozinha: o `AccessChangePointcut` escolhe os métodos, e o `AccessChangeInterceptor` abre a transação no escopo do ator, chama o `CredentialRecheck` e só então segue para a idempotência e o método.
+
+| O que o banco mostra | Resposta |
+|---|---|
+| Credencial revogada ou inexistente, ou prazo acabado pelo `Clock` | o 401 de chave inválida, sem os cabeçalhos de limite |
+| Organização ou conta da credencial desativada | 403 |
+| Credencial que ainda vale | a operação segue |
+
+Nos dois primeiros casos nada é gravado, e a repetição com `Idempotency-Key` recebe a mesma recusa. A credencial sem o escopo recebe 403 antes, sem ir ao banco. As leituras e as gravações de negócio (`envelopes:write`, `files:write`) continuam com o cache.
+
+Sobra uma corrida, que nada trava: a revogação confirmada depois da nova leitura e antes do fim da transação deixa valer a gravação que já estava em curso. A janela é a duração da transação. Quem revoga uma chave vazada confere depois o que ela criou.
+
+O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca.
+
 ### Último uso
 
 No papel `api`, cada requisição autenticada é anotada em memória (`LastUsedAccumulator`), com o maior instante do `Clock` por credencial, sem banco e sem espera. Requisição recusada não conta. A cada `okei.iam.last-used.flush-interval` (padrão 5 minutos) e no desligamento ordenado, a instância grava `last_used_at` uma vez por credencial usada, numa transação própria, no escopo da credencial, com o maior entre o instante anotado e o que já está na linha. Por isso duas instâncias não se atrapalham, e a gravação da aplicação nunca faz o valor recuar. A aplicação recusa subir com intervalo menor ou igual a zero ou acima de 15 minutos.

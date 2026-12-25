@@ -27,6 +27,13 @@ public final class RateLimitHeaders {
 
   private RateLimitHeaders() {}
 
+  /** Tira os três cabeçalhos; pelo contrato do servlet, o valor nulo remove o cabeçalho. */
+  static void clear(HttpServletResponse response) {
+    response.setHeader(LIMIT, null);
+    response.setHeader(REMAINING, null);
+    response.setHeader(RESET, null);
+  }
+
   /** Escreve os três cabeçalhos da cota. */
   static void write(HttpServletResponse response, RateLimitQuota quota) {
     response.setHeader(LIMIT, Long.toString(quota.limitPerMinute()));

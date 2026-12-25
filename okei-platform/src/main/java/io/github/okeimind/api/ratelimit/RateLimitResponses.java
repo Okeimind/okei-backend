@@ -33,6 +33,14 @@ public final class RateLimitResponses {
     }
   }
 
+  /**
+   * Tira os cabeçalhos da cota da resposta que vai sair 401: o 401 não os leva, nem quando a
+   * credencial deixou de valer depois de a autenticação a aceitar.
+   */
+  public static void clearHeaders(HttpServletResponse response) {
+    RateLimitHeaders.clear(response);
+  }
+
   /** O 429 da decisão, no modelo de erro, com {@code Retry-After} e os cabeçalhos da cota. */
   public static void writeLimited(
       HttpServletRequest request,
