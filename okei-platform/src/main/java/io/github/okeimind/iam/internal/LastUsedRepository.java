@@ -33,7 +33,8 @@ public class LastUsedRepository implements TenantScoped {
         """
         UPDATE public.api_credential
            SET last_used_at = greatest(last_used_at, ?)
-         WHERE id = (SELECT id FROM public.api_credential WHERE id = ? FOR NO KEY UPDATE NOWAIT)
+         WHERE id = (
+               SELECT id FROM ONLY public.api_credential WHERE id = ? FOR NO KEY UPDATE NOWAIT)
         """,
         Timestamp.from(lastUsed),
         credentialId);

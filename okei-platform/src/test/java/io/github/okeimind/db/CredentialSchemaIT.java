@@ -75,7 +75,8 @@ class CredentialSchemaIT {
           "expires_at timestamp with time zone null",
           "revoked_at timestamp with time zone null",
           "last_used_at timestamp with time zone null",
-          "created_at timestamp with time zone not null");
+          "created_at timestamp with time zone not null",
+          "created_by uuid null");
 
   /** Colunas que app_api lê: todas menos o hash. Lista fixa no teste. */
   private static final List<String> API_READABLE_COLUMNS =
@@ -90,7 +91,8 @@ class CredentialSchemaIT {
           "expires_at",
           "revoked_at",
           "last_used_at",
-          "created_at");
+          "created_at",
+          "created_by");
 
   /** Colunas que app_api insere: todas menos a revogação e o último uso. Lista fixa no teste. */
   private static final List<String> API_INSERTABLE_COLUMNS =
@@ -104,7 +106,8 @@ class CredentialSchemaIT {
           "secret_sha256",
           "scopes",
           "expires_at",
-          "created_at");
+          "created_at",
+          "created_by");
 
   /** As únicas colunas que app_api muda. Lista fixa no teste. */
   private static final List<String> API_UPDATABLE_COLUMNS = List.of("revoked_at", "last_used_at");

@@ -486,7 +486,7 @@ A `V24__notification.sql` cria a tabela `notification`, de tenant, com RLS forç
 
 A `V13__idempotency.sql` cria a tabela `idempotency_record`, com RLS forçada, as colunas de tenant do escopo da requisição, só os hashes da chave e do pedido, sem estatística do planejador, e o índice único por ambiente, dono, método, rota e chave. O `app_api` lê, grava e apaga; o `app_worker` lê e apaga. O filtro que a usa está em "Idempotência".
 
-A migração `api_credential_writes` dá ao `app_api` a escrita de `api_credential` por coluna: `INSERT` sem `revoked_at` nem `last_used_at`, e `UPDATE` só nessas duas. Um gatilho recusa, para todo papel, a revogação que volta a nulo ou muda de instante. A matriz está em `docs/dev/tenant-isolation.md`.
+A migração `api_credential_writes` acrescenta `created_by`, o id da credencial que criou ou rotacionou esta, e dá ao `app_api` a escrita de `api_credential` por coluna: `INSERT` sem `revoked_at` nem `last_used_at`, e `UPDATE` só nessas duas. Um gatilho recusa, para todo papel, a revogação que volta a nulo ou muda de instante. A matriz está em `docs/dev/tenant-isolation.md`.
 
 Os testes com banco abaixo guardam o isolamento:
 

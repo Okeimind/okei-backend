@@ -232,6 +232,7 @@ A `V7__api_credential.sql` cria `api_credential`, tabela de tenant com a políti
 | `scopes` | escopos da API, `text[]` com 1 a 32 itens e sem nulo |
 | `expires_at`, `revoked_at`, `last_used_at` | instantes do `Clock` da aplicação, nulos até acontecerem |
 | `created_at` | instante do `Clock` da aplicação, sem `DEFAULT` |
+| `created_by` | id da credencial que criou ou rotacionou esta; nulo na emitida pelo operador. Coluna da migração `api_credential_writes` |
 
 O segredo e a chave inteira não ficam em nenhuma coluna. Uma credencial de conta não aceita o escopo `accounts:manage`, que é só de organização (`CHECK`).
 
@@ -245,11 +246,15 @@ Na requisição da API, a autenticação abre o escopo pela credencial: `account
 
 | Papel | Privilégio em `api_credential` |
 |---|---|
-| `app_api` | `SELECT (id, organization_id, account_id, environment, name, key_id, scopes, expires_at, revoked_at, last_used_at, created_at)`, `INSERT (id, organization_id, account_id, environment, name, key_id, secret_sha256, scopes, expires_at, created_at)` e `UPDATE (revoked_at, last_used_at)` |
+| `app_api` | `SELECT (id, organization_id, account_id, environment, name, key_id, scopes, expires_at, revoked_at, last_used_at, created_at, created_by)`, `INSERT (id, organization_id, account_id, environment, name, key_id, secret_sha256, scopes, expires_at, created_at, created_by)` e `UPDATE (revoked_at, last_used_at)` |
 | `app_ops` | o `INSERT` da seção "Operadores e o papel app_ops" |
 | `app_worker`, `app_seal`, `app_validator` | nenhum |
 
-Nenhum papel de runtime tem `DELETE`, nem `UPDATE` em segredo, escopo, prazo, nome ou coluna de tenant: trocar um deles é criar outra credencial. O gatilho `api_credential_revocation_guard` recusa, para todo papel, `revoked_at` que volta a nulo ou muda depois de gravado (`CD001`, sem dado da linha). O `CredentialGrantsIT` tenta cada troca com SQL direto como `app_api`, nos dois escopos, e confere que a credencial continua igual; a matriz é fixa no `CredentialSchemaIT`.
+Nenhum papel de runtime tem `DELETE`, nem `UPDATE` em segredo, escopo, prazo, nome, `created_by` ou coluna de tenant: trocar um deles é criar outra credencial. O gatilho `api_credential_revocation_guard` recusa, para todo papel, `revoked_at` que volta a nulo ou muda depois de gravado (`CD001`, sem dado da linha). O `CredentialGrantsIT` tenta cada troca com SQL direto como `app_api`, nos dois escopos, e confere que a credencial continua igual; a matriz é fixa no `CredentialSchemaIT`.
+
+O `created_by` referencia a própria tabela pela chave composta `(created_by, organization_id, environment)`, então quem criou é sempre da mesma organização e do mesmo ambiente; outro id é recusado com `23503`. A conferência da chave não passa pela RLS, e a credencial de organização que age numa conta grava o próprio id, embora o escopo da conta não veja a linha dela. Por SQL direto, o escopo da conta lê esse id na coluna. Ele é só um identificador: não autentica, e o `key_id` e o hash de quem criou continuam fora do alcance. A leitura da API não o mostra a quem não vê quem criou. Apagar a credencial que criou leva a coluna a nulo e deixa o resto da linha igual.
+
+A migração pega a trava exclusiva da tabela, e a autenticação espera enquanto isso. Ela desiste em 2 segundos se a trava não vier; aplique de novo com menos carga.
 
 ## Tabelas do envelope
 

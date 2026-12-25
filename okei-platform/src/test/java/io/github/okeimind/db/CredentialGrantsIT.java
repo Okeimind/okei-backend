@@ -88,7 +88,9 @@ class CredentialGrantsIT {
         "account_id = NULL",
         "organization_id = organization_id",
         "environment = 'sandbox'",
-        "id = gen_random_uuid()"
+        "id = gen_random_uuid()",
+        "created_by = NULL",
+        "created_by = id"
       })
   void noOtherColumnOfACredentialChanges(String assignment) throws SQLException {
     for (Credential credential : List.of(ofAccount, ofOrganization)) {
@@ -171,6 +173,88 @@ class CredentialGrantsIT {
       assertThat(refused.getMessage())
           .contains("api_credential revocation is final")
           .doesNotContain(ofAccount.id().toString(), ofAccount.keyId());
+    }
+  }
+
+  // Quem criou
+
+  /** A chave não passa pela política: a conta não vê a credencial da organização que a criou. */
+  @Test
+  void theCreatorIsACredentialOfTheSameOrganizationAndEnvironment() throws SQLException {
+    Credential otherOrganization;
+    Credential otherEnvironment;
+    try (Connection admin = database.admin()) {
+      otherOrganization =
+          CredentialFixtures.create(admin, Spec.of(OTHER_ORG, null, PRODUCTION, CREATED));
+      otherEnvironment = CredentialFixtures.create(admin, Spec.of(ORG, null, SANDBOX, CREATED));
+    }
+
+    assertThat(insertCreatedBy(ofAccount.id())).isEqualTo("1 rows");
+    assertThat(insertCreatedBy(ofOrganization.id())).isEqualTo("1 rows");
+    for (UUID refused : List.of(otherOrganization.id(), otherEnvironment.id(), UUID.randomUUID())) {
+      assertThat(insertCreatedBy(refused)).isEqualTo("23503");
+    }
+  }
+
+  /** O expurgo de quem criou solta a referência e não toca o resto da linha, nem a revogação. */
+  @Test
+  void deletingTheCreatorOnlyClearsTheReference() throws SQLException {
+    Credential creator;
+    Credential active;
+    Credential revoked;
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      creator = CredentialFixtures.create(admin, Spec.of(ORG, ACCOUNT, PRODUCTION, CREATED));
+      active = CredentialFixtures.create(admin, Spec.of(ORG, ACCOUNT, PRODUCTION, CREATED));
+      revoked =
+          CredentialFixtures.create(
+              admin, Spec.of(ORG, ACCOUNT, PRODUCTION, CREATED).revokedAt(CREATED));
+      for (Credential created : List.of(active, revoked)) {
+        assertThat(updateAsAdmin(created, "created_by = '" + creator.id() + "'"))
+            .isEqualTo("1 rows");
+      }
+      List<String> before = List.of(rest(active), rest(revoked));
+
+      statement.execute("DELETE FROM public.api_credential WHERE id = '" + creator.id() + "'");
+
+      assertThat(List.of(rest(active), rest(revoked))).isEqualTo(before);
+      assertThat(creatorOf(active)).isNull();
+      assertThat(creatorOf(revoked)).isNull();
+    }
+    assertThat(resolved(active)).isNotEmpty();
+    assertThat(resolved(revoked)).isEmpty();
+  }
+
+  private static String insertCreatedBy(UUID creator) throws SQLException {
+    return asApi(
+        accountScope(),
+        insert(ORG, ACCOUNT, PRODUCTION, "envelopes:read")
+            .replace("created_at)", "created_at, created_by)")
+            .replace("now())", "now(), '" + creator + "')"));
+  }
+
+  /** A linha inteira, sem quem criou. */
+  private static String rest(Credential credential) throws SQLException {
+    return String.valueOf(single("(to_jsonb(c) - 'created_by')::text", credential));
+  }
+
+  private static @Nullable String creatorOf(Credential credential) throws SQLException {
+    return single("c.created_by::text", credential);
+  }
+
+  private static @Nullable String single(String expression, Credential credential)
+      throws SQLException {
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement();
+        ResultSet row =
+            statement.executeQuery(
+                "SELECT "
+                    + expression
+                    + " FROM public.api_credential c WHERE c.id = '"
+                    + credential.id()
+                    + "'")) {
+      assertThat(row.next()).isTrue();
+      return row.getString(1);
     }
   }
 
