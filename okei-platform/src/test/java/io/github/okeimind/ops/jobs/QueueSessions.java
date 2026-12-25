@@ -2,6 +2,7 @@ package io.github.okeimind.ops.jobs;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.db.TenantFixtures;
 import java.sql.Connection;
@@ -19,9 +20,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * As funções da fila chamadas por SQL, cada uma na conexão que o teste der. Duas contas da mesma
- * organização; o job é sempre da primeira.
+ * organização; o job é sempre da primeira. A preparação e a leitura usam uma conexão só de
+ * administrador, para a carga não abrir uma conexão por job.
  */
-final class QueueSessions {
+final class QueueSessions implements AutoCloseable {
 
   static final UUID ORGANIZATION = UUID.randomUUID();
   static final UUID ACCOUNT = UUID.randomUUID();
@@ -29,24 +31,29 @@ final class QueueSessions {
   static final String ENVIRONMENT = "production";
 
   private final MigratedPostgres database;
+  private final Connection admin;
 
   QueueSessions(PostgreSQLContainer container) throws SQLException {
     database = MigratedPostgres.migrate(container);
     Instant now = Instant.parse("2026-03-02T12:00:00Z");
-    try (Connection admin = database.admin()) {
-      TenantFixtures.createOrganization(admin, ORGANIZATION, "organization", now);
-      TenantFixtures.createAccount(admin, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
-      TenantFixtures.createAccount(
-          admin, SIBLING_ACCOUNT, ORGANIZATION, ENVIRONMENT, "sibling", now);
-    }
-  }
-
-  Connection admin() throws SQLException {
-    return database.admin();
+    admin = database.admin();
+    TenantFixtures.createOrganization(admin, ORGANIZATION, "organization", now);
+    TenantFixtures.createAccount(admin, ACCOUNT, ORGANIZATION, ENVIRONMENT, "account", now);
+    TenantFixtures.createAccount(admin, SIBLING_ACCOUNT, ORGANIZATION, ENVIRONMENT, "sibling", now);
   }
 
   Connection worker() throws SQLException {
     return database.connectAs("app_worker");
+  }
+
+  HikariDataSource workerPool(int size) throws SQLException {
+    return PhasedJobs.pool(
+        database.container().getJdbcUrl(), "app_worker", database.passwordOf("app_worker"), size);
+  }
+
+  @Override
+  public void close() throws SQLException {
+    admin.close();
   }
 
   record Claim(UUID job, int attempt, UUID token) {}
@@ -54,16 +61,15 @@ final class QueueSessions {
   /** Job pendente, com tentativas e erro de execuções anteriores. */
   UUID enqueue(String type, int attempts, @Nullable String lastError) throws SQLException {
     UUID id = UUID.randomUUID();
-    try (Connection admin = database.admin();
-        PreparedStatement statement =
-            admin.prepareStatement(
-                """
-                INSERT INTO public.job
-                  (id, organization_id, account_id, environment, type, max_attempts, run_at,
-                   created_at, status, attempts, last_error)
-                VALUES (?, ?, ?, ?, ?, 1000, clock_timestamp() - interval '1 minute',
-                        clock_timestamp(), 'pending', ?, ?)
-                """)) {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            """
+            INSERT INTO public.job
+              (id, organization_id, account_id, environment, type, max_attempts, run_at,
+               created_at, status, attempts, last_error)
+            VALUES (?, ?, ?, ?, ?, 1000, clock_timestamp() - interval '1 minute',
+                    clock_timestamp(), 'pending', ?, ?)
+            """)) {
       statement.setObject(1, id);
       statement.setObject(2, ORGANIZATION);
       statement.setObject(3, ACCOUNT);
@@ -164,9 +170,8 @@ final class QueueSessions {
 
   /** A linha inteira, para comparar antes e depois. */
   String row(UUID job) throws SQLException {
-    try (Connection admin = database.admin();
-        PreparedStatement statement =
-            admin.prepareStatement("SELECT j::text FROM public.job j WHERE id = ?")) {
+    try (PreparedStatement statement =
+        admin.prepareStatement("SELECT j::text FROM public.job j WHERE id = ?")) {
       statement.setObject(1, job);
       try (ResultSet result = statement.executeQuery()) {
         assertThat(result.next()).isTrue();
@@ -178,10 +183,9 @@ final class QueueSessions {
   record State(String status, int attempts, @Nullable UUID token) {}
 
   State state(UUID job) throws SQLException {
-    try (Connection admin = database.admin();
-        PreparedStatement statement =
-            admin.prepareStatement(
-                "SELECT status, attempts, lease_token FROM public.job WHERE id = ?")) {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "SELECT status, attempts, lease_token FROM public.job WHERE id = ?")) {
       statement.setObject(1, job);
       try (ResultSet result = statement.executeQuery()) {
         assertThat(result.next()).isTrue();
@@ -191,8 +195,7 @@ final class QueueSessions {
   }
 
   void update(String sql) throws SQLException {
-    try (Connection admin = database.admin();
-        Statement statement = admin.createStatement()) {
+    try (Statement statement = admin.createStatement()) {
       statement.executeUpdate(sql);
     }
   }
@@ -216,10 +219,9 @@ final class QueueSessions {
   /** Espera a sessão ficar parada numa trava. */
   void awaitLockWait(int pid) throws SQLException, InterruptedException {
     long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-    try (Connection admin = database.admin();
-        PreparedStatement statement =
-            admin.prepareStatement(
-                "SELECT wait_event_type = 'Lock' FROM pg_catalog.pg_stat_activity WHERE pid = ?")) {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "SELECT wait_event_type = 'Lock' FROM pg_catalog.pg_stat_activity WHERE pid = ?")) {
       statement.setInt(1, pid);
       while (System.nanoTime() < giveUp) {
         try (ResultSet result = statement.executeQuery()) {

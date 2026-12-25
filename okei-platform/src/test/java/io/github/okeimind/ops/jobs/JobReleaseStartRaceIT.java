@@ -7,7 +7,7 @@ import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.internal.jobs.JobLoops;
-import io.github.okeimind.ops.jobs.PhasedJobs.JobRow;
+import io.github.okeimind.ops.jobs.QueueSessions.State;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
@@ -35,19 +35,22 @@ class JobReleaseStartRaceIT {
 
   @Container private static final PostgreSQLContainer POSTGRES = MigratedPostgres.newContainer();
 
-  private static PhasedJobs jobs;
+  private static QueueSessions queue;
   private static HikariDataSource pool;
 
   @BeforeAll
   static void start() throws SQLException {
-    jobs = new PhasedJobs(POSTGRES);
-    pool = jobs.workerPool(2);
+    queue = new QueueSessions(POSTGRES);
+    pool = queue.workerPool(2);
   }
 
   @AfterAll
-  static void close() {
-    if (jobs != null) {
-      jobs.close();
+  static void close() throws SQLException {
+    if (pool != null) {
+      pool.close();
+    }
+    if (queue != null) {
+      queue.close();
     }
   }
 
@@ -60,7 +63,7 @@ class JobReleaseStartRaceIT {
         String type = "tests.race-" + round.getCurrentRepetition() + "-" + i;
         List<UUID> batch = new ArrayList<>();
         for (int job = 0; job < BATCH; job++) {
-          batch.add(jobs.enqueue(type).job());
+          batch.add(queue.enqueue(type, 0, null));
         }
         List<UUID> handled = new CopyOnWriteArrayList<>();
         CountingStore store = new CountingStore(pool);
@@ -88,10 +91,7 @@ class JobReleaseStartRaceIT {
   }
 
   private static void assertState(UUID job, String status, int attempts) throws SQLException {
-    JobRow row = jobs.job(job);
-    assertThat(row.status()).isEqualTo(status);
-    assertThat(row.attempts()).isEqualTo(attempts);
-    assertThat(row.leaseUntil()).isNull();
+    assertThat(queue.state(job)).isEqualTo(new State(status, attempts, null));
   }
 
   private static JobHandler handler(String type, List<UUID> handled) {

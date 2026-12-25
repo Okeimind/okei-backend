@@ -48,7 +48,10 @@ class JobReleaseIT {
   }
 
   @AfterAll
-  static void close() {
+  static void close() throws SQLException {
+    if (queue != null) {
+      queue.close();
+    }
     if (jobs != null) {
       jobs.close();
     }

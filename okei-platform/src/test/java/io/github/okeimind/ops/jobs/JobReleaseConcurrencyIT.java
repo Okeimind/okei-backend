@@ -24,6 +24,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReferenceArray;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.RepetitionInfo;
@@ -54,6 +55,13 @@ class JobReleaseConcurrencyIT {
   @BeforeAll
   static void start() throws SQLException {
     queue = new QueueSessions(POSTGRES);
+  }
+
+  @AfterAll
+  static void close() throws SQLException {
+    if (queue != null) {
+      queue.close();
+    }
   }
 
   @RepeatedTest(3)
