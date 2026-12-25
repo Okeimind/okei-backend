@@ -142,7 +142,7 @@ O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSour
 
 As conexões paradas atendem a primeira rajada depois de um tempo sem uso, quando muitas chaves chegam juntas; uma chave só usa uma conexão. Em cinco rajadas de 228 requisições de 40 credenciais, com 1 ms de latência no banco, o balde local decidiu 380 vezes com 1 conexão parada, 59 com 2 e 48 com 4.
 
-O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando.
+O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando ou, com o banco sem responder, o prazo do cliente (`okei.api.rate-limit.socket-timeout`, 1 s).
 
 A vaga volta ao fim de cada comando. Se a chave tem um grupo à espera, a primeira requisição dele disputa a vaga de novo, na própria thread, atrás de quem já esperava (o semáforo é justo). Assim, P credenciais com tráfego contínuo atrasam as outras em um comando, sem ocupar todas as vagas. Quem disputa a vaga e vence o prazo sai em `saturated` e passa a vez à seguinte do grupo.
 
@@ -156,7 +156,7 @@ Uma instância do papel `api` abre até 18 conexões, somando os três pools:
 | Limitador (`okei.api.rate-limit.pool-size`) | Principal, `app_api` | 4 | 2 |
 | Keystore (`okei.keystore.datasource.maximum-pool-size`) | Keystore, `ks_app` | 4 | 4 |
 
-O pool do limitador abre as paradas logo depois da subida, sem esperar consulta; os outros dois só abrem na primeira. "Parado" é o que cada um mantém depois de 10 minutos sem uso. No banco principal são até 14 por instância, e 12 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 500, e o limitador passa a decidir pelo balde local.
+O pool do limitador abre as paradas logo depois da subida, sem esperar consulta; os outros dois só abrem na primeira. "Parado" é o que cada um mantém depois de 10 minutos sem uso. No banco principal são até 14 por instância, e 12 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 503, e o limitador passa a decidir pelo balde local.
 
 ## Disputa, indisponibilidade e balde local
 

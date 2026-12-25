@@ -1,6 +1,7 @@
 package io.github.okeimind;
 
 import io.github.okeimind.shared.DatabaseRoleStartupCheck;
+import io.github.okeimind.shared.DatabaseTimeoutsCheck;
 import io.github.okeimind.shared.PoolTimeouts;
 import java.time.Duration;
 import java.util.Properties;
@@ -14,10 +15,10 @@ import org.springframework.core.env.Environment;
 import org.springframework.jdbc.datasource.SimpleDriverDataSource;
 
 /**
- * A conferência do papel de conexão ({@link DatabaseRoleStartupCheck}) e o prazo das conexões das
- * migrações, em todo processo. A {@link OkeiApplication} e a ferramenta de operação importam esta
- * classe direto. Ela não é configuração automática, porque {@code spring.autoconfigure.exclude}
- * tiraria a recusa.
+ * As conferências do banco em todo processo: a do papel de conexão ({@link
+ * DatabaseRoleStartupCheck}) e a dos prazos ({@link DatabaseTimeoutsCheck}). A {@link
+ * OkeiApplication} e a ferramenta de operação importam esta classe direto. Ela não é configuração
+ * automática, porque {@code spring.autoconfigure.exclude} tiraria a recusa.
  */
 @Configuration(proxyBeanMethods = false)
 public class DatabaseRoleStartupConfiguration {
@@ -30,6 +31,13 @@ public class DatabaseRoleStartupConfiguration {
   DatabaseRoleStartupCheck databaseRoleStartupCheck(
       ListableBeanFactory beans, Environment environment) {
     return new DatabaseRoleStartupCheck(beans, environment);
+  }
+
+  /** Depois da conferência do papel: com o papel errado, é essa a recusa que explica. */
+  @Bean
+  @Lazy(false)
+  DatabaseTimeoutsCheck databaseTimeoutsCheck(ListableBeanFactory beans, Environment environment) {
+    return new DatabaseTimeoutsCheck(beans, environment);
   }
 
   /**

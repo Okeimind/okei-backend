@@ -186,7 +186,12 @@ class ManagedAdminKeystoreMigrationIT {
   @Test
   void maintainerThatIsAlreadyAMemberOfCheckpointPasses() throws SQLException {
     administrator.superuser(
-        "postgres", "CREATE ROLE ks_maintainer LOGIN", "GRANT pg_checkpoint TO ks_maintainer");
+        "postgres",
+        "CREATE ROLE ks_maintainer LOGIN",
+        "GRANT pg_checkpoint TO ks_maintainer",
+        "GRANT ks_maintainer TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
 
     migrate(ONE);
 
@@ -210,8 +215,8 @@ class ManagedAdminKeystoreMigrationIT {
 
   /**
    * Os três papéis criados por um superusuário, com as concessões do guia: a filiação ao {@code
-   * ks_migrator} e o {@code ADMIN} sobre o {@code ks_app}, em que duas migrações gravam ajuste de
-   * sessão. O {@code ks_maintainer} não pede nada.
+   * ks_migrator} e o {@code ADMIN} sobre os outros dois, em que as migrações gravam ajuste de
+   * sessão.
    */
   @Test
   void rolesCreatedByASuperuserPassWithTheGrantsOfTheGuide() throws SQLException {
@@ -221,7 +226,9 @@ class ManagedAdminKeystoreMigrationIT {
     administrator.superuser(
         "postgres",
         "GRANT ks_migrator TO " + administrator.name() + " WITH SET TRUE, INHERIT TRUE",
-        "GRANT ks_app TO " + administrator.name() + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+        "GRANT ks_app, ks_maintainer TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
 
     migrate(ONE);
 
@@ -229,6 +236,17 @@ class ManagedAdminKeystoreMigrationIT {
     for (String role : ROLES) {
       assertThat(administrator.attributes(role)).as(role).isEqualTo(LOGIN_ONLY);
     }
+  }
+
+  /** Sem a concessão, a recusa é a do PostgreSQL. */
+  @Test
+  void maintainerCreatedByASuperuserNeedsAdminForTheTimeouts() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_maintainer LOGIN");
+
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains("permission denied to alter role"));
   }
 
   @Test

@@ -51,6 +51,7 @@ class MigrationChecksumTest {
       a25949d3e2f9ec380d1adbc30590dccd1695b3d300eff0e6c6596b88fb1fd985  migration/V22__operator_and_ops_role.sql
       190a936bd2b75561c842280e1ae7201741271fd356513d0ebd37a7230352ab0c  migration/V23__control_run.sql
       dd5c429eb33d5fa4b7512acffc2c8e353916e8b16a31f44be526d167378da67c  migration/V24__notification.sql
+      4398e417030e2d0dd886e7e228445a81cce53ba2fe4bc8638bd6bf007d842fc0  migration/V28__runtime_role_timeouts.sql
       259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
       56f6efcf13624ce53871dac6c843cf71a2a2c7428e988b77ad3d4ca1d2d45ffb  keystore/V3__rewrite_role.sql
@@ -61,11 +62,12 @@ class MigrationChecksumTest {
       9bd06dda9be17c30a1cf7bf29d551f8018dd0c768edbfaad23f164b76a18eaf1  keystore/V8__wal_cycle.sql
       90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
       62d9688889a6172f0cd075ca4b7a8e3927692cfa3b662e2d09f08e7be6a878b2  keystore/V10__maintenance_run_database_time.sql
+      801b0c81d6ac734757904217cd5a5d8bd1a5bed8fa3d2138226c4987cf7e5437  keystore/V12__runtime_role_timeouts.sql
       """;
 
   /** Versões puladas abaixo da última publicada, por cadeia. */
   private static final Map<String, Set<Integer>> SKIPPED =
-      Map.of("migration", Set.of(8, 9, 17, 18, 20), "keystore", Set.of());
+      Map.of("migration", Set.of(8, 9, 17, 18, 20, 25, 26, 27), "keystore", Set.of(11));
 
   private static Map<String, String> published() {
     Map<String, String> published = new TreeMap<>();

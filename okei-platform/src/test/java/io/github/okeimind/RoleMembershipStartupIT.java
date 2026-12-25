@@ -6,16 +6,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import io.github.okeimind.api.HmacKeys;
-import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.db.KeystorePostgres;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.cli.OpsToolHarness;
-import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.DatabaseRoleRefusedException;
 import io.github.okeimind.shared.DatabaseRoleStartupCheck;
-import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
-import io.github.okeimind.shared.outbound.TestOutbound;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -29,9 +24,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
@@ -45,7 +38,6 @@ import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.NoSuchBeanDefinitionException;
-import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -63,16 +55,9 @@ class RoleMembershipStartupIT {
 
   @Container private static final PostgreSQLContainer KEYSTORE = KeystorePostgres.newContainer();
 
-  private static final Map<String, String> MAIN_ROLES =
-      Map.of(
-          "api", "app_api",
-          "worker", "app_worker",
-          "seal", "app_seal",
-          "validator", "app_validator",
-          "ops", "app_ops");
-
   private static MigratedPostgres database;
   private static KeystorePostgres keystore;
+  private static RoleProcesses processes;
 
   /** Comandos que desfazem as concessões do teste, do último ao primeiro. */
   private final List<Runnable> undo = new ArrayList<>();
@@ -81,6 +66,7 @@ class RoleMembershipStartupIT {
   static void migrate() {
     database = MigratedPostgres.migrate(POSTGRES);
     keystore = KeystorePostgres.migrate(KEYSTORE);
+    processes = new RoleProcesses(database, keystore);
   }
 
   @AfterEach
@@ -123,72 +109,12 @@ class RoleMembershipStartupIT {
 
   private static ConfigurableApplicationContext start(String process, String... extra)
       throws SQLException {
-    return start(process, List.of(process), MAIN_ROLES.get(process), extra);
+    return processes.start(process, extra);
   }
 
   private static ConfigurableApplicationContext start(
       String process, List<String> profiles, String role, String... extra) throws SQLException {
-    Map<String, Object> properties = new LinkedHashMap<>();
-    properties.put("okei.environment", "production");
-    properties.put("okei.database.migration-role", "okei_admin");
-    if (process.equals("ops")) {
-      put(properties, extra);
-      return new OpsToolHarness(database, properties).open();
-    }
-    properties.put("server.port", "0");
-    properties.put("server.address", "127.0.0.1");
-    properties.put("spring.autoconfigure.exclude", "");
-    properties.put("spring.flyway.enabled", "false");
-    properties.put("spring.datasource.url", POSTGRES.getJdbcUrl());
-    properties.put("spring.datasource.username", role);
-    properties.put(
-        "spring.datasource.password",
-        role.equals(POSTGRES.getUsername()) ? POSTGRES.getPassword() : database.passwordOf(role));
-    properties.put("spring.datasource.hikari.maximum-pool-size", "2");
-    if (!process.equals("validator")) {
-      properties.put("okei.keystore.migration-role", "okei_keystore_admin");
-      properties.put("okei.keystore.datasource.url", keystore.jdbcUrl());
-      properties.put("okei.keystore.datasource.username", "ks_app");
-      properties.put("okei.keystore.datasource.password", keystore.passwordOf("ks_app"));
-    }
-    SpringApplicationBuilder application = new SpringApplicationBuilder(OkeiApplication.class);
-    if (!process.equals("validator")) {
-      application.initializers(KeystoreTestSupport.inMemoryKms());
-    }
-    switch (process) {
-      case "api" -> {
-        properties.put(HmacKeys.CURSOR_KEY, TestCursorKeys.generated());
-        properties.put(HmacKeys.BUCKET_KEY, TestCursorKeys.generated());
-      }
-      case "worker" -> {
-        application.sources(CompliantWormConfiguration.class);
-        application.initializers(TestOutbound.fixedLookup());
-        ProfilesHealthTest.registerTsa((name, value) -> properties.put(name, value.get()));
-        properties.put("okei.worm.minimum-retention", "P3650D");
-        properties.put("okei.jobs.poll-interval", "1h");
-        properties.put("okei.keystore.maintenance.username", "ks_maintainer");
-        properties.put("okei.keystore.maintenance.password", keystore.passwordOf("ks_maintainer"));
-      }
-      case "seal" -> {
-        application.initializers(TestOutbound.fixedLookup());
-        ProfilesHealthTest.registerTsa((name, value) -> properties.put(name, value.get()));
-      }
-      default -> {}
-    }
-    put(properties, extra);
-    return application
-        .profiles(profiles.toArray(String[]::new))
-        .run(
-            properties.entrySet().stream()
-                .map(property -> "--" + property.getKey() + "=" + property.getValue())
-                .toArray(String[]::new));
-  }
-
-  private static void put(Map<String, Object> properties, String... extra) {
-    for (String property : extra) {
-      int equals = property.indexOf('=');
-      properties.put(property.substring(0, equals), property.substring(equals + 1));
-    }
+    return processes.start(process, profiles, role, extra);
   }
 
   @FunctionalInterface
@@ -370,10 +296,11 @@ class RoleMembershipStartupIT {
       assertStarts(() -> start(process, exclusion));
     }
 
-    grant("pg_monitor", MAIN_ROLES.get(process));
+    grant("pg_monitor", RoleProcesses.MAIN_ROLES.get(process));
 
     assertThat(refusalOf(() -> start(process, exclusion)))
-        .startsWith("role " + MAIN_ROLES.get(process) + " is a member of pg_monitor.");
+        .startsWith(
+            "role " + RoleProcesses.MAIN_ROLES.get(process) + " is a member of pg_monitor.");
   }
 
   @ParameterizedTest
@@ -459,7 +386,7 @@ class RoleMembershipStartupIT {
   void loginGivenToAnOwnerRoleStopsEveryProcessOfTheDatabase() throws SQLException {
     main("ALTER ROLE app_queue LOGIN", "ALTER ROLE app_queue NOLOGIN");
 
-    for (String process : MAIN_ROLES.keySet()) {
+    for (String process : RoleProcesses.MAIN_ROLES.keySet()) {
       assertThat(refusalOf(() -> start(process)))
           .as(process)
           .isEqualTo(
@@ -473,7 +400,7 @@ class RoleMembershipStartupIT {
   void bootstrapOwnerWithoutTheAttributeThatIgnoresTheRlsStopsEveryProcess() throws SQLException {
     main("ALTER ROLE app_bootstrap NOBYPASSRLS", "ALTER ROLE app_bootstrap BYPASSRLS");
 
-    for (String process : MAIN_ROLES.keySet()) {
+    for (String process : RoleProcesses.MAIN_ROLES.keySet()) {
       assertThat(refusalOf(() -> start(process)))
           .as(process)
           .startsWith("owner role app_bootstrap lacks the attribute BYPASSRLS.");
@@ -564,7 +491,7 @@ class RoleMembershipStartupIT {
   @ValueSource(strings = {"api", "worker", "seal", "validator", "ops"})
   void administratorSwitchedToTheRuntimeRoleByTheAddressIsRefused(String process)
       throws SQLException {
-    String role = MAIN_ROLES.get(process);
+    String role = RoleProcesses.MAIN_ROLES.get(process);
     String[] administrator =
         connection(
             "spring.datasource.",

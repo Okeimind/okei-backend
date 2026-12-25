@@ -13,6 +13,7 @@ import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.Iterator;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
@@ -145,13 +146,12 @@ class ManagedAdminMigrationIT {
 
   // Papéis criados por um superusuário
 
-  /**
-   * Os papéis já existem, criados por um superusuário, com os atributos certos, e quem migra
-   * recebeu as filiações do guia: a cadeia termina sem {@code ADMIN} sobre nenhum deles, o que
-   * prova que nenhum {@code ALTER ROLE} e nenhum {@code GRANT} de papel foi emitido.
-   */
-  @Test
-  void rolesCreatedByASuperuserPassWithoutAdminOverThem() throws SQLException {
+  /** Papéis que a aplicação usa para conectar, em que uma migração grava os prazos da sessão. */
+  private static final List<String> RUNTIME_ROLES =
+      List.of("app_api", "app_ops", "app_seal", "app_validator", "app_worker");
+
+  /** Os papéis criados por um superusuário, com as filiações do guia nos papéis donos. */
+  private static void rolesOfASuperuser() throws SQLException {
     for (String role : LOGIN_ROLES) {
       administrator.superuser("postgres", "CREATE ROLE " + role + " LOGIN");
     }
@@ -162,16 +162,73 @@ class ManagedAdminMigrationIT {
           "postgres",
           "GRANT " + owner + " TO " + administrator.name() + " WITH SET TRUE, INHERIT TRUE");
     }
+  }
+
+  private static List<String> rolesWithAnAdmin() throws SQLException {
+    return administrator.query(
+        "postgres",
+        "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid"
+            + " WHERE starts_with(r.rolname, 'app_') AND m.admin_option ORDER BY 1");
+  }
+
+  /**
+   * Os papéis já existem, com os atributos certos, e quem migra recebeu as concessões do guia: a
+   * cadeia termina com o {@code ADMIN} só sobre os papéis de runtime, o que prova que nenhum {@code
+   * ALTER ROLE} e nenhum {@code GRANT} de papel foi emitido para os outros.
+   */
+  @Test
+  void rolesCreatedByASuperuserPassWithTheGrantsOfTheGuide() throws SQLException {
+    rolesOfASuperuser();
+    administrator.superuser(
+        "postgres",
+        "GRANT "
+            + String.join(", ", RUNTIME_ROLES)
+            + " TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
 
     migrate(ONE);
 
     assertThat(pendingMigrations(ONE)).isZero();
-    assertThat(
-            administrator.query(
-                "postgres",
-                "SELECT r.rolname FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.roleid"
-                    + " WHERE starts_with(r.rolname, 'app_') AND m.admin_option"))
-        .isEmpty();
+    assertThat(rolesWithAnAdmin()).containsExactlyElementsOf(RUNTIME_ROLES);
+    for (String role : LOGIN_ROLES) {
+      assertThat(administrator.attributes(role)).as(role).isEqualTo(LOGIN_ONLY);
+    }
+  }
+
+  /** O papel que já tem os prazos dispensa a concessão: a migração só grava o que difere. */
+  @Test
+  void rolesThatAlreadyHaveTheTimeoutsPassWithoutAdminOverThem() throws SQLException {
+    rolesOfASuperuser();
+    Map<String, String> statementTimeouts =
+        Map.of(
+            "app_api", "10s",
+            "app_worker", "30s",
+            "app_seal", "10s",
+            "app_validator", "2s",
+            "app_ops", "60s");
+    for (String role : RUNTIME_ROLES) {
+      administrator.superuser(
+          "postgres",
+          "ALTER ROLE " + role + " SET statement_timeout = '" + statementTimeouts.get(role) + "'",
+          "ALTER ROLE " + role + " SET idle_in_transaction_session_timeout = '30s'");
+    }
+
+    migrate(ONE);
+
+    assertThat(pendingMigrations(ONE)).isZero();
+    assertThat(rolesWithAnAdmin()).isEmpty();
+  }
+
+  /** Sem a concessão, a recusa é a do PostgreSQL. */
+  @Test
+  void runtimeRoleCreatedByASuperuserNeedsAdminForTheTimeouts() throws SQLException {
+    rolesOfASuperuser();
+
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains("permission denied to alter role"));
   }
 
   /**

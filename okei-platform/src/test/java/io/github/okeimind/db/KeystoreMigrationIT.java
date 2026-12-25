@@ -689,11 +689,11 @@ class KeystoreMigrationIT {
         Statement statement = app.createStatement()) {
       try (ResultSet result = statement.executeQuery("SHOW idle_in_transaction_session_timeout")) {
         result.next();
-        assertThat(result.getString(1)).isEqualTo("1min");
+        assertThat(result.getString(1)).isEqualTo("30s");
       }
       try (ResultSet result = statement.executeQuery("SHOW statement_timeout")) {
         result.next();
-        assertThat(result.getString(1)).isEqualTo("30s");
+        assertThat(result.getString(1)).isEqualTo("3s");
       }
     }
   }
