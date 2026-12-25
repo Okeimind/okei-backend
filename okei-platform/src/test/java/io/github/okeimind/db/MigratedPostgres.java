@@ -151,6 +151,11 @@ public final class MigratedPostgres {
         container.getJdbcUrl(), container.getUsername(), container.getPassword());
   }
 
+  /** Conexão com quem aplicou as migrações, que herda o {@code app_migrator}, dono das tabelas. */
+  Connection migrationAdministrator() throws SQLException {
+    return DriverManager.getConnection(container.getJdbcUrl(), migrationUser, migrationPassword);
+  }
+
   /** Conexão com um dos papéis da migração. A senha é definida por ALTER ROLE no primeiro uso. */
   public Connection connectAs(String role) throws SQLException {
     return DriverManager.getConnection(container.getJdbcUrl(), role, passwordOf(role));
