@@ -111,7 +111,10 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 - qualquer coisa além do número, do `%%EOF` e de espaço do último `startxref` em diante;
 - o número de objeto listado duas vezes na mesma tabela de referências, ou com duas gerações no arquivo;
 - o número de objeto repetido num fluxo de objetos, ou em dois fluxos de objetos da mesma revisão;
+- a tabela de referências em fluxo e o fluxo de objetos cuja compressão está danificada ou acaba antes da marca de fim, e a tabela com menos entradas do que declara. O PDFBox ficaria com a parte lida, e outros leitores refazem a tabela pelo corpo do arquivo;
 - o `/Length` que não bate com o fluxo. O PDFBox procuraria o fim no conteúdo, mesmo no modo estrito.
+
+O mesmo dano no conteúdo de uma página não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.
 
 O PDFBox procura o último `startxref` nos 2 KB finais do arquivo. Mais do que isso de espaço depois do `%%EOF` também é recusa.
 
@@ -131,7 +134,7 @@ A medida usa um corpus fora do repositório, de arquivos gerados para isso com c
 
 Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 colunas com 2.800 e 5.600 linhas, documento marcado para acessibilidade, formulário com 1.000 a 2.000 campos e documento de mais de 400 páginas. Alguns têm medida parcial. A impressão de texto formatado do sistema não terminou a tabela nem o documento longo, e o maior dela tem 120 páginas; a de texto puro e a de imagem não geram tabela marcada nem formulário.
 
-O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido e a dos 2 KB finais não recusaram nenhum.
+O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido, a da compressão danificada e a dos 2 KB finais não recusaram nenhum.
 
 O recusado do navegador é uma tabela marcada para acessibilidade, com 24 MB, 159 mil objetos e 4,3 milhões de valores, que ocuparia 261 MB. O motivo é `LIMIT_EXCEEDED`, e quem responde ao cliente diz que o documento é complexo demais, nunca que o arquivo é inválido. A saída é imprimir sem a marcação de acessibilidade ou dividir o documento.
 

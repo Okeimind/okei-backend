@@ -10,6 +10,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.regex.Pattern;
 import org.apache.pdfbox.cos.COSArray;
@@ -59,6 +60,9 @@ final class BoundedPdfParser extends PDFParser {
           COSName.RUN_LENGTH_DECODE,
           COSName.RUN_LENGTH_DECODE_ABBREVIATION);
 
+  private static final Set<COSName> FLATE =
+      Set.of(COSName.FLATE_DECODE, COSName.FLATE_DECODE_ABBREVIATION);
+
   /** Filtros de imagem: não são decodificados aqui e só podem ser o último do fluxo. */
   private static final Set<COSName> IMAGE_FILTERS =
       Set.of(
@@ -103,6 +107,9 @@ final class BoundedPdfParser extends PDFParser {
   /** Bytes que cada possível fluxo de objetos ocupa descomprimido, com o que os filtros guardam. */
   private final Map<Long, Long> expanded = new HashMap<>();
 
+  /** Possíveis fluxos de objetos que não descomprimem até o fim. */
+  private final Set<Long> damagedStreams = new HashSet<>();
+
   private final FreeEntries free;
   private final Set<COSObjectKey> freed = new HashSet<>();
   private final Map<COSObjectKey, @Nullable COSBase> freedValues = new HashMap<>();
@@ -116,6 +123,7 @@ final class BoundedPdfParser extends PDFParser {
   private final ValueBudget budget;
   private long decoded;
   private long buffered;
+  private boolean damaged;
   private int nesting;
   private int resolving;
 
@@ -406,6 +414,9 @@ final class BoundedPdfParser extends PDFParser {
       value = parseCOSStream(dictionary);
       if (dictionary.containsKey(COSName.N)) {
         expanded.put(key.getNumber(), buffered);
+        if (damaged) {
+          damagedStreams.add(key.getNumber());
+        }
       }
     } else {
       source.seek(end);
@@ -477,7 +488,8 @@ final class BoundedPdfParser extends PDFParser {
               : document.getObjectFromPool(containerKey).getObject();
       if (!(container instanceof COSStream stream)
           || !GENERAL_FILTERS.containsAll(filtersOf(stream))
-          || stream.getInt(COSName.N) > length) {
+          || stream.getInt(COSName.N) > length
+          || damagedStreams.contains(number)) {
         throw malformed();
       }
       budget.objectStream(expanded.getOrDefault(number, 0L));
@@ -652,6 +664,9 @@ final class BoundedPdfParser extends PDFParser {
     }
     measure(stream, filters);
     if (resolving == 0) {
+      if (damaged) {
+        throw malformed();
+      }
       budget.referenceStream(buffered);
       readFreeEntries(stream);
     }
@@ -691,14 +706,14 @@ final class BoundedPdfParser extends PDFParser {
     }
   }
 
-  /** O primeiro campo da entrada diz o tipo: zero é livre. Sem ele, toda entrada está em uso. */
+  /**
+   * O primeiro campo da entrada diz o tipo: zero é livre. Sem ele, toda entrada está em uso. Se
+   * falta alguma das entradas que a tabela declara, o arquivo é recusado.
+   */
   private void readFreeEntries(COSStream stream) throws IOException {
     free.beforeStream();
-    COSArray widths = stream.getCOSArray(COSName.W);
-    int type = widths == null ? 0 : widths.getInt(0);
-    if (type < 1) {
-      return;
-    }
+    COSArray widths = Objects.requireNonNull(stream.getCOSArray(COSName.W));
+    int type = Math.max(widths.getInt(0), 0);
     byte[] row = new byte[type + widths.getInt(1) + Math.max(widths.getInt(2), 0)];
     COSArray index = stream.getCOSArray(COSName.INDEX);
     int ranges = index == null ? 1 : index.size() / 2;
@@ -708,9 +723,9 @@ final class BoundedPdfParser extends PDFParser {
         long end = index == null ? stream.getInt(COSName.SIZE) : first + index.getInt(2 * i + 1);
         for (long number = first; number < end; number++) {
           if (rows.readNBytes(row, 0, row.length) < row.length) {
-            return;
+            throw malformed();
           }
-          if (isZero(row, type)) {
+          if (type > 0 && isZero(row, type)) {
             free.inStream(number);
           }
         }
@@ -755,8 +770,14 @@ final class BoundedPdfParser extends PDFParser {
     return filters;
   }
 
+  /**
+   * Decodifica o fluxo contando a saída. O PDFBox aceita pela metade o Flate danificado; num fluxo
+   * de que depende o que cada objeto é, isso fica em {@link #damaged}, e quem o usa recusa.
+   */
   private void measure(COSStream stream, List<COSName> filters) throws IOException {
     requirePredictorRowWithinLimit(stream);
+    boolean needed = resolving == 0 || stream.containsKey(COSName.N);
+    damaged = false;
     buffered = filters.isEmpty() ? stream.getLong(COSName.LENGTH) : 0;
     @Nullable RandomAccessRead previous = null;
     for (int i = 0; i < filters.size(); i++) {
@@ -778,6 +799,14 @@ final class BoundedPdfParser extends PDFParser {
                   : new RandomAccessInputStream(previous);
           OutputStream output = new CountingOutput(kept)) {
         FilterFactory.INSTANCE.getFilter(filter).decode(input, output, stream, i);
+      }
+      if (needed && FLATE.contains(filter)) {
+        try (InputStream input =
+            previous == null
+                ? stream.createRawInputStream()
+                : new RandomAccessInputStream(previous)) {
+          damaged |= !FlateData.isWhole(input);
+        }
       }
       if (kept != null) {
         kept.seek(0);
