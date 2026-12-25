@@ -35,7 +35,7 @@ O `app_ops` é um login próprio, sem `BYPASSRLS`, sem `SUPERUSER`, `CREATEROLE`
 A ferramenta é a classe `io.github.okeimind.ops.cli.OpsTool`. Ela sobe só com o perfil `ops`, sem servidor web (`spring.main.web-application-type=none`), com uma lista fechada de configurações automáticas: banco, transação, contexto de tenant, trilha e operadores. Não carrega a cadeia de segurança da `/v1`, a fila de jobs, o keystore, o storage nem a TSA.
 
 - O perfil `ops` recusa subir junto de `api`, `worker`, `seal` ou `validator`, e a mensagem nomeia os perfis. A recusa vale também para a aplicação principal (`OkeiApplication`), que com o perfil `ops` não sobe de jeito nenhum: o perfil sobe só pela ferramenta.
-- Na subida, a ferramenta confere que conecta como `app_ops`. Com `app_api`, `app_worker`, `app_seal` ou `app_validator`, a subida é recusada.
+- Na subida, a ferramenta confere que conecta como `app_ops`. Com `app_api`, `app_worker`, `app_seal` ou `app_validator`, a subida é recusada. Ela também recusa o `app_ops` com filiação ou atributo a mais e o papel dono com outro membro além do administrador que aplica as migrações, cujo nome vem de `okei.database.migration-role` (`OKEI_DATABASE_MIGRATION_ROLE`), obrigatória fora do modo local. O motivo sai na linha `erro: startup_failed (...)` (`docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos").
 - Só o perfil `ops` define o usuário `app_ops` (`application-ops.yml`). Os perfis `api`, `worker`, `seal` e `validator` não têm bean da ferramenta nem propriedade com esse usuário; um teste de contexto por perfil confere isso, porque o ArchUnit só vê dependência direta.
 - Os argumentos da linha de comando nunca viram propriedade do Spring. URL e senha do banco vêm do ambiente (`SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_PASSWORD`), e `okei.environment` é obrigatório, como em toda subida (`OKEI_ENVIRONMENT`). O ambiente da organização (`production` ou `sandbox`) é argumento do comando e não se confunde com ele.
 - No perfil `ops`, o log JSON vai para a saída de erro, a partir de `WARN`. A configuração do Logback não escreve aviso próprio fora do JSON: cada appender fica no bloco do perfil que o usa.
@@ -52,6 +52,8 @@ read -rs SPRING_DATASOURCE_PASSWORD && export SPRING_DATASOURCE_PASSWORD
 # set -a && . ./ops.env && set +a
 export OKEI_ENVIRONMENT=production
 export SPRING_DATASOURCE_URL=jdbc:postgresql://<host>:5432/okei
+# nome do papel que aplica as migrações, sem senha
+export OKEI_DATABASE_MIGRATION_ROLE=<administrador>
 java -cp okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   -Dloader.main=io.github.okeimind.ops.cli.OpsTool \
   org.springframework.boot.loader.launch.PropertiesLauncher \

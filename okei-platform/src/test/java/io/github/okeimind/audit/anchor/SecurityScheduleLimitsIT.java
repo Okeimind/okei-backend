@@ -69,10 +69,11 @@ class SecurityScheduleLimitsIT {
                 "--spring.autoconfigure.exclude=" + excluded,
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=app_worker",
+                "--okei.database.migration-role=" + POSTGRES.getUsername(),
                 "--spring.datasource.password=" + rig.db.database.passwordOf("app_worker"),
                 "--spring.flyway.enabled=false",
                 "--okei.jobs.poll-interval=1h",
-                "--okei.keystore.maintenance.username=unused",
+                "--okei.keystore.maintenance.username=ks_maintainer",
                 "--okei.keystore.maintenance.password=unused"));
     for (String property : properties) {
       arguments.add("--" + property);

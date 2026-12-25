@@ -209,12 +209,12 @@ class ManagedAdminKeystoreMigrationIT {
   }
 
   /**
-   * Os três papéis criados por outro administrador, com as concessões do guia: a filiação ao {@code
+   * Os três papéis criados por um superusuário, com as concessões do guia: a filiação ao {@code
    * ks_migrator} e o {@code ADMIN} sobre o {@code ks_app}, em que duas migrações gravam ajuste de
    * sessão. O {@code ks_maintainer} não pede nada.
    */
   @Test
-  void rolesCreatedByAnotherAdministratorPassWithTheGrantsOfTheGuide() throws SQLException {
+  void rolesCreatedByASuperuserPassWithTheGrantsOfTheGuide() throws SQLException {
     for (String role : ROLES) {
       administrator.superuser("postgres", "CREATE ROLE " + role + " LOGIN");
     }
@@ -232,7 +232,7 @@ class ManagedAdminKeystoreMigrationIT {
   }
 
   @Test
-  void ownerRoleCreatedByAnotherAdministratorNeedsTheGrantFirst() throws SQLException {
+  void ownerRoleCreatedByASuperuserNeedsTheGrantFirst() throws SQLException {
     administrator.superuser("postgres", "CREATE ROLE ks_migrator LOGIN");
 
     assertThatThrownBy(() -> migrate(ONE))

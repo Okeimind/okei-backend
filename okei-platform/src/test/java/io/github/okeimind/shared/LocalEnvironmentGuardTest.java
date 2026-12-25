@@ -29,6 +29,11 @@ class LocalEnvironmentGuardTest {
   @LocalAdapter
   static final class FakeLocalAdapter {}
 
+  /** Num ambiente implantado, completar o par ligaria o modo local. */
+  private static final String OTHER_NAME =
+      "Outside a development machine, give okei.environment a name other than local and test, and"
+          + " activate neither profile.";
+
   private static SpringApplicationBuilder application(String... profiles) {
     return new SpringApplicationBuilder(OkeiApplication.class)
         .web(WebApplicationType.NONE)
@@ -72,7 +77,8 @@ class LocalEnvironmentGuardTest {
 
     assertThatThrownBy(() -> builder.run(arguments(okeiEnvironment)).close())
         .hasStackTraceContaining("Refusing to start: okei.environment is")
-        .hasStackTraceContaining("but local profiles");
+        .hasStackTraceContaining("but local profiles")
+        .hasStackTraceContaining(OTHER_NAME);
   }
 
   // Segunda combinação: ambiente local ou test sem o perfil local ou test
@@ -87,7 +93,8 @@ class LocalEnvironmentGuardTest {
         .hasStackTraceContaining(
             "Refusing to start: okei.environment is '"
                 + okeiEnvironment
-                + "', but neither the local nor the test profile is active");
+                + "', but neither the local nor the test profile is active. "
+                + OTHER_NAME);
   }
 
   // Terceira combinação: bean @LocalAdapter fora do modo local
@@ -98,7 +105,8 @@ class LocalEnvironmentGuardTest {
     SpringApplicationBuilder builder = withLocalAdapter(application(profiles(profiles)));
 
     assertThatThrownBy(() -> builder.run(arguments(okeiEnvironment)).close())
-        .hasStackTraceContaining("local adapters [fakeLocalAdapter] are loaded outside");
+        .hasStackTraceContaining("local adapters [fakeLocalAdapter] are loaded outside")
+        .hasStackTraceContaining(OTHER_NAME);
   }
 
   // Controles: perfil e ambiente locais juntos

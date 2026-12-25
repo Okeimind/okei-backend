@@ -78,7 +78,7 @@ public final class MigratedPostgres {
   }
 
   /** Papel que aplicou as migrações. */
-  String migrationUser() {
+  public String migrationUser() {
     return migrationUser;
   }
 

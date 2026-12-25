@@ -21,7 +21,7 @@ Nenhum papel com login tem `BYPASSRLS`, `SUPERUSER`, `CREATEROLE`, `CREATEDB` ou
 
 A V1 roda com o administrador do banco, dono dele, que precisa de `CREATEROLE` e de `BYPASSRLS` e não precisa de `SUPERUSER` (no contêiner de teste e no Compose local, é o superusuário da imagem `postgres:18`). Papéis são objetos do cluster: a V1 cria o papel que falta, falha se um papel que já existe tem um atributo que amplia poder ou uma filiação a mais, e dá, com aviso no log, o atributo que só falta. Ela pode rodar em mais de um banco do mesmo cluster, e um papel que alguém tenha desligado à mão volta a ter `LOGIN`.
 
-As migrações concedem a quem migra a filiação ao `app_migrator`, ao `app_bootstrap` e ao `app_queue`, com `SET` e `INHERIT`, e dão aos dois últimos `CREATE` no schema `public`, que o PostgreSQL exige do novo dono de uma função. A V6 cria o `app_queue` como a V1 faz com os outros papéis. As pré-condições do administrador, as falhas e o que fazer quando outro administrador criou os papéis estão em `docs/dev/implantacao-das-migracoes.md`.
+As migrações concedem a quem migra a filiação ao `app_migrator`, ao `app_bootstrap` e ao `app_queue`, com `SET` e `INHERIT`, e dão aos dois últimos `CREATE` no schema `public`, que o PostgreSQL exige do novo dono de uma função. A V6 cria o `app_queue` como a V1 faz com os outros papéis. As pré-condições do administrador, as falhas e quem pode criar os papéis estão em `docs/dev/implantacao-das-migracoes.md`.
 
 Para inicializar o banco local:
 

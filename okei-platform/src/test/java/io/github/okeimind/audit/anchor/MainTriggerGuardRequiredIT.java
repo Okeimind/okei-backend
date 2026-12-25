@@ -78,10 +78,11 @@ class MainTriggerGuardRequiredIT {
                 "--spring.autoconfigure.exclude=" + excluded,
                 "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
                 "--spring.datasource.username=app_worker",
+                "--okei.database.migration-role=" + database.migrationUser(),
                 "--spring.datasource.password=" + database.passwordOf("app_worker"),
                 "--spring.flyway.enabled=false",
                 "--okei.jobs.poll-interval=1h",
-                "--okei.keystore.maintenance.username=unused",
+                "--okei.keystore.maintenance.username=ks_maintainer",
                 "--okei.keystore.maintenance.password=unused"));
     arguments.addAll(List.of(others));
     return arguments.toArray(String[]::new);
