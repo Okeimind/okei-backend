@@ -888,7 +888,8 @@ final class BoundedPdfParser extends PDFParser {
     List<COSName> filters = filtersOf(stream);
     if (resolving == 0) {
       if (!GENERAL_FILTERS.containsAll(filters)
-          || !COSName.XREF.equals(stream.getItem(COSName.TYPE))) {
+          || !COSName.XREF.equals(stream.getItem(COSName.TYPE))
+          || stream.getItem(COSName.FILTER) instanceof COSNull) {
         throw malformed();
       }
       ReferenceRows.requireCoherent(stream, length);

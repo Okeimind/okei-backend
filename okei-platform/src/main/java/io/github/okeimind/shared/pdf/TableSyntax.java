@@ -8,11 +8,14 @@ import org.apache.pdfbox.io.RandomAccessRead;
  * {@code %%EOF}. Cada leitor conserta um byte fora do lugar do seu jeito, e por isso o trecho só é
  * aceito na forma da norma, sem comentário e sem byte nulo.
  *
- * <p>As exceções são formas que arquivos legítimos trazem e que quatro leitores mostraram igual: a
- * entrada de 19 bytes, com um {@code LF} só; um espaço no fim do cabeçalho da faixa; e linhas de
- * comentário entre o dicionário do {@code trailer} e o {@code startxref}.
+ * <p>As exceções são formas que quatro leitores mostraram igual, medidas com uma página-isca: a
+ * entrada de 19 bytes, com um {@code LF} só; um espaço no fim do cabeçalho da faixa; linhas de
+ * comentário entre o dicionário do {@code trailer} e o {@code startxref}; e até {@value
+ * #LONGEST_BLANK} bytes em branco depois do último {@code %%EOF}.
  */
 final class TableSyntax extends ObjectSyntax {
+
+  private static final int LONGEST_BLANK = 512;
 
   TableSyntax(RandomAccessRead source, int deepest) {
     super(source, deepest);
@@ -144,12 +147,15 @@ final class TableSyntax extends ObjectSyntax {
     word("%%EOF");
   }
 
-  /** Depois do último {@code startxref} o arquivo acaba. */
+  /**
+   * Depois do último {@code startxref} o arquivo acaba, com poucos bytes em branco. Só aqui o byte
+   * nulo conta como branco, para o arquivo completado com zeros.
+   */
   void requireEndOfFile(long start) throws IOException {
     seek(start);
     end();
-    if (current() >= 0) {
-      lineEnd();
+    for (int i = 0; i < LONGEST_BLANK && super.isSpace(current()); i++) {
+      advance();
     }
     if (current() >= 0) {
       throw malformed();

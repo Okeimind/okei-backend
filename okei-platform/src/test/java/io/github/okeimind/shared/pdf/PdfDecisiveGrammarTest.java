@@ -102,6 +102,22 @@ class PdfDecisiveGrammarTest {
     refuses("/Root 1 0 R", "/Root<</Type/Catalog/Pages 2 0 R>>", "/Root null", "/Root 1");
   }
 
+  /** O arquivo linearizado tem uma seção sem {@code /Root}, e a última o traz. */
+  @Test
+  void anOlderSectionMayLackTheRoot() throws IOException {
+    String old = new String(pdf().body().table(), StandardCharsets.ISO_8859_1);
+    int first = old.indexOf("\nxref\n") + 1;
+    String body = old.replace("/Root 1 0 R", "");
+    for (String root : new String[] {"/Root 1 0 R", ""}) {
+      String table =
+          "xref\n0 0\ntrailer\n<</Size 4%s/Prev %d>>\nstartxref\n%d\n%%%%EOF"
+              .formatted(root, first, body.length());
+      assertThat(refusal(ascii(body + table), LIMITS))
+          .as(root)
+          .isEqualTo(root.isEmpty() ? PdfRefusal.MALFORMED : null);
+    }
+  }
+
   @Test
   void theTableOfAnOldRevisionHasItsSizeToo() throws IOException {
     HostilePdfs.Writer pdf = pdf().body();
@@ -219,6 +235,7 @@ class PdfDecisiveGrammarTest {
         "\nendstream\nendobj",
         "\nendstream\nendobj\n%c\n");
     requireStream(PdfRefusal.MALFORMED, "/Type/XRef", "", "/Type/ObjStm", "/Type null");
+    requireStream(PdfRefusal.MALFORMED, "/Type/XRef", "/Type/XRef/Filter null");
     requireStream(PdfRefusal.MALFORMED, "/Root 1 0 R", "/Root 1 0 R%c\n", "/Root 1 0 R\u0000");
   }
 

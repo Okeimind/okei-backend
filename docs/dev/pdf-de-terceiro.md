@@ -117,22 +117,24 @@ Também são recusados os arquivos que leitores comuns mostram de formas diferen
 - a tabela de referências em fluxo cujo `/Prev` aponta para uma tabela em texto. Há leitor que abandona a tabela nova e mostra a revisão antiga. O contrário, tabela em texto sobre tabela em fluxo, é aceito;
 - o arquivo híbrido, com tabela em texto e `/XRefStm`, em que a tabela em texto cita, livre ou em uso, um número que a tabela em fluxo da mesma seção define, ou que tem uma tabela em fluxo numa revisão mais antiga. Nos dois casos há leitores que mostram páginas diferentes. É aceita a forma com a seção em texto vazia (`xref 0 0`). O limite atinge também o arquivo que marca como livre, na mesma seção, o objeto que só a tabela em fluxo define, para os leitores antigos; nenhum gerador medido escreve arquivo híbrido, e os editores de texto e de planilha comuns ainda não foram medidos;
 - a última revisão sem `/Root`. O PDFBox usaria a raiz de uma revisão antiga;
-- a revisão cujo dicionário não traz `/Size` como inteiro escrito nele, ou traz `/Prev` que não seja inteiro maior que zero ou `/Root` que não seja referência, e a tabela em fluxo sem `/Type /XRef`. Há leitor que, com uma dessas chaves torta, refaz a tabela pelo corpo do arquivo;
+- a revisão cujo dicionário não traz `/Size` como inteiro escrito nele, ou traz `/Prev` que não seja inteiro maior que zero ou `/Root` que não seja referência, e a tabela em fluxo sem `/Type /XRef`. Há leitor que, com uma dessas chaves torta, refaz a tabela pelo corpo do arquivo. `/Filter null` na tabela em fluxo também recusa: há leitor que não abre;
 - a tabela de referências em fluxo e o fluxo de objetos cuja compressão está danificada ou acaba antes da marca de fim, e a tabela com menos entradas do que declara. O PDFBox ficaria com a parte lida, e outros leitores refazem a tabela pelo corpo do arquivo;
 - a tabela de referências em fluxo com um número que não cabe em 31 bits em `/W`, `/Index`, `/Size` ou `/XRefStm`, com campo de mais de 8 bytes ou com tipo de entrada fora de 0, 1 e 2. Com o campo mais largo, há leitor que abandona a tabela nova e mostra a revisão antiga, e outro que não abre o arquivo;
 - a entrada que o PDFBox lê de um jeito diferente do que está escrito. A porta lê cada entrada por conta própria, sem cortar nenhum número, e compara com a do PDFBox: número, geração e posição, ou fluxo e índice;
 - o `/Length` que não bate com o fluxo. O PDFBox procuraria o fim no conteúdo, mesmo no modo estrito.
 
-O mesmo dano no conteúdo de uma página não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.
+O dano no conteúdo de uma página ou na fonte não muda qual objeto se vê, e a porta não o confere: cada leitor pode mostrar a página com partes a menos, ou vazia. Por isso a compressão danificada nesse conteúdo não recusa o arquivo, nem a soma de verificação errada ou ausente em nenhum fluxo: há gerador comum que a escreve errada, e os leitores mostram o mesmo conteúdo.
 
 O trecho que decide vai, em cada revisão, da tabela de referências ao `%%EOF`:
 
 - a tabela em texto: `xref` numa linha, cada faixa com dois números separados por um espaço, e cada entrada com dez algarismos, cinco algarismos e `n` ou `f`, em 20 bytes;
 - `trailer` e o dicionário dele;
 - a tabela em fluxo: `N G obj`, o dicionário, `stream` seguido de LF ou de CR e LF, os bytes do `/Length`, `endstream` e `endobj`;
-- `startxref` no começo de uma linha, o número em outra e `%%EOF` em outra. Depois do último, só um fim de linha, e ele é o fim de uma seção que a porta leu.
+- `startxref` no começo de uma linha, o número em outra e `%%EOF` em outra. O último é o fim de uma seção que a porta leu.
 
-No trecho não cabem comentário nem byte nulo. São aceitas três formas que arquivos legítimos trazem, e quatro leitores mostraram a mesma página nelas: a entrada de 19 bytes, com um LF só; um espaço no fim da linha da faixa; e, entre o dicionário do `trailer` e o `startxref`, linhas de comentário com letras, algarismos e espaços. A forma nova só entra com a mesma medida: em arquivo legítimo que a use e em arquivo com uma página-isca. O `ReaderAgreementTest` traz as medidas.
+No trecho não cabem comentário nem byte nulo. São aceitas quatro formas, e quatro leitores mostraram a mesma página nelas: a entrada de 19 bytes, com um LF só; um espaço no fim da linha da faixa; entre o dicionário do `trailer` e o `startxref`, linhas de comentário com letras, algarismos e espaços; e, depois do último `%%EOF`, até 512 bytes em branco. Só nesse fim o byte nulo conta como branco, para o arquivo completado com zeros. As três primeiras aparecem em arquivos legítimos do corpus; a última não apareceu, e foi aceita só pela medida dos leitores. A forma nova só entra com a medida em arquivo com uma página-isca. O `ReaderAgreementTest` traz as medidas.
+
+Dentro de um fluxo de objetos, o que sobra depois do valor é aceito, porque cada objeto é lido pela posição que o cabeçalho do fluxo diz.
 
 No corpo do arquivo há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Toda tolerância nova, no trecho ou no corpo, entra com nome e teste, e nunca pelo modo tolerante da biblioteca.
 

@@ -196,17 +196,18 @@ class StrictPdfParserTest {
   // Fim de arquivo
 
   @Test
-  void onlyALineEndMayFollowTheEndOfFileMarker() throws IOException {
+  void onlyAFewBlanksMayFollowTheEndOfFileMarker() throws IOException {
     String clean = new String(HostilePdfs.clean(), StandardCharsets.ISO_8859_1).stripTrailing();
-    for (String end : List.of("", "\n", "\r", "\r\n")) {
+    for (String end :
+        List.of("", "\n", "\r\n", " \t\r\n", "\f\n", " ".repeat(512), "\u0000".repeat(512))) {
       assertThat(refusal(ascii(clean + end), LIMITS)).isNull();
     }
     for (String end :
         List.of(
             "x",
-            " ",
-            "\n\n",
-            "\u0000",
+            " ".repeat(513),
+            "\u0000".repeat(513),
+            "\nx",
             "%comment\n",
             "startxref\n9\n",
             "startxref\n9\n%%EOF x",

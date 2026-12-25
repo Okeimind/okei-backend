@@ -200,6 +200,7 @@ class ReaderAgreementTest {
             "comment before startxref",
             text -> text.replace("startxref", "%Update 62\nstartxref"),
             same));
+    files.add(decoy("511 blanks more", text -> text + " \t\r\n\f\0 ".repeat(73), same));
     files.add(
         decoy(
             "startxref after the dictionary",
