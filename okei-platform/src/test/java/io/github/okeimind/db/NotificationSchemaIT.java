@@ -227,6 +227,29 @@ class NotificationSchemaIT {
     assertThat(insertAsWorker(otherProvider)).isEqualTo("ok");
   }
 
+  /** O expurgo tira os dois valores juntos. Nenhum papel o faz ainda; a tabela já o exige. */
+  @ParameterizedTest
+  @CsvSource({
+    "'purged_at = now(), masked_destination = NULL', 23514",
+    "'purged_at = now(), provider_message_id = NULL', 23514",
+    "'purged_at = now(), masked_destination = NULL, provider_message_id = NULL', ok"
+  })
+  void thePurgeRemovesTheDestinationAndTheIdOfTheProvider(String columns, String expected)
+      throws SQLException {
+    Map<String, @Nullable Object> row = row();
+    assertThat(insertAsWorker(row)).isEqualTo("ok");
+
+    try (Connection admin = database.admin()) {
+      assertThat(
+              sqlState(() ->
+                  update(
+                      admin,
+                      "UPDATE public.notification SET " + columns + " WHERE id = ?",
+                      row.get("id"))))
+          .isEqualTo(expected);
+    }
+  }
+
   @Test
   void theSignerBelongsToTheAccountOfTheRow() throws SQLException {
     assertThat(insertAsWorker(with("signer_id", siblingSigner))).isEqualTo(FOREIGN_KEY);
