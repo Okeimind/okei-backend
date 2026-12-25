@@ -1,6 +1,7 @@
 package io.github.okeimind.api.security;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatIllegalStateException;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.inOrder;
@@ -24,6 +25,7 @@ import io.github.okeimind.iam.CredentialCheckpoint;
 import io.github.okeimind.iam.CredentialIdentity;
 import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.tenancy.TenantScope;
+import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
 import java.util.Optional;
 import java.util.Set;
@@ -33,6 +35,7 @@ import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.InOrder;
+import org.springframework.jdbc.CannotGetJdbcConnectionException;
 import org.springframework.mock.web.MockFilterChain;
 import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.mock.web.MockHttpServletResponse;
@@ -110,6 +113,36 @@ class ApiKeyAuthenticationFilterTest {
     order.verify(authenticator).authenticate(any(), any(), any());
     order.verify(failures).failed(request, "key-id");
     verify(limiter, never()).consume(any());
+  }
+
+  /** Sem a consulta da credencial, não se sabe se ela vale: nem 401, nem falha contada. */
+  @Test
+  void databaseThatDoesNotAnswerIsA503() throws Exception {
+    when(authenticator.authenticate(any(), any(), any()))
+        .thenThrow(
+            new CannotGetJdbcConnectionException(
+                "no connection", new SQLTransientConnectionException("pool-address")));
+
+    filter.doFilter(request, response, chain);
+
+    assertThat(response.getStatus()).isEqualTo(503);
+    assertThat(response.getHeader("Retry-After")).isEqualTo("1");
+    assertThat(response.getContentAsString())
+        .contains("service_unavailable")
+        .doesNotContain("pool-address");
+    assertThat(response.containsHeader("WWW-Authenticate")).isFalse();
+    assertThat(chain.getRequest()).isNull();
+    verify(failures, never()).failed(any(), any());
+  }
+
+  @Test
+  void otherFailureOfTheAuthenticationIsNotTurnedInto503() {
+    when(authenticator.authenticate(any(), any(), any()))
+        .thenThrow(new IllegalStateException("bug"));
+
+    assertThatIllegalStateException()
+        .isThrownBy(() -> filter.doFilter(request, response, chain))
+        .withMessage("bug");
   }
 
   /** O 429 da credencial traz os três cabeçalhos do limite, como o contrato declara. */

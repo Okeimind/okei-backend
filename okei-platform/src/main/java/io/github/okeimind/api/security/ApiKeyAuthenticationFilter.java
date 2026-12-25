@@ -1,6 +1,7 @@
 package io.github.okeimind.api.security;
 
 import io.github.okeimind.api.error.AccessErrorResponses;
+import io.github.okeimind.api.error.DatabaseUnavailable;
 import io.github.okeimind.api.paging.Paging;
 import io.github.okeimind.api.ratelimit.AuthFailureLimiter;
 import io.github.okeimind.api.ratelimit.CredentialRateLimiter;
@@ -68,6 +69,9 @@ import tools.jackson.databind.json.JsonMapper;
  * formato, 422 {@code validation_failed}, os dois nomeando {@code account_id} e depois da
  * autenticação: a credencial é conferida sem conta-alvo, e só a aceita recebe o 400 ou o 422.
  *
+ * <p>Com o banco sem atender a consulta da credencial, responde 503 com {@code Retry-After} ({@link
+ * DatabaseUnavailable}), e não 401: não se sabe se a credencial vale.
+ *
  * <p>Não é bean do Spring, para o Spring Boot não o registrar também como filtro do contêiner. Age
  * só no despacho {@code REQUEST}. Não escreve em log.
  */
@@ -113,7 +117,19 @@ final class ApiKeyAuthenticationFilter implements Filter {
     Target target = TargetAccountParameter.read(request);
     String targetAccount = target instanceof Present present ? present.accountId() : null;
     Attempt attempt = new Attempt(limiter);
-    AuthenticationResult result = authenticate(request, targetAccount, attempt);
+    AuthenticationResult result;
+    try {
+      result = authenticate(request, targetAccount, attempt);
+    } catch (RuntimeException failure) {
+      if (!DatabaseUnavailable.causes(failure)) {
+        throw failure;
+      }
+      if (attempt.decision != null) {
+        RateLimitResponses.writeHeaders(response, attempt.decision);
+      }
+      AccessErrorResponses.write(DatabaseUnavailable.respond(request, failure), response, json);
+      return;
+    }
     RateLimitDecision decided = attempt.decision;
     if (decided != null) {
       RateLimitResponses.writeHeaders(response, decided);
