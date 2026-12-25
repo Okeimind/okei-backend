@@ -16,17 +16,23 @@ import io.github.okeimind.shared.DatabaseRoleRefusedException;
 import io.github.okeimind.shared.DatabaseRoleStartupCheck;
 import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
@@ -426,6 +432,286 @@ class RoleMembershipStartupIT {
         .startsWith("okei.database.migration-role is required outside the local mode.");
     assertThat(refusalOf(() -> start("ops", "okei.database.migration-role=")))
         .startsWith("okei.database.migration-role is required outside the local mode.");
+  }
+
+  // Atributos e filiações dos papéis donos
+
+  @Test
+  void loginGivenToAnOwnerRoleStopsEveryProcessOfTheDatabase() throws SQLException {
+    main("ALTER ROLE app_queue LOGIN", "ALTER ROLE app_queue NOLOGIN");
+
+    for (String process : MAIN_ROLES.keySet()) {
+      assertThat(refusalOf(() -> start(process)))
+          .as(process)
+          .isEqualTo(
+              "owner role app_queue has the attribute LOGIN."
+                  + " Remove it with ALTER ROLE and start again.");
+    }
+  }
+
+  @Test
+  void membershipGrantedToAnOwnerRoleStopsTheProcess() throws SQLException {
+    grant("pg_write_all_data", "app_queue");
+
+    for (String process : List.of("api", "validator", "ops")) {
+      assertThat(refusalOf(() -> start(process)))
+          .as(process)
+          .startsWith("owner role app_queue is a member of pg_write_all_data.");
+    }
+  }
+
+  @Test
+  void ownerRoleOfTheKeystoreIsCheckedToo() throws SQLException {
+    keystore("ALTER ROLE ks_migrator CREATEDB", "ALTER ROLE ks_migrator NOCREATEDB");
+    for (String process : List.of("api", "worker", "seal")) {
+      assertThat(refusalOf(() -> start(process)))
+          .as(process)
+          .startsWith("owner role ks_migrator has the attribute CREATEDB.");
+    }
+    keystore("ALTER ROLE ks_migrator NOCREATEDB", "ALTER ROLE ks_migrator NOCREATEDB");
+    grant("pg_monitor", "ks_migrator");
+    assertThat(refusalOf(() -> start("seal")))
+        .startsWith("owner role ks_migrator is a member of pg_monitor.");
+  }
+
+  // Sessão de um papel que age como outro
+
+  /** A URL que entra com o usuário dela e já age como {@code role}. */
+  private static String switchedTo(String role, String url) {
+    return url + (url.contains("?") ? "&" : "?") + "options=-c%20role%3D" + role;
+  }
+
+  private static String[] connection(String prefix, String url, String user, String password) {
+    return new String[] {
+      prefix + "url=" + url, prefix + "username=" + user, prefix + "password=" + password
+    };
+  }
+
+  /** O que a recusa evita: o papel de entrada volta com um comando. */
+  @Test
+  void sessionThatActsAsAnotherRoleTakesItsOwnRoleBack() throws SQLException {
+    try (Connection connection =
+            DriverManager.getConnection(
+                switchedTo("app_api", POSTGRES.getJdbcUrl()),
+                POSTGRES.getUsername(),
+                POSTGRES.getPassword());
+        Statement statement = connection.createStatement()) {
+      assertThat(text(statement, "SELECT current_user || ' ' || session_user"))
+          .isEqualTo("app_api okei_admin");
+      statement.execute("SET ROLE NONE");
+      assertThat(text(statement, "SELECT current_user || ' ' || session_user"))
+          .isEqualTo("okei_admin okei_admin");
+    }
+  }
+
+  private static String text(Statement statement, String sql) throws SQLException {
+    try (ResultSet result = statement.executeQuery(sql)) {
+      result.next();
+      return result.getString(1);
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal", "validator", "ops"})
+  void administratorSwitchedToTheRuntimeRoleByTheAddressIsRefused(String process)
+      throws SQLException {
+    String role = MAIN_ROLES.get(process);
+    String[] administrator =
+        connection(
+            "spring.datasource.",
+            switchedTo(role, POSTGRES.getJdbcUrl()),
+            POSTGRES.getUsername(),
+            POSTGRES.getPassword());
+
+    assertThat(refusalOf(() -> start(process, administrator)))
+        .startsWith(
+            "the connection to the main database acts as "
+                + role
+                + " but its session belongs to okei_admin.")
+        .doesNotContain(POSTGRES.getPassword(), "options");
+  }
+
+  @ParameterizedTest
+  @CsvSource({
+    "api, okei.keystore.datasource., ks_app",
+    "worker, okei.keystore.datasource., ks_app",
+    "seal, okei.keystore.datasource., ks_app",
+    "worker, okei.keystore.maintenance., ks_maintainer"
+  })
+  void administratorSwitchedToARoleOfTheKeystoreIsRefused(
+      String process, String prefix, String role) throws SQLException {
+    String[] administrator =
+        connection(
+            prefix,
+            switchedTo(role, keystore.jdbcUrl()),
+            KEYSTORE.getUsername(),
+            KEYSTORE.getPassword());
+
+    assertThat(refusalOf(() -> start(process, administrator)))
+        .startsWith(
+            "the connection to the keystore acts as "
+                + role
+                + " but its session belongs to okei_keystore_admin.")
+        .doesNotContain(KEYSTORE.getPassword(), "options");
+  }
+
+  /** A troca gravada no papel de entrada não aparece em nenhuma configuração do processo. */
+  @Test
+  void roleChangedByTheConfigurationOfTheLoginRoleIsRefused() throws SQLException {
+    main("CREATE ROLE switcher LOGIN SUPERUSER", "DROP ROLE switcher");
+    inMain("ALTER ROLE switcher SET role = 'app_validator'");
+
+    assertThat(refusalOf(() -> start("validator", List.of("validator"), "switcher")))
+        .startsWith(
+            "the connection to the main database acts as app_validator but its session belongs to"
+                + " switcher.");
+  }
+
+  /** O comando inicial do pool também troca o papel, e o modo local não o aceita. */
+  @Test
+  void roleChangedByTheInitialCommandOfThePoolIsRefusedInTheLocalModeToo() throws SQLException {
+    String command = "spring.datasource.hikari.connection-init-sql=SET ROLE app_validator";
+    String reason =
+        "the connection to the main database acts as app_validator but its session belongs to"
+            + " okei_admin.";
+
+    assertThat(refusalOf(() -> start("validator", List.of("validator"), "okei_admin", command)))
+        .startsWith(reason);
+    assertThat(
+            refusalOf(() ->
+                start(
+                    "validator",
+                    List.of("validator", "test"),
+                    "okei_admin",
+                    command,
+                    "okei.environment=test")))
+        .startsWith(reason);
+  }
+
+  // Pool do limitador
+
+  @Test
+  void limiterWithAnotherUserThanTheCheckedOneStopsTheApi() throws SQLException {
+    assertThat(
+            refusalOf(() ->
+                start(
+                    "api",
+                    "spring.datasource.hikari.username=app_worker",
+                    "spring.datasource.hikari.password=" + database.passwordOf("app_worker"))))
+        .startsWith(
+            "the rate limiter connects to the main database as app_api and the connection pool as"
+                + " app_worker.");
+  }
+
+  // Consulta e comando do guia
+
+  /** Os blocos de SQL da seção do guia: a consulta e o comando. */
+  private static List<String> guideCommands() throws IOException {
+    String guide =
+        Files.readString(
+            Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
+                .toAbsolutePath()
+                .getParent()
+                .resolve("docs/dev/implantacao-das-migracoes.md"));
+    String section = guide.substring(guide.indexOf("\n### Quem concedeu uma filiação\n"));
+    List<String> blocks =
+        Pattern.compile("(?s)```sql\n(.*?)```")
+            .matcher(section.substring(0, section.indexOf("\n## ")))
+            .results()
+            .map(block -> block.group(1))
+            .toList();
+    assertThat(blocks).hasSize(2);
+    return blocks;
+  }
+
+  /** Papel, membro e quem concedeu, pela consulta do guia. */
+  private static List<String> grants(Connection connection) throws IOException, SQLException {
+    List<String> grants = new ArrayList<>();
+    try (Statement statement = connection.createStatement();
+        ResultSet result = statement.executeQuery(guideCommands().getFirst())) {
+      while (result.next()) {
+        grants.add(result.getString(1) + " " + result.getString(2) + " " + result.getString(3));
+      }
+    }
+    return grants;
+  }
+
+  @Test
+  void queryOfTheGuideOnlyShowsTheAdministratorAndTheCheckpointRole() throws Exception {
+    try (Connection runtime = database.connectAs("app_validator");
+        Connection keys = keystore.app()) {
+      assertThat(grants(runtime))
+          .containsExactly(
+              "app_bootstrap okei_admin okei_admin",
+              "app_migrator okei_admin okei_admin",
+              "app_queue okei_admin okei_admin");
+      assertThat(grants(keys))
+          .containsExactly(
+              "ks_migrator okei_keystore_admin okei_keystore_admin",
+              "pg_checkpoint ks_maintainer okei_keystore_admin");
+    }
+  }
+
+  /** O {@code REVOKE} simples do superusuário não alcança a concessão que outro papel fez. */
+  @Test
+  void onlyTheCommandOfTheGuideRemovesTheGrantOfAnotherRole() throws Exception {
+    main("CREATE ROLE intruder", "DROP ROLE intruder");
+    main(
+        "CREATE ROLE second_admin",
+        "REVOKE pg_monitor FROM second_admin CASCADE; DROP ROLE second_admin");
+    inMain("GRANT pg_monitor TO second_admin WITH ADMIN TRUE");
+    inMain("SET ROLE second_admin; GRANT pg_monitor TO app_api WITH ADMIN TRUE");
+    inMain("SET ROLE app_api; GRANT pg_monitor TO intruder");
+
+    inMain("REVOKE pg_monitor FROM app_api");
+    assertThat(refusalOf(() -> start("api"))).startsWith("role app_api is a member of pg_monitor.");
+    try (Connection runtime = database.connectAs("app_validator")) {
+      assertThat(grants(runtime)).contains("pg_monitor app_api second_admin");
+    }
+
+    String revoke =
+        guideCommands()
+            .get(1)
+            .replace("papel_concedido", "pg_monitor")
+            .replace("papel_membro", "app_api")
+            .replace("quem_concedeu", "second_admin");
+    // Sem CASCADE, a concessão que o app_api fez ao outro papel segura o comando.
+    assertThatThrownBy(() -> inMain(revoke.replace(" CASCADE", "")))
+        .hasRootCauseInstanceOf(SQLException.class)
+        .hasStackTraceContaining("dependent privileges exist");
+    // Um papel qualquer não roda o comando.
+    assertThatThrownBy(() -> inMain("SET ROLE intruder; " + revoke))
+        .hasStackTraceContaining("permission denied to revoke");
+
+    inMain(revoke);
+    try (Connection runtime = database.connectAs("app_validator")) {
+      assertThat(grants(runtime)).noneMatch(grant -> grant.startsWith("pg_monitor"));
+    }
+    assertStarts(() -> start("api"));
+  }
+
+  /** A filiação de quem cria um papel sem ser superusuário não sai pelas mãos do criador. */
+  @Test
+  void creatorOfARoleCannotRemoveItsOwnMembership() throws SQLException {
+    main("CREATE ROLE creator CREATEROLE", "DROP ROLE creator");
+    main("SET ROLE creator; CREATE ROLE created", "DROP ROLE created");
+    inMain("SET ROLE creator; GRANT created TO creator WITH SET TRUE, INHERIT TRUE");
+
+    inMain("SET ROLE creator; REVOKE created FROM creator GRANTED BY creator CASCADE");
+    assertThatThrownBy(() ->
+            inMain("SET ROLE creator; REVOKE created FROM creator GRANTED BY okei_admin CASCADE"))
+        .hasStackTraceContaining("permission denied to revoke privileges granted by role");
+
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      assertThat(
+              text(
+                  statement,
+                  "SELECT string_agg(grantor::regrole || ' ' || admin_option || ' ' ||"
+                      + " inherit_option || ' ' || set_option, ', ')"
+                      + " FROM pg_auth_members WHERE member = 'creator'::regrole"))
+          .isEqualTo("okei_admin true false false");
+    }
   }
 
   // Papel fora da lista e modo local

@@ -8,6 +8,7 @@ import java.sql.DriverManager;
 import java.sql.DriverPropertyInfo;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
@@ -21,13 +22,18 @@ import java.util.stream.Stream;
 
 /**
  * Driver JDBC de teste que só responde às consultas de papel da conferência da subida, para os
- * testes de contexto sem Docker. O papel é o usuário da conexão. Qualquer outro comando falha, como
- * num banco fora do ar.
+ * testes de contexto sem Docker. O papel é o usuário da conexão, até um {@code SET ROLE}. Qualquer
+ * outro comando falha, como num banco fora do ar.
  *
  * <p>A URL é {@code jdbc:okei-catalog:<nome>}, com o que o catálogo diz do papel depois do {@code
  * ?}, separado por {@code &}: {@code attribute=BYPASSRLS}, {@code memberOf=app_migrator}, {@code
- * member=<papel dono>/<membro>}. {@code connect=refused} e {@code query=refused} falham na conexão
- * e na consulta, com a URL, o usuário e a senha na mensagem, o pior caso de um driver.
+ * member=<papel dono>/<membro>}, {@code ownerAttribute=<papel dono>/<atributo>} e {@code
+ * ownerMemberOf=<papel dono>/<papel>}. Com {@code role=<papel>}, a sessão continua do usuário e age
+ * com outro papel. {@code catalog=empty} não traz a linha do papel.
+ *
+ * <p>{@code connect=refused}, {@code query=refused} e {@code query=broken} falham na conexão e na
+ * consulta, a última com uma exceção que não é de SQL, e com a URL, o usuário e a senha na
+ * mensagem, o pior caso de um driver.
  */
 public final class RoleCatalogDriver implements Driver {
 
@@ -57,13 +63,14 @@ public final class RoleCatalogDriver implements Driver {
       throw new SQLException("connection refused: " + told, "08001");
     }
     boolean[] closed = new boolean[1];
+    String[] role = {catalog.getOrDefault("role", List.of(info.getProperty("user"))).getFirst()};
     return proxy(
         Connection.class,
         (proxy, method, args) ->
             switch (method.getName()) {
-              case "createStatement" -> statement(Statement.class, catalog, info, told, null);
+              case "createStatement" -> statement(Statement.class, catalog, info, told, null, role);
               case "prepareStatement" ->
-                  statement(PreparedStatement.class, catalog, info, told, (String) args[0]);
+                  statement(PreparedStatement.class, catalog, info, told, (String) args[0], role);
               case "close" -> {
                 closed[0] = true;
                 yield null;
@@ -75,7 +82,12 @@ public final class RoleCatalogDriver implements Driver {
   }
 
   private static <T extends Statement> T statement(
-      Class<T> type, Map<String, List<String>> catalog, Properties info, String told, String sql) {
+      Class<T> type,
+      Map<String, List<String>> catalog,
+      Properties info,
+      String told,
+      String sql,
+      String[] role) {
     return proxy(
         type,
         (proxy, method, args) -> {
@@ -83,30 +95,50 @@ public final class RoleCatalogDriver implements Driver {
             return neutral(method.getReturnType());
           }
           String command = args == null ? sql : (String) args[0];
+          if (values(catalog, "query").contains("broken")) {
+            throw new IllegalStateException("query broken: " + told);
+          }
           if (catalog.containsKey("query")) {
             throw new SQLException("query refused: " + told, "42501");
           }
-          return rows(command, catalog, info.getProperty("user"));
+          if (command.startsWith("SET ROLE ")) {
+            role[0] = command.substring("SET ROLE ".length());
+            return false;
+          }
+          return rows(command, catalog, info.getProperty("user"), role[0]);
         });
   }
 
-  private static ResultSet rows(String sql, Map<String, List<String>> catalog, String user)
-      throws SQLException {
-    if (sql.contains("rolbypassrls")) {
-      return resultSet(List.<List<String>>of(List.of(user)), values(catalog, "attribute"));
+  private static ResultSet rows(
+      String sql, Map<String, List<String>> catalog, String user, String role) throws SQLException {
+    if (sql.contains("session_user")) {
+      return resultSet(List.<List<String>>of(List.of(role, user)));
     }
-    if (sql.contains("pg_auth_members") && sql.contains("ANY (?)")) {
-      return resultSet(
-          values(catalog, "member").stream().map(pair -> List.of(pair.split("/"))).toList(),
-          List.of());
+    if (sql.contains("rolbypassrls")) {
+      List<List<String>> rows = new ArrayList<>();
+      if (!catalog.containsKey("catalog")) {
+        rows.add(Stream.concat(Stream.of(role), values(catalog, "attribute").stream()).toList());
+      }
+      rows.addAll(pairs(catalog, "ownerAttribute"));
+      return resultSet(rows);
+    }
+    if (sql.contains("owner.rolname")) {
+      return resultSet(pairs(catalog, "member"));
     }
     if (sql.contains("pg_auth_members")) {
-      return resultSet(values(catalog, "memberOf").stream().map(List::of).toList(), List.of());
+      List<List<String>> rows = new ArrayList<>(pairs(catalog, "ownerMemberOf"));
+      values(catalog, "memberOf").forEach(granted -> rows.add(List.of(role, granted)));
+      return resultSet(rows);
     }
     throw new SQLException("no such database", "08001");
   }
 
-  private static ResultSet resultSet(List<List<String>> rows, List<String> trueColumns) {
+  private static List<List<String>> pairs(Map<String, List<String>> catalog, String name) {
+    return values(catalog, name).stream().map(pair -> List.of(pair.split("/"))).toList();
+  }
+
+  /** Linhas de textos; a coluna de atributo é verdadeira quando a linha traz o nome dela. */
+  private static ResultSet resultSet(List<List<String>> rows) {
     int[] current = {-1};
     return proxy(
         ResultSet.class,
@@ -114,9 +146,17 @@ public final class RoleCatalogDriver implements Driver {
             switch (method.getName()) {
               case "next" -> ++current[0] < rows.size();
               case "getString" -> rows.get(current[0]).get((Integer) args[0] - 1);
-              case "getBoolean" -> trueColumns.contains(args[0]);
+              case "getBoolean" -> rows.get(current[0]).contains((String) args[0]);
+              case "getMetaData" -> columns(rows.getFirst().size());
               default -> neutral(method.getReturnType());
             });
+  }
+
+  private static ResultSetMetaData columns(int count) {
+    return proxy(
+        ResultSetMetaData.class,
+        (proxy, method, args) ->
+            method.getName().equals("getColumnCount") ? count : neutral(method.getReturnType()));
   }
 
   private static Map<String, List<String>> catalogOf(String url) {

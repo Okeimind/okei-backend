@@ -189,14 +189,99 @@ class RoleMembershipStartupTest {
   /** O pool pode ter credencial diferente da propriedade comum. Vale a do pool. */
   @Test
   void credentialsOfThePoolWinOverTheProperties() {
-    Process api = new Process("api").main("app_api", "");
-    try (HikariDataSource pool = new HikariDataSource()) {
-      pool.setJdbcUrl(RoleCatalogDriver.PREFIX + canary + "?memberOf=app_migrator");
-      pool.setUsername("app_worker");
-      pool.setPassword("password-" + canary);
+    Process worker = new Process("worker").main("app_worker", "");
+    try (HikariDataSource pool = pool("app_ops", "memberOf=app_migrator")) {
+      worker.beans.addBean("dataSource", pool);
+
+      assertThat(worker.refusal()).startsWith("role app_ops is a member of app_migrator.");
+    }
+  }
+
+  private HikariDataSource pool(String user, String catalog) {
+    HikariDataSource pool = new HikariDataSource();
+    pool.setJdbcUrl(RoleCatalogDriver.PREFIX + canary + "?" + catalog);
+    pool.setUsername(user);
+    pool.setPassword("password-" + canary);
+    return pool;
+  }
+
+  // Conexão do limitador do api
+
+  /** O limitador conecta com as propriedades comuns, e a conferência lê o papel do pool. */
+  @Test
+  void limiterWithAnotherUserThanThePoolIsRefusedNamingBoth() {
+    try (HikariDataSource pool = pool("app_api", "")) {
+      Process api = new Process("api").main("okei_admin", "");
       api.beans.addBean("dataSource", pool);
 
-      assertThat(api.refusal()).startsWith("role app_worker is a member of app_migrator.");
+      assertThat(api.refusal())
+          .isEqualTo(
+              "the rate limiter connects to the main database as okei_admin and the connection pool"
+                  + " as app_api. Use the same user in spring.datasource.username and"
+                  + " spring.datasource.hikari.username.");
+      assertThat(api.local().refusal()).startsWith("the rate limiter connects");
+
+      assertThatCode(api.main("app_api", "")::start).doesNotThrowAnyException();
+    }
+  }
+
+  /** O driver do PostgreSQL aceita {@code user} na URL, e ele vence o usuário da propriedade. */
+  @Test
+  void limiterWithAnotherAddressThanThePoolIsRefusedWithoutTellingIt() {
+    try (HikariDataSource pool = pool("app_api", "")) {
+      Process api = new Process("api").main("app_api", "user=okei_admin");
+      api.beans.addBean("dataSource", pool);
+
+      assertThat(api.refusal())
+          .isEqualTo(
+              "the rate limiter and the connection pool of the main database have different"
+                  + " addresses. Use the same one in spring.datasource.url and"
+                  + " spring.datasource.hikari.jdbc-url.");
+    }
+  }
+
+  // Sessão de um papel que age como outro
+
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal", "validator", "ops"})
+  void sessionOfAnotherRoleInTheMainDatabaseIsRefusedNamingBoth(String profile) {
+    Process process = new Process(profile).main("okei_admin", "role=app_api");
+
+    String refusal =
+        "the connection to the main database acts as app_api but its session belongs to"
+            + " okei_admin. Connect with the runtime role of the process, without changing the"
+            + " role of the session.";
+    assertThat(process.refusal()).isEqualTo(refusal);
+    assertThat(process.local().refusal()).isEqualTo(refusal);
+  }
+
+  @Test
+  void sessionOfAnotherRoleInTheKeystoreIsRefused() {
+    for (String profile : List.of("api", "worker", "seal")) {
+      assertThat(new Process(profile).keystore("okei_keystore_admin", "role=ks_app").refusal())
+          .startsWith(
+              "the connection to the keystore acts as ks_app but its session belongs to"
+                  + " okei_keystore_admin.");
+    }
+    assertThat(
+            new Process("worker")
+                .maintenance("okei_keystore_admin", "role=ks_maintainer&memberOf=pg_checkpoint")
+                .refusal())
+        .startsWith("the connection to the keystore acts as ks_maintainer but its session");
+  }
+
+  /** O comando inicial do pool roda em toda conexão dele, e a conferência o roda na sua. */
+  @Test
+  void roleChangedByTheInitialCommandOfThePoolIsRefused() {
+    try (HikariDataSource pool = pool("okei_admin", "")) {
+      Process worker = new Process("worker").local();
+      worker.beans.addBean("dataSource", pool);
+      pool.setConnectionInitSql("SET ROLE app_worker");
+
+      assertThat(worker.refusal())
+          .startsWith(
+              "the connection to the main database acts as app_worker but its session belongs to"
+                  + " okei_admin.");
     }
   }
 
@@ -223,6 +308,65 @@ class RoleMembershipStartupTest {
                 + role
                 + " is not a known runtime role of the main database."
                 + " Connect with the runtime role of the process.");
+  }
+
+  // Atributos e filiações dos papéis donos
+
+  @ParameterizedTest
+  @CsvSource({
+    "app_queue, LOGIN",
+    "app_bootstrap, LOGIN",
+    "app_queue, BYPASSRLS",
+    "app_migrator, SUPERUSER",
+    "app_bootstrap, CREATEROLE"
+  })
+  void extraAttributeOfAnOwnerRoleIsRefused(String owner, String attribute) {
+    assertThat(
+            new Process("api")
+                .main("app_api", "ownerAttribute=" + owner + "/" + attribute)
+                .refusal())
+        .isEqualTo(
+            "owner role "
+                + owner
+                + " has the attribute "
+                + attribute
+                + ". Remove it with ALTER ROLE and start again.");
+  }
+
+  @Test
+  void membershipOfAnOwnerRoleIsRefused() {
+    assertThat(
+            new Process("validator")
+                .main("app_validator", "ownerMemberOf=app_queue/pg_write_all_data")
+                .refusal())
+        .isEqualTo(
+            "owner role app_queue is a member of pg_write_all_data."
+                + " Revoke the membership and start again.");
+    assertThat(
+            new Process("seal")
+                .keystore("ks_app", "ownerMemberOf=ks_migrator/pg_monitor")
+                .refusal())
+        .startsWith("owner role ks_migrator is a member of pg_monitor.");
+    assertThat(
+            new Process("seal")
+                .local()
+                .keystore("ks_app", "ownerAttribute=ks_migrator/CREATEDB")
+                .refusal())
+        .startsWith("owner role ks_migrator has the attribute CREATEDB.");
+  }
+
+  /** O que a lista prevê: os dois donos que conectam e o que ignora a RLS. */
+  @Test
+  void ownerRolesWithTheAttributesOfTheListStart() {
+    assertThatCode(() ->
+            new Process("api")
+                .main(
+                    "app_api",
+                    "attribute=LOGIN&ownerAttribute=app_migrator/LOGIN"
+                        + "&ownerAttribute=app_bootstrap/BYPASSRLS")
+                .keystore("ks_app", "attribute=LOGIN&ownerAttribute=ks_migrator/LOGIN")
+                .start())
+        .doesNotThrowAnyException();
   }
 
   // Membros dos papéis donos
@@ -370,6 +514,24 @@ class RoleMembershipStartupTest {
         .isEqualTo(
             "the connection role of the keystore could not be checked (SQLSTATE " + state + ").");
     assertThat(log.list).isEmpty();
+  }
+
+  /** O catálogo sem a linha do papel não diz que ele está em ordem. */
+  @Test
+  void roleWithoutARowInTheCatalogIsRefused() {
+    assertThat(new Process("api").main("app_api", "catalog=empty").refusal())
+        .isEqualTo("the connection role of the main database could not be checked (no SQLSTATE).");
+  }
+
+  /** O driver também falha com exceção que não é de SQL, com os mesmos valores na mensagem. */
+  @Test
+  void failureThatIsNotOfSqlIsRefusedWithoutValues() {
+    assertThat(new Process("api").main("app_api", "query=broken").refusal())
+        .isEqualTo("the connection role of the main database could not be checked (no SQLSTATE).");
+
+    new Process("api").local().main("app_api", "query=broken").start();
+    assertWarning(
+        "Local mode: the connection role of the main database could not be checked (no SQLSTATE).");
   }
 
   @Test

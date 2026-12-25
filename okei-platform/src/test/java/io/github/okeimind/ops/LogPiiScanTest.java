@@ -404,15 +404,17 @@ class LogPiiScanTest {
   }
 
   /**
-   * Subida recusada pela conferência do papel de conexão, na concessão a mais, na conexão e na
-   * consulta: o driver de teste põe a URL, o usuário e a senha na mensagem dele, e nem o log nem a
-   * exceção da subida os traz.
+   * Subida recusada pela conferência do papel de conexão, na concessão a mais, na conexão, na
+   * consulta e na troca de papel: o driver de teste põe a URL, o usuário e a senha na mensagem
+   * dele, e nem o log nem a exceção da subida os traz.
    */
   @ParameterizedTest
   @CsvSource({
     "memberOf=app_migrator, role app_api is a member of app_migrator.",
     "connect=refused, could not be checked (SQLSTATE 08001).",
-    "query=refused, could not be checked (SQLSTATE 42501)."
+    "query=refused, could not be checked (SQLSTATE 42501).",
+    "query=broken, could not be checked (no SQLSTATE).",
+    "role=app_worker, acts as app_worker but its session belongs to app_api."
   })
   void startupRefusedByTheDatabaseRoleCheckTellsNoConnectionValue(String catalog, String reason) {
     String databaseName = "db" + UUID.randomUUID().toString().replace("-", "");

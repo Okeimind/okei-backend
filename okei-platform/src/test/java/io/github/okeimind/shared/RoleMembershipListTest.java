@@ -83,7 +83,7 @@ class RoleMembershipListTest {
   }
 
   @Test
-  void onlyTheBootstrapOwnerHasAnAttributeThatWidensPower() {
+  void onlyTheBootstrapOwnerHasAnAttributeThatWidensPowerAndTwoOwnersDoNotConnect() {
     for (String role :
         List.of(
             "app_migrator",
@@ -91,13 +91,13 @@ class RoleMembershipListTest {
             "app_worker",
             "app_seal",
             "app_validator",
-            "app_queue",
             "app_ops",
             "ks_migrator",
             "ks_app",
             "ks_maintainer")) {
-      assertThat(ExpectedRoleMemberships.attributesOf(role)).as(role).isEmpty();
+      assertThat(ExpectedRoleMemberships.attributesOf(role)).as(role).containsExactly("LOGIN");
     }
+    assertThat(ExpectedRoleMemberships.attributesOf("app_queue")).isEmpty();
     assertThat(ExpectedRoleMemberships.attributesOf("app_bootstrap")).containsExactly("BYPASSRLS");
   }
 

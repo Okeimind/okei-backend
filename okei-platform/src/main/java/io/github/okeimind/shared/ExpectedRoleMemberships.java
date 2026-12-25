@@ -8,9 +8,9 @@ import java.util.stream.Stream;
 
 /**
  * Papéis de que cada papel do banco principal e do keystore é membro, direto, e os atributos que
- * ampliam poder que ele deve ter. É a lista única do código: a conferência de filiação das
- * migrações de papel repete, em SQL, a linha de cada papel, e o build recusa uma diferença entre as
- * duas; a conferência da subida ({@link DatabaseRoleStartupCheck}) lê daqui.
+ * ele deve ter. É a lista única do código: a conferência das migrações de papel repete, em SQL, a
+ * linha de cada papel, e o build recusa uma diferença entre as duas; a conferência da subida
+ * ({@link DatabaseRoleStartupCheck}) lê daqui.
  *
  * <p>Uma filiação fora da lista dá ao papel o que o outro tem: um papel de runtime membro do {@code
  * app_migrator} assume o dono das tabelas e tira a RLS forçada.
@@ -29,7 +29,7 @@ public final class ExpectedRoleMemberships {
       String name, RoleDatabase database, Kind kind, Set<String> attributes, Set<String> memberOf) {
 
     static Role runtime(String name, RoleDatabase database, String... memberOf) {
-      return new Role(name, database, Kind.RUNTIME, Set.of(), Set.of(memberOf));
+      return new Role(name, database, Kind.RUNTIME, Set.of("LOGIN"), Set.of(memberOf));
     }
 
     static Role owner(String name, RoleDatabase database, String... attributes) {
@@ -39,7 +39,7 @@ public final class ExpectedRoleMemberships {
 
   private static final Map<String, Role> BY_ROLE =
       Stream.of(
-              Role.owner("app_migrator", RoleDatabase.MAIN),
+              Role.owner("app_migrator", RoleDatabase.MAIN, "LOGIN"),
               Role.runtime("app_api", RoleDatabase.MAIN),
               Role.runtime("app_worker", RoleDatabase.MAIN),
               Role.runtime("app_seal", RoleDatabase.MAIN),
@@ -47,7 +47,7 @@ public final class ExpectedRoleMemberships {
               Role.owner("app_bootstrap", RoleDatabase.MAIN, "BYPASSRLS"),
               Role.owner("app_queue", RoleDatabase.MAIN),
               Role.runtime("app_ops", RoleDatabase.MAIN),
-              Role.owner("ks_migrator", RoleDatabase.KEYSTORE),
+              Role.owner("ks_migrator", RoleDatabase.KEYSTORE, "LOGIN"),
               Role.runtime("ks_app", RoleDatabase.KEYSTORE),
               // Concedido pela migração do ciclo de WAL do keystore, para o CHECKPOINT.
               Role.runtime("ks_maintainer", RoleDatabase.KEYSTORE, "pg_checkpoint"))
@@ -73,9 +73,9 @@ public final class ExpectedRoleMemberships {
   }
 
   /**
-   * Os atributos entre {@code SUPERUSER}, {@code BYPASSRLS}, {@code REPLICATION}, {@code
-   * CREATEROLE} e {@code CREATEDB} que {@code role} deve ter. Todo papel de runtime tem a lista
-   * vazia.
+   * Os atributos entre {@code LOGIN}, {@code SUPERUSER}, {@code BYPASSRLS}, {@code REPLICATION},
+   * {@code CREATEROLE} e {@code CREATEDB} que {@code role} deve ter. Todo papel de runtime tem só o
+   * {@code LOGIN}.
    *
    * @throws IllegalArgumentException se o papel não está na lista
    */

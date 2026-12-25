@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -27,17 +28,21 @@ import org.springframework.core.env.Profiles;
  * concessão feita depois das migrações, que elas não veem. A lista vem de {@link
  * ExpectedRoleMemberships}.
  *
- * <p>Recusa a subida quando o papel não é de runtime, é membro direto de um papel fora da lista ou
- * tem um atributo que amplia poder, e quando um papel dono do banco tem outro membro além do papel
- * que aplica as migrações, cujo nome vem da propriedade de {@link RoleDatabase}. Uma filiação
- * indireta exige uma direta, e por isso a direta basta.
+ * <p>Recusa a subida quando a conexão entra com um papel e age com outro, porque um {@code RESET
+ * ROLE} devolve o poder do primeiro; quando o papel não é de runtime; e quando ele, ou um papel
+ * dono do banco, é membro direto de um papel fora da lista ou tem um atributo a mais. Recusa também
+ * o papel dono com outro membro além do papel que aplica as migrações, cujo nome vem da propriedade
+ * de {@link RoleDatabase}. Uma filiação indireta exige uma direta, e por isso a direta basta.
+ *
+ * <p>O limitador do {@code api} tem um pool próprio, que não é bean e conecta com {@code
+ * spring.datasource}. O endereço e o usuário dele precisam ser os do pool conferido.
  *
  * <p>Fora do modo local, a propriedade ausente, o banco fora do ar e a consulta que falha também
  * recusam. No modo local, o banco fora do ar e o papel fora da lista só geram um aviso no log; o
  * papel da lista é conferido como fora dele.
  *
- * <p>A conferência abre uma conexão própria com as credenciais do pool, e não uma do pool, que
- * escreveria no log a falha do driver. Sem o bean do pool, tirado por {@code
+ * <p>A conferência abre uma conexão própria com as credenciais e o comando inicial do pool, e não
+ * uma do pool, que escreveria no log a falha do driver. Sem o bean do pool, tirado por {@code
  * spring.autoconfigure.exclude}, valem as propriedades da conexão. Roda depois de todos os beans
  * criados, porque no modo local a própria subida aplica as migrações, e antes do servidor HTTP e de
  * qualquer tarefa agendada.
@@ -46,6 +51,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
 
   private static final Logger LOG = LoggerFactory.getLogger(DatabaseRoleStartupCheck.class);
 
+  private static final Profiles WITH_LIMITER = Profiles.of("api");
   private static final Profiles WITH_KEYSTORE = Profiles.of("api | worker | seal");
   private static final Profiles WITH_KEYSTORE_MAINTENANCE = Profiles.of("worker");
 
@@ -87,6 +93,9 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
   private List<RuntimeConnection> connections() {
     List<RuntimeConnection> connections = new ArrayList<>();
     Map<String, DataSource> pools = beans.getBeansOfType(DataSource.class);
+    if (environment.acceptsProfiles(WITH_LIMITER)) {
+      pools.values().forEach(this::requireTheConnectionOfTheLimiter);
+    }
     pools
         .values()
         .forEach(pool -> connections.add(new RuntimeConnection(RoleDatabase.MAIN, sourceOf(pool))));
@@ -106,6 +115,38 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     return connections;
   }
 
+  /** O limitador conecta com as propriedades, e a conferência lê o papel do pool. */
+  private void requireTheConnectionOfTheLimiter(DataSource pool) {
+    HikariDataSource checked = hikariOf(pool);
+    if (checked == null) {
+      return;
+    }
+    String limiter = environment.getProperty(MAIN + "username");
+    if (!Objects.equals(limiter, checked.getUsername())) {
+      throw new DatabaseRoleRefusedException(
+          "the rate limiter connects to the main database as "
+              + limiter
+              + " and the connection pool as "
+              + checked.getUsername()
+              + ". Use the same user in spring.datasource.username and"
+              + " spring.datasource.hikari.username.");
+    }
+    // O usuário também pode vir na URL, e lá ele vence a propriedade.
+    if (!Objects.equals(environment.getProperty(MAIN + "url"), checked.getJdbcUrl())) {
+      throw new DatabaseRoleRefusedException(
+          "the rate limiter and the connection pool of the main database have different addresses."
+              + " Use the same one in spring.datasource.url and spring.datasource.hikari.jdbc-url.");
+    }
+  }
+
+  private static @Nullable HikariDataSource hikariOf(DataSource pool) {
+    try {
+      return pool.isWrapperFor(HikariDataSource.class) ? pool.unwrap(HikariDataSource.class) : null;
+    } catch (SQLException failure) {
+      return null;
+    }
+  }
+
   private void addConfigured(
       List<RuntimeConnection> connections,
       RoleDatabase database,
@@ -122,16 +163,34 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
 
   private static ConnectionSource sourceOf(DataSource pool) {
     return () -> {
-      if (pool.isWrapperFor(HikariDataSource.class)) {
-        HikariDataSource hikari = pool.unwrap(HikariDataSource.class);
-        String url = hikari.getJdbcUrl();
-        if (url != null) {
-          return connect(
-              url, hikari.getUsername(), hikari.getPassword(), hikari.getDataSourceProperties());
-        }
+      HikariDataSource hikari = hikariOf(pool);
+      if (hikari == null || hikari.getJdbcUrl() == null) {
+        return pool.getConnection();
       }
-      return pool.getConnection();
+      Connection connection =
+          connect(
+              hikari.getJdbcUrl(),
+              hikari.getUsername(),
+              hikari.getPassword(),
+              hikari.getDataSourceProperties());
+      try {
+        runInitialCommand(connection, hikari.getConnectionInitSql());
+        return connection;
+      } catch (SQLException | RuntimeException failure) {
+        connection.close();
+        throw failure;
+      }
     };
+  }
+
+  /** O pool roda este comando em cada conexão nova, e ele pode trocar o papel dela. */
+  private static void runInitialCommand(Connection connection, @Nullable String sql)
+      throws SQLException {
+    if (sql != null) {
+      try (Statement statement = connection.createStatement()) {
+        statement.execute(sql);
+      }
+    }
   }
 
   private static Connection connect(
@@ -196,6 +255,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
       ConnectionRole role,
       @Nullable String administrator,
       boolean localMode) {
+    requireOneIdentity(database, role);
     if (!ExpectedRoleMemberships.runtimeRoles(database).contains(role.name())) {
       if (localMode) {
         LOG.warn(
@@ -211,31 +271,50 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
               + database.title()
               + ". Connect with the runtime role of the process.");
     }
-    requireNothingExtra(
-        role.name(),
-        "is a member of ",
-        role.memberOf(),
-        ExpectedRoleMemberships.of(role.name()),
-        ". Revoke the membership and start again.");
-    requireNothingExtra(
-        role.name(),
-        "has the attribute ",
-        role.attributes(),
-        ExpectedRoleMemberships.attributesOf(role.name()),
-        ". Remove it with ALTER ROLE and start again.");
+    requireNothingExtra("role ", role.name(), role.power());
+    role.ownerPower().forEach((owner, power) -> requireNothingExtra("owner role ", owner, power));
     role.ownerMembers()
         .forEach((owner, members) ->
             requireOnlyTheAdministrator(database, owner, members, administrator));
   }
 
-  private static void requireNothingExtra(
-      String role, String verb, SortedSet<String> actual, Set<String> expected, String remedy) {
+  /** A conexão que entra com um papel e age com outro volta ao primeiro quando quiser. */
+  private static void requireOneIdentity(RoleDatabase database, ConnectionRole role) {
+    if (!role.otherNames().isEmpty()) {
+      throw new DatabaseRoleRefusedException(
+          "the connection to the "
+              + database.title()
+              + " acts as "
+              + role.name()
+              + " but its session belongs to "
+              + String.join(", ", role.otherNames())
+              + ". Connect with the runtime role of the process, without changing the role of the"
+              + " session.");
+    }
+  }
+
+  /** Só a sobra recusa. O atributo que falta não dá poder, e quem o repõe é a migração. */
+  private static void requireNothingExtra(String kind, String role, ConnectionRole.Power actual) {
+    String memberOf = extra(actual.memberOf(), ExpectedRoleMemberships.of(role));
+    if (!memberOf.isEmpty()) {
+      throw new DatabaseRoleRefusedException(
+          kind + role + " is a member of " + memberOf + ". Revoke the membership and start again.");
+    }
+    String attributes = extra(actual.attributes(), ExpectedRoleMemberships.attributesOf(role));
+    if (!attributes.isEmpty()) {
+      throw new DatabaseRoleRefusedException(
+          kind
+              + role
+              + " has the attribute "
+              + attributes
+              + ". Remove it with ALTER ROLE and start again.");
+    }
+  }
+
+  private static String extra(SortedSet<String> actual, Set<String> expected) {
     SortedSet<String> extra = new TreeSet<>(actual);
     extra.removeAll(expected);
-    if (!extra.isEmpty()) {
-      throw new DatabaseRoleRefusedException(
-          "role " + role + " " + verb + String.join(", ", extra) + remedy);
-    }
+    return String.join(", ", extra);
   }
 
   /**

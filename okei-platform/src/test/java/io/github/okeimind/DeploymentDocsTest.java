@@ -205,6 +205,9 @@ class DeploymentDocsTest {
 
     assertThat(section)
         .contains("`pg_auth_members`", "`current_user`", "`ExpectedRoleMemberships`")
+        .contains("Com `session_user` diferente de `current_user`, o processo não sobe")
+        .contains("não têm filiação nem atributo além dos que a migração dá")
+        .contains("Se o usuário ou o endereço dos dois for diferente, o `api` não sobe")
         .contains("vazia para todos, menos para o `ks_maintainer`", "só do `pg_checkpoint`")
         .contains("`SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`")
         .contains("`app_migrator`, `app_bootstrap` e `app_queue` no principal, `ks_migrator`")
@@ -218,7 +221,9 @@ class DeploymentDocsTest {
             "| `validator` | `app_validator` | não usa |",
             "| `ops` | `app_ops` | não usa |");
     assertThat(section(read(GUIDE), "### Quando um processo recusa a subida"))
-        .contains("`role <papel> is a member of <outro>`", "`REVOKE <outro> FROM <papel>`")
+        .contains("`role <papel> is a member of <outro>`", "\"Quem concedeu uma filiação\"")
+        .contains("`owner role <dono> has the attribute <atributo>`", "its session belongs to")
+        .contains("the rate limiter connects to the main database as")
         .contains("has the attribute", "has the member", "is not a known runtime role")
         .contains("is required outside the local mode", "could not be checked");
   }
