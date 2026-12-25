@@ -111,8 +111,8 @@ public class KeyMaintenanceAutoConfiguration {
   }
 
   /**
-   * A primeira verificação de destruição, pelo tempo que falta. Existe sempre que as tarefas
-   * agendadas existem, e nenhuma propriedade a desliga.
+   * A primeira verificação de destruição, pelo tempo que falta, repetida até concluir. Existe
+   * sempre que as tarefas agendadas existem, e nenhuma propriedade a desliga.
    */
   @Bean
   @ConditionalOnBean(
@@ -132,6 +132,7 @@ public class KeyMaintenanceAutoConfiguration {
         List.of(ControlRuns.ALL),
         () ->
             LargestCronGap.of(cron, clock.instant(), KeyMaintenanceSchedules.LARGEST_VERIFIER_GAP),
+        ControlStartupRun.retryInterval(environment),
         (environmentName, known) -> schedules.verifyDestructionsAtStartup(known));
   }
 }

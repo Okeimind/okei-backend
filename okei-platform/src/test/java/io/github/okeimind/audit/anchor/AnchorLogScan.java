@@ -6,6 +6,7 @@ import io.github.okeimind.audit.verify.CheckpointHeader;
 import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.ControlStartupRun;
+import io.github.okeimind.shared.FakeControlRuns;
 import io.github.okeimind.shared.MutableClock;
 import io.github.okeimind.shared.WormBucketLock;
 import io.github.okeimind.shared.WormCompliance;
@@ -226,7 +227,8 @@ public final class AnchorLogScan {
             daily.clock,
             daily.metrics,
             unreachableRuns(daily)));
-    startupRun(daily);
+    startupRun(unreachableRuns(daily));
+    startupRun(FakeControlRuns.empty().runs());
     SwitchableWorm down = new SwitchableWorm(daily.worm);
     down.failReads = true;
     conference(
@@ -418,14 +420,18 @@ public final class AnchorLogScan {
     return new ControlRuns(nothing, rig.clock);
   }
 
-  /** Primeira rodada da subida sem o banco, com uma falha que traz os canários na mensagem. */
-  private void startupRun(UnitRig rig) {
+  /**
+   * Primeira rodada da subida e a espera da repetição, com uma falha que traz os canários na
+   * mensagem. Sem o banco, a rodada nem começa: é a leitura que se repete.
+   */
+  private void startupRun(ControlRuns runs) {
     ControlStartupRun startup =
         new ControlStartupRun(
-            unreachableRuns(rig),
+            runs,
             ControlRuns.Control.ANCHOR_CONFERENCE,
             List.of("sandbox"),
             () -> Duration.ofDays(1),
+            ControlStartupRun.DEFAULT_RETRY_INTERVAL,
             (environment, known) -> {
               throw new IllegalStateException(
                   "failed with " + canaries.get("key") + " " + canaries.get("token"));
@@ -433,7 +439,7 @@ public final class AnchorLogScan {
     startup.onApplicationEvent(Mockito.mock(ApplicationReadyEvent.class));
     try {
       long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
-      while (!startup.firstRunFinished("sandbox") && System.nanoTime() < deadline) {
+      while (startup.untilRetry("sandbox").isEmpty() && System.nanoTime() < deadline) {
         Thread.sleep(10);
       }
     } catch (InterruptedException e) {

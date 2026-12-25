@@ -139,6 +139,9 @@ class AnchorDocsTest {
                 assertThat(line).contains("`okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |"),
             line ->
                 assertThat(line)
+                    .contains("`okei.security.control.startup-retry-interval` | 1 min | 1 h |"),
+            line ->
+                assertThat(line)
                     .contains("`okei.keystore.rewrite.cron`")
                     .endsWith("| 1 h entre dois disparos |"),
             line ->
@@ -411,7 +414,11 @@ class AnchorDocsTest {
         .contains("sem conclusão gravada", "roda na hora", "espera só o que falta do intervalo")
         .contains("O tempo decorrido é calculado pelo banco", "mesma trava do ShedLock")
         .contains("duas subidas juntas dão uma execução só")
-        .contains("não segura nem derruba a subida", "é tentada uma vez só")
+        .contains("não segura nem derruba a subida", "se repete a cada 15 minutos")
+        .contains("`okei.security.control.startup-retry-interval`", "`result=retry_scheduled`")
+        .contains("até a contagem `conclusions` passar da que a subida leu", "para sem rodar")
+        .contains("O agendamento normal não muda com a repetição")
+        .doesNotContain("é tentada uma vez só")
         .contains("espera por até 10 segundos", "é uma queda")
         .contains("Nada acusa, em execução, a troca do gatilho da `control_run`")
         .contains("Não há propriedade que desligue a rodada da subida");
@@ -428,7 +435,8 @@ class AnchorDocsTest {
   @Test
   void stuckLockAndTheWorstTimeWithoutRunning() {
     assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
-        .contains("cerca de 48 horas", "Uma subida depois do prazo roda na hora")
+        .contains("a repetição a faz em até 15 minutos depois dele")
+        .contains("Uma subida depois do prazo roda na hora")
         .contains("Relógio do banco adiantado e depois corrigido", "Não há teto")
         .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
         .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")

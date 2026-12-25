@@ -43,6 +43,7 @@ class SecurityScheduleLimitsTest {
   private static final String STAMP_DELAY = "okei.audit.verify.max-stamp-delay";
   private static final String RETRY = "okei.keystore.rewrite.retry-interval";
   private static final String LOCK_TIMEOUT = "okei.keystore.rewrite.lock-timeout";
+  private static final String STARTUP_RETRY = "okei.security.control.startup-retry-interval";
   private static final String REWRITE = "okei.keystore.rewrite.cron";
   private static final String VERIFIER = "okei.privacy.destruction-verifier.cron";
 
@@ -98,7 +99,9 @@ class SecurityScheduleLimitsTest {
         Arguments.of(RETRY, "1m", "59999ms", "between PT1M and PT1H"),
         Arguments.of(RETRY, "1h", "3600001ms", "between PT1M and PT1H"),
         Arguments.of(LOCK_TIMEOUT, "1ms", "999us", "between PT0.001S and PT5S"),
-        Arguments.of(LOCK_TIMEOUT, "5s", "5001ms", "between PT0.001S and PT5S"));
+        Arguments.of(LOCK_TIMEOUT, "5s", "5001ms", "between PT0.001S and PT5S"),
+        Arguments.of(STARTUP_RETRY, "1m", "59999ms", "between PT1M and PT1H"),
+        Arguments.of(STARTUP_RETRY, "1h", "3600001ms", "between PT1M and PT1H"));
   }
 
   @ParameterizedTest(name = "{0}: {1} sobe, {2} não")
@@ -126,7 +129,8 @@ class SecurityScheduleLimitsTest {
         GAP,
         STAMP_DELAY,
         RETRY,
-        LOCK_TIMEOUT
+        LOCK_TIMEOUT,
+        STARTUP_RETRY
       })
   void noOddValueIsAcceptedOrCorrected(String property) {
     for (String value :
@@ -183,6 +187,7 @@ class SecurityScheduleLimitsTest {
     "OKEI_AUDIT_VERIFY_GAPLIMIT," + GAP,
     "OKEI_KEYSTORE_REWRITE_RETRYINTERVAL," + RETRY,
     "OKEI_KEYSTORE_REWRITE_LOCKTIMEOUT," + LOCK_TIMEOUT,
+    "OKEI_SECURITY_CONTROL_STARTUPRETRYINTERVAL," + STARTUP_RETRY,
     "OKEI_PRIVACY_DESTRUCTIONVERIFIER_CRON," + VERIFIER
   })
   void theValueIsReadFromTheEnvironmentVariableToo(String variable, String property) {

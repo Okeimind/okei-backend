@@ -773,6 +773,8 @@ class LogPiiScanTest {
                 + " failure=org.postgresql.util.PSQLException")
         .contains("control startup run: control=anchor_conference environment=sandbox result=now")
         .contains(
+            "control startup run: control=anchor_conference environment=sandbox"
+                + " result=retry_scheduled",
             "control startup run: control=anchor_conference environment=sandbox result=failed"
                 + " failure=java.lang.IllegalStateException")
         .contains(

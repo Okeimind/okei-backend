@@ -37,6 +37,7 @@ Um intervalo de anos, uma trava longa ou um `cron` desligado parariam um control
 | `okei.audit.verify.max-stamp-delay` | a resolução do `genTime` mais a diferença de relógio (`docs/dev/audit-verify.md`) | 5 min |
 | `okei.keystore.rewrite.retry-interval` | 1 min | 1 h |
 | `okei.keystore.rewrite.lock-timeout` | 1 ms | 5 s |
+| `okei.security.control.startup-retry-interval` | 1 min | 1 h |
 | `okei.keystore.rewrite.cron` | nenhum | 1 h entre dois disparos |
 | `okei.privacy.destruction-verifier.cron` | nenhum | 1 dia entre dois disparos |
 
@@ -239,13 +240,15 @@ O tempo decorrido é calculado pelo banco, na consulta que lê a linha. Um `work
 
 Na parada do `worker`, a rodada da subida em andamento é interrompida, e a parada espera por até 10 segundos ela terminar, com o banco ainda aberto, para que solte a trava. Os 10 segundos valem para os dois controles juntos e começam depois da parada em fases do Spring (`spring.lifecycle.timeout-per-shutdown-phase`). Só então o banco fecha. O prazo que a implantação dá ao processo antes de matá-lo precisa cobrir a soma; morto antes, é uma queda.
 
-A rodada da subida é tentada uma vez só. Se a trava estiver com outra instância ou presa por uma queda, ou se a rodada falhar, vale o agendamento normal, ou a subida seguinte. O agendamento normal continua: a conferência a cada intervalo contado da subida, e o verificador no `cron`. Não há propriedade que desligue a rodada da subida.
+A rodada da subida que termina sem uma conclusão nova se repete a cada 15 minutos (`okei.security.control.startup-retry-interval`), com a mesma trava, até a contagem `conclusions` passar da que a subida leu. É o caso da trava com outra instância ou presa por uma queda e da rodada que falhou. Com o banco fora do ar na subida, a leitura inicial é que se repete, porque sem ela não há com que comparar. Depois da conclusão nova, a repetição para; se o controle concluiu por outro caminho, para sem rodar. Cada repetição agendada deixa no log `control startup run`, com o controle, o ambiente e `result=retry_scheduled`.
+
+O agendamento normal não muda com a repetição: a conferência a cada intervalo contado da subida, e o verificador no `cron`. Não há propriedade que desligue a rodada da subida nem a repetição.
 
 ### Trava presa e o pior tempo sem rodar
 
 Há dois casos em que a trava segura um controle parado:
 
-- **Queda, ou parada que não terminou a tempo, no meio da rodada.** A trava fica presa pelo prazo dela, 1 hora na conferência e 30 minutos no verificador. Uma subida dentro desse prazo pula a rodada vencida, e a próxima é a do agendamento normal, até 24 horas depois. O pior tempo sem rodar é de cerca de 48 horas. Uma subida depois do prazo roda na hora.
+- **Queda, ou parada que não terminou a tempo, no meio da rodada.** A trava fica presa pelo prazo dela, 1 hora na conferência e 30 minutos no verificador. Uma subida dentro desse prazo pula a rodada vencida, e a repetição a faz em até 15 minutos depois dele. Uma subida depois do prazo roda na hora.
 - **Relógio do banco adiantado e depois corrigido.** A trava gravada com a hora errada só vence naquela data. Com 30 dias de adianto, o controle passa 30 dias sem rodar, também depois de reiniciar o `worker`. Não há teto até o operador cortar a trava. Se a conclusão também ficou no futuro, a série do controle some na subida seguinte, e o que resta é o contador `okei.security.control.clock.anomaly`, que sobe a cada subida.
 
 No segundo caso, o operador corta a trava no banco principal, com o papel `app_worker`. Entre os papéis da aplicação, só ele e o `app_seal` têm `UPDATE` na `shedlock`; o `app_ops` não tem. Antes, confira com `SELECT now()` que o relógio do banco já está certo.
@@ -266,7 +269,7 @@ WHERE name = 'destruction-verifier' AND lock_until > now() + interval '30 minute
 
 O intervalo é o prazo máximo da trava da tarefa. Na conferência, use o valor de `okei.audit.anchor.conference-lock-at-most-for`, se ele foi mudado. O corte vai até esse prazo, e não até agora, porque uma instância pode ainda estar rodando com a trava. O `now()` vale em qualquer fuso da sessão, porque a coluna guarda o instante com fuso.
 
-`UPDATE 1` diz que a trava estava presa, e `UPDATE 0`, que não estava. Depois do corte, espere o prazo passar e reinicie o `worker`: a rodada vencida sai na subida. Sem reiniciar, ela espera o agendamento normal. As outras tarefas com trava param do mesmo jeito, e o comando serve para elas com o nome e o prazo de cada uma.
+`UPDATE 1` diz que a trava estava presa, e `UPDATE 0`, que não estava. Depois do corte, reinicie o `worker`: a rodada vencida sai pela repetição da subida, quando o prazo passa. Sem reiniciar, ela espera o agendamento normal. As outras tarefas com trava param do mesmo jeito, e o comando serve para elas com o nome e o prazo de cada uma.
 
 ## Verificação completa contra a WORM
 
@@ -461,6 +464,7 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `ControlRunSchemaIT` | A `control_run`: colunas, restrições, gatilhos e grants por literal; instante de fora, contagem que volta e remoção recusados também do dono; a conclusão seguinte corrigindo um instante no futuro |
 | `ControlRunRecordIT` | A conferência e o verificador gravam a conclusão com a hora do banco, só quando terminam e só pelo caminho agendado; falha na gravação; nenhuma conexão aberta durante a WORM |
 | `ControlStartupRunIT` | Subida do `worker` com as tarefas ligadas e o relógio dez horas à frente: série vinda do banco, espera pelo que falta, conclusão vencida, duas instâncias juntas, rodada parada, rodada com falha e parada do `worker` no meio da rodada |
+| `ControlStartupRepeatIT` | A repetição da rodada da subida: trava com outra instância, WORM com falha, duas instâncias, conclusão pelo agendamento normal e as tarefas agendadas iguais |
 | `ControlLockProcedureIT` | Os comandos desta página que cortam a trava no futuro, rodados com o `app_worker`: corte até o prazo da tarefa, trava em uso e de outra tarefa intactas, e os papéis que não podem rodá-los |
 | `ControlRestartLoopIT` | Reinício a cada 20 h: os dois controles rodam 4 h depois da subida, com a idade máxima em `target/control-restart-loop.txt` |
 | `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; cada classe de configuração automática da WORM, da TSA, da âncora, das lápides, das tarefas e do banco excluída pela linha de comando, com o nome do que falta; os mesmos estados com o adaptador do provedor, sobre o servidor simulado e sobre o SeaweedFS; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
