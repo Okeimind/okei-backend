@@ -19,7 +19,7 @@ A lista fixa está em `MainTriggers`: 25 gatilhos em 14 tabelas de `public`, com
 De cada tabela, são lidos todos os gatilhos do `pg_trigger`, menos os internos do sistema, das chaves estrangeiras. O achado tem um de quatro itens:
 
 - `trigger`: gatilho a mais numa dessas tabelas, ou um da lista que falta ou tem outro momento, evento, nível, condição, função ou adiamento. O estado (`tgenabled`) esperado é `O`, o que o `CREATE TRIGGER` deixa: desligado (`D`), só em réplica (`R`) e sempre (`A`) são desvio.
-- `trigger_function`: função da lista que falta, ou com outro corpo, outro `SECURITY`, outro ajuste (`proconfig`) ou outro dono. O corpo é comparado pelo SHA-256 do `prosrc`. A função usada em duas tabelas aparece nas duas, e a função chamada aparece em todas as tabelas de quem a chama. Outra função de `public` com o mesmo nome e outros argumentos também é desvio, porque poderia receber a chamada.
+- `trigger_function`: função da lista que falta, ou com outra definição ou outro dono. A definição é comparada pelo SHA-256 da saída inteira do `pg_get_functiondef`: nomes, modos, tipos e padrões dos parâmetros, retorno, linguagem, volatilidade, `STRICT`, `LEAKPROOF`, paralelismo, custo, `SECURITY`, ajustes e corpo. O corpo sozinho não basta: a `status_transition_allowed` recriada com os nomes `p_from` e `p_to` trocados tem o mesmo corpo e aceita as transições ao contrário. O `SECURITY` e os ajustes (`proconfig`) também são lidos à parte, e o dono só à parte, porque a definição não o traz. A função usada em duas tabelas aparece nas duas, e a função chamada aparece em todas as tabelas de quem a chama. Outra função de `public` com o mesmo nome e outros argumentos também é desvio, porque poderia receber a chamada.
 - `rule`: regra (`CREATE RULE`) em qualquer tabela de `public`, dentro ou fora da lista, comum, particionada ou partição. Uma regra troca ou acrescenta comandos antes de o gatilho agir, sem tocar nele. Só passa a `_RETURN` das visões. Numa tabela fora da lista, o rótulo é `other`.
 - `role`: papel que pode pôr a própria sessão em `session_replication_role = replica`, em que os gatilhos com `tgenabled` `O` não disparam. O rótulo da tabela é `none`.
 
@@ -47,16 +47,16 @@ A falha da conferência, como o banco fora do ar, conta em `failures`, sai no lo
 
 A migração que cria, muda ou remove um gatilho de `public`, ou muda a função de um, leva no mesmo commit:
 
-1. a linha em `MainTriggers`, com o SHA-256 do corpo novo se a função mudou;
+1. a linha em `MainTriggers`, com o SHA-256 da definição nova se a função mudou;
 2. o mesmo valor, escrito à mão, em `MainTriggerExpectations`, no teste.
 
 Se a função passa a chamar outra de `public`, a chamada entra em `MainTriggers.CALLS`, e a função chamada entra na lista de funções das duas classes, com os tipos dos argumentos.
 
-O SHA-256 é o do texto entre os `$$` da função, como o banco o guarda:
+O SHA-256 é o da definição que o banco escreve, num PostgreSQL 18 com a migração aplicada. Uma versão maior do PostgreSQL pode escrevê-la de outro jeito, e aí os valores mudam junto com a imagem do banco:
 
 ```sql
-SELECT encode(sha256(convert_to(prosrc, 'UTF8')), 'hex')
-  FROM pg_proc WHERE oid = 'public.control_run_database_time()'::regprocedure;
+SELECT encode(sha256(convert_to(
+         pg_get_functiondef('public.control_run_database_time()'::regprocedure), 'UTF8')), 'hex');
 ```
 
 O `MainTriggerCatalogIT` lê o catálogo do banco migrado e reprova o gatilho de `public` que não está na lista, citando o nome e a tabela. Um gatilho que a conferência não precisa vigiar entra na lista de exceção desse teste, com o motivo por escrito. Ela está vazia. Entrada sem uso, nas duas listas, também reprova.
@@ -85,8 +85,8 @@ Para a trilha, a detecção de dado alterado é do verificador e da WORM (`docs/
 ## Testes
 
 - `MainTriggersTest`: a lista do código é a escrita no teste, e as chamadas dela são as dos corpos das migrações.
-- `MainTriggerGuardTest`: cada atributo mudado sozinho é desvio, sobre um catálogo simulado, e o SQL só cita `pg_catalog`.
-- `MainTriggerGuardIT`: o banco migrado passa; gatilho desligado, só em réplica, trocado, removido, função alterada, regra e papel que põe a sessão em réplica, com o dano mostrado antes. Os ataques aos objetos são do administrador sem superusuário, e `SET session_replication_role = replica` dá `permission denied` a ele e aos papéis da aplicação.
+- `MainTriggerGuardTest`: cada atributo e cada parte da definição mudados sozinhos são desvio, sobre um catálogo simulado, e o SQL só cita `pg_catalog`.
+- `MainTriggerGuardIT`: o banco migrado passa; gatilho desligado, só em réplica, trocado, removido, função com outro corpo ou outra parte da definição, regra e papel que põe a sessão em réplica, com o dano mostrado antes. Os ataques aos objetos são do administrador sem superusuário, e `SET session_replication_role = replica` dá `permission denied` a ele e aos papéis da aplicação.
 - `MainTriggerCatalogIT`: todo gatilho de `public` está numa das listas, toda função chamada está na lista, nenhuma entrada sobra, nenhuma tabela tem regra e nenhum papel pode pôr a sessão em réplica.
 - `MainTriggerGuardJobIT`: a rodada da subida com o `app_worker`, a trava entre duas instâncias, a falha e a rodada seguinte.
 - `MainTriggerGuardRequiredIT`: a aplicação inteira no `worker`, com a conferência, sem ela e no modo local.

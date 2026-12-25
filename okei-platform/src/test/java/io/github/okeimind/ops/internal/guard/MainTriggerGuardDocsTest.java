@@ -29,7 +29,9 @@ class MainTriggerGuardDocsTest {
   void whatIsChecked() throws IOException {
     assertThat(section("O que é conferido"))
         .contains("25 gatilhos em 14 tabelas", "17 funções", "`MainTriggers`", "`pg_trigger`")
-        .contains("`trigger`", "`trigger_function`", "SHA-256 do `prosrc`", "`proconfig`")
+        .contains(
+            "`trigger`", "`trigger_function`", "SHA-256 da saída inteira do `pg_get_functiondef`")
+        .contains("`proconfig`", "`p_from` e `p_to` trocados", "a definição não o traz")
         .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
         .contains("`rule`", "`CREATE RULE`", "partição", "`_RETURN` das visões", "`other`")
         .contains("`status_transition_allowed`", "`role`", "`none`", "`has_parameter_privilege`")
@@ -54,6 +56,7 @@ class MainTriggerGuardDocsTest {
   void howToChangeAFunctionOfTheList() throws IOException {
     assertThat(section("Como mudar um gatilho ou uma função da lista"))
         .contains("no mesmo commit", "`MainTriggers`", "`MainTriggerExpectations`")
+        .contains("com o SHA-256 da definição nova", "pg_get_functiondef('public.")
         .contains("`MainTriggerCatalogIT`", "lista de exceção", "com o motivo por escrito")
         .contains("`MainTriggers.CALLS`", "citado só num comentário do corpo também reprova")
         .contains("montado em tempo de execução, com `EXECUTE`, escapa");

@@ -74,7 +74,7 @@ public final class MainTriggerGuardLogScan {
         "control_run_database_time",
         new FunctionRow(
             "control_run_database_time()",
-            "BEGIN RETURN NEW; END -- " + canary("function body"),
+            "AS $function$ -- " + canary("function body"),
             true,
             List.of("search_path=" + canary("function setting")),
             canary("function owner")));

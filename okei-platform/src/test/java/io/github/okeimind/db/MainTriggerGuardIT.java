@@ -23,6 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
@@ -508,18 +509,108 @@ class MainTriggerGuardIT {
         CALLERS_OF_THE_TRANSITIONS);
   }
 
+  private static final String DROP_TRANSITIONS =
+      "DROP FUNCTION " + TRANSITIONS + "(text, text, text)";
+
+  /** A definição dada, com o dono e os grants da migração. */
+  private static List<String> transitionsAs(String definition) {
+    return List.of(
+        definition,
+        "ALTER FUNCTION " + TRANSITIONS + "(text, text, text) OWNER TO app_migrator",
+        "GRANT EXECUTE ON FUNCTION "
+            + TRANSITIONS
+            + "(text, text, text) TO app_api, app_worker, app_seal");
+  }
+
+  private static List<String> recreated(String definition) {
+    return Stream.concat(Stream.of(DROP_TRANSITIONS), transitionsAs(definition).stream()).toList();
+  }
+
   /** O banco deixa apagar: ele não sabe que os corpos a chamam. */
   @Test
   void theDroppedFunctionOfTheTransitionsIsFlagged() throws SQLException {
     flagged(
-        List.of("DROP FUNCTION " + TRANSITIONS + "(text, text, text)"),
-        List.of(
-            definitionOf("status_transition_allowed"),
-            "ALTER FUNCTION " + TRANSITIONS + "(text, text, text) OWNER TO app_migrator",
-            "GRANT EXECUTE ON FUNCTION "
-                + TRANSITIONS
-                + "(text, text, text) TO app_api, app_worker, app_seal"),
+        List.of(DROP_TRANSITIONS),
+        transitionsAs(definitionOf("status_transition_allowed")),
         CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  /** O que a conferência via antes de ler a definição inteira. */
+  private static String bodyAndAttributes(Connection connection) throws SQLException {
+    return EnvelopeFixtures.strings(
+            connection,
+            "SELECT concat_ws('|', oidvectortypes(proargtypes), md5(prosrc), prosecdef,"
+                + " proconfig, pg_get_userbyid(proowner)) FROM pg_proc"
+                + " WHERE oid = 'public.status_transition_allowed(text, text, text)'::regprocedure")
+        .getFirst();
+  }
+
+  /**
+   * Com os nomes de {@code p_from} e {@code p_to} trocados, o corpo é o mesmo e as transições valem
+   * ao contrário: o documento selado volta a selar. O dono, o {@code SECURITY}, os ajustes e os
+   * tipos também não mudam, e só a definição inteira mostra a troca.
+   */
+  @Test
+  void theSwappedNamesOfTheParametersInvertTheTransitionsAndAreFlagged() throws SQLException {
+    String original = definitionOf("status_transition_allowed");
+    String swapped = original.replace("p_from text, p_to text", "p_to text, p_from text");
+    assertThat(swapped).isNotEqualTo(original);
+    try (Connection admin = database.migrationAdministrator()) {
+      admin.setAutoCommit(false);
+      String before = bodyAndAttributes(admin);
+      execute(admin, recreated(swapped));
+      assertThat(bodyAndAttributes(admin)).isEqualTo(before);
+      admin.rollback();
+    }
+
+    attack(
+        recreated(swapped),
+        recreated(original),
+        connection -> {
+          if (!EnvelopeFixtures.strings(
+                  connection,
+                  "SELECT status_transition_allowed('document', 'completed', 'sealing')::text")
+              .contains("true")) {
+            throw new SQLException("the sealed document stays sealed", "SEALED");
+          }
+        },
+        "SEALED",
+        CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  /** Cada parte da definição que a troca do corpo não alcança, mudada sozinha. */
+  @ParameterizedTest(name = "{0}: {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          p_to text)      | p_to text DEFAULT 'completed')
+          RETURNS boolean | RETURNS SETOF boolean
+          IMMUTABLE       | STABLE
+          IMMUTABLE       | IMMUTABLE STRICT
+          IMMUTABLE       | IMMUTABLE PARALLEL SAFE
+          IMMUTABLE       | IMMUTABLE COST 1
+          """)
+  void aChangedPartOfTheDefinitionOfTheTransitionsIsFlagged(String part, String changed)
+      throws SQLException {
+    String original = definitionOf("status_transition_allowed");
+    assertThat(original).containsOnlyOnce(part);
+
+    flagged(
+        recreated(original.replace(part, changed)),
+        recreated(original),
+        CALLERS_OF_THE_TRANSITIONS);
+  }
+
+  /** A de agregação não tem definição a mostrar, e a conferência não pode parar por isso. */
+  @Test
+  void anAggregateWithTheNameOfAListedFunctionIsFlagged() throws SQLException {
+    flagged(
+        List.of(
+            "CREATE AGGREGATE public.file_guard(boolean) (SFUNC = booland_statefunc,"
+                + " STYPE = boolean)"),
+        List.of("DROP AGGREGATE public.file_guard(boolean)"),
+        new Finding("file", Item.TRIGGER_FUNCTION));
   }
 
   @Test

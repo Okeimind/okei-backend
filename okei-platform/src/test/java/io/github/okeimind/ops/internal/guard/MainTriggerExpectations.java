@@ -57,28 +57,28 @@ public final class MainTriggerExpectations {
           Set.of("envelope_guard", "document_guard", "signer_guard", "signing_link_guard"));
 
   /**
-   * {@code função | SHA-256 do corpo | SECURITY | ajuste | dono}. O SHA-256 é o do {@code prosrc},
-   * em UTF-8.
+   * {@code função | SHA-256 da definição | SECURITY | ajuste | dono}. O SHA-256 é o da saída de
+   * {@code pg_get_functiondef}, em UTF-8.
    */
   private static final String FUNCTIONS =
       """
-      envelope_guard() | 62e40add753e952d21baa83d566d8559ad2349500381fa0698d28811497bf987 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      document_guard() | 6f13a1486820c558f5acd915cd1348f6e4e3895616cff3d894594b11898f6397 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      signer_guard() | aa03c45f81ce61ea07da825f8709649b7530102bc383ba4b434dfcbc89c17e51 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      signing_link_guard() | 01271e89d1c8836fa4763c69ea8f16d93c9d54622538ed57f2c68d0b14299d88 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      envelope_content_insert_guard() | d7bfe5c2a5442f288cea93893c6e4ddf71e3d0dbcdfeecef8ade4e9bae6888fe | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      signature_field_insert_guard() | ace461adc9dcf292320df3a726000467e5080b860f2c309af9b5f15b143b9105 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      file_guard() | aa583fe22231327136778d3d6d36c9d8b0c5073428e2681e32437774dec76ab9 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_event_immutable() | 7a7c4f1afcfff4d6a83b76f252b021d3bb4fdabf885c0b78b70ae3d4cc3df237 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_event_chains() | 5936c9afdeda3a75d172885584336e48262a3a6ce39d6c6d7feaf64a06bf86e1 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_event_head_covers() | 5666bdd0f1fef06f15485fc4ea8d3fd2e9c42ce02692171af45f6cd279d493c4 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_chain_guard() | 9f07bf02a8cf2cc066140d45a30112e2ccfc12f35d63a317eb995ca71f56eb34 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_checkpoint_immutable() | d8e29fc6a677072f5b10a00411b967f70e812bc56fe2547f748197fb2e490662 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      audit_anchor_halt_immutable() | be7c598ab20e83e5a7ef081b63fcea308cdf0d4e3078fab470c97d0cb86ad711 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      outbox_event_has_trail() | 43ebc57265dff0ba61c0dd259fcfdc6dfb262c402c0e8f5482a87288f33c6835 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      control_run_database_time() | 94f25c4c8912b8313014121c09e52119ede1dd23372dc37fb521cc59559e0cfd | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      control_run_no_removal() | ac5fccaac68c9b686148c912e885f2e8155813a4692b577c68f23adfcd884a3e | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
-      status_transition_allowed(text, text, text) | 48c1a69ad76acee804c4a69179ed96c6e2fee869836a6d9b4856e10ac395a3a2 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      envelope_guard() | 2cb24b0834d7ed8ef81114b1c53871f85a2e44de8597f6e7c287b1e4e45e3391 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      document_guard() | f48f64f69a2b1340955bb0b20c9470eb1f937eb392400ce3090367283f5465da | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      signer_guard() | c3937572bc52473b21d794a2be08de108faf53a93e184e3b935e276221f2097b | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      signing_link_guard() | 81e948332273fba0db9d622823d277f9554737f9e35c5cc5577828111583d321 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      envelope_content_insert_guard() | 77adcf6088e27689665bc2cdffc8499ed3f699e2ca6745e06e760547e7493a95 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      signature_field_insert_guard() | c4e762c4b8d9c5a1339e5f9579a0a83827c509293ced266179d4424101f2b4cd | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      file_guard() | 482c06705f1134a10fc9fa46cdd28e9c26a0d8a2a40641d49313ce4643e690db | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_event_immutable() | 8953684da00b8a5be401fb5329e715052aac176374849a14733ca8132c5f4daa | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_event_chains() | 6076f8dcd9262787c8f4954d2066b925d43a01eeb199fed787058348e9ff8e9e | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_event_head_covers() | 73e5f05425cd3204ae0ac0e9a8dd87bfa7e677279335f76d9505284749844fab | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_chain_guard() | d1182db0180c7b2ca279c017e673d182f70f230bb59511f068940b5c50a7c90b | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_checkpoint_immutable() | 18e475cd82711aa480724270efdf9e641cc6b3d87406127905bdc31f238d2e95 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      audit_anchor_halt_immutable() | d99b6405a7cbe78fcd428cee7c7244508d622f11fc3c6c42c90940a9c11b285e | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      outbox_event_has_trail() | ed47e4bcb33b3a901fd481574cfdaa9505b5fa2abe469c83b0d4a3428c77063e | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      control_run_database_time() | b0fcd1d62fe36bb53340a25afbb964420d6b194dc919d14611b21ad379bbc78c | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      control_run_no_removal() | 9b17b9421f49e6a9bb1b178b3b35b3e6c81b4f1087b385307e3c625b6e2249ae | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      status_transition_allowed(text, text, text) | 632b1d12fda410b3e9ae02573bf613a2ff8040dcf16a2cfad4d272e565779736 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
       """;
 
   /** As tabelas da lista, em ordem alfabética: os rótulos de tabela dos gatilhos. */

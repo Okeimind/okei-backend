@@ -103,28 +103,65 @@ class MainTriggerGuardTest {
     List<String> config = List.of("search_path=pg_catalog, pg_temp");
     String owner = "app_migrator";
     return Stream.of(
-        Arguments.of("outro corpo", " ", false, config, owner),
-        Arguments.of("SECURITY DEFINER", "", true, config, owner),
-        Arguments.of("sem ajuste", "", false, List.of(), owner),
-        Arguments.of("outro search_path", "", false, List.of("search_path=public, pg_temp"), owner),
+        Arguments.of("SECURITY DEFINER", true, config, owner),
+        Arguments.of("sem ajuste", false, List.of(), owner),
+        Arguments.of("outro search_path", false, List.of("search_path=public, pg_temp"), owner),
         Arguments.of(
             "um ajuste a mais",
-            "",
             false,
             List.of("search_path=pg_catalog, pg_temp", "row_security=off"),
             owner),
-        Arguments.of("outro dono", "", false, config, "app_worker"));
+        Arguments.of("outro dono", false, config, "app_worker"));
   }
 
   @ParameterizedTest(name = "{0}")
   @MethodSource("changedFunctions")
   void anyChangedAttributeOfAFunctionIsFlagged(
-      String name, String appended, boolean definer, List<String> config, String owner)
-      throws SQLException {
+      String name, boolean definer, List<String> config, String owner) throws SQLException {
     catalog.functions.computeIfPresent(
         "control_run_database_time",
-        (key, row) ->
-            new FunctionRow(row.signature(), row.body() + appended, definer, config, owner));
+        (key, row) -> new FunctionRow(row.signature(), row.definition(), definer, config, owner));
+
+    assertThat(verify()).containsExactly(new Finding("control_run", Item.TRIGGER_FUNCTION));
+  }
+
+  /**
+   * Cada parte da definição que o banco escreve, mudada sozinha. Todas passavam com o resumo só do
+   * corpo; a primeira inverte as transições.
+   */
+  @ParameterizedTest(name = "{0}: {1}")
+  @CsvSource(
+      delimiter = '|',
+      textBlock =
+          """
+          p_from text, p_to text | p_to text, p_from text
+          p_to text)             | p_to text DEFAULT 'completed'::text)
+          p_to text)             | INOUT p_to text)
+          RETURNS boolean        | RETURNS SETOF boolean
+          LANGUAGE sql           | LANGUAGE plpgsql
+          IMMUTABLE              | STABLE
+          IMMUTABLE              | IMMUTABLE STRICT
+          IMMUTABLE              | IMMUTABLE LEAKPROOF
+          IMMUTABLE              | IMMUTABLE PARALLEL SAFE
+          IMMUTABLE              | IMMUTABLE COST 1
+          SELECT EXISTS          | SELECT NOT EXISTS
+          """)
+  void anyChangedPartOfTheDefinitionIsFlagged(String original, String changed) throws SQLException {
+    catalog.functions.computeIfPresent(
+        "status_transition_allowed",
+        (key, row) -> {
+          assertThat(row.definition()).containsOnlyOnce(original);
+          return row.withDefinition(row.definition().replace(original, changed));
+        });
+
+    assertThat(verify()).isEqualTo(TABLES_OF_THE_CALLED_FUNCTION);
+  }
+
+  /** O banco não tem definição a mostrar da função de agregação com o nome de uma da lista. */
+  @Test
+  void aFunctionWithoutADefinitionIsFlagged() throws SQLException {
+    catalog.functions.computeIfPresent(
+        "control_run_database_time", (key, row) -> row.withDefinition(null));
 
     assertThat(verify()).containsExactly(new Finding("control_run", Item.TRIGGER_FUNCTION));
   }
@@ -151,10 +188,7 @@ class MainTriggerGuardTest {
   @Test
   void aChangedCalledFunctionIsFlaggedOnEveryTableOfItsCallers() throws SQLException {
     catalog.functions.computeIfPresent(
-        "status_transition_allowed",
-        (key, row) ->
-            new FunctionRow(
-                row.signature(), row.body() + " ", row.definer(), row.config(), row.owner()));
+        "status_transition_allowed", (key, row) -> row.withDefinition(row.definition() + " "));
 
     assertThat(verify()).isEqualTo(TABLES_OF_THE_CALLED_FUNCTION);
   }
@@ -174,7 +208,7 @@ class MainTriggerGuardTest {
         "second",
         new FunctionRow(
             "status_transition_allowed(text, character varying, text)",
-            original.body(),
+            original.definition(),
             original.definer(),
             original.config(),
             original.owner()));

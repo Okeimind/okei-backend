@@ -40,7 +40,8 @@ import org.slf4j.LoggerFactory;
  *
  * <p>De cada tabela da lista, confere todo gatilho que não é interno do sistema (os das chaves
  * estrangeiras): um a mais, um a menos ou um diferente é desvio. De cada função dos gatilhos, e de
- * cada uma que elas chamam, confere o corpo pelo SHA-256, o {@code SECURITY}, os ajustes e o dono.
+ * cada uma que elas chamam, confere a definição inteira pelo SHA-256, o {@code SECURITY}, os
+ * ajustes e o dono.
  *
  * <p>Confere também os dois caminhos que passam por fora do gatilho sem o tocar: uma regra ({@code
  * CREATE RULE}) em qualquer tabela de {@code public}, e um papel da aplicação, ou o que migra, que
@@ -77,8 +78,8 @@ public final class MainTriggerGuard {
      */
     TRIGGER("trigger"),
     /**
-     * Função de um gatilho, ou chamada por uma, ausente, com outro corpo, {@code SECURITY}, ajuste
-     * ou dono, ou outra função com o mesmo nome.
+     * Função de um gatilho, ou chamada por uma, ausente, com qualquer parte da definição diferente
+     * ou outro dono, ou outra função com o mesmo nome.
      */
     TRIGGER_FUNCTION("trigger_function"),
     /** Regra numa tabela de {@code public}, ou regra além da própria numa visão. */
@@ -282,14 +283,17 @@ public final class MainTriggerGuard {
 
   /**
    * As funções de {@code public} com o nome de uma da lista, com quaisquer argumentos: uma segunda
-   * com o mesmo nome poderia receber a chamada no lugar da primeira.
+   * com o mesmo nome poderia receber a chamada no lugar da primeira. A de agregação, que não tem
+   * definição a mostrar, fica com ela vazia e não faz a consulta falhar.
    */
   private static Set<Function> functions(Connection connection) throws SQLException {
     Set<Function> functions = new HashSet<>();
     try (PreparedStatement statement =
         connection.prepareStatement(
-            "SELECT p.proname, pg_catalog.oidvectortypes(p.proargtypes), p.prosrc, p.prosecdef, p.proconfig,"
-                + " pg_catalog.pg_get_userbyid(p.proowner)"
+            "SELECT p.proname, pg_catalog.oidvectortypes(p.proargtypes),"
+                + " CASE WHEN p.prokind OPERATOR(pg_catalog.=) 'a'::pg_catalog.\"char\" THEN NULL"
+                + " ELSE pg_catalog.pg_get_functiondef(p.oid) END,"
+                + " p.prosecdef, p.proconfig, pg_catalog.pg_get_userbyid(p.proowner)"
                 + " FROM pg_catalog.pg_proc p"
                 + " JOIN pg_catalog.pg_namespace n ON n.oid OPERATOR(pg_catalog.=) p.pronamespace"
                 + " WHERE n.nspname OPERATOR(pg_catalog.=) 'public'::pg_catalog.name"

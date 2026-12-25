@@ -1,9 +1,11 @@
 package io.github.okeimind.ops.internal.guard;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 
+import io.github.okeimind.ops.internal.guard.MainTriggerGuard.Item;
 import io.github.okeimind.ops.internal.guard.MainTriggers.Trigger;
 import java.io.IOException;
 import java.io.InputStream;
@@ -18,9 +20,12 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
+import java.util.regex.MatchResult;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
@@ -29,18 +34,26 @@ import org.jspecify.annotations.Nullable;
 import org.mockito.Mockito;
 
 /**
- * O catálogo como o driver o entrega, sem banco: os gatilhos da lista do teste e as funções com o
- * corpo escrito nas migrações. Cada teste muda uma linha e confere o que a verificação aponta. O
- * catálogo de um PostgreSQL de verdade é lido nos testes com contêiner.
+ * O catálogo como o driver o entrega, sem banco: os gatilhos da lista do teste e as funções com a
+ * definição escrita nas migrações. Cada teste muda uma linha e confere o que a verificação aponta.
+ * O catálogo de um PostgreSQL de verdade é lido nos testes com contêiner.
  */
 final class SimulatedCatalog {
 
   /** Uma linha do {@code pg_trigger} com a função dela. */
   record TriggerRow(Trigger trigger, boolean conditional) {}
 
-  /** Uma linha do {@code pg_proc}, com o nome e os tipos dos argumentos. */
+  /** Uma linha do {@code pg_proc}, com o nome, os tipos dos argumentos e a definição inteira. */
   record FunctionRow(
-      String signature, @Nullable String body, boolean definer, List<String> config, String owner) {
+      String signature,
+      @Nullable String definition,
+      boolean definer,
+      List<String> config,
+      String owner) {
+
+    FunctionRow withDefinition(@Nullable String changed) {
+      return new FunctionRow(signature, changed, definer, config, owner);
+    }
 
     String name() {
       return signature.substring(0, signature.indexOf('('));
@@ -58,7 +71,9 @@ final class SimulatedCatalog {
 
   private static final Pattern FUNCTION =
       Pattern.compile(
-          "CREATE FUNCTION public\\.(\\w+)\\([^)]*\\).*?AS \\$\\$(.*?)\\$\\$;", Pattern.DOTALL);
+          "CREATE FUNCTION public\\.(\\w+)\\(([^)]*)\\)(.*?)AS \\$\\$(.*?)\\$\\$;", Pattern.DOTALL);
+
+  private static final Pattern RETURNS = Pattern.compile("RETURNS (\\w+)\\s+LANGUAGE (\\w+)");
 
   /** {@code V2} antes de {@code V10}. */
   private static final Comparator<Path> BY_VERSION =
@@ -78,21 +93,23 @@ final class SimulatedCatalog {
   /** Os comandos que a verificação mandou, na ordem. */
   final List<String> statements = new ArrayList<>();
 
-  /** Quando não é nulo, toda consulta falha com ela. */
-  @Nullable SQLException failure;
+  /** Quando não é nula, as consultas de {@link #failing} falham com ela. */
+  @Nullable Exception failure;
+
+  Set<Item> failing = EnumSet.allOf(Item.class);
 
   static SimulatedCatalog migrated() {
     SimulatedCatalog catalog = new SimulatedCatalog();
     for (Trigger trigger : MainTriggerExpectations.triggers()) {
       catalog.put(trigger);
     }
-    Map<String, String> bodies = bodies();
+    Map<String, MatchResult> declared = declared();
     for (MainTriggers.Function function : MainTriggerExpectations.functions()) {
       catalog.functions.put(
           function.name(),
           new FunctionRow(
               function.signature(),
-              bodies.get(function.name()),
+              definition(declared.get(function.name())),
               function.definer(),
               function.config(),
               function.owner()));
@@ -106,26 +123,55 @@ final class SimulatedCatalog {
     triggers.put(trigger.name() + " on " + trigger.table(), new TriggerRow(trigger, false));
   }
 
-  /** O corpo de cada função das migrações, na ordem delas: fica o último. */
+  /** O corpo de cada função das migrações. */
   static Map<String, String> bodies() {
+    Map<String, String> bodies = new TreeMap<>();
+    declared().forEach((name, function) -> bodies.put(name, function.group(4)));
+    return bodies;
+  }
+
+  /**
+   * O texto que {@code pg_get_functiondef} devolve para uma função da lista, montado do {@code
+   * CREATE FUNCTION} dela, que só usa as cláusulas daqui. O do banco é conferido com o contêiner.
+   */
+  private static String definition(MatchResult function) {
+    String clauses = function.group(3);
+    Matcher returns = RETURNS.matcher(clauses);
+    assertThat(returns.find()).as(function.group(1)).isTrue();
+    return "CREATE OR REPLACE FUNCTION public."
+        + function.group(1)
+        + "("
+        + function.group(2)
+        + ")\n RETURNS "
+        + returns.group(1)
+        + "\n LANGUAGE "
+        + returns.group(2)
+        + (clauses.contains("IMMUTABLE") ? "\n IMMUTABLE" : "")
+        + "\n SET search_path TO 'pg_catalog', 'pg_temp'\nAS $function$"
+        + function.group(4)
+        + "$function$\n";
+  }
+
+  /** As funções das migrações pelo nome, na ordem delas: fica a última. */
+  private static Map<String, MatchResult> declared() {
     Path migrations =
         Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
             .resolve("src/main/resources/db/migration");
-    Map<String, String> bodies = new TreeMap<>();
+    Map<String, MatchResult> found = new TreeMap<>();
     try (Stream<Path> files = Files.list(migrations)) {
       for (Path file : files.sorted(BY_VERSION).toList()) {
         try (InputStream content = Files.newInputStream(file)) {
           Matcher functions =
               FUNCTION.matcher(new String(content.readAllBytes(), StandardCharsets.UTF_8));
           while (functions.find()) {
-            bodies.put(functions.group(1), functions.group(2));
+            found.put(functions.group(1), functions.toMatchResult());
           }
         }
       }
     } catch (IOException e) {
       throw new UncheckedIOException(e);
     }
-    return bodies;
+    return found;
   }
 
   DataSource dataSource() {
@@ -160,25 +206,34 @@ final class SimulatedCatalog {
         .setArray(anyInt(), any());
     Mockito.when(statement.executeQuery())
         .thenAnswer(call -> {
-          if (failure != null) {
+          Item item = itemOf(sql);
+          if (failure != null && failing.contains(item)) {
             throw failure;
           }
-          return result(rows(sql, names));
+          return result(rows(item, names));
         });
     return statement;
   }
 
-  private List<Object[]> rows(String sql, List<Object> names) throws SQLException {
+  private static Item itemOf(String sql) {
     if (sql.contains("pg_catalog.pg_trigger")) {
-      return triggers(names);
+      return Item.TRIGGER;
     }
     if (sql.contains("pg_catalog.pg_rewrite")) {
-      return rules.stream().map(row -> new Object[] {row.table(), row.kind(), row.rule()}).toList();
+      return Item.RULE;
     }
-    if (sql.contains("pg_catalog.has_parameter_privilege(")) {
-      return roles.stream().map(row -> new Object[] {row.superuser(), row.parameter()}).toList();
-    }
-    return functions(names);
+    return sql.contains("pg_catalog.has_parameter_privilege(") ? Item.ROLE : Item.TRIGGER_FUNCTION;
+  }
+
+  private List<Object[]> rows(Item item, List<Object> names) throws SQLException {
+    return switch (item) {
+      case TRIGGER -> triggers(names);
+      case TRIGGER_FUNCTION -> functions(names);
+      case RULE ->
+          rules.stream().map(row -> new Object[] {row.table(), row.kind(), row.rule()}).toList();
+      case ROLE ->
+          roles.stream().map(row -> new Object[] {row.superuser(), row.parameter()}).toList();
+    };
   }
 
   private List<Object[]> triggers(List<Object> tables) throws SQLException {
@@ -226,7 +281,7 @@ final class SimulatedCatalog {
             new Object[] {
               row.name(),
               row.signature().substring(row.name().length() + 1, row.signature().length() - 1),
-              row.body(),
+              row.definition(),
               row.definer(),
               array(row.config().toArray(String[]::new)),
               row.owner()
