@@ -213,8 +213,11 @@ class OpsRoleMigrationIT {
         .satisfies(failure ->
             assertThat(messages(failure))
                 .contains("role " + ADMIN + " lacks the SET option on role app_queue; grant it")
-                .contains("GRANT app_queue TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE")
-                .contains("docs/dev/implantacao-das-migracoes.md"));
+                .contains(
+                    "a superuser or a role with ADMIN on app_queue runs: GRANT app_queue TO "
+                        + ADMIN
+                        + " WITH SET TRUE, INHERIT TRUE;"
+                        + " see docs/dev/implantacao-das-migracoes.md"));
     assertThat(superuserQuery(database, function)).isEqualTo("true");
 
     superuser("postgres", "GRANT app_queue TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE");

@@ -254,7 +254,8 @@ class DeploymentDocsTest {
         .contains("`MigrationChecksumTest`", "SHA-256", "down -v", "só para essas cinco migrações")
         .contains("maior que a última publicada", "`outOfOrder`");
     assertThat(section(guide, "## Regras para migração nova"))
-        .contains("`REVOKE` e `GRANT`", "`OWNER TO`");
+        .contains("`REVOKE` e `GRANT`", "`OWNER TO`")
+        .contains("`pg_has_role(current_user, <dono>, 'SET')`", "`HINT`", "`ADMIN` sobre o dono");
   }
 
   /** Um privilégio padrão dado antes da V1 vale para toda tabela da cadeia, e ela não o vê. */

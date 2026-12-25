@@ -25,7 +25,9 @@ BEGIN
     RAISE EXCEPTION 'role % lacks the SET option on role app_queue; grant it before this migration',
       current_user
       USING HINT = pg_catalog.format(
-        'GRANT app_queue TO %I WITH SET TRUE, INHERIT TRUE; see docs/dev/implantacao-das-migracoes.md',
+        'a superuser or a role with ADMIN on app_queue runs: '
+          || 'GRANT app_queue TO %I WITH SET TRUE, INHERIT TRUE; '
+          || 'see docs/dev/implantacao-das-migracoes.md',
         current_user);
   END IF;
 END
