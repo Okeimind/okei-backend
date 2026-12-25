@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -130,18 +129,15 @@ class CiMainGreenScriptTest {
     command.add(HookTestRepository.scripts().resolve("ci-main-green.sh").toString());
     command.addAll(List.of(arguments));
     ProcessBuilder builder = new ProcessBuilder(command);
-    builder.redirectErrorStream(true);
     builder.environment().put("FAKE_DIR", dir.toString());
     builder.environment().put("FAKE_CANARY", canary);
     builder.environment().putAll(extraEnv);
     builder
         .environment()
         .merge("PATH", dir.toString(), (path, fake) -> fake + File.pathSeparator + path);
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
-    assertThat(output).doesNotContain(canary);
-    return new Result(process.exitValue(), output);
+    Result result = CappedCommand.run(builder);
+    assertThat(result.output()).doesNotContain(canary);
+    return result;
   }
 
   private void assertExit(int exitCode, String... messages) throws Exception {

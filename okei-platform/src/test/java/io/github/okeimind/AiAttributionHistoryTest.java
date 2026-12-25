@@ -10,7 +10,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -280,7 +279,6 @@ class AiAttributionHistoryTest {
   private Result run(List<String> command, Map<String, String> extraEnv) throws Exception {
     ProcessBuilder builder = new ProcessBuilder(command);
     builder.directory(repo.toFile());
-    builder.redirectErrorStream(true);
     Map<String, String> env = builder.environment();
     env.put("GIT_CONFIG_GLOBAL", outside.resolve("gitconfig-vazio").toString());
     env.put("GIT_CONFIG_NOSYSTEM", "1");
@@ -290,12 +288,6 @@ class AiAttributionHistoryTest {
     env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
     env.putAll(extraEnv);
 
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    if (!process.waitFor(60, TimeUnit.SECONDS)) {
-      process.destroyForcibly();
-      throw new IllegalStateException("Comando não terminou: " + command);
-    }
-    return new Result(process.exitValue(), output);
+    return CappedCommand.run(builder);
   }
 }

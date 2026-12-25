@@ -1,0 +1,101 @@
+package io.github.okeimind;
+
+import static org.junit.jupiter.api.Assertions.fail;
+
+import io.github.okeimind.HookTestRepository.Result;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * Roda um comando com teto de tempo de relógio. No teto, encerra o comando e os filhos dele e
+ * reprova o teste. Precisa do perl no PATH, como os hooks.
+ */
+final class CappedCommand {
+
+  /** Tempo de relógio em que um comando parado é encerrado, com os filhos, e reprova o teste. */
+  static final Duration CEILING = Duration.ofSeconds(60);
+
+  /** Espera pelo fim dos processos já encerrados. */
+  private static final Duration CLEANUP = Duration.ofSeconds(10);
+
+  /**
+   * Roda o comando num grupo de processos próprio e lidera esse grupo. Um filho deixado por um hook
+   * que já terminou perde o pai, mas continua no grupo.
+   *
+   * <p>O líder fecha a saída quando o comando termina e só sai quando o teste fecha a entrada dele.
+   * Enquanto ele vive, o sistema não dá o número do grupo a outro processo.
+   */
+  private static final String LEADER =
+      """
+      setpgrp(0, 0);
+      my $pid = fork() // die "fork: $!\\n";
+      if ($pid == 0) { exec { $ARGV[0] } @ARGV or die "$ARGV[0]: $!\\n" }
+      waitpid($pid, 0);
+      my $code = $? & 127 ? 128 + ($? & 127) : $? >> 8;
+      close(STDOUT);
+      close(STDERR);
+      sysread(STDIN, my $end, 1);
+      exit($code);
+      """;
+
+  private CappedCommand() {}
+
+  /** Roda o comando com o teto padrão, com o erro junto da saída. */
+  static Result run(ProcessBuilder builder) throws Exception {
+    return run(builder, CEILING);
+  }
+
+  static Result run(ProcessBuilder builder, Duration ceiling) throws Exception {
+    List<String> command = List.copyOf(builder.command());
+    List<String> led = new ArrayList<>(List.of("perl", "-e", LEADER, "--"));
+    led.addAll(command);
+    builder.command(led).redirectErrorStream(true);
+
+    Process leader = builder.start();
+    // A leitura só termina quando o último processo com a saída aberta sai, então fica em outra
+    // thread, e o teto conta desde o início
+    ByteArrayOutputStream output = new ByteArrayOutputStream();
+    Thread reader = Thread.ofVirtual().start(() -> copy(leader, output));
+    if (!reader.join(ceiling)) {
+      killGroup(leader);
+      reader.join(CLEANUP);
+      fail(
+          "O teto de %d s encerrou o comando e os filhos dele: %s%nSaída até o teto:%n%s"
+              .formatted(ceiling.toSeconds(), command, output.toString(StandardCharsets.UTF_8)));
+    }
+    leader.getOutputStream().close();
+    if (!leader.waitFor(CLEANUP.toSeconds(), TimeUnit.SECONDS)) {
+      killGroup(leader);
+      fail("O comando fechou a saída e não terminou: " + command);
+    }
+    return new Result(leader.exitValue(), output.toString(StandardCharsets.UTF_8));
+  }
+
+  private static void copy(Process process, ByteArrayOutputStream output) {
+    try (InputStream input = process.getInputStream()) {
+      input.transferTo(output);
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /** Encerra o grupo pelo número do líder, que ainda está vivo e foi iniciado por este teste. */
+  private static void killGroup(Process leader) throws Exception {
+    if (leader.isAlive()) {
+      new ProcessBuilder("bash", "-c", "kill -KILL -- \"-$1\"", "teto", Long.toString(leader.pid()))
+          .redirectErrorStream(true)
+          .redirectOutput(ProcessBuilder.Redirect.DISCARD)
+          .start()
+          .waitFor(CLEANUP.toSeconds(), TimeUnit.SECONDS);
+    }
+    // Se o líder ainda nem criou o grupo, o kill acima não acha ninguém
+    leader.destroyForcibly();
+  }
+}

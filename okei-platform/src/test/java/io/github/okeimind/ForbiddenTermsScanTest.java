@@ -3,8 +3,8 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeTrue;
 
+import io.github.okeimind.HookTestRepository.Result;
 import java.io.File;
-import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,8 +31,6 @@ class ForbiddenTermsScanTest {
 
   private String term;
   private Path termsFile;
-
-  record Result(int exitCode, String output) {}
 
   @BeforeAll
   static void locateScript() {
@@ -144,7 +141,6 @@ class ForbiddenTermsScanTest {
   private Result run(List<String> command, Map<String, String> extraEnv) throws Exception {
     ProcessBuilder builder = new ProcessBuilder(command);
     builder.directory(repo.toFile());
-    builder.redirectErrorStream(true);
     Map<String, String> env = builder.environment();
     env.put("GIT_CONFIG_GLOBAL", outside.resolve("gitconfig-vazio").toString());
     env.put("GIT_CONFIG_NOSYSTEM", "1");
@@ -154,13 +150,7 @@ class ForbiddenTermsScanTest {
     env.put("GIT_COMMITTER_EMAIL", "teste@example.com");
     env.putAll(extraEnv);
 
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    if (!process.waitFor(60, TimeUnit.SECONDS)) {
-      process.destroyForcibly();
-      throw new IOException("Comando não terminou: " + command);
-    }
-    return new Result(process.exitValue(), output);
+    return CappedCommand.run(builder);
   }
 
   private static boolean onPath(String executable) {
