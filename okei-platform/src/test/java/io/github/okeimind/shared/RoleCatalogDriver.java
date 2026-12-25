@@ -27,7 +27,8 @@ import java.util.stream.Stream;
  *
  * <p>A URL é {@code jdbc:okei-catalog:<nome>}, com o que o catálogo diz do papel depois do {@code
  * ?}, separado por {@code &}: {@code attribute=BYPASSRLS}, {@code memberOf=app_migrator}, {@code
- * member=<papel dono>/<membro>}, {@code ownerAttribute=<papel dono>/<atributo>} e {@code
+ * member=<papel dono>/<membro>}, {@code ownerAttribute=<papel dono>/<atributo>}, {@code
+ * ownerWithout=<papel dono>/<atributo>}, {@code ownerAbsent=<papel dono>} e {@code
  * ownerMemberOf=<papel dono>/<papel>}. Com {@code role=<papel>}, a sessão continua do usuário e age
  * com outro papel; com {@code session=<papel>}, só o {@code session_user} muda. {@code
  * catalog=empty} não traz a linha do papel, e {@code activity=empty}, a da sessão.
@@ -39,6 +40,14 @@ import java.util.stream.Stream;
 public final class RoleCatalogDriver implements Driver {
 
   public static final String PREFIX = "jdbc:okei-catalog:";
+
+  /** Os papéis donos como as migrações os deixam, com os atributos. */
+  private static final Map<String, List<String>> OWNERS =
+      Map.of(
+          "app_migrator", List.of("LOGIN"),
+          "app_bootstrap", List.of("BYPASSRLS"),
+          "app_queue", List.of(),
+          "ks_migrator", List.of("LOGIN"));
 
   static {
     try {
@@ -133,7 +142,20 @@ public final class RoleCatalogDriver implements Driver {
       if (!catalog.containsKey("catalog")) {
         rows.add(Stream.concat(Stream.of(role), values(catalog, "attribute").stream()).toList());
       }
-      rows.addAll(pairs(catalog, "ownerAttribute"));
+      List<List<String>> extra = pairs(catalog, "ownerAttribute");
+      List<List<String>> missing = pairs(catalog, "ownerWithout");
+      OWNERS.forEach((owner, attributes) -> {
+        if (values(catalog, "ownerAbsent").contains(owner)) {
+          return;
+        }
+        List<String> row = new ArrayList<>(List.of(owner));
+        row.addAll(attributes);
+        extra.stream().filter(pair -> pair.get(0).equals(owner)).forEach(p -> row.add(p.get(1)));
+        missing.stream()
+            .filter(pair -> pair.get(0).equals(owner))
+            .forEach(p -> row.remove(p.get(1)));
+        rows.add(row);
+      });
       return resultSet(rows);
     }
     if (sql.contains("owner.rolname")) {

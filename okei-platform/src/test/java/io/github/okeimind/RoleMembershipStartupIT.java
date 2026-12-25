@@ -468,6 +468,25 @@ class RoleMembershipStartupIT {
     }
   }
 
+  /** Sem ele, a RLS forçada esconde os jobs de todos os tenants, e a fila parece vazia. */
+  @Test
+  void bootstrapOwnerWithoutTheAttributeThatIgnoresTheRlsStopsEveryProcess() throws SQLException {
+    main("ALTER ROLE app_bootstrap NOBYPASSRLS", "ALTER ROLE app_bootstrap BYPASSRLS");
+
+    for (String process : MAIN_ROLES.keySet()) {
+      assertThat(refusalOf(() -> start(process)))
+          .as(process)
+          .startsWith("owner role app_bootstrap lacks the attribute BYPASSRLS.");
+    }
+  }
+
+  @Test
+  void ownerRoleOfTheTablesWithoutLoginDoesNotStopTheProcess() throws SQLException {
+    main("ALTER ROLE app_migrator NOLOGIN", "ALTER ROLE app_migrator LOGIN");
+
+    assertStarts(() -> start("api"));
+  }
+
   @Test
   void superuserGivenToTheOwnerOfTheTablesStopsTheProcess() throws SQLException {
     main("ALTER ROLE app_migrator SUPERUSER", "ALTER ROLE app_migrator NOSUPERUSER");
@@ -633,6 +652,21 @@ class RoleMembershipStartupIT {
                     command,
                     "okei.environment=test")))
         .startsWith(reason);
+  }
+
+  /** O pool conecta pelo {@code DataSource} do driver, com outra URL, e a conferência recusa. */
+  @Test
+  void poolWithItsOwnDataSourceClassIsRefused() {
+    assertThatThrownBy(() ->
+            start(
+                    "validator",
+                    "spring.datasource.hikari.data-source-class-name="
+                        + "org.postgresql.ds.PGSimpleDataSource",
+                    "spring.datasource.hikari.data-source-properties.url="
+                        + switchedTo("app_validator", POSTGRES.getJdbcUrl()))
+                .close())
+        .hasStackTraceContaining(
+            "Refusing to start: spring.datasource.hikari.data-source-class-name and");
   }
 
   // Pool do limitador

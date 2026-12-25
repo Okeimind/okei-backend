@@ -31,8 +31,9 @@ import org.springframework.core.env.Profiles;
  * <p>Recusa a subida quando a conexão entra com um papel e age com outro, porque um {@code RESET
  * ROLE} devolve o poder do primeiro; quando o papel não é de runtime; e quando ele, ou um papel
  * dono do banco, é membro direto de um papel fora da lista ou tem um atributo a mais. Recusa também
- * o papel dono com outro membro além do papel que aplica as migrações, cujo nome vem da propriedade
- * de {@link RoleDatabase}. Uma filiação indireta exige uma direta, e por isso a direta basta.
+ * o papel dono sem um atributo de que as funções dele precisam, ou com outro membro além do papel
+ * que aplica as migrações, cujo nome vem da propriedade de {@link RoleDatabase}. Uma filiação
+ * indireta exige uma direta, e por isso a direta basta.
  *
  * <p>O limitador do {@code api} tem um pool próprio, que não é bean e conecta com {@code
  * spring.datasource}. O endereço e o usuário dele precisam ser os do pool conferido.
@@ -93,6 +94,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
   private List<RuntimeConnection> connections() {
     List<RuntimeConnection> connections = new ArrayList<>();
     Map<String, DataSource> pools = beans.getBeansOfType(DataSource.class);
+    pools.values().forEach(DatabaseRoleStartupCheck::requireTheAddressAndUserOfThePool);
     if (environment.acceptsProfiles(WITH_LIMITER)) {
       pools.values().forEach(this::requireTheConnectionOfTheLimiter);
     }
@@ -113,6 +115,22 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
           connections, RoleDatabase.KEYSTORE, MAINTENANCE, url == null ? keystoreUrl : url);
     }
     return connections;
+  }
+
+  /**
+   * Com um {@code DataSource} ou um provedor de credenciais próprio, o pool ignora a URL ou o
+   * usuário com que a conferência conecta, e ela leria outro papel.
+   */
+  private static void requireTheAddressAndUserOfThePool(DataSource pool) {
+    HikariDataSource hikari = hikariOf(pool);
+    if (hikari != null
+        && (hikari.getDataSourceClassName() != null || hikari.getCredentialsProvider() != null)) {
+      throw new DatabaseRoleRefusedException(
+          "spring.datasource.hikari.data-source-class-name and"
+              + " spring.datasource.hikari.credentials-provider-class-name are not supported: the"
+              + " pool would not connect with the address or the user that is checked. Use"
+              + " spring.datasource.url, username and password.");
+    }
   }
 
   /** O limitador conecta com as propriedades, e a conferência lê o papel do pool. */
@@ -270,7 +288,12 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
               + ". Connect with the runtime role of the process.");
     }
     requireNothingExtra("role ", role.name(), role.power());
-    role.ownerPower().forEach((owner, power) -> requireNothingExtra("owner role ", owner, power));
+    for (String owner : new TreeSet<>(ExpectedRoleMemberships.ownerRoles(database))) {
+      ConnectionRole.Power power =
+          role.ownerPower().getOrDefault(owner, new ConnectionRole.Power());
+      requireNothingExtra("owner role ", owner, power);
+      requireTheNeededAttributes(owner, power);
+    }
     role.ownerMembers()
         .forEach((owner, members) ->
             requireOnlyTheAdministrator(database, owner, members, administrator));
@@ -291,7 +314,29 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     }
   }
 
-  /** Só a sobra recusa. O atributo que falta não dá poder, e quem o repõe é a migração. */
+  /**
+   * As funções {@code SECURITY DEFINER} do papel dono rodam com os atributos dele. Sem o {@code
+   * BYPASSRLS}, a RLS forçada esconde as linhas dos tenants sem erro, e a fila e a âncora parecem
+   * vazias. Nenhuma migração repõe o atributo num banco já migrado. O papel dono que não existe cai
+   * no mesmo caso.
+   *
+   * <p>A falta do {@code LOGIN} passa: ela só impede de conectar com o papel dono, o que nenhum
+   * processo faz. A migração o assume com {@code SET ROLE}, que não pede {@code LOGIN}.
+   */
+  private static void requireTheNeededAttributes(String owner, ConnectionRole.Power actual) {
+    SortedSet<String> missing = new TreeSet<>(ExpectedRoleMemberships.attributesOf(owner));
+    missing.removeAll(actual.attributes());
+    missing.remove("LOGIN");
+    if (!missing.isEmpty()) {
+      throw new DatabaseRoleRefusedException(
+          "owner role "
+              + owner
+              + " lacks the attribute "
+              + String.join(", ", missing)
+              + ". Add it with ALTER ROLE and start again.");
+    }
+  }
+
   private static void requireNothingExtra(String kind, String role, ConnectionRole.Power actual) {
     String memberOf = extra(actual.memberOf(), ExpectedRoleMemberships.of(role));
     if (!memberOf.isEmpty()) {

@@ -8,7 +8,9 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.zaxxer.hikari.HikariCredentialsProvider;
 import com.zaxxer.hikari.HikariDataSource;
+import com.zaxxer.hikari.util.Credentials;
 import io.github.okeimind.DatabaseRoleStartupConfiguration;
 import io.github.okeimind.OkeiApplication;
 import java.io.IOException;
@@ -216,6 +218,34 @@ class RoleMembershipStartupTest {
     return pool;
   }
 
+  /** O pool ignoraria a URL ou o usuário que a conferência lê. */
+  @Test
+  void poolWithAnotherSourceOfConnectionsOrCredentialsIsRefused() {
+    String refusal =
+        "spring.datasource.hikari.data-source-class-name and"
+            + " spring.datasource.hikari.credentials-provider-class-name are not supported";
+    try (HikariDataSource byClass = pool("app_worker", "");
+        HikariDataSource byProvider = pool("app_worker", "")) {
+      byClass.setDataSourceClassName("org.postgresql.ds.PGSimpleDataSource");
+      byProvider.setCredentialsProviderClassName(AdministratorCredentials.class.getName());
+
+      for (HikariDataSource pool : List.of(byClass, byProvider)) {
+        Process worker = new Process("worker");
+        worker.beans.addBean("dataSource", pool);
+        assertThat(worker.refusal()).startsWith(refusal);
+        assertThat(worker.local().refusal()).startsWith(refusal);
+      }
+    }
+  }
+
+  /** O usuário do pool sai daqui, e não do {@code username} dele. */
+  public static final class AdministratorCredentials implements HikariCredentialsProvider {
+    @Override
+    public Credentials getCredentials() {
+      return Credentials.of("okei_admin", "");
+    }
+  }
+
   // Conexão do limitador do api
 
   /** O limitador conecta com as propriedades comuns, e a conferência lê o papel do pool. */
@@ -371,16 +401,43 @@ class RoleMembershipStartupTest {
         .startsWith("owner role ks_migrator has the attribute CREATEDB.");
   }
 
-  /** O que a lista prevê: os dois donos que conectam e o que ignora a RLS. */
+  /**
+   * O que a lista prevê: os dois donos que conectam e o que ignora a RLS. O catálogo de mentira já
+   * os traz assim.
+   */
   @Test
   void ownerRolesWithTheAttributesOfTheListStart() {
     assertThatCode(() ->
             new Process("api")
-                .main(
-                    "app_api",
-                    "attribute=LOGIN&ownerAttribute=app_migrator/LOGIN"
-                        + "&ownerAttribute=app_bootstrap/BYPASSRLS")
-                .keystore("ks_app", "attribute=LOGIN&ownerAttribute=ks_migrator/LOGIN")
+                .main("app_api", "attribute=LOGIN")
+                .keystore("ks_app", "attribute=LOGIN")
+                .start())
+        .doesNotThrowAnyException();
+  }
+
+  /** Sem o atributo, as funções que leem todos os tenants devolvem vazio, sem erro. */
+  @ParameterizedTest
+  @ValueSource(strings = {"ownerWithout=app_bootstrap/BYPASSRLS", "ownerAbsent=app_bootstrap"})
+  void bootstrapOwnerWithoutTheAttributeThatIgnoresTheRlsIsRefused(String catalog) {
+    for (String role : List.of("api/app_api", "worker/app_worker", "ops/app_ops")) {
+      String[] process = role.split("/");
+      Process started = new Process(process[0]).main(process[1], catalog);
+
+      assertThat(started.refusal())
+          .isEqualTo(
+              "owner role app_bootstrap lacks the attribute BYPASSRLS."
+                  + " Add it with ALTER ROLE and start again.");
+      assertThat(started.local().refusal()).startsWith("owner role app_bootstrap lacks");
+    }
+  }
+
+  /** Nenhum processo conecta com um papel dono, e a migração o assume sem {@code LOGIN}. */
+  @Test
+  void ownerRoleThatCannotLogInStarts() {
+    assertThatCode(() ->
+            new Process("api")
+                .main("app_api", "ownerWithout=app_migrator/LOGIN")
+                .keystore("ks_app", "ownerWithout=ks_migrator/LOGIN")
                 .start())
         .doesNotThrowAnyException();
   }

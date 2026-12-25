@@ -20,7 +20,7 @@ import java.util.TreeSet;
  * @param name o papel com que a conexão age ({@code current_user})
  * @param otherNames os outros nomes da mesma sessão, vazio se ela entrou com o papel com que age
  * @param power o poder de {@code name}
- * @param ownerPower o poder de cada papel dono que existe no banco
+ * @param ownerPower o poder de cada papel dono que existe no cluster
  * @param ownerMembers os membros diretos de cada papel dono que tem algum
  */
 record ConnectionRole(

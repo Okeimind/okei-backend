@@ -288,7 +288,7 @@ O que a conferência olha em cada conexão:
 2. o papel é de runtime. Um administrador, um papel dono ou um papel desconhecido não serve;
 3. o papel não é membro direto (`pg_auth_members`) de outro papel, com qualquer opção da concessão. A lista é a mesma das migrações e do teste de catálogo, em `ExpectedRoleMemberships`: vazia para todos, menos para o `ks_maintainer`, que é membro só do `pg_checkpoint`;
 4. o papel não tem `SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`;
-5. os papéis donos do banco não têm filiação nem atributo além dos que a migração dá. O `app_bootstrap` e o `app_queue` não têm `LOGIN`, e só o `app_bootstrap` tem `BYPASSRLS`;
+5. os papéis donos do banco não têm filiação nem atributo além dos que a migração dá. O `app_bootstrap` e o `app_queue` não têm `LOGIN`, e só o `app_bootstrap` tem `BYPASSRLS`. Ele precisa ter: sem o atributo, as funções que leem todos os tenants devolvem vazio, sem erro, e a fila e a âncora param sem avisar. A falta do `LOGIN` no `app_migrator` ou no `ks_migrator` passa, porque nenhum processo conecta com eles;
 6. os papéis donos do banco (`app_migrator`, `app_bootstrap` e `app_queue` no principal, `ks_migrator` no keystore) só têm um membro, o administrador que aplica as migrações. Este item olha todos os membros, e por isso um papel de runtime dentro de um papel dono impede a subida de todos os processos daquele banco.
 
 O nome do administrador vem de duas propriedades, obrigatórias fora do modo local para o processo que usa o banco. Elas levam só o nome do papel; a credencial dele continua fora dos processos:
@@ -299,6 +299,8 @@ O nome do administrador vem de duas propriedades, obrigatórias fora do modo loc
 | `okei.keystore.migration-role` | `OKEI_KEYSTORE_MIGRATION_ROLE` | keystore |
 
 O limitador de requisições do `api` tem um pool próprio, que conecta com `spring.datasource.url` e `spring.datasource.username`. A conferência lê o papel do pool principal, que `spring.datasource.hikari` pode mudar. Se o usuário ou o endereço dos dois for diferente, o `api` não sobe.
+
+O pool principal conecta só com URL, usuário e senha. Com `spring.datasource.hikari.data-source-class-name` ou `spring.datasource.hikari.credentials-provider-class-name`, ele usaria outro endereço ou outro usuário, que a conferência não vê, e o processo não sobe.
 
 A conferência abre uma conexão própria, que fecha em seguida, antes do servidor HTTP e das tarefas agendadas. A `OkeiApplication` e a ferramenta de operação a importam direto (`DatabaseRoleStartupConfiguration`), e `spring.autoconfigure.exclude` não a desliga: sem o pool do banco, ela conecta com as propriedades da conexão. O processo sem banco configurado não tem papel a conferir. O `okei-seal-signer` não usa banco e não tem esta conferência.
 
@@ -315,8 +317,10 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 | `role <papel> is a member of <outro>` | A concessão a mais veio do administrador, ou de quem usou a credencial dele. Descobrir quem a deu e por quê, revogar como em "Quem concedeu uma filiação" e subir de novo. Sem explicação, seguir "Suspeita de vazamento da credencial". |
 | `role <papel> has the attribute <atributo>` | O mesmo, com `ALTER ROLE <papel> NO<atributo>`. |
 | `owner role <dono> is a member of <outro>` ou `owner role <dono> has the attribute <atributo>` | O mesmo das duas linhas acima, no papel dono. |
+| `owner role app_bootstrap lacks the attribute BYPASSRLS` | Descobrir quem o tirou e dar de novo, com `ALTER ROLE app_bootstrap BYPASSRLS`, por quem tem o atributo e `ADMIN` sobre o papel, ou por um superusuário. Aplicar as migrações de novo não o repõe. |
 | `owner role <dono> has the member <papel>` | Revogar como em "Quem concedeu uma filiação", se o membro não é quem aplica as migrações. Se é, a propriedade do administrador tem outro nome. |
 | `the connection to the <banco> acts as <papel> but its session belongs to <outro>` | A conexão entra com um papel e troca para outro. Conectar direto com o papel de runtime e tirar a troca de onde ela está: a URL, o pool, o papel ou o banco. |
+| `spring.datasource.hikari.data-source-class-name and [...] are not supported` | Tirar as duas propriedades e conectar com `spring.datasource.url`, `username` e `password`. |
 | `the rate limiter connects to the main database as <papel> and the connection pool as <outro>`, ou `have different addresses` | Deixar o usuário e a URL só em `spring.datasource`, sem outro valor em `spring.datasource.hikari`. |
 | `role <papel> is not a known runtime role` | O processo está com a credencial errada. Usar a do papel de runtime dele. |
 | `<propriedade> is required outside the local mode` | Definir a propriedade com o nome do papel que aplica as migrações daquele banco. |

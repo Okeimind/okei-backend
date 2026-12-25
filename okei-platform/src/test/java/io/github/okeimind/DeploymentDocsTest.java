@@ -243,6 +243,8 @@ class DeploymentDocsTest {
         .contains("`pg_auth_members`", "`current_user`", "`ExpectedRoleMemberships`")
         .contains("O `current_user`, o `session_user` e o `usename` da própria sessão")
         .contains("não têm filiação nem atributo além dos que a migração dá")
+        .contains("Ele precisa ter: sem o atributo", "devolvem vazio, sem erro")
+        .contains("O pool principal conecta só com URL, usuário e senha")
         .contains("Se o usuário ou o endereço dos dois for diferente, o `api` não sobe")
         .contains("vazia para todos, menos para o `ks_maintainer`", "só do `pg_checkpoint`")
         .contains("`SUPERUSER`, `BYPASSRLS`, `REPLICATION`, `CREATEROLE` nem `CREATEDB`")
@@ -260,6 +262,8 @@ class DeploymentDocsTest {
         .contains("`role <papel> is a member of <outro>`", "\"Quem concedeu uma filiação\"")
         .contains("`owner role <dono> has the attribute <atributo>`", "its session belongs to")
         .contains("the rate limiter connects to the main database as")
+        .contains("`owner role app_bootstrap lacks the attribute BYPASSRLS`")
+        .contains("Aplicar as migrações de novo não o repõe")
         .contains("has the attribute", "has the member", "is not a known runtime role")
         .contains("is required outside the local mode", "could not be checked");
   }
