@@ -213,7 +213,9 @@ class FrozenDatabaseIT {
               new Backoff(Duration.ofSeconds(10), Duration.ofHours(1), 0.0, () -> 0.0),
               10,
               Duration.ofMinutes(5));
-      polling = new JobPolling(runner, Duration.ofMillis(200), Duration.ofSeconds(1));
+      polling =
+          new JobPolling(
+              runner, Duration.ofMillis(200), Duration.ofSeconds(1), Duration.ofMillis(200));
       polling.start();
     }
 

@@ -9,8 +9,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 /**
- * O teto de linhas novas de cada família de endereço, com o balde local decidindo: a família sem
- * lugar vai ao destino da classe, e o endereço novo da outra tem o balde dele.
+ * O teto de linhas novas de cada família de endereço, com o balde local decidindo: sem lugar, o
+ * IPv4 novo vai ao destino da classe, e o IPv6 novo, aos baldes da memória; o endereço novo da
+ * outra família tem o próprio balde.
  */
 class AddressLimiterTest {
 
@@ -36,7 +37,7 @@ class AddressLimiterTest {
     AddressLimiter noIpv6 = limiter(bucketClass, new AddressAdmission(key -> true, key -> false));
     AddressLimiter noIpv4 = limiter(bucketClass, new AddressAdmission(key -> false, key -> true));
 
-    // Sem lugar, cada endereço novo tem o destino da classe, e não um balde só dele.
+    // Sem lugar, nenhum endereço novo tem um balde só dele. As redes IPv6 são do mesmo bloco.
     RateLimitDecision ipv6 = null;
     RateLimitDecision ipv4 = null;
     for (int i = 0; i < PER_MINUTE * 2; i++) {
@@ -47,7 +48,7 @@ class AddressLimiterTest {
         bucketClass.whenFull() == WhenFull.OVERFLOW
             ? RateLimitDecision.Limited.class
             : RateLimitDecision.Unlimited.class;
-    assertThat(ipv6).isInstanceOf(withoutRoom);
+    assertThat(ipv6).isInstanceOf(RateLimitDecision.Limited.class);
     assertThat(ipv4).isInstanceOf(withoutRoom);
 
     assertOwnBucket(noIpv6, "203.0.113.7");
@@ -72,7 +73,8 @@ class AddressLimiterTest {
         bucketClass,
         new PerMinutePolicy(PER_MINUTE),
         limiters.limiters.of(bucketClass, 1_000),
-        admission);
+        admission,
+        limiters.prefixes(bucketClass, new PerMinutePolicy(PER_MINUTE)));
   }
 
   private static RateLimitDecision consume(AddressLimiter limiter, String address) {

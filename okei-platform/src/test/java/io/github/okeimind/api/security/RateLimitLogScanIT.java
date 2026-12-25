@@ -36,7 +36,8 @@ import org.springframework.test.context.TestPropertySource;
  * armazenamento dos baldes, e o {@code key_id} dela com um segredo de canário, num 401. Nenhuma
  * linha traz o identificador da credencial, o {@code key_id}, o segredo, o canário nem a chave do
  * balde gravada na tabela; nenhuma resposta de erro traz esses valores; as métricas do limitador só
- * têm os rótulos da classe do balde e do resultado.
+ * têm os rótulos da classe do balde e do resultado, e a contagem de redes por bloco troca o
+ * resultado pelo nível; os três têm valores de listas fechadas.
  *
  * <p>As requisições chegam por um proxy confiável, com o endereço do cliente no {@code
  * X-Forwarded-For}, e há também falhas de autenticação até o 429 e uma rota pública até o 429, com
@@ -51,6 +52,30 @@ class RateLimitLogScanIT extends ApiTestBase {
   private static final String CLIENT = "203.0.113.77";
   private static final String CLIENT_V6 = "2001:db8:77:1::5";
   private static final int FAILURES_PER_MINUTE = 30;
+
+  // Escritos aqui, e não lidos do código: um valor novo na métrica tem de passar por este teste.
+  private static final Set<String> BUCKETS =
+      Set.of(
+          "credential",
+          "public_token_otp",
+          "public_sign",
+          "public_validator_code",
+          "public_validator_file",
+          "auth_failure_ip",
+          "auth_failure_key_id");
+  private static final Set<String> RESULTS =
+      Set.of(
+          "contended",
+          "unavailable",
+          "saturated",
+          "queue_full",
+          "table_full",
+          "local_full",
+          "prefix_bucket",
+          "prefix_refused",
+          "prefix_full");
+  private static final Set<String> NETWORK_LEVELS =
+      Set.of("1", "4", "16", "64", "256", "1024", "2048");
 
   @Autowired MeterRegistry meters;
 
@@ -178,10 +203,20 @@ class RateLimitLogScanIT extends ApiTestBase {
             .filter(meter -> meter.getId().getName().startsWith("okei.ratelimit"))
             .toList();
 
-    assertThat(limiter).isNotEmpty();
+    assertThat(limiter)
+        .extracting(meter -> meter.getId().getName())
+        .contains("okei.ratelimit.store_failure", "okei.ratelimit.prefix_networks");
     for (Meter meter : limiter) {
+      Map<String, Set<String>> allowed =
+          meter.getId().getName().equals("okei.ratelimit.prefix_networks")
+              ? Map.of("bucket", BUCKETS, "at_least", NETWORK_LEVELS)
+              : Map.of("bucket", BUCKETS, "result", RESULTS);
       assertThat(meter.getId().getTags())
-          .allSatisfy(tag -> assertThat(tag.getKey()).isIn("bucket", "result"));
+          .as(meter.getId().getName())
+          .allSatisfy(tag -> {
+            assertThat(tag.getKey()).isIn(allowed.keySet());
+            assertThat(tag.getValue()).isIn(allowed.get(tag.getKey()));
+          });
       for (String sensitive : sensitiveValues()) {
         assertThat(meter.getId().toString()).doesNotContain(sensitive);
       }

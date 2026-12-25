@@ -66,7 +66,8 @@ class PublicRouteLimitFilterTest {
                     BucketClass.of(each),
                     properties.policyOf(each),
                     limiters.limiters.of(BucketClass.of(each), properties.localMaxKeysOf(each)),
-                    AddressAdmission.ANY));
+                    AddressAdmission.ANY,
+                    limiters.prefixes(BucketClass.of(each), properties.policyOf(each))));
     routes =
         new PublicRoutes(() ->
             context.getBean("requestMappingHandlerMapping", RequestMappingHandlerMapping.class));

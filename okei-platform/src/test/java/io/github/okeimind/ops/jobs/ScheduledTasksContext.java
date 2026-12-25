@@ -88,6 +88,7 @@ public final class ScheduledTasksContext {
                     Duration.ofMinutes(5),
                     10,
                     Duration.ofHours(1),
+                    Duration.ofSeconds(5),
                     Duration.ofSeconds(10),
                     Duration.ofHours(1),
                     0.2,

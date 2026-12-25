@@ -30,10 +30,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * A migração do papel da ferramenta com um administrador do banco sem superusuário, como num
  * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE} e {@code
- * BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
- * superusuário do contêiner. Os casos: o papel não existe; já existe, criado por outro, com os
- * atributos certos; tem um atributo ou uma filiação a mais; está sem o {@code LOGIN}; e é criado ao
- * mesmo tempo por outra sessão, o que chega como {@code unique_violation}.
+ * BYPASSRLS} e pode assumir os papéis donos. As migrações anteriores rodam com o superusuário do
+ * contêiner. Os casos: o papel não existe; já existe, criado por outro, com os atributos certos;
+ * tem um atributo ou uma filiação a mais; está sem o {@code LOGIN}; e é criado ao mesmo tempo por
+ * outra sessão, o que chega como {@code unique_violation}.
  */
 @Testcontainers
 class OpsRoleMigrationIT {
@@ -218,6 +218,38 @@ class OpsRoleMigrationIT {
   }
 
   /**
+   * Sem poder passar a função ao {@code app_queue}, a migração que a cria falha com mensagem
+   * própria e não deixa a função para trás. Com a concessão do guia, a cadeia continua dela.
+   */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "REVOKE app_queue FROM " + ADMIN,
+        "GRANT app_queue TO " + ADMIN + " WITH SET FALSE, INHERIT TRUE"
+      })
+  void administratorWhoCannotAssumeTheQueueOwnerIsToldWhatToGrant(String without)
+      throws SQLException {
+    String database = databaseAtTheVersionBefore();
+    superuser("postgres", without);
+    String function = "SELECT (to_regprocedure('public.release_job(uuid, uuid)') IS NULL)::text";
+
+    assertThatThrownBy(() -> migrateAsAdministrator(database))
+        .satisfies(failure ->
+            assertThat(messages(failure))
+                .contains("role " + ADMIN + " lacks the SET option on role app_queue; grant it")
+                .contains(
+                    "a superuser or a role with ADMIN on app_queue runs: GRANT app_queue TO "
+                        + ADMIN
+                        + " WITH SET TRUE, INHERIT TRUE;"
+                        + " see docs/dev/implantacao-das-migracoes.md"));
+    assertThat(superuserQuery(database, function)).isEqualTo("true");
+
+    superuser("postgres", "GRANT app_queue TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE");
+    migrateAsAdministrator(database);
+    assertThat(superuserQuery(database, function)).isEqualTo("false");
+  }
+
+  /**
    * Outra sessão cria o papel e só confirma depois que a migração chegou ao {@code CREATE ROLE}: a
    * migração espera a linha do catálogo e recebe {@code unique_violation}, e não {@code
    * duplicate_object}. Ela segue e termina.
@@ -282,8 +314,8 @@ class OpsRoleMigrationIT {
   /**
    * Banco novo, com o administrador como dono, e as migrações até a versão anterior à da ferramenta
    * aplicadas pelo superusuário, que por isso criou os outros papéis. Em seguida, as concessões do
-   * guia: assumir o {@code app_migrator}, gravar o histórico do Flyway e administrar os papéis de
-   * runtime que já existem.
+   * guia de implantação, a de assumir os papéis donos e a de administrar os de runtime que já
+   * existem, e a de gravar o histórico do Flyway.
    */
   private static String databaseAtTheVersionBefore() throws SQLException {
     String database = "ops_role_" + (++counter);
@@ -296,7 +328,7 @@ class OpsRoleMigrationIT {
         .migrate();
     superuser(
         database,
-        "GRANT app_migrator TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE",
+        "GRANT app_migrator, app_bootstrap, app_queue TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE",
         "GRANT app_api, app_worker, app_seal, app_validator TO "
             + ADMIN
             + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE",

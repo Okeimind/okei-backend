@@ -169,7 +169,10 @@ final class SealSignerServer implements AutoCloseable {
     return !acceptor.isAlive() && connector.threads().isTerminated() && deadlines.isTerminated();
   }
 
-  /** Só volta se o servidor falhar. A parada não conta como falha. */
+  /**
+   * Só volta se o servidor falhar. A parada não conta como falha, mas uma classe perdida durante
+   * ela conta.
+   */
   Failure awaitFailure() {
     return failure.join();
   }

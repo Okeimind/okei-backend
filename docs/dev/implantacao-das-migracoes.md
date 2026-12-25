@@ -208,7 +208,7 @@ GRANT ks_migrator TO okei_keystore_admin WITH SET TRUE, INHERIT TRUE;
 GRANT ks_app, ks_maintainer TO okei_keystore_admin WITH ADMIN TRUE, SET FALSE, INHERIT FALSE;
 ```
 
-O `ADMIN` sobre os papéis de runtime é preciso porque as migrações gravam neles ajustes de sessão, como os prazos de `docs/dev/prazos-do-banco.md`. Ele deixa administrar o papel, sem agir como ele nem herdar os direitos dele. O papel que já tem os valores certos passa sem a concessão. Sem o `ADMIN`, a migração dos prazos falha com `has no ADMIN OPTION on` e o nome dos papéis em que falta, e o `HINT` traz o comando pronto. A mensagem é a do PostgreSQL, que nomeia o papel, sem a filiação a um papel dono (`permission denied to grant role`), para dar um atributo que falta ou, no keystore, para os primeiros ajustes do `ks_app` (`permission denied to alter role`).
+O `ADMIN` sobre os papéis de runtime é preciso porque as migrações gravam neles ajustes de sessão, como os prazos de `docs/dev/prazos-do-banco.md`. Ele deixa administrar o papel, sem agir como ele nem herdar os direitos dele. O papel que já tem os valores certos passa sem a concessão. Sem o `ADMIN`, a migração dos prazos falha com `has no ADMIN OPTION on` e o nome dos papéis em que falta, e o `HINT` traz o comando pronto. A mensagem é a do PostgreSQL, que nomeia o papel, sem a filiação a um papel dono (`permission denied to grant role`), para dar um atributo que falta ou, no keystore, para os primeiros ajustes do `ks_app` (`permission denied to alter role`). A que falta sobre o `app_queue` depois da V6 tem mensagem própria, na tabela de "Quando a migração falha".
 
 ## Troca do administrador que migra
 
@@ -285,6 +285,7 @@ A subida dos processos não acusa um administrador que deixou de assumir os pap�
 | `permission denied to alter role` | Falta um atributo num papel que um superusuário criou, ou o papel é o `ks_app`, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como superusuário, ou fazer a concessão de "Quem pode criar os papéis". |
 | `role <administrador> has no ADMIN OPTION on <papéis>; grant it before this migration` | Quem migra não pode dar o `ADMIN` a si mesmo: um superusuário, ou um papel com `ADMIN` sobre os papéis da mensagem, roda o `GRANT` que vem no `HINT`, e a migração roda outra vez. Nenhum prazo ficou gravado. |
 | `permission denied to set role "<papel>"` | Quem migra não assume mais esse papel dono, em geral depois de uma troca de administrador. A migração volta inteira, sem mudar nada. Um superusuário concede de novo, com `GRANT <papel> TO <administrador> WITH SET TRUE, INHERIT TRUE`, e a migração roda outra vez. |
+| `role <administrador> lacks the SET option on role app_queue; grant it before this migration` | O mesmo caso, acusado antes de a migração criar qualquer coisa. Quem migra não pode dar o papel a si mesmo: um superusuário, ou um papel com `ADMIN` sobre o `app_queue`, dá a concessão de "Quem pode criar os papéis", e a migração roda outra vez. |
 | `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la como em "Quem concedeu uma filiação". |
 | `role ks_maintainer lacks <direito>; the WAL cycle of the keystore cannot run without it` | Ver abaixo. |
 
@@ -402,5 +403,6 @@ Quem tem um banco local de antes da correção vê o Flyway falhar com `Migratio
 
 - Criar papel segue o bloco da V1: `unique_violation` junto de `duplicate_object`, recusa do atributo a mais que amplia poder, aviso antes de dar o que falta, filiação conferida. Nenhuma migração tira atributo de papel. O papel novo entra em `ExpectedRoleMemberships`, como papel de runtime ou papel dono, e a conferência da subida passa a olhá-lo.
 - `REVOKE` e `GRANT` numa função vêm antes do `OWNER TO`, ainda como dono das tabelas, e o `OWNER TO` é a última instrução sobre ela. Assim a migração não depende da herança do novo dono.
+- A migração que entrega uma função a um dono `NOLOGIN` (`app_bootstrap` ou `app_queue`) confere antes, no começo, `pg_has_role(current_user, <dono>, 'SET')`. Se der falso, ela falha com uma mensagem que nomeia o papel que falta, e o `HINT` traz o `GRANT`, quem pode rodá-lo (um superusuário ou um papel com `ADMIN` sobre o dono) e este guia. O modelo é a migração que cria a `release_job`.
 
-O `MigrationRoleBlocksTest` confere as duas coisas nas fontes. O `ManagedAdminMigrationIT` e o `ManagedAdminKeystoreMigrationIT` aplicam as duas cadeias com um administrador sem superusuário, em dois bancos do mesmo cluster, e rodam sobre o resultado os testes de catálogo de papéis, funções, RLS e esquema.
+O `MigrationRoleBlocksTest` confere as duas primeiras nas fontes. O `ManagedAdminMigrationIT` e o `ManagedAdminKeystoreMigrationIT` aplicam as duas cadeias com um administrador sem superusuário, em dois bancos do mesmo cluster, e rodam sobre o resultado os testes de catálogo de papéis, funções, RLS e esquema.

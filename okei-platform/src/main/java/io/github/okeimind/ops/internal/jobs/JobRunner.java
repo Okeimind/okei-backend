@@ -10,6 +10,8 @@ import io.github.okeimind.ops.TypedJobHandler;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
 import io.github.okeimind.tenancy.TenantContext;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.Collection;
@@ -46,15 +48,16 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * transação nem conexão, e a transação que conclui o job com o token de lease e grava o resultado.
  * O valor que passa entre as fases fica numa variável local desta classe e é descartado no fim.
  * Esses jobs são reivindicados um a um, para o lease de cada um contar só o tempo dele.
+ *
+ * <p>O job de uma transação só é reivindicado em lote. Cada um começa ou é devolvido à fila pela
+ * parada, nunca os dois ({@link JobClaim}). As transições da fila contam com o isolamento {@code
+ * READ COMMITTED}, o padrão do banco.
  */
 public class JobRunner {
 
   private static final Logger LOG = LoggerFactory.getLogger(JobRunner.class);
 
   static final String LEASE_EXPIRED = "lease expired";
-
-  /** Para quem chama o laço direto, sem parada. */
-  private static final JobStop RUNNING = new JobStop(Duration.ZERO, () -> 0L);
 
   private final JobStore store;
   private final TenantContext tenants;
@@ -64,6 +67,7 @@ public class JobRunner {
   private final int batchSize;
   private final Duration lease;
   private final LongSupplier nanoTime;
+  private final JobReleaser releaser;
 
   public JobRunner(
       JobStore store,
@@ -73,7 +77,40 @@ public class JobRunner {
       Backoff backoff,
       int batchSize,
       Duration lease) {
-    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime);
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, new SimpleMeterRegistry());
+  }
+
+  public JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      MeterRegistry registry) {
+    this(store, tenants, handlers, clock, backoff, batchSize, lease, System::nanoTime, registry);
+  }
+
+  JobRunner(
+      JobStore store,
+      TenantContext tenants,
+      Collection<? extends TypedJobHandler> handlers,
+      Clock clock,
+      Backoff backoff,
+      int batchSize,
+      Duration lease,
+      LongSupplier nanoTime) {
+    this(
+        store,
+        tenants,
+        handlers,
+        clock,
+        backoff,
+        batchSize,
+        lease,
+        nanoTime,
+        new SimpleMeterRegistry());
   }
 
   /**
@@ -87,7 +124,8 @@ public class JobRunner {
       Backoff backoff,
       int batchSize,
       Duration lease,
-      LongSupplier nanoTime) {
+      LongSupplier nanoTime,
+      MeterRegistry registry) {
     this.store = store;
     this.tenants = tenants;
     this.handlers = byType(handlers);
@@ -96,6 +134,7 @@ public class JobRunner {
     this.batchSize = batchSize;
     this.lease = lease;
     this.nanoTime = nanoTime;
+    this.releaser = new JobReleaser(store, tenants, nanoTime, registry);
     for (TypedJobHandler handler : this.handlers.values()) {
       if (handler instanceof PhasedJobHandler<?, ?> phased) {
         requireLeaseLongerThanTheDeadlines(phased, lease);
@@ -111,14 +150,19 @@ public class JobRunner {
   public int runOnce() {
     int claimed = 0;
     for (String type : handlers.keySet()) {
-      claimed += runOnce(type, RUNNING);
+      claimed += runOnce(type);
     }
     return claimed;
   }
 
   /** Busca e executa um lote do tipo. Devolve quantos jobs reivindicou. */
   public int runOnce(String type) {
-    return runOnce(type, RUNNING);
+    return runOnce(type, neverRequested());
+  }
+
+  /** Para quem chama o laço direto, sem parada. */
+  private static JobStop neverRequested() {
+    return new JobStop(Duration.ZERO, () -> 0L);
   }
 
   private int runOnce(String type, JobStop stop) {
@@ -131,13 +175,17 @@ public class JobRunner {
     }
     return switch (handler) {
       case JobHandler single -> {
-        var claimed = store.claim(type, batchSize, lease);
-        for (ClaimedJob job : claimed) {
+        var claimed = store.claim(type, batchSize, lease).stream().map(JobClaim::new).toList();
+        stop.batch(claimed);
+        for (JobClaim claim : claimed) {
           if (stop.expired()) {
-            // Não começa o que não termina: o job fica com o lease e volta à fila quando ele vence.
+            // Não começa o que não termina: a parada devolve o resto do lote à fila.
             break;
           }
-          process(job, () -> runSingle(single, job));
+          if (claim.start()) {
+            ClaimedJob job = claim.job();
+            process(job, () -> runSingle(single, job));
+          }
         }
         yield claimed.size();
       }
@@ -181,6 +229,11 @@ public class JobRunner {
         full |= runOnce(type, stop) == batchSize;
       }
     } while (full && !stop.requested());
+  }
+
+  /** Devolve à fila os jobs do lote que não começaram. Sem nenhum, não chama o banco. */
+  void releaseNotStarted(JobStop stop, Duration within) {
+    releaser.releaseNotStarted(stop, within);
   }
 
   private void runSingle(JobHandler handler, ClaimedJob claimed) {

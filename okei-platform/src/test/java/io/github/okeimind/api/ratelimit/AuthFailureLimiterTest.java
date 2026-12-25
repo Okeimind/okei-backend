@@ -163,7 +163,8 @@ class AuthFailureLimiterTest {
             BucketClass.AUTH_FAILURE_IP,
             new PerMinutePolicy(perIp),
             limiters.limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
-            AddressAdmission.ANY),
+            AddressAdmission.ANY,
+            limiters.prefixes(BucketClass.AUTH_FAILURE_IP, new PerMinutePolicy(perIp))),
         limiters.limiters.of(
             BucketClass.AUTH_FAILURE_KEY_ID,
             1_000,

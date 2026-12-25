@@ -5,6 +5,8 @@ import io.github.okeimind.ops.PhasedJobHandler;
 import io.github.okeimind.ops.TypedJobHandler;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.util.List;
 import java.util.concurrent.ThreadLocalRandom;
@@ -59,7 +61,8 @@ public class JobsAutoConfiguration {
       ObjectProvider<TypedJobHandler> handlers,
       JobProperties properties,
       Clock clock,
-      Environment environment) {
+      Environment environment,
+      ObjectProvider<MeterRegistry> registry) {
     List<TypedJobHandler> registered = handlers.orderedStream().toList();
     if (!environment.acceptsProfiles(THREE_PHASE_ROLES)) {
       for (TypedJobHandler handler : registered) {
@@ -78,6 +81,13 @@ public class JobsAutoConfiguration {
             properties.backoffJitter(),
             () -> ThreadLocalRandom.current().nextDouble());
     return new JobRunner(
-        store, tenants, registered, clock, backoff, properties.batchSize(), properties.lease());
+        store,
+        tenants,
+        registered,
+        clock,
+        backoff,
+        properties.batchSize(),
+        properties.lease(),
+        registry.getIfAvailable(SimpleMeterRegistry::new));
   }
 }

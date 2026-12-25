@@ -51,6 +51,7 @@ class MigrationChecksumTest {
       a25949d3e2f9ec380d1adbc30590dccd1695b3d300eff0e6c6596b88fb1fd985  migration/V22__operator_and_ops_role.sql
       190a936bd2b75561c842280e1ae7201741271fd356513d0ebd37a7230352ab0c  migration/V23__control_run.sql
       dd5c429eb33d5fa4b7512acffc2c8e353916e8b16a31f44be526d167378da67c  migration/V24__notification.sql
+      36a45bfc8c054516edcceb6fa49b52985bc079c7c1eece9a0ce2a570dad42f59  migration/V27__release_unstarted_job.sql
       fd990045db5ee90a348bcd71f9728fe8961a7afbf5896de8a51141f913c036e3  migration/V28__runtime_role_timeouts.sql
       259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
@@ -65,9 +66,12 @@ class MigrationChecksumTest {
       d8f92257376311c6f2d178ea78d0dae970322fb118da9df0e40a247eff478fd7  keystore/V12__runtime_role_timeouts.sql
       """;
 
-  /** Versões puladas abaixo da última publicada, por cadeia. */
+  /**
+   * Versões puladas abaixo da última publicada, por cadeia. A 25 e a 26 são provisórias: estão
+   * reservadas a outras branches e saem daqui no merge.
+   */
   private static final Map<String, Set<Integer>> SKIPPED =
-      Map.of("migration", Set.of(8, 9, 17, 18, 20, 25, 26, 27), "keystore", Set.of(11));
+      Map.of("migration", Set.of(8, 9, 17, 18, 20, 25, 26), "keystore", Set.of(11));
 
   private static Map<String, String> published() {
     Map<String, String> published = new TreeMap<>();

@@ -24,8 +24,9 @@ enum BucketClass {
   AUTH_FAILURE_KEY_ID("auth_failure_key_id", WhenFull.OVERFLOW);
 
   /**
-   * O que acontece com a chave nova quando o mapa local da classe está no teto, e com a chave de
-   * endereço acima do teto de linhas novas por minuto.
+   * O que acontece com a chave nova quando o mapa local da classe está no teto, com o endereço IPv4
+   * novo acima do teto de linhas novas por minuto e com o IPv6 nessa situação cujo bloco de 48 bits
+   * não tem lugar no mapa de blocos.
    */
   enum WhenFull {
     /** A requisição segue sem limite: recusar tiraria a API ou a assinatura de quem é legítimo. */

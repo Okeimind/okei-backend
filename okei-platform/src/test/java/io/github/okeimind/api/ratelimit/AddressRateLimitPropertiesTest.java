@@ -28,6 +28,8 @@ class AddressRateLimitPropertiesTest {
     assertThat(defaults.localMaxKeysOf(routeClass)).isEqualTo(100_000);
     assertThat(defaults.maxNewBucketsPerMinuteOf(routeClass))
         .isEqualTo(new NewBucketsPerMinute(1_000, 1_000));
+    assertThat(defaults.prefixBucketMaxKeysOf(routeClass)).isEqualTo(10_000);
+    assertThat(defaults.prefixBucketFactor()).isEqualTo(64);
   }
 
   @Test
@@ -41,7 +43,13 @@ class AddressRateLimitPropertiesTest {
                     "3",
                 "okei.ratelimit.public-routes.validate-by-file.max-new-buckets-per-minute.ipv6",
                     "4",
+                "okei.ratelimit.public-routes.validate-by-file.prefix-bucket-max-keys", "6",
+                "okei.ratelimit.prefix-bucket-factor", "8",
                 "okei.ratelimit.public-routes.sign.local-max-keys", "9"));
+
+    assertThat(bound.prefixBucketFactor()).isEqualTo(8);
+    assertThat(bound.prefixBucketMaxKeysOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(6);
+    assertThat(bound.prefixBucketMaxKeysOf(PublicRouteClass.SIGN)).isEqualTo(10_000);
 
     assertThat(bound.policyOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(new PerMinutePolicy(7));
     assertThat(bound.localMaxKeysOf(PublicRouteClass.VALIDATE_BY_FILE)).isEqualTo(50);
@@ -90,7 +98,7 @@ class AddressRateLimitPropertiesTest {
     AddressRateLimitProperties.AuthFailures failures = bound(Map.of()).authFailures();
 
     assertThat(failures.perIp())
-        .isEqualTo(new IpFailures(30, 100_000, new NewBucketsPerMinute(1_000, 1_000)));
+        .isEqualTo(new IpFailures(30, 100_000, new NewBucketsPerMinute(1_000, 1_000), 10_000));
     assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(30, 100_000, 100_000, 1_000));
   }
 
@@ -103,20 +111,22 @@ class AddressRateLimitPropertiesTest {
                     "okei.ratelimit.auth-failures.per-ip.local-max-keys", "12",
                     "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4", "16",
                     "okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv6", "18",
+                    "okei.ratelimit.auth-failures.per-ip.prefix-bucket-max-keys", "19",
                     "okei.ratelimit.auth-failures.per-key-id.per-minute", "13",
                     "okei.ratelimit.auth-failures.per-key-id.local-max-keys", "14",
                     "okei.ratelimit.auth-failures.per-key-id.max-buckets", "15",
                     "okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute", "17"))
             .authFailures();
 
-    assertThat(failures.perIp()).isEqualTo(new IpFailures(11, 12, new NewBucketsPerMinute(16, 18)));
+    assertThat(failures.perIp())
+        .isEqualTo(new IpFailures(11, 12, new NewBucketsPerMinute(16, 18), 19));
     assertThat(failures.perKeyId()).isEqualTo(new KeyIdFailures(13, 14, 15, 17));
   }
 
   /** Os padrões, com as faixas e o prefixo dados. */
   static AddressRateLimitProperties with(List<String> trustedProxies, int ipv6Prefix) {
     return new AddressRateLimitProperties(
-        trustedProxies, ipv6Prefix, Map.of(), bound(Map.of()).authFailures());
+        trustedProxies, ipv6Prefix, 64, Map.of(), bound(Map.of()).authFailures());
   }
 
   static AddressRateLimitProperties bound(Map<String, String> properties) {
