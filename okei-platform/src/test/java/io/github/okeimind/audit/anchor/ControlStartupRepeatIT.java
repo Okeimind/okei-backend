@@ -248,16 +248,17 @@ class ControlStartupRepeatIT {
 
   /**
    * As travas ficaram 30 dias no futuro. Na primeira tentativa, o {@code worker} as corta para o
-   * prazo de cada tarefa e conta a anomalia, e a repetição roda quando elas vencem.
+   * teto de cada tarefa e conta a anomalia, e a repetição roda quando elas vencem.
    */
   @Test
-  void theWorkerCutsALockFromTheFutureAndTheRepetitionRunsWhenItEnds() throws Exception {
+  void theWorkerCutsALockFromTheFutureAndTheRepetitionRunsWhenItEnds(CapturedOutput output)
+      throws Exception {
     lockedByAnotherInstance("30 days");
     try (ControlWorker worker = worker(HoldingWorm.open(), EVERY_SECOND)) {
       awaitRetries(worker, true);
 
       for (Map.Entry<String, Double> term :
-          Map.of(CONFERENCE_LOCK, 3600.0, VERIFIER_LOCK, 1800.0).entrySet()) {
+          Map.of(CONFERENCE_LOCK, 7200.0, VERIFIER_LOCK, 1800.0).entrySet()) {
         assertThat(secondsLeft(term.getKey()))
             .as(term.getKey())
             .isBetween(term.getValue() - 120, term.getValue());
@@ -273,6 +274,11 @@ class ControlStartupRepeatIT {
             .isEqualTo(1);
       }
       assertThat(conclusions()).as("o corte não solta a trava").containsOnly(0L);
+      // Cada corte achou a tarefa e o agendador do worker para a tentativa única
+      assertThat(output)
+          .contains("scheduler lock retry scheduled: task=" + CONFERENCE_LOCK)
+          .contains("scheduler lock retry scheduled: task=" + VERIFIER_LOCK)
+          .doesNotContain("scheduler lock retry failed");
 
       // O prazo passou
       lockedByAnotherInstance("0 seconds");

@@ -436,15 +436,15 @@ class AnchorDocsTest {
   void stuckLockAndTheWorstTimeWithoutRunning() {
     assertThat(subsection(guide, "Trava presa e o pior tempo sem rodar"))
         .contains("em até 1 h 15 min na conferência e 45 min no verificador")
-        .contains("Relógio do banco adiantado e depois corrigido", "cerca de 48 horas")
+        .contains("Relógio do banco adiantado e depois corrigido", "uma tentativa única")
         .contains("para o caso de um defeito impedir o corte", "scheduler lock limit failed")
-        .doesNotContain("Não há teto")
+        .doesNotContain("Não há teto", "48 horas", "Pare as antigas")
         .contains("com o papel `app_worker`", "o `app_ops` não tem", "`SELECT now()`")
         .contains("name = 'audit-anchor-conference'", "name = 'destruction-verifier'")
         .contains("`okei.audit.anchor.conference-lock-at-most-for`", "e não até agora")
         .contains("`UPDATE 1`", "`UPDATE 0`", "reinicie o `worker`");
     assertThat(guide)
-        .contains("a tentativa seguinte corta para o prazo máximo da tarefa")
+        .contains("a tentativa seguinte corta para o teto da tarefa")
         .doesNotContain("O relógio do próprio banco adiantado prende")
         .doesNotContain("A trava das tarefas agendadas não para com isso");
   }

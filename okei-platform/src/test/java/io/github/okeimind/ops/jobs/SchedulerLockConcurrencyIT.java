@@ -72,7 +72,7 @@ class SchedulerLockConcurrencyIT {
   }
 
   private LockProvider instance(int number) {
-    return SchedulerLocks.jdbc(POOLS.get(number), Clock.systemUTC(), registry);
+    return SchedulerLocks.jdbc(POOLS.get(number), Clock.systemUTC(), registry, (task, delay) -> {});
   }
 
   private double cuts() {
@@ -130,7 +130,8 @@ class SchedulerLockConcurrencyIT {
                   }
                 }),
             Clock.systemUTC(),
-            registry);
+            registry,
+            (task, delay) -> {});
 
     assertThat(second.lock(task(name, TERM))).isEmpty();
 

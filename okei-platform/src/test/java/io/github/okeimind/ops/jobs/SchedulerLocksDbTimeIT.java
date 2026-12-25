@@ -78,8 +78,11 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void theLockIsWrittenWithTheDatabaseTime(int days) throws SQLException {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
+    LockProvider first =
+        SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
+    LockProvider second =
+        SchedulerLocks.jdbc(
+            secondPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
     String task = "test-" + UUID.randomUUID();
 
     Instant before = databaseNow();
@@ -102,8 +105,11 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void theMinimumTermIsCountedFromTheDatabaseTime(int days) throws SQLException {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
+    LockProvider first =
+        SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
+    LockProvider second =
+        SchedulerLocks.jdbc(
+            secondPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
     String task = "test-" + UUID.randomUUID();
 
     first.lock(configuration(task, TERM.multipliedBy(2), TERM)).orElseThrow().unlock();
@@ -118,8 +124,11 @@ class SchedulerLocksDbTimeIT {
   @ValueSource(ints = {30, -30})
   void anotherInstanceTakesTheLockWhenTheTermEndsInTheDatabase(int days) throws Exception {
     Clock application = applicationClock(days);
-    LockProvider first = SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry());
-    LockProvider second = SchedulerLocks.jdbc(secondPool, application, new SimpleMeterRegistry());
+    LockProvider first =
+        SchedulerLocks.jdbc(firstPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
+    LockProvider second =
+        SchedulerLocks.jdbc(
+            secondPool, application, new SimpleMeterRegistry(), (task, delay) -> {});
     String task = "test-" + UUID.randomUUID();
     assertThat(first.lock(configuration(task, SHORT_TERM, Duration.ZERO))).isPresent();
     Instant expires = row(task).lockUntil();

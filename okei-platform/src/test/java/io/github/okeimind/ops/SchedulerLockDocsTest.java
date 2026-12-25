@@ -30,34 +30,39 @@ class SchedulerLockDocsTest {
   @Test
   void whatTheLimitCutsAndWhatItLeavesAlone() {
     assertThat(lock)
-        .contains("corta para agora mais esse prazo a trava da tarefa que passa dele")
-        .contains("com a hora do banco", "O corte vai até o prazo, e não até agora")
-        .contains("A trava dentro do prazo e a já vencida ficam como estão")
+        .contains("corta para agora mais esse teto a trava da tarefa que passa dele")
+        .contains("com a hora do banco", "O corte vai até o teto, e não até agora")
+        .contains("A trava dentro do teto e a já vencida ficam como estão")
         .contains("vale para toda tarefa com trava")
+        .contains("e não o prazo configurado", "como numa implantação gradual")
+        .contains("não cortam a trava em uso uma da outra")
         .contains("`okei.scheduler.lock.clock.anomaly`", "rótulo `task`")
         .contains("sem o instante nem o prazo");
   }
 
-  /** Uma linha por tarefa, com o prazo da trava dela. */
+  @Test
+  void theSingleRetryAfterTheCut() {
+    assertThat(lock)
+        .contains("agenda uma tentativa única para 1 minuto depois do novo prazo")
+        .contains("não se repete, e o agendamento normal não muda")
+        .contains("`scheduler lock retry scheduled`", "`scheduler lock retry failed`");
+  }
+
+  /** Uma linha por tarefa, com o teto da trava dela e o teto mais 1 minuto. */
   @Test
   void theWorstTimeOfEachTask() {
-    assertThat(lock.lines().filter(line -> line.startsWith("| `")))
-        .satisfiesExactly(
-            line -> assertThat(line).startsWith("| `audit-anchor` | 5 min (").endsWith("| 1 min |"),
-            line ->
-                assertThat(line)
-                    .startsWith("| `audit-anchor-conference` | 1 h (")
-                    .contains("15 min na repetição da subida, 24 h no agendamento normal"),
-            line -> assertThat(line).isEqualTo("| `keystore-rewrite` | 30 min | 15 min |"),
-            line ->
-                assertThat(line)
-                    .startsWith("| `destruction-verifier` | 30 min |")
-                    .contains("15 min na repetição da subida, 24 h no agendamento normal"));
     assertThat(lock)
-        .contains("O pior tempo que a trava fica presa é o prazo máximo da tarefa")
+        .contains("O pior tempo sem rodar depois de corrigido o relógio, contado da primeira")
+        .contains("é o teto da trava mais 1 minuto")
         .contains("em até 1 h 15 min na conferência e 45 min no verificador")
-        .contains("O checkpoint volta em cerca de 7 minutos, e a reescrita, em até 1 hora")
-        .contains("o pior tempo sem rodar é de cerca de 48 horas");
+        .doesNotContain("48 horas");
+    assertThat(lock.lines().filter(line -> line.startsWith("| `")))
+        .containsExactly(
+            "| `audit-anchor` | 15 min (`okei.audit.anchor.lock-at-most-for`) | 16 min |",
+            "| `audit-anchor-conference` | 2 h"
+                + " (`okei.audit.anchor.conference-lock-at-most-for`) | 2 h 1 min |",
+            "| `keystore-rewrite` | 30 min | 31 min |",
+            "| `destruction-verifier` | 30 min | 31 min |");
   }
 
   /** A repetição única do relógio atrasado, quem a tolera e o caso em que ela para a âncora. */
@@ -68,15 +73,16 @@ class SchedulerLockDocsTest {
         .contains("próprio de trava por tempo")
         .contains("A reescrita tem a trava da própria partição")
         .contains("a conferência e o verificador só leem e gravam a conclusão")
-        .contains("a escrita condicional deixa uma só rodada gravar o id")
+        .contains("a escrita condicional recusa a segunda gravação, e o ambiente segue")
         .contains("`unconditional`", "`anchor_extra_version` e a parada do ambiente");
   }
 
   @Test
-  void theManualCutIsOnlyForADefectAndAShorterTermNeedsTheOldInstancesStopped() {
+  void theManualCutIsOnlyForADefectAndUsesTheCeiling() {
     assertThat(lock)
         .contains("faz o mesmo que o `worker` faz sozinho", "`scheduler lock limit failed`")
         .contains("Fica só para o caso de um defeito impedir o corte")
-        .contains("O prazo do corte é o da instância que tenta", "Pare as antigas antes");
+        .contains("O intervalo é o teto da trava da tarefa")
+        .doesNotContain("Pare as antigas");
   }
 }

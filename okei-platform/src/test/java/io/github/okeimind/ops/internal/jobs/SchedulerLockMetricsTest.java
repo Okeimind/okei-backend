@@ -16,6 +16,7 @@ import io.micrometer.core.instrument.Tag;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import net.javacrumbs.shedlock.core.LockConfiguration;
@@ -24,6 +25,8 @@ import net.javacrumbs.shedlock.core.SimpleLock;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.mockito.InOrder;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessResourceFailureException;
@@ -40,10 +43,15 @@ class SchedulerLockMetricsTest {
   private final LockProvider locks = mock(LockProvider.class);
   private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
   private final SimpleMeterRegistry registry = new SimpleMeterRegistry();
+  private final SimpleLock lock = mock(SimpleLock.class);
+  private final List<String> retries = new ArrayList<>();
   private final SchedulerLocks.LimitedLocks limited =
       new SchedulerLocks.LimitedLocks(
-          locks, jdbc, mock(PlatformTransactionManager.class), registry);
-  private final SimpleLock lock = mock(SimpleLock.class);
+          locks,
+          jdbc,
+          mock(PlatformTransactionManager.class),
+          registry,
+          (task, delay) -> retries.add(task + " " + delay));
 
   private final Logger logger = (Logger) LoggerFactory.getLogger(SchedulerLocks.class);
   private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
@@ -107,18 +115,49 @@ class SchedulerLockMetricsTest {
         .satisfies(id -> assertThat(id.getTags()).isEqualTo(List.of(Tag.of("task", TASK))));
   }
 
-  /** O corte vem antes, com o nome e o prazo da própria tarefa, em milissegundos. */
-  @Test
-  void theCutComesBeforeTheAcquisitionWithTheTermOfTheTask() {
+  /**
+   * O corte vem antes, com o nome e o teto da tarefa, em milissegundos: a trava configurada em 5
+   * minutos aceita os 15 que outra instância pode ter gravado. Fora da lista, ou acima do teto, o
+   * que só o modo local aceita, vale o prazo configurado.
+   */
+  @ParameterizedTest
+  @CsvSource({
+    "audit-anchor, PT5M, 900000",
+    "audit-anchor, PT15M, 900000",
+    "audit-anchor, PT20M, 1200000",
+    "audit-anchor-conference, PT1H, 7200000",
+    "keystore-rewrite, PT30M, 1800000",
+    "destruction-verifier, PT30M, 1800000",
+    "unlisted, PT5M, 300000"
+  })
+  void theCutComesBeforeTheAcquisitionWithTheCeilingOfTheTask(
+      String task, Duration configured, long limit) {
     cut(0);
-    LockConfiguration configuration = task(TASK);
+    LockConfiguration configuration = new LockConfiguration(NOW, task, configured, Duration.ZERO);
 
     limited.lock(configuration);
 
     InOrder order = inOrder(jdbc, locks);
-    order.verify(jdbc).update(anyString(), eq(300_000L), eq(TASK), eq(300_000L));
+    order.verify(jdbc).update(anyString(), eq(limit), eq(task), eq(limit));
     order.verify(locks).lock(configuration);
     order.verifyNoMoreInteractions();
+  }
+
+  /** Quem corta e não toma a trava tenta mais uma vez, um minuto depois do novo prazo. */
+  @Test
+  void onlyACutThatDidNotGetTheLockIsRetriedAfterTheNewTerm() {
+    cut(1);
+    limited.lock(task(TASK));
+    assertThat(retries).as("tomou a trava").isEmpty();
+
+    when(locks.lock(any())).thenReturn(Optional.empty());
+    cut(0);
+    limited.lock(task(TASK));
+    assertThat(retries).as("não cortou").isEmpty();
+
+    cut(1);
+    limited.lock(task(TASK));
+    assertThat(retries).containsExactly("audit-anchor PT16M");
   }
 
   @Test

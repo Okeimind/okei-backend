@@ -205,10 +205,9 @@ A mensagem nomeia a propriedade e o limite, sem o valor, e `spring.autoconfigure
 
 ### Trava das tarefas
 
-A reescrita (`keystore-rewrite`) e o verificador de destruição (`destruction-verifier`) rodam com uma trava do ShedLock no banco principal, de prazo máximo 30 minutos cada. Antes de cada tentativa, o `worker` corta para agora mais 30 minutos, com a hora do banco, a trava gravada além disso por um relógio adiantado, e soma um em `okei.scheduler.lock.clock.anomaly`. O pior tempo que a trava fica presa é esse prazo:
+A reescrita (`keystore-rewrite`) e o verificador de destruição (`destruction-verifier`) rodam com uma trava do ShedLock no banco principal, de teto 30 minutos cada. Antes de cada tentativa, o `worker` corta para agora mais 30 minutos, com a hora do banco, a trava gravada além disso por um relógio adiantado, e soma um em `okei.scheduler.lock.clock.anomaly`. Quem corta agenda uma tentativa única para 1 minuto depois do novo prazo. O pior tempo sem rodar depois de corrigido o relógio, contado da primeira tentativa, é de 31 minutos nas duas tarefas. A primeira tentativa da reescrita vem em até 15 minutos; a do verificador, no horário dele ou na subida do `worker`, se ele estiver vencido.
 
-- a reescrita volta em até 1 hora depois de corrigido o relógio, porque a primeira rodada corta a trava e as seguintes vêm de 15 em 15 minutos;
-- o verificador roda uma vez por dia. Com o `worker` reiniciado depois da correção, a rodada da subida se repete a cada 15 minutos até haver uma conclusão nova, e ele volta em até 45 minutos. Sem reiniciar, a tentativa do dia só corta a trava, e o pior tempo sem rodar é de cerca de 48 horas.
+A rodada da subida do verificador se repete a cada 15 minutos até haver uma conclusão nova. Com a trava presa por uma queda, ele volta em até 45 minutos depois da subida.
 
 Com o relógio do banco atrasado e depois corrigido, a trava vence antes da hora, e duas instâncias podem rodar a mesma tarefa juntas, uma vez só. As duas toleram: a reescrita disputa a trava de cada partição, e a que perde a tenta de novo depois; o verificador só lê e grava a conclusão. O corte à mão fica só para o caso de um defeito no do `worker`. Os comandos e a tabela de todas as tarefas estão em `docs/dev/anchor.md`, seção "Trava presa e o pior tempo sem rodar".
 

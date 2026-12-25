@@ -22,13 +22,14 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
- * O corte da trava gravada além do prazo máximo da tarefa. Duas instâncias conectam como {@code
+ * O corte da trava gravada além do teto da tarefa. Duas instâncias conectam como {@code
  * app_worker}, com a sessão em fusos diferentes; a segunda é a que tenta tomar a trava.
  */
 @Testcontainers
@@ -68,8 +69,10 @@ class SchedulerLockLimitIT {
 
   @BeforeEach
   void providers() {
-    first = SchedulerLocks.jdbc(firstPool, Clock.systemUTC(), new SimpleMeterRegistry());
-    second = SchedulerLocks.jdbc(secondPool, Clock.systemUTC(), registry);
+    first =
+        SchedulerLocks.jdbc(
+            firstPool, Clock.systemUTC(), new SimpleMeterRegistry(), (task, delay) -> {});
+    second = SchedulerLocks.jdbc(secondPool, Clock.systemUTC(), registry, (task, delay) -> {});
   }
 
   @AfterEach
@@ -126,13 +129,69 @@ class SchedulerLockLimitIT {
     assertThat(cuts(other)).isEqualTo(1);
   }
 
+  /**
+   * Prazos diferentes no ar: a trava da outra instância, até o teto, é legítima e fica. Além do
+   * teto, o corte vai até ele, e não até o prazo configurado de quem corta.
+   */
+  @ParameterizedTest
+  @CsvSource({"audit-anchor, PT1M, PT15M", "audit-anchor-conference, PT1H, PT2H"})
+  void aLegitimateLockOfAnInstanceWithALongerTermIsNotCut(
+      String real, Duration shorter, Duration ceiling) throws Exception {
+    locks.until(real, Duration.ofSeconds(-1));
+    SimpleLock running = first.lock(task(real, ceiling)).orElseThrow();
+    Instant legitimate = locks.row(real).lockUntil();
+
+    assertThat(second.lock(task(real, shorter))).isEmpty();
+    assertThat(locks.row(real).lockUntil()).isEqualTo(legitimate);
+    assertThat(cuts(real)).isZero();
+
+    locks.until(real, AHEAD);
+    Instant before = locks.now();
+    assertThat(second.lock(task(real, shorter))).isEmpty();
+    assertThat(locks.row(real).lockUntil())
+        .isBetween(before.plus(ceiling), locks.now().plus(ceiling));
+    assertThat(cuts(real)).isEqualTo(1);
+    running.unlock();
+  }
+
+  /**
+   * No laço de tarefas do {@code worker}, a tarefa diária que corta a trava tenta mais uma vez um
+   * minuto depois do novo prazo. Com a trava solta ela roda; tomada de novo, a tentativa acaba ali.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void theTaskThatCutsTheLockIsTriedOnceAfterTheNewTerm(boolean free) throws Exception {
+    ScheduledTasksContext tasks = new ScheduledTasksContext();
+    locks.until(ScheduledTasksContext.TASK, AHEAD);
+    tasks
+        .runner(secondPool)
+        .run(context -> {
+          ScheduledTasksContext.DailyTask task =
+              context.getBean(ScheduledTasksContext.DailyTask.class);
+          task.daily();
+          assertThat(task.runs()).isZero();
+          assertThat(tasks.once)
+              .extracting(ScheduledTasksContext.Once::at)
+              .containsExactly(ScheduledTasksContext.NOW.plus(Duration.ofMinutes(121)));
+
+          locks.until(ScheduledTasksContext.TASK, free ? Duration.ofMinutes(-1) : AHEAD);
+          tasks.once.getFirst().run().run();
+
+          assertThat(task.runs()).isEqualTo(free ? 1 : 0);
+          assertThat(tasks.once).as("uma tentativa só").hasSize(1);
+        });
+  }
+
   /** Com o relógio da aplicação errado para os dois lados, o corte sai igual. */
   @ParameterizedTest
   @ValueSource(ints = {60, -60})
   void theCutUsesTheDatabaseTime(int days) throws Exception {
     LockProvider wrong =
         SchedulerLocks.jdbc(
-            secondPool, new MutableClock(locks.now().plus(Duration.ofDays(days))), registry);
+            secondPool,
+            new MutableClock(locks.now().plus(Duration.ofDays(days))),
+            registry,
+            (task, delay) -> {});
     locks.until(name, AHEAD);
 
     Instant before = locks.now();

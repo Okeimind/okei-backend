@@ -77,6 +77,28 @@ class SchedulerLockCoverageTest {
     assertThat(found).isEqualTo(LOCKED);
   }
 
+  /** O corte tem um teto para cada tarefa com trava, e nenhum a mais. */
+  @Test
+  void everyLockedTaskHasACeiling() {
+    assertThat(SchedulerLocks.CEILINGS)
+        .isEqualTo(
+            Map.of(
+                "audit-anchor", Duration.ofMinutes(15),
+                "audit-anchor-conference", Duration.ofHours(2),
+                "keystore-rewrite", Duration.ofMinutes(30),
+                "destruction-verifier", Duration.ofMinutes(30)))
+        .containsOnlyKeys(LOCKED.keySet());
+  }
+
+  /** Cada tarefa tem um só método agendado, que é o que a tentativa única roda. */
+  @Test
+  void everyLockedTaskHasOneScheduledMethod() {
+    assertThat(
+            annotated(Scheduled.class).stream()
+                .map(method -> method.getAnnotationOfType(SchedulerLock.class).name()))
+        .containsExactlyInAnyOrderElementsOf(LOCKED.keySet());
+  }
+
   @Test
   void everyScheduledTaskTakesALock() {
     assertThat(annotated(Scheduled.class))

@@ -5,14 +5,21 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeout;
 
+import io.github.okeimind.ops.internal.jobs.SchedulerLocks;
+import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.shared.MutableClock;
+import java.lang.reflect.Method;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import net.javacrumbs.shedlock.spring.annotation.SchedulerLock;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -396,5 +403,34 @@ class SecurityScheduleLimitsTest {
     WorkerStartupCheck check = new WorkerStartupCheck(withoutClock, production(INTERVAL, "30s"));
 
     assertThatCode(() -> check.postProcessBeanFactory(withoutClock)).doesNotThrowAnyException();
+  }
+
+  /**
+   * O corte da trava de cada tarefa usa o teto que a subida cobra da propriedade dela, ou a
+   * constante da anotação. Menor que ele, o corte pegaria a trava legítima de outra instância.
+   */
+  @Test
+  void theLockOfEachTaskIsCutAtTheCeilingOfItsProperty() {
+    Map<String, Duration> ceilings =
+        SecurityScheduleLimits.DURATIONS.stream()
+            .collect(
+                Collectors.toMap(
+                    SecurityScheduleLimits.DurationLimit::property,
+                    SecurityScheduleLimits.DurationLimit::ceiling));
+    assertThat(SchedulerLocks.CEILINGS)
+        .containsEntry("audit-anchor", ceilings.get("okei.audit.anchor.lock-at-most-for"))
+        .containsEntry(
+            "audit-anchor-conference",
+            ceilings.get("okei.audit.anchor.conference-lock-at-most-for"));
+    Set<String> fixed = new TreeSet<>();
+    for (Method method : KeyMaintenanceSchedules.class.getDeclaredMethods()) {
+      SchedulerLock lock = method.getAnnotation(SchedulerLock.class);
+      if (lock != null) {
+        fixed.add(lock.name());
+        assertThat(SchedulerLocks.CEILINGS)
+            .containsEntry(lock.name(), Duration.parse(lock.lockAtMostFor()));
+      }
+    }
+    assertThat(fixed).containsExactly("destruction-verifier", "keystore-rewrite");
   }
 }

@@ -204,10 +204,12 @@ class KeystoreDocsTest {
             "(`keystore-rewrite`)",
             "(`destruction-verifier`)",
             "`okei.scheduler.lock.clock.anomaly`",
-            "O pior tempo que a trava fica presa é esse prazo",
-            "volta em até 1 hora depois de corrigido o relógio",
-            "a rodada da subida se repete a cada 15 minutos até haver uma conclusão nova",
-            "o pior tempo sem rodar é de cerca de 48 horas",
-            "a reescrita disputa a trava de cada partição");
+            "de teto 30 minutos cada",
+            "uma tentativa única para 1 minuto depois do novo prazo",
+            "O pior tempo sem rodar depois de corrigido o relógio",
+            "é de 31 minutos nas duas tarefas",
+            "se repete a cada 15 minutos até haver uma conclusão nova",
+            "a reescrita disputa a trava de cada partição")
+        .doesNotContain("48 horas");
   }
 }

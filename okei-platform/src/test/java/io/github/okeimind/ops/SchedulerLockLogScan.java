@@ -68,7 +68,10 @@ final class SchedulerLockLogScan {
     Instant now = Instant.parse("2026-12-24T" + instant + "Z");
     try {
       SchedulerLocks.jdbc(
-              dataSource, Clock.fixed(now, java.time.ZoneOffset.UTC), new SimpleMeterRegistry())
+              dataSource,
+              Clock.fixed(now, java.time.ZoneOffset.UTC),
+              new SimpleMeterRegistry(),
+              (task, delay) -> {})
           .lock(new LockConfiguration(now, "audit-anchor", Duration.ofMinutes(37), Duration.ZERO));
     } catch (RuntimeException e) {
       // Sem o banco, a própria trava falha depois do corte, e quem agenda a tarefa trata disso

@@ -199,7 +199,7 @@ Nenhuma dessas séries publica um instante no futuro. Uma conclusão marcada com
 
 A tolerância é de 1 minuto, fixa no código (`ClockAnomaly.TOLERANCE`), porque os relógios de duas instâncias nunca marcam a mesma hora. Um instante até 1 minuto à frente vale agora: não conta anomalia, não vence prazo, e a série publica agora. Ela vale só para os controles desta lista. A janela e a ordem dos `genTime` da âncora seguem os limites do verificador, como `okei.audit.verify.max-stamp-delay`.
 
-Uma parada por relógio adiantado continua, e nela o que avisa é a idade da série: a âncora não grava outro checkpoint até a data do último passar. O relógio da aplicação adiantado não prende a trava das tarefas agendadas: ela é gravada, conferida e solta com a hora do banco, com a sessão em UTC, e a tabela `shedlock` não recebe instante da aplicação. O relógio do próprio banco adiantado grava uma trava no futuro, que a tentativa seguinte corta para o prazo máximo da tarefa (seção "Trava presa e o pior tempo sem rodar").
+Uma parada por relógio adiantado continua, e nela o que avisa é a idade da série: a âncora não grava outro checkpoint até a data do último passar. O relógio da aplicação adiantado não prende a trava das tarefas agendadas: ela é gravada, conferida e solta com a hora do banco, com a sessão em UTC, e a tabela `shedlock` não recebe instante da aplicação. O relógio do próprio banco adiantado grava uma trava no futuro, que a tentativa seguinte corta para o teto da tarefa (seção "Trava presa e o pior tempo sem rodar").
 
 Antes da primeira conclusão conhecida a série não existe, e ela nunca vale zero, que seria lido como uma idade de décadas. Com o banco ou o keystore fora do ar na subida, a série aparece na primeira rodada que os ler. Os gauges só existem no `worker`. Com mais de uma instância, cada uma publica o que ela mesma concluiu, e vale o maior valor entre elas. Nenhum traz chave de objeto, `key_ref`, id de checkpoint, carimbo nem escopo.
 
@@ -223,7 +223,7 @@ A conferência diária e o verificador de destruição rodam uma vez por dia e n
 | `concluded_at` | Instante da última conclusão, do relógio do banco |
 | `conclusions` | Quantas vezes o controle concluiu |
 
-O `worker` só diz qual controle concluiu. Quem põe o instante é o gatilho `control_run_database_time`, com a hora do banco, e ele recusa, também do dono e do administrador, um instante trazido por quem grava (`CR001`) e uma contagem que não avance de um em um (`CR002`). O `control_run_no_removal` recusa apagar ou esvaziar a tabela (`CR003`). Um `worker` com a hora errada não grava uma conclusão no futuro. Se o relógio do próprio banco estava adiantado e foi corrigido, a linha é lida como vencida, conta uma anomalia, e a conclusão seguinte a corrige. A trava gravada com o mesmo relógio adiantado segura essa conclusão por no máximo o prazo dela, contado do corte (seção "Trava presa e o pior tempo sem rodar").
+O `worker` só diz qual controle concluiu. Quem põe o instante é o gatilho `control_run_database_time`, com a hora do banco, e ele recusa, também do dono e do administrador, um instante trazido por quem grava (`CR001`) e uma contagem que não avance de um em um (`CR002`). O `control_run_no_removal` recusa apagar ou esvaziar a tabela (`CR003`). Um `worker` com a hora errada não grava uma conclusão no futuro. Se o relógio do próprio banco estava adiantado e foi corrigido, a linha é lida como vencida, conta uma anomalia, e a conclusão seguinte a corrige. A trava gravada com o mesmo relógio adiantado segura essa conclusão por no máximo o teto dela mais 1 minuto, contados do corte (seção "Trava presa e o pior tempo sem rodar").
 
 Nada acusa, em execução, a troca do gatilho da `control_run`. Quem tem a credencial do administrador desliga o gatilho ou troca o corpo da função dele e grava uma conclusão no futuro; só os testes da compilação conhecem a definição certa. A conferência em execução ainda não existe e fica para uma entrega futura.
 
@@ -246,32 +246,38 @@ O agendamento normal não muda com a repetição: a conferência a cada interval
 
 ### Trava presa e o pior tempo sem rodar
 
-Com o relógio do banco certo, nenhuma trava é gravada além de agora mais o prazo máximo da tarefa. Antes de cada tentativa, o `worker` corta para agora mais esse prazo a trava da tarefa que passa dele (`SchedulerLocks`), com a hora do banco. O corte vai até o prazo, e não até agora, porque quem tomou a trava com o relógio adiantado pode ainda estar rodando. A trava dentro do prazo e a já vencida ficam como estão. Isso vale para toda tarefa com trava.
+Com o relógio do banco certo, nenhuma trava é gravada além de agora mais o teto da tarefa. Antes de cada tentativa, o `worker` corta para agora mais esse teto a trava da tarefa que passa dele (`SchedulerLocks`), com a hora do banco. O corte vai até o teto, e não até agora, porque quem tomou a trava com o relógio adiantado pode ainda estar rodando. A trava dentro do teto e a já vencida ficam como estão. Isso vale para toda tarefa com trava.
 
-Cada corte soma um no contador `okei.scheduler.lock.clock.anomaly`, com o rótulo `task`, e deixa uma linha de log com o nome da tarefa, sem o instante nem o prazo. Se o próprio corte falha, o log leva a classe da exceção, e a trava é tentada mesmo assim.
+O teto é o maior prazo que a subida aceita na propriedade da trava (seção "Limites dos agendamentos de segurança"), e não o prazo configurado. Nas travas fixas no código, é a própria constante. Por isso instâncias com prazos diferentes no ar, como numa implantação gradual, não cortam a trava em uso uma da outra.
 
-| Tarefa (`task`) | Prazo máximo da trava | Entre uma tentativa e outra |
+Quem corta a trava ainda não consegue tomá-la, e agenda uma tentativa única para 1 minuto depois do novo prazo, com a mesma trava. Se ela encontrar a trava tomada de novo, não se repete, e o agendamento normal não muda. A tentativa fica na memória da instância: se o `worker` reiniciar antes, valem a rodada da subida e o agendamento normal.
+
+Cada corte soma um no contador `okei.scheduler.lock.clock.anomaly`, com o rótulo `task`, e deixa uma linha de log com o nome da tarefa, sem o instante nem o prazo. Se o próprio corte falha, o log leva a classe da exceção, e a trava é tentada mesmo assim. A tentativa agendada sai como `scheduler lock retry scheduled`, e a que falha, como `scheduler lock retry failed`.
+
+O pior tempo sem rodar depois de corrigido o relógio, contado da primeira tentativa, é o teto da trava mais 1 minuto:
+
+| Tarefa (`task`) | Teto da trava | Pior tempo sem rodar |
 |---|---|---|
-| `audit-anchor` | 5 min (`okei.audit.anchor.lock-at-most-for`) | 1 min |
-| `audit-anchor-conference` | 1 h (`okei.audit.anchor.conference-lock-at-most-for`) | 15 min na repetição da subida, 24 h no agendamento normal |
-| `keystore-rewrite` | 30 min | 15 min |
-| `destruction-verifier` | 30 min | 15 min na repetição da subida, 24 h no agendamento normal |
+| `audit-anchor` | 15 min (`okei.audit.anchor.lock-at-most-for`) | 16 min |
+| `audit-anchor-conference` | 2 h (`okei.audit.anchor.conference-lock-at-most-for`) | 2 h 1 min |
+| `keystore-rewrite` | 30 min | 31 min |
+| `destruction-verifier` | 30 min | 31 min |
 
-O pior tempo que a trava fica presa é o prazo máximo da tarefa, e a tarefa roda na primeira tentativa depois dele:
+A primeira tentativa de um controle diário é a do horário dele, ou a da subida do `worker`, se ele estiver vencido.
 
-- **Queda, ou parada que não terminou a tempo, no meio da rodada.** O prazo conta da tomada da trava. Um controle diário vencido roda pela repetição da subida, em até 1 h 15 min na conferência e 45 min no verificador.
-- **Relógio do banco adiantado e depois corrigido.** O prazo conta da primeira tentativa depois da correção, que é a que corta. O checkpoint volta em cerca de 7 minutos, e a reescrita, em até 1 hora. Um controle diário volta nos tempos do item anterior se o `worker` reiniciar depois da correção. Sem reiniciar, a tentativa do agendamento normal só corta a trava, e o controle roda na seguinte, 24 horas depois: o pior tempo sem rodar é de cerca de 48 horas. Por isso, reinicie o `worker` depois de corrigir o relógio.
-- **Relógio do banco atrasado e depois corrigido para a frente.** A trava vence antes da hora, e outra instância pode rodar a mesma tarefa junto, uma vez só. Isso é próprio de trava por tempo, e o corte não muda a trava vencida. A reescrita tem a trava da própria partição, e a conferência e o verificador só leem e gravam a conclusão. No checkpoint, a escrita condicional deixa uma só rodada gravar o id. No modo de escrita `unconditional`, as duas podem gravar a mesma chave: a segunda versão gera `anchor_extra_version` e a parada do ambiente, que o operador investiga e reconhece.
+Os casos em que a trava segura uma tarefa, ou a solta antes da hora:
 
-O prazo do corte é o da instância que tenta. Ao diminuir `okei.audit.anchor.lock-at-most-for` ou `okei.audit.anchor.conference-lock-at-most-for` com instâncias antigas ainda no ar, a nova corta a trava da antiga para o prazo menor e conta uma anomalia. Pare as antigas antes, ou confira que o prazo novo cobre a rodada delas.
+- **Queda, ou parada que não terminou a tempo, no meio da rodada.** A trava fica presa pelo prazo configurado, sem corte. Um controle diário vencido roda pela repetição da subida, em até 1 h 15 min na conferência e 45 min no verificador, com os prazos padrão. Se nenhuma instância subir depois da queda, ele espera o agendamento normal.
+- **Relógio do banco adiantado e depois corrigido.** A trava fica no futuro, a tentativa seguinte a corta, e a tarefa roda no tempo da tabela.
+- **Relógio do banco atrasado e depois corrigido para a frente.** A trava vence antes da hora, e outra instância pode rodar a mesma tarefa junto, uma vez só. Isso é próprio de trava por tempo, e o corte não muda a trava vencida. A reescrita tem a trava da própria partição, e a conferência e o verificador só leem e gravam a conclusão. No checkpoint, a escrita condicional recusa a segunda gravação, e o ambiente segue. No modo de escrita `unconditional`, as duas podem gravar a mesma chave: a segunda versão gera `anchor_extra_version` e a parada do ambiente, até o operador investigar e reconhecer. É raro, não tira a integridade da trilha e aparece pelo alerta.
 
 O corte à mão, no banco principal, faz o mesmo que o `worker` faz sozinho. Fica só para o caso de um defeito impedir o corte, que aparece no log como `scheduler lock limit failed`. Rode com o papel `app_worker`. Entre os papéis da aplicação, só ele e o `app_seal` têm `UPDATE` na `shedlock`; o `app_ops` não tem. Antes, confira com `SELECT now()` que o relógio do banco já está certo.
 
 Conferência diária:
 
 ```sql
-UPDATE public.shedlock SET lock_until = now() + interval '1 hour'
-WHERE name = 'audit-anchor-conference' AND lock_until > now() + interval '1 hour';
+UPDATE public.shedlock SET lock_until = now() + interval '2 hours'
+WHERE name = 'audit-anchor-conference' AND lock_until > now() + interval '2 hours';
 ```
 
 Verificador de destruição:
@@ -281,9 +287,9 @@ UPDATE public.shedlock SET lock_until = now() + interval '30 minutes'
 WHERE name = 'destruction-verifier' AND lock_until > now() + interval '30 minutes';
 ```
 
-O intervalo é o prazo máximo da trava da tarefa. Na conferência, use o valor de `okei.audit.anchor.conference-lock-at-most-for`, se ele foi mudado. O corte vai até esse prazo, e não até agora, porque uma instância pode ainda estar rodando com a trava. O `now()` vale em qualquer fuso da sessão, porque a coluna guarda o instante com fuso.
+O intervalo é o teto da trava da tarefa, da tabela acima, também quando o prazo configurado é menor. O corte vai até ele, e não até agora, porque uma instância pode ainda estar rodando com a trava. O `now()` vale em qualquer fuso da sessão, porque a coluna guarda o instante com fuso.
 
-`UPDATE 1` diz que a trava estava presa, e `UPDATE 0`, que não estava. Depois do corte, reinicie o `worker`: a rodada vencida sai pela repetição da subida, quando o prazo passa. Sem reiniciar, ela espera o agendamento normal. Para as outras tarefas, o comando é o mesmo com o nome e o prazo de cada uma.
+`UPDATE 1` diz que a trava estava presa, e `UPDATE 0`, que não estava. Depois do corte, reinicie o `worker`: a rodada vencida sai pela repetição da subida, quando o prazo passa. Sem reiniciar, ela espera o agendamento normal. Para as outras tarefas, o comando é o mesmo com o nome e o teto de cada uma.
 
 ## Verificação completa contra a WORM
 
@@ -478,10 +484,12 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `ControlRunSchemaIT` | A `control_run`: colunas, restrições, gatilhos e grants por literal; instante de fora, contagem que volta e remoção recusados também do dono; a conclusão seguinte corrigindo um instante no futuro |
 | `ControlRunRecordIT` | A conferência e o verificador gravam a conclusão com a hora do banco, só quando terminam e só pelo caminho agendado; falha na gravação; nenhuma conexão aberta durante a WORM |
 | `ControlStartupRunIT` | Subida do `worker` com as tarefas ligadas e o relógio dez horas à frente: série vinda do banco, espera pelo que falta, conclusão vencida, duas instâncias juntas, rodada parada, rodada com falha e parada do `worker` no meio da rodada |
-| `SchedulerLockLimitIT`, `SchedulerLockConcurrencyIT` | O corte da trava no futuro até o prazo da própria tarefa, com a hora do banco; o detentor que ainda roda protegido, com duas e quatro instâncias; a trava em uso e a vencida intactas |
-| `SchedulerLockCoverageTest`, `SchedulerLockMetricsTest` | Toda tarefa agendada com trava e um só `LockProvider`, o que corta; o contador e o log de cada corte |
+| `SchedulerLockLimitIT`, `SchedulerLockConcurrencyIT` | O corte da trava no futuro até o teto da própria tarefa, com a hora do banco; a trava de uma instância com prazo maior intacta; a tentativa única depois do corte; o detentor que ainda roda protegido, com duas e quatro instâncias; a trava em uso e a vencida intactas |
+| `SchedulerLockCoverageTest`, `SchedulerLockMetricsTest` | Toda tarefa agendada com trava e teto, e um só `LockProvider`, o que corta; o contador e o log de cada corte |
+| `SchedulerLockRetryTest` | A tentativa única: a hora dela, a tarefa que roda, a que não se repete e a falha pela classe |
+| `AnchorWriteModesTest`, `AnchorLateClockIT` | Duas rodadas juntas nos dois modos de escrita: a segunda recusada com a condição, e o ambiente parado com o alerta sem ela |
 | `ControlStartupRepeatIT` | A repetição da rodada da subida: trava com outra instância, WORM com falha, duas instâncias, conclusão pelo agendamento normal e as tarefas agendadas iguais |
-| `ControlLockProcedureIT` | Os comandos desta página que cortam a trava no futuro, rodados com o `app_worker`: corte até o prazo da tarefa, trava em uso e de outra tarefa intactas, e os papéis que não podem rodá-los |
+| `ControlLockProcedureIT` | Os comandos desta página que cortam a trava no futuro, rodados com o `app_worker`: corte até o teto da tarefa, trava em uso e de outra tarefa intactas, e os papéis que não podem rodá-los |
 | `ControlRestartLoopIT` | Reinício a cada 20 h: os dois controles rodam 4 h depois da subida, com a idade máxima em `target/control-restart-loop.txt` |
 | `WormComplianceIT` | Subida do `worker` fora do modo local sem `WormPort` (propriedades nomeadas, sem valor), com o duplo em compliance, sem o prazo e com cada bucket fora do modo compliance; cada classe de configuração automática da WORM, da TSA, da âncora, das lápides, das tarefas e do banco excluída pela linha de comando, com o nome do que falta; os mesmos estados com o adaptador do provedor, sobre o servidor simulado e sobre o SeaweedFS; adaptador local no modo local; versões fora do modo compliance reprovando a verificação e alertando a conferência |
 | `WormPortContractTest` | O contrato da porta no adaptador local, no duplo com versões e no adaptador do provedor; a assinatura pública da porta e dos adaptadores, sem método de apagar, de mudar retenção nem de configurar; o modo simulado do adaptador local |
