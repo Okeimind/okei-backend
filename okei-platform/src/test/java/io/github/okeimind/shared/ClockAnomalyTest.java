@@ -7,19 +7,32 @@ import java.time.Duration;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
 
-/** O prazo vence no limite exato e com o instante no futuro, e a anomalia só leva o controle. */
+/** O instante só é anomalia além da tolerância de um minuto, e a contagem só leva o controle. */
 class ClockAnomalyTest {
 
   private static final Instant NOW = Instant.parse("2026-12-19T10:00:00.500Z");
-  private static final Duration LIMIT = Duration.ofHours(23);
+
+  /** A tolerância, fixa aqui: mudar a constante sem mudar o guia deixa o teste vermelho. */
+  @Test
+  void theToleranceIsOneMinute() {
+    assertThat(ClockAnomaly.TOLERANCE).isEqualTo(Duration.ofSeconds(60));
+  }
 
   @Test
-  void aNegativeElapsedTimeCountsAsExpired() {
-    assertThat(ClockAnomaly.elapsed(NOW.minus(LIMIT), NOW, LIMIT)).isTrue();
-    assertThat(ClockAnomaly.elapsed(NOW.minus(LIMIT).plusNanos(1_000), NOW, LIMIT)).isFalse();
-    assertThat(ClockAnomaly.elapsed(NOW, NOW, LIMIT)).isFalse();
-    assertThat(ClockAnomaly.elapsed(NOW.plusNanos(1_000), NOW, LIMIT)).isTrue();
-    assertThat(ClockAnomaly.elapsed(NOW.plus(Duration.ofDays(30)), NOW, LIMIT)).isTrue();
+  void theClockOfAnotherInstanceHalfASecondAheadIsNotAnAnomaly() {
+    assertThat(ClockAnomaly.ahead(NOW.plusMillis(500), NOW)).isFalse();
+  }
+
+  @Test
+  void exactlyOneMinuteAheadIsNotAnAnomaly() {
+    assertThat(ClockAnomaly.ahead(NOW.plusSeconds(60), NOW)).isFalse();
+    assertThat(ClockAnomaly.ahead(NOW.plusSeconds(60).plusNanos(1_000), NOW)).isTrue();
+  }
+
+  @Test
+  void twoMinutesAheadIsAnAnomaly() {
+    assertThat(ClockAnomaly.ahead(NOW.plusSeconds(120), NOW)).isTrue();
+    assertThat(ClockAnomaly.ahead(NOW.plus(Duration.ofDays(30)), NOW)).isTrue();
   }
 
   @Test

@@ -49,6 +49,7 @@ class MigrationChecksumTest {
       6d0fb91c7ad8604b5ea9df029e3d13af4f3183470205f975efbe17e9c6d196dc  migration/V19__outbox_event.sql
       45ec374649d961c7927afa416f9c38ad0f1f1364f1e670b7e869ddea5a669044  migration/V21__rate_limit_bucket.sql
       a25949d3e2f9ec380d1adbc30590dccd1695b3d300eff0e6c6596b88fb1fd985  migration/V22__operator_and_ops_role.sql
+      190a936bd2b75561c842280e1ae7201741271fd356513d0ebd37a7230352ab0c  migration/V23__control_run.sql
       259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
       56f6efcf13624ce53871dac6c843cf71a2a2c7428e988b77ad3d4ca1d2d45ffb  keystore/V3__rewrite_role.sql
@@ -58,6 +59,7 @@ class MigrationChecksumTest {
       a8e8f9685a5342576c7b0536862e2bba30e50ba5e158b677a66e0a8d1884886d  keystore/V7__secret_statistics_without_partition_locks.sql
       9bd06dda9be17c30a1cf7bf29d551f8018dd0c768edbfaad23f164b76a18eaf1  keystore/V8__wal_cycle.sql
       90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
+      62d9688889a6172f0cd075ca4b7a8e3927692cfa3b662e2d09f08e7be6a878b2  keystore/V10__maintenance_run_database_time.sql
       """;
 
   /** Versões puladas abaixo da última publicada, por cadeia. */

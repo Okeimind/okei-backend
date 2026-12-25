@@ -94,9 +94,7 @@ class KeystoreRewriteIT {
     admin(
         "UPDATE public.signer_key_rewrite SET last_success_at = NULL, last_attempt_at = NULL,"
             + " consecutive_failures = 0, last_error_code = NULL");
-    admin(
-        "UPDATE public.maintenance_run SET pending_since = NULL, succeeded_at = NULL, beat = 0"
-            + " WHERE task = 'wal_cycle'");
+    keystore.setWalCycle("NULL", "NULL");
   }
 
   @AfterEach
@@ -364,7 +362,7 @@ class KeystoreRewriteIT {
     CompletableFuture<SignerSubkeys> waitingRead;
     try (Connection gate = partitions.closeGate()) {
       running = CompletableFuture.supplyAsync(() -> rewrite(new SimpleMeterRegistry()).run());
-      partitions.awaitExclusiveLock(locked);
+      partitions.awaitExclusiveLockWithIndexesAndToast(locked);
 
       List<String> exclusive = partitions.exclusiveLocksOfTheMaintainer();
       assertThat(exclusive).contains(locked).containsAll(partitions.indexesAndToastOf(locked));
@@ -815,8 +813,8 @@ class KeystoreRewriteIT {
   /**
    * Com uma partição pendente (sem a trava, pela sessão que segura a partição 7), a rodada termina
    * sem pedir o ciclo: {@code pending_since} fica nulo e o batimento não anda. Quando a nova
-   * tentativa conclui a partição que faltava, a mesma transação grava {@code pending_since} no
-   * instante do fim da rodada, e a execução seguinte faz o ciclo.
+   * tentativa conclui a partição que faltava, a mesma transação grava {@code pending_since} com a
+   * hora do banco, e não a do relógio da aplicação, e a execução seguinte faz o ciclo.
    */
   @ParameterizedTest
   @ValueSource(
@@ -841,8 +839,7 @@ class KeystoreRewriteIT {
     clock.advance(KeystoreRewrite.DEFAULT_RETRY_INTERVAL);
     Round retry = rewriteWithoutCycle(new SimpleMeterRegistry(), maintainer).run();
     assertThat(retry.rewritten()).containsExactly(KeystorePartitions.name(7));
-    Instant endOfRound = clock.instant();
-    assertThat(walCyclePendingSince()).isEqualTo(endOfRound);
+    assertRequestedNow();
 
     clock.advance(Duration.ofMinutes(15));
     Round next = rewrite(new SimpleMeterRegistry()).run();
@@ -874,23 +871,17 @@ class KeystoreRewriteIT {
     clock.advance(Duration.ofMinutes(31));
     Round next = rewriteWithoutCycle(new SimpleMeterRegistry(), maintainer).run();
     assertThat(next.rewritten()).containsExactly(KeystorePartitions.name(15));
-    assertThat(walCyclePendingSince()).isEqualTo(clock.instant());
+    assertRequestedNow();
   }
 
   private static String walCycle(String column) throws SQLException {
     return query("SELECT " + column + "::text FROM maintenance_run WHERE task = 'wal_cycle'");
   }
 
-  private static Instant walCyclePendingSince() throws SQLException {
-    try (Connection admin = keystore.admin();
-        Statement statement = admin.createStatement();
-        ResultSet result =
-            statement.executeQuery(
-                "SELECT pending_since FROM maintenance_run WHERE task = 'wal_cycle'")) {
-      result.next();
-      var timestamp = result.getTimestamp(1);
-      return timestamp == null ? null : timestamp.toInstant();
-    }
+  /** O pedido do ciclo existe e foi gravado há pouco, na hora do banco. */
+  private static void assertRequestedNow() throws SQLException {
+    assertThat(walCycle("(statement_timestamp() - pending_since < interval '1 minute')"))
+        .isEqualTo("true");
   }
 
   /** {@code ks_maintainer} que morre na gravação de número {@code n} do pedido do ciclo. */
@@ -912,7 +903,7 @@ class KeystoreRewriteIT {
                     Object made = invoke(connection, call, values);
                     if (made instanceof PreparedStatement prepared
                         && values[0] instanceof String sql
-                        && sql.contains("SET pending_since")) {
+                        && sql.contains("SET requests")) {
                       return Proxy.newProxyInstance(
                           KeystoreRewriteIT.class.getClassLoader(),
                           new Class<?>[] {PreparedStatement.class},
