@@ -2,7 +2,7 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -13,7 +13,6 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -30,6 +29,7 @@ class CiMainGreenScriptTest {
   private static final String REPO = "Okeimind/okei-backend";
   private static final String SHA = "0123456789abcdef0123456789abcdef01234567";
   private static final String OTHER = "89abcdef0123456789abcdef0123456789abcdef";
+  private static final String BASELINE = "Referência do contrato";
   private static final String BUILD = "Build, licenças e segredos";
   private static final String STRESS = "Estresse do outbox";
   private static final String JDK21 = "Build recusa o JDK 21";
@@ -81,6 +81,7 @@ class CiMainGreenScriptTest {
 
   private static String greenCiJobs() {
     return jobs(
+        job(BASELINE, "success"),
         job(BUILD, "success"),
         job(STRESS, "success"),
         job(JDK21, "success"),
@@ -130,18 +131,15 @@ class CiMainGreenScriptTest {
     command.add(HookTestRepository.scripts().resolve("ci-main-green.sh").toString());
     command.addAll(List.of(arguments));
     ProcessBuilder builder = new ProcessBuilder(command);
-    builder.redirectErrorStream(true);
     builder.environment().put("FAKE_DIR", dir.toString());
     builder.environment().put("FAKE_CANARY", canary);
     builder.environment().putAll(extraEnv);
     builder
         .environment()
         .merge("PATH", dir.toString(), (path, fake) -> fake + File.pathSeparator + path);
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-    assertThat(process.waitFor(60, TimeUnit.SECONDS)).isTrue();
-    assertThat(output).doesNotContain(canary);
-    return new Result(process.exitValue(), output);
+    Result result = CappedCommand.run(builder);
+    assertThat(result.output()).doesNotContain(canary);
+    return result;
   }
 
   private void assertExit(int exitCode, String... messages) throws Exception {
@@ -207,6 +205,7 @@ class CiMainGreenScriptTest {
     record(
         "ci-jobs",
         jobs(
+            job(BASELINE, "success"),
             job(BUILD, "success"),
             job(STRESS, conclusion),
             job(JDK21, "success"),
@@ -224,10 +223,10 @@ class CiMainGreenScriptTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {BUILD, STRESS, JDK21, RESULT})
+  @ValueSource(strings = {BASELINE, BUILD, STRESS, JDK21, RESULT})
   void aJobThatDidNotAppearIsNotGreen(String missing) throws Exception {
     List<String> present =
-        new ArrayList<>(List.of(BUILD, STRESS, JDK21, RESULT))
+        new ArrayList<>(List.of(BASELINE, BUILD, STRESS, JDK21, RESULT))
             .stream()
                 .filter(name -> !name.equals(missing))
                 .map(name -> job(name, "success"))
@@ -241,7 +240,7 @@ class CiMainGreenScriptTest {
   void aJobOutsideTheListIsCheckedToo() throws Exception {
     record(
         "ci-jobs",
-        greenCiJobs().replace("]}", "," + job("Outro", "skipped") + "]}").replace("4,", "5,"));
+        greenCiJobs().replace("]}", "," + job("Outro", "skipped") + "]}").replace("5,", "6,"));
 
     assertExit(1, "Outro: skipped");
   }
@@ -268,6 +267,7 @@ class CiMainGreenScriptTest {
         "ci-jobs",
         jobs(
             job(STRESS, 2, "completed", last),
+            job(BASELINE, "success"),
             job(BUILD, "success"),
             job(STRESS, 1, "completed", first),
             job(JDK21, "success"),
@@ -326,6 +326,7 @@ class CiMainGreenScriptTest {
     record(
         "ci-jobs",
         jobs(
+            job(BASELINE, "success"),
             job(BUILD, "success"),
             job(STRESS, "success"),
             job(STRESS, 2, "in_progress", null),
