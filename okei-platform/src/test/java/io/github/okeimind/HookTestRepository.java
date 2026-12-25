@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assertions.fail;
 import static org.junit.jupiter.api.Assumptions.abort;
 
+import io.github.okeimind.CappedCommand.Result;
 import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -20,8 +21,6 @@ import java.util.UUID;
  * termo gerado no teste. O git roda sem a configuração global e de sistema da máquina.
  */
 final class HookTestRepository {
-
-  record Result(int exitCode, String output) {}
 
   private static final List<String> GIT_COMMIT = List.of("git", "commit");
 

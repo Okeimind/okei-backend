@@ -2,7 +2,7 @@ package io.github.okeimind;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;

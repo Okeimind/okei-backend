@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -91,8 +92,17 @@ class HookTestRepositoryTest {
     HookTestRepository git = HookTestRepository.create(repo, outside);
 
     assertThat(git.run(List.of("bash", "-c", "echo saída; echo erro >&2; exit 7")))
-        .isEqualTo(new HookTestRepository.Result(7, "saída\nerro\n"));
+        .isEqualTo(new CappedCommand.Result(7, "saída\nerro\n"));
     assertThat(git.run(List.of("bash", "-c", "kill -TERM $$")).exitCode()).isEqualTo(128 + 15);
+  }
+
+  /** Um teste que só espera código diferente de zero não pode passar sem o comando. */
+  @Test
+  void aCommandThatDoesNotStartIsAnException() {
+    assertThatThrownBy(() -> CappedCommand.run(new ProcessBuilder(MISSING, "argumento")))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith(
+            "O comando não começou: [" + MISSING + ", argumento]: No such file");
   }
 
   /** Faz um commit que passa pelo hook dado e confere que o teto o encerrou. */

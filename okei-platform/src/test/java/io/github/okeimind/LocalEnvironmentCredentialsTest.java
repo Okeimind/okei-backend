@@ -7,7 +7,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import io.github.okeimind.shared.LocalCredentialsCheck;
 import io.github.okeimind.shared.MissingLocalCredentialsException;
 import java.nio.charset.StandardCharsets;

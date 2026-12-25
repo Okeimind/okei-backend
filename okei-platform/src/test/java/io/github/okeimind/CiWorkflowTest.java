@@ -8,7 +8,7 @@ import static io.github.okeimind.WorkflowFiles.steps;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.okeimind.HookTestRepository.Result;
+import io.github.okeimind.CappedCommand.Result;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.util.Arrays;
