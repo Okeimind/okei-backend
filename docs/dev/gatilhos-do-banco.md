@@ -74,7 +74,9 @@ O `last.success` só existe depois da primeira conclusão do processo: a confer�
 A migração que cria, muda ou remove um gatilho de `public`, ou muda a função de um, leva no mesmo commit:
 
 1. a linha em `MainTriggers`, com o SHA-256 da definição nova se a função mudou;
-2. o mesmo valor, escrito à mão, em `MainTriggerExpectations`, no teste.
+2. o mesmo valor, escrito à mão, em `MainTriggerExpectations`, no teste;
+3. a tabela, se é a primeira vez que ela tem gatilho, em `MainTriggerExpectations.TABLES` e nas duas tabelas deste guia, a do que os gatilhos impõem e a do que acusa o dado alterado;
+4. as contagens de gatilhos, tabelas, funções e séries, em `MainTriggersTest`, `MainTriggerCatalogIT`, `MainTriggerGuardMetricsTest`, `MainTriggerGuardDocsTest`, neste guia e no README.
 
 Se a função passa a chamar outra de `public`, a chamada entra em `MainTriggers.CALLS`, e a função chamada entra na lista de funções das duas classes, com os tipos dos argumentos.
 
@@ -85,7 +87,7 @@ SELECT encode(sha256(convert_to(
          pg_get_functiondef('public.control_run_database_time()'::regprocedure), 'UTF8')), 'hex');
 ```
 
-O `MainTriggerCatalogIT` lê o catálogo do banco migrado e reprova o gatilho de `public` que não está na lista, citando o nome e a tabela. Um gatilho que a conferência não precisa vigiar entra na lista de exceção desse teste, com o motivo por escrito. Ela está vazia. Entrada sem uso, nas duas listas, também reprova.
+O `MainTriggerCatalogIT` lê o catálogo do banco migrado e reprova o gatilho de `public` que não está na lista. A falha cita o nome e a tabela e traz prontas as linhas do gatilho e da função dele, com o SHA-256, como o banco as escreve. Confira cada linha contra a migração antes de copiar: ela diz o que está no banco, e não se está certo. Um gatilho que a conferência não precisa vigiar entra na lista de exceção desse teste, com o motivo por escrito. Ela está vazia. Entrada sem uso, nas duas listas, também reprova.
 
 O PostgreSQL não registra a chamada feita dentro de um corpo em PL/pgSQL. O mesmo teste procura, no `prosrc` de cada função da lista, o nome das outras funções de `public`, segue as que encontra e reprova a que não está na lista. A busca é pelo nome: um nome citado só num comentário do corpo também reprova, e nesse caso o comentário muda. Um nome montado em tempo de execução, com `EXECUTE`, escapa.
 

@@ -117,10 +117,110 @@ class MainTriggerCatalogIT {
     return problems;
   }
 
+  /** Os gatilhos do banco do teste, cada um como a linha dele em {@code TRIGGERS}. */
+  private static final String TRIGGER_LINES =
+      """
+      SELECT concat_ws(' | ', c.relname, t.tgname,
+               concat_ws(' ',
+                 CASE WHEN t.tgconstraint <> 0 THEN 'CONSTRAINT' END,
+                 CASE WHEN t.tgtype & 2 <> 0 THEN 'BEFORE'
+                      WHEN t.tgtype & 64 <> 0 THEN 'INSTEAD OF' ELSE 'AFTER' END,
+                 CASE WHEN t.tgtype & 1 <> 0 THEN 'ROW' ELSE 'STATEMENT' END,
+                 CASE WHEN t.tgtype & 4 <> 0 THEN 'INSERT' END,
+                 CASE WHEN t.tgtype & 8 <> 0 THEN 'DELETE' END,
+                 CASE WHEN t.tgtype & 16 <> 0 THEN 'UPDATE' END,
+                 CASE WHEN t.tgtype & 32 <> 0 THEN 'TRUNCATE' END,
+                 CASE WHEN t.tgdeferrable THEN 'DEFERRABLE' END,
+                 CASE WHEN t.tginitdeferred THEN 'INITIALLY DEFERRED' END,
+                 CASE WHEN t.tgqual IS NOT NULL OR t.tgnargs <> 0
+                        OR cardinality(t.tgattr::int2[]) <> 0 THEN 'CONDITIONAL' END),
+               p.pronamespace::regnamespace || '.' || p.proname || '()', t.tgenabled)
+        FROM pg_trigger t
+        JOIN pg_class c ON c.oid = t.tgrelid
+        JOIN pg_proc p ON p.oid = t.tgfoid
+       WHERE c.relnamespace = 'public'::regnamespace AND NOT t.tgisinternal
+       ORDER BY 1
+      """;
+
+  /** As funções de {@code public}, cada uma como a linha dela em {@code FUNCTIONS}. */
+  private static final String FUNCTION_LINES =
+      """
+      SELECT p.proname || '(' || oidvectortypes(p.proargtypes) || ') | '
+               || encode(sha256(convert_to(pg_get_functiondef(p.oid), 'UTF8')), 'hex') || ' | '
+               || CASE WHEN p.prosecdef THEN 'DEFINER' ELSE 'INVOKER' END || ' | '
+               || coalesce(array_to_string(p.proconfig, ' + '), 'sem search_path fixo') || ' | '
+               || pg_get_userbyid(p.proowner)
+        FROM pg_proc p
+       WHERE p.pronamespace = 'public'::regnamespace AND p.prokind <> 'a'
+       ORDER BY 1
+      """;
+
+  private List<String> lines(String sql) throws SQLException {
+    try (Connection admin =
+        DriverManager.getConnection(url, POSTGRES.getUsername(), POSTGRES.getPassword())) {
+      return EnvelopeFixtures.strings(admin, sql);
+    }
+  }
+
+  /** O nome da função de uma linha de {@code FUNCTIONS}. */
+  private static String functionOf(String line) {
+    return line.substring(0, line.indexOf('('));
+  }
+
+  /** O que falta na lista, com as linhas prontas, para quem criou um gatilho numa migração. */
+  private String whatToAdd() throws SQLException {
+    List<String> triggers =
+        lines(TRIGGER_LINES).stream()
+            .filter(line -> !MainTriggerExpectations.triggerLines().contains(line))
+            .toList();
+    Set<String> executed = new TreeSet<>();
+    Set<String> tables = new TreeSet<>();
+    for (String line : triggers) {
+      String[] cells = line.split(" \\| ");
+      tables.add(cells[0]);
+      executed.add(cells[3].substring(cells[3].indexOf('.') + 1, cells[3].indexOf('(')));
+    }
+    MainTriggerExpectations.names()
+        .forEach(name -> tables.remove(name.substring(name.indexOf(" on ") + 4)));
+    List<String> functions =
+        lines(FUNCTION_LINES).stream()
+            .filter(line -> executed.contains(functionOf(line)))
+            .filter(line -> !MainTriggerExpectations.functionLines().contains(line))
+            .toList();
+    return """
+
+    O gatilho criado por uma migração entra na lista no mesmo commit. As linhas, como o banco as escreve:
+    1. em MainTriggerExpectations.TRIGGERS, e como trigger(...) em MainTriggers.TRIGGERS:
+    %s
+    2. em MainTriggerExpectations.FUNCTIONS, e como function(...) em MainTriggers.FUNCTIONS:
+    %s
+    3. tabela nova, em MainTriggerExpectations.TABLES e nas duas tabelas do guia: %s
+    4. as contagens de gatilhos, tabelas, funções e séries: MainTriggersTest, MainTriggerCatalogIT, \
+    MainTriggerGuardMetricsTest, MainTriggerGuardDocsTest, o guia e o README
+    O guia é docs/dev/gatilhos-do-banco.md, seção "Como mudar um gatilho ou uma função da lista".
+    """
+        .formatted(
+            triggers.isEmpty() ? "nenhuma" : String.join("\n", triggers),
+            functions.isEmpty() ? "nenhuma" : String.join("\n", functions),
+            tables.isEmpty() ? "nenhuma" : String.join(", ", tables));
+  }
+
   @Test
   void everyTriggerOfTheMigratedDatabaseIsInAListAndNoEntryIsLeftOver() throws SQLException {
+    assertThat(problems(MainTriggerExpectations.names(), EXCEPTIONS)).as(whatToAdd()).isEmpty();
     assertThat(MainTriggerExpectations.names()).hasSize(26);
-    assertThat(problems(MainTriggerExpectations.names(), EXCEPTIONS)).isEmpty();
+  }
+
+  /** As linhas que a falha manda acrescentar são as que a lista tem dos gatilhos de hoje. */
+  @Test
+  void theLinesWrittenFromTheCatalogAreTheOnesOfTheList() throws SQLException {
+    assertThat(lines(TRIGGER_LINES))
+        .containsExactlyInAnyOrderElementsOf(MainTriggerExpectations.triggerLines());
+    assertThat(
+            lines(FUNCTION_LINES).stream()
+                .filter(line -> MainTriggerExpectations.functionNames().contains(functionOf(line))))
+        .containsExactlyInAnyOrderElementsOf(MainTriggerExpectations.functionLines());
+    assertThat(whatToAdd()).contains("TRIGGERS:\nnenhuma\n", "FUNCTIONS:\nnenhuma\n");
   }
 
   @Test
@@ -129,6 +229,11 @@ class MainTriggerCatalogIT {
 
     assertThat(problems(MainTriggerExpectations.names(), EXCEPTIONS))
         .containsExactly("not in any list: " + NEW_NAME);
+    assertThat(whatToAdd())
+        .contains("\norganization | new_rule | AFTER ROW INSERT | public.does_nothing() | O\n")
+        .containsPattern(
+            "\ndoes_nothing\\(\\) \\| [0-9a-f]{64} \\| INVOKER \\| sem search_path fixo")
+        .contains("nas duas tabelas do guia: organization\n");
   }
 
   @Test
@@ -232,8 +337,18 @@ class MainTriggerCatalogIT {
 
   @Test
   void everyFunctionCalledByTheTriggerFunctionsIsInTheListAndNoneIsLeftOver() throws SQLException {
+    assertThat(callProblems(MainTriggerExpectations.functionNames()))
+        .as(
+            "a função chamada entra em FUNCTIONS e CALLERS de MainTriggerExpectations, e como"
+                + " called(...) em FUNCTIONS e em CALLS de MainTriggers; a linha de cada função de"
+                + " public fora da lista:%n%s",
+            String.join(
+                "\n",
+                lines(FUNCTION_LINES).stream()
+                    .filter(line -> !MainTriggerExpectations.functionLines().contains(line))
+                    .toList()))
+        .isEmpty();
     assertThat(MainTriggerExpectations.functionNames()).hasSize(18);
-    assertThat(callProblems(MainTriggerExpectations.functionNames())).isEmpty();
   }
 
   @Test

@@ -104,6 +104,16 @@ public final class MainTriggerExpectations {
 
   private MainTriggerExpectations() {}
 
+  /** As linhas dos gatilhos como estão escritas aqui. */
+  public static List<String> triggerLines() {
+    return TRIGGERS.lines().toList();
+  }
+
+  /** As linhas das funções como estão escritas aqui. */
+  public static List<String> functionLines() {
+    return FUNCTIONS.lines().toList();
+  }
+
   static List<Trigger> triggers() {
     return TRIGGERS
         .lines()

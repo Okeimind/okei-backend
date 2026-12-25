@@ -62,6 +62,9 @@ class MainTriggerGuardDocsTest {
   @Test
   void howToChangeAFunctionOfTheList() throws IOException {
     assertThat(section("Como mudar um gatilho ou uma função da lista"))
+        .contains(
+            "traz prontas as linhas do gatilho e da função dele",
+            "`MainTriggerExpectations.TABLES`")
         .contains("no mesmo commit", "`MainTriggers`", "`MainTriggerExpectations`")
         .contains("com o SHA-256 da definição nova", "pg_get_functiondef('public.")
         .contains("`MainTriggerCatalogIT`", "lista de exceção", "com o motivo por escrito")
