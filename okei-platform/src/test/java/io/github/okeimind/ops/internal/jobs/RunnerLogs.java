@@ -9,10 +9,10 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import org.slf4j.LoggerFactory;
 
-/** O que o {@link JobRunner} registra, com a exceção inteira se houver, sem subir a aplicação. */
+/** O que o laço e a devolução registram, com a exceção inteira se houver, sem subir a aplicação. */
 public final class RunnerLogs implements AutoCloseable {
 
-  private final Logger logger = (Logger) LoggerFactory.getLogger(JobRunner.class);
+  private final Logger logger = (Logger) LoggerFactory.getLogger(JobRunner.class.getPackageName());
   private final Level previous = logger.getLevel();
   private final List<String> lines = new CopyOnWriteArrayList<>();
   private final AppenderBase<ILoggingEvent> appender =

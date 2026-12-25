@@ -38,9 +38,9 @@ class JobReleaseDocsTest {
   @Test
   void theReleaseHasAReserveAtTheEndOfThePhaseAndALimit() {
     assertThat(stop)
-        .contains(
-            "`okei.jobs.release-reserve`", "55 s para o lote", "com o pool de conexões aberto")
-        .contains("A que não cabe na reserva", "banco lento", "pool sem conexão");
+        .contains("`okei.jobs.release-reserve`", "Nos últimos 5 s", "com o pool de conexões aberto")
+        .contains("A que não cabe na reserva", "banco lento", "pool sem conexão")
+        .contains("O job em curso tem o prazo inteiro da fase", "Sem job a devolver");
   }
 
   @Test
@@ -59,6 +59,6 @@ class JobReleaseDocsTest {
   @Test
   void theLogAndTheMetricHaveAClosedListOfResults() {
     assertThat(stop)
-        .contains("`" + JobRunner.RELEASES_METRIC + "`", "`released`", "`refused`", "`failed`");
+        .contains("`" + JobReleaser.METRIC + "`", "`released`", "`refused`", "`failed`");
   }
 }

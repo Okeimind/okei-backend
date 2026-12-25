@@ -25,6 +25,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -212,9 +214,89 @@ class JobReleaseTest {
     assertThat(releases("failed")).isEqualTo(2);
   }
 
+  /** A parada em que todo job reivindicado começou não chama o banco. */
+  @Test
+  void withNothingToReleaseTheDatabaseIsNotCalled() {
+    batch(2);
+    JobRunner runner = runner(job -> {});
+    runner.releaseNotStarted(stop, RESERVE);
+    runner.drain(stop);
+    tenants.scopes.clear();
+
+    runner.releaseNotStarted(stop, RESERVE);
+
+    assertThat(tenants.scopes).isEmpty();
+    verify(store, never()).release(any());
+    assertThat(registry.getMeters()).isEmpty();
+  }
+
+  /** O pool sem conexão livre: a parada desiste em um segundo, e tenta o job seguinte. */
+  @Test
+  void theWaitForAConnectionIsShort() {
+    List<ClaimedJob> batch = batch(2);
+    CountDownLatch connection = new CountDownLatch(1);
+    tenants.beforeOpening =
+        scope -> {
+          if (scope.equals(batch.getFirst().scope())) {
+            awaitQuietly(connection);
+          }
+        };
+    stop.batch(batch.stream().map(JobClaim::new).toList());
+
+    long startedAt = System.nanoTime();
+    runner(job -> {}).releaseNotStarted(stop, Duration.ofSeconds(30));
+    connection.countDown();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(8));
+    verify(store, never()).release(batch.get(0));
+    verify(store).release(batch.get(1));
+    assertThat(releases("failed")).isEqualTo(1);
+    assertThat(releases("released")).isEqualTo(1);
+  }
+
+  /** O banco que parou de responder no meio da consulta não prende a parada. */
+  @Test
+  void aFrozenDatabaseDoesNotHoldTheStop() {
+    List<ClaimedJob> batch = batch(2);
+    CountDownLatch thawed = new CountDownLatch(1);
+    when(store.release(batch.getFirst()))
+        .thenAnswer(invocation -> {
+          awaitIgnoringInterruption(thawed);
+          return true;
+        });
+    stop.batch(batch.stream().map(JobClaim::new).toList());
+
+    long startedAt = System.nanoTime();
+    runner(job -> {}).releaseNotStarted(stop, Duration.ofSeconds(30));
+    thawed.countDown();
+
+    assertThat(Duration.ofNanos(System.nanoTime() - startedAt)).isLessThan(Duration.ofSeconds(12));
+    assertThat(releases("failed")).isEqualTo(1);
+    assertThat(releases("released")).isEqualTo(1);
+  }
+
+  private static void awaitQuietly(CountDownLatch latch) {
+    try {
+      latch.await(30, TimeUnit.SECONDS);
+    } catch (InterruptedException e) {
+      throw new IllegalStateException("interrupted");
+    }
+  }
+
+  private static void awaitIgnoringInterruption(CountDownLatch latch) {
+    while (true) {
+      try {
+        latch.await(30, TimeUnit.SECONDS);
+        return;
+      } catch (InterruptedException e) {
+        // O socket parado também não atende à interrupção.
+      }
+    }
+  }
+
   private double releases(String result) {
     Counter counter =
-        registry.find(JobRunner.RELEASES_METRIC).tags("type", TYPE, "result", result).counter();
+        registry.find(JobReleaser.METRIC).tags("type", TYPE, "result", result).counter();
     return counter == null ? 0 : counter.count();
   }
 
@@ -279,11 +361,13 @@ class JobReleaseTest {
 
   /** Contexto de tenant sem banco, que anota o escopo e o prazo de cada transação. */
   private static final class RecordingTenants implements TenantContext {
-    private final List<TenantScope> scopes = new ArrayList<>();
-    private final List<Integer> timeouts = new ArrayList<>();
+    private final List<TenantScope> scopes = new CopyOnWriteArrayList<>();
+    private final List<Integer> timeouts = new CopyOnWriteArrayList<>();
+    private volatile Consumer<TenantScope> beforeOpening = scope -> {};
 
     @Override
     public <T extends @Nullable Object> T call(TenantScope scope, TransactionCallback<T> work) {
+      beforeOpening.accept(scope);
       scopes.add(scope);
       return work.doInTransaction(new SimpleTransactionStatus());
     }

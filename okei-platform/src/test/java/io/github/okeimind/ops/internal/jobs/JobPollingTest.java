@@ -217,38 +217,84 @@ class JobPollingTest {
     assertThat(polling.releaseReserve()).isEqualTo(Duration.ofSeconds(7));
   }
 
-  /** O Spring só segue para o fechamento do pool depois da devolução, e ela não espera a fase. */
+  /**
+   * Quando falta a reserva, o que não começou é devolvido, e o job em curso segue sem interrupção.
+   * O Spring só passa à fase seguinte, e ao fechamento do pool, depois das duas coisas.
+   */
   @Test
-  void theReleaseHappensInTheReserveBeforeThePhaseGoesOn() throws Exception {
+  void theReserveReleasesWithoutInterruptingTheJobInProgress() throws Exception {
     JobRunner runner = mock(JobRunner.class);
     Duration reserve = Duration.ofSeconds(60);
-    List<String> order = new CopyOnWriteArrayList<>();
+    AtomicBoolean interrupted = new AtomicBoolean();
     CountDownLatch working = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
+    CountDownLatch released = new CountDownLatch(1);
     CountDownLatch stopped = new CountDownLatch(1);
     doAnswer(
             invocation -> {
               working.countDown();
-              awaitIgnoringInterruption(release);
+              try {
+                release.await(30, TimeUnit.SECONDS);
+              } catch (InterruptedException e) {
+                interrupted.set(true);
+              }
               return null;
             })
         .when(runner)
         .drain(any());
-    doAnswer(invocation -> order.add("release")).when(runner).releaseNotStarted(any(), eq(reserve));
+    doAnswer(
+            invocation -> {
+              released.countDown();
+              return null;
+            })
+        .when(runner)
+        .releaseNotStarted(any(), eq(reserve));
     JobPolling polling =
         new JobPolling(runner, Duration.ofMillis(10), reserve.plusMillis(200), reserve);
     polling.start();
     try {
       assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
-      polling.stop(() -> {
-        order.add("phase");
-        stopped.countDown();
-      });
-      assertThat(stopped.await(30, TimeUnit.SECONDS)).as("bem antes do fim da fase").isTrue();
+      polling.stop(stopped::countDown);
+      assertThat(released.await(20, TimeUnit.SECONDS)).as("no começo da reserva").isTrue();
+      assertThat(stopped.await(300, TimeUnit.MILLISECONDS)).as("o job em curso segue").isFalse();
     } finally {
       release.countDown();
     }
-    assertThat(order).containsExactly("release", "phase");
+    assertThat(stopped.await(20, TimeUnit.SECONDS)).isTrue();
+    assertThat(interrupted).isFalse();
+  }
+
+  /** A reivindicação que só volta do banco na reserva: o lote dela também é devolvido. */
+  @Test
+  void theBatchThatArrivesDuringTheReserveIsReleasedToo() throws Exception {
+    JobRunner runner = mock(JobRunner.class);
+    CountDownLatch working = new CountDownLatch(1);
+    CountDownLatch claimed = new CountDownLatch(1);
+    AtomicInteger releases = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              working.countDown();
+              return claimed.await(30, TimeUnit.SECONDS);
+            })
+        .when(runner)
+        .drain(any());
+    doAnswer(
+            invocation -> {
+              releases.incrementAndGet();
+              claimed.countDown();
+              return null;
+            })
+        .when(runner)
+        .releaseNotStarted(any(), any());
+    Duration reserve = Duration.ofSeconds(60);
+    JobPolling polling =
+        new JobPolling(runner, Duration.ofMillis(10), reserve.plusMillis(200), reserve);
+    polling.start();
+    assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
+
+    polling.stop();
+
+    assertThat(releases).as("na reserva e no fim do laço").hasValue(2);
   }
 
   /** O contexto pode parar e voltar: cada partida tem um pedido de parada novo. */

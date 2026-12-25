@@ -15,10 +15,10 @@ import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
  * tarefas recorrentes. Com a fila cheia o {@link JobRunner#drain} emenda lotes, e as tarefas
  * recorrentes não esperam por ele.
  *
- * <p>Na parada, o laço para de reivindicar e tem o prazo da fase do ciclo de vida, menos uma
- * reserva, para terminar o que já reivindicou. O job que passa disso é interrompido, e o lease o
- * devolve à fila. Na reserva, a parada devolve o que não começou, sem gastar a tentativa. A
- * devolução acaba antes de a fase seguir: depois das fases, o pool de conexões fecha.
+ * <p>Na parada, o laço para de reivindicar. O que já começou tem o prazo inteiro da fase do ciclo
+ * de vida. Quando falta a reserva, a parada devolve à fila os jobs do lote que ainda não começaram,
+ * sem gastar a tentativa. O job que passa da fase é interrompido, e o lease o devolve. A devolução
+ * é dentro da fase porque depois das fases o pool de conexões fecha.
  *
  * <p>O agendador não é bean: um {@code TaskScheduler} no contexto tomaria o lugar do agendador das
  * tarefas {@code @Scheduled}.
@@ -31,6 +31,7 @@ public class JobPolling implements SmartLifecycle {
 
   private final JobRunner runner;
   private final Duration pollInterval;
+  private final Duration phaseDeadline;
   private final Duration batchDeadline;
   private final Duration releaseReserve;
   private final LongSupplier nanoTime;
@@ -56,6 +57,7 @@ public class JobPolling implements SmartLifecycle {
       LongSupplier nanoTime) {
     this.runner = runner;
     this.pollInterval = pollInterval;
+    this.phaseDeadline = phaseDeadline;
     this.batchDeadline = phaseDeadline.minus(releaseReserve);
     this.releaseReserve = releaseReserve;
     this.nanoTime = nanoTime;
@@ -130,21 +132,36 @@ public class JobPolling implements SmartLifecycle {
   }
 
   private void awaitEnd(Loop stopping) {
-    boolean interrupted = false;
+    long startedAt = System.nanoTime();
+    ScheduledExecutorService executor = stopping.executor();
     try {
-      if (!stopping.executor().awaitTermination(batchDeadline.toMillis(), TimeUnit.MILLISECONDS)) {
+      boolean ended = await(executor, batchDeadline);
+      // Só agora: antes da reserva, o job que ainda cabe no prazo não começaria.
+      runner.releaseNotStarted(stopping.stop(), releaseReserve);
+      if (ended) {
+        return;
+      }
+      if (await(executor, left(startedAt))) {
+        // O lote de uma reivindicação que só voltou do banco depois de a reserva começar.
+        runner.releaseNotStarted(stopping.stop(), left(startedAt));
+      } else {
         LOG.warn("job polling did not finish within the shutdown deadline");
-        stopping.executor().shutdownNow();
+        executor.shutdownNow();
       }
     } catch (InterruptedException e) {
-      stopping.executor().shutdownNow();
-      interrupted = true;
-    }
-    // Só depois da espera: antes dela, o job que ainda cabe no prazo não começaria.
-    runner.releaseNotStarted(stopping.stop(), releaseReserve);
-    if (interrupted) {
+      executor.shutdownNow();
+      runner.releaseNotStarted(stopping.stop(), releaseReserve);
       Thread.currentThread().interrupt();
     }
+  }
+
+  private Duration left(long startedAt) {
+    return phaseDeadline.minusNanos(System.nanoTime() - startedAt);
+  }
+
+  private static boolean await(ScheduledExecutorService executor, Duration limit)
+      throws InterruptedException {
+    return executor.awaitTermination(limit.toNanos(), TimeUnit.NANOSECONDS);
   }
 
   private void drain(JobStop stop) {
