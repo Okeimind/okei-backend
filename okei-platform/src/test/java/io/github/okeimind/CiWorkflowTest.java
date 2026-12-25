@@ -45,6 +45,11 @@ class CiWorkflowTest {
           + " ${{ github.event_name == 'push' && github.ref == 'refs/heads/main'"
           + " && '-Dokei.outbox.stress.committed=200000' || '' }}";
 
+  /** As opções do gitleaks para o git log, mais a que mostra o diff dos merges. */
+  static final String GITLEAKS_COMMAND =
+      "gitleaks git --redact --no-banner --verbose"
+          + " --log-opts=\"--full-history --all --diff-filter=tuxdb --diff-merges=first-parent\" .";
+
   private static final String JDK21_COMMAND = "./scripts/check-jdk21-rejected.sh";
   private static final String MAVEN_ARGS = "MAVEN_ARGS";
 
@@ -304,7 +309,7 @@ class CiWorkflowTest {
     assertThat(env.get("GITLEAKS_VERSION").toString()).matches("\\d+\\.\\d+\\.\\d+");
     assertThat(env.get("GITLEAKS_SHA256").toString()).matches("[0-9a-f]{64}");
     assertThat(runs).anyMatch(run -> run.contains("sha256sum -c"));
-    int gitleaks = indexOf(runs, "gitleaks git");
+    int gitleaks = runs.indexOf(GITLEAKS_COMMAND);
     int maven = indexOf(runs, "./mvnw");
     assertThat(gitleaks).isNotNegative().isLessThan(maven);
   }

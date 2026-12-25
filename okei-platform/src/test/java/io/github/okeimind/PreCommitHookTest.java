@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.CappedCommand.Result;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.SecureRandom;
 import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.BeforeEach;
@@ -71,12 +70,39 @@ class PreCommitHookTest {
 
   @Test
   void blocksCommitWithSecretFoundByGitleaks() throws Exception {
-    Files.writeString(repo.resolve("config.txt"), "aws_access_key_id = " + fakeAwsKey() + "\n");
+    Files.writeString(
+        repo.resolve("config.txt"),
+        "aws_access_key_id = " + HookTestRepository.fakeAwsKey() + "\n");
 
     Result commit = git.stageAndCommit("config.txt");
 
     assertThat(commit.exitCode()).isNotZero();
     assertThat(commit.output()).contains("o gitleaks encontrou um possível segredo");
+  }
+
+  /** O stage de um merge traz a resolução do conflito, que não está em nenhum dos dois lados. */
+  @Test
+  void blocksTheMergeWhoseConflictWasResolvedWithASecret() throws Exception {
+    git.conflictingMerge("nota.txt");
+    Files.writeString(
+        repo.resolve("nota.txt"), "aws_access_key_id = " + HookTestRepository.fakeAwsKey() + "\n");
+
+    Result commit = git.stageAndCommit("nota.txt");
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output()).contains("o gitleaks encontrou um possível segredo");
+    assertThat(git.lastCommitSubject()).isEqualTo("principal");
+  }
+
+  @Test
+  void blocksTheMergeWhoseConflictWasResolvedWithAForbiddenTerm() throws Exception {
+    git.conflictingMerge("nota.txt");
+    Files.writeString(repo.resolve("nota.txt"), "linha com " + term + "\n");
+
+    Result commit = git.stageAndCommit("nota.txt");
+
+    assertThat(commit.exitCode()).isNotZero();
+    assertThat(commit.output()).contains("termo proibido no conteúdo de nota.txt");
   }
 
   @Test
@@ -99,16 +125,5 @@ class PreCommitHookTest {
 
     assertThat(commit.exitCode()).isNotZero();
     assertThat(commit.output()).contains("defina OKEI_FORBIDDEN_TERMS_FILE");
-  }
-
-  /** Chave no formato de um access key id da AWS, gerada a cada execução. */
-  private static String fakeAwsKey() {
-    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    SecureRandom random = new SecureRandom();
-    StringBuilder key = new StringBuilder("AK").append("IA");
-    for (int i = 0; i < 16; i++) {
-      key.append(alphabet.charAt(random.nextInt(alphabet.length())));
-    }
-    return key.toString();
   }
 }

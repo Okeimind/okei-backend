@@ -92,8 +92,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
           echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
 
+      # O padrão do git log não mostra o diff de um merge, e um segredo escrito só na junção
+      # passaria. O --log-opts troca as opções do gitleaks: as três primeiras são as dele, e a
+      # última compara cada merge com o primeiro pai.
       - name: Gitleaks no histórico
-        run: gitleaks git --redact --no-banner --verbose .
+        run: >-
+          gitleaks git --redact --no-banner --verbose
+          --log-opts="--full-history --all --diff-filter=tuxdb --diff-merges=first-parent" .
 
       # O estresse do outbox roda no job outbox-stress. A exclusão fica só aqui: o verify local
       # continua rodando todas as classes.

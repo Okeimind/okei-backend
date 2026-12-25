@@ -10,6 +10,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.SecureRandom;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -109,6 +110,38 @@ final class HookTestRepository {
   Result stageAndCommit(String file) throws Exception {
     assertThat(run(List.of("git", "add", "--", file)).exitCode()).isZero();
     return run(List.of("git", "commit", "-m", "teste"));
+  }
+
+  /**
+   * Deixa o repositório no meio de um merge com conflito em {@code file}: cada lado escreveu a sua
+   * versão, com os commits "lado" e "principal", e falta resolver.
+   */
+  void conflictingMerge(String file) throws Exception {
+    assertThat(run(List.of("git", "checkout", "-q", "-b", "lado")).exitCode()).isZero();
+    writeAndCommit(file, "lado");
+    assertThat(run(List.of("git", "checkout", "-q", "main")).exitCode()).isZero();
+    writeAndCommit(file, "principal");
+    Result merge = run(List.of("git", "merge", "lado"));
+    assertThat(merge.exitCode()).as(merge.output()).isNotZero();
+    assertThat(repo.resolve(".git/MERGE_HEAD")).exists();
+  }
+
+  private void writeAndCommit(String file, String text) throws Exception {
+    Files.writeString(repo.resolve(file), text + "\n");
+    assertThat(run(List.of("git", "add", "--", file)).exitCode()).isZero();
+    Result commit = run(List.of("git", "commit", "-q", "-m", text));
+    assertThat(commit.exitCode()).as(commit.output()).isZero();
+  }
+
+  /** Chave no formato de um access key id da AWS, gerada a cada execução. */
+  static String fakeAwsKey() {
+    String alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+    SecureRandom random = new SecureRandom();
+    StringBuilder key = new StringBuilder("AK").append("IA");
+    for (int i = 0; i < 16; i++) {
+      key.append(alphabet.charAt(random.nextInt(alphabet.length())));
+    }
+    return key.toString();
   }
 
   String lastCommitSubject() throws Exception {
