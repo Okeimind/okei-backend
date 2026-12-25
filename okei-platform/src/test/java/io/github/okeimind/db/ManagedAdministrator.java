@@ -13,6 +13,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Future;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.slf4j.LoggerFactory;
@@ -31,6 +33,8 @@ final class ManagedAdministrator {
   static final String KEYSTORE_ATTRIBUTES = "NOSUPERUSER CREATEROLE";
 
   private static final String NAME = "okei_managed_admin";
+
+  private static final Pattern GRANT_OF_THE_HINT = Pattern.compile("runs: (GRANT [^;]+);");
 
   private final PostgreSQLContainer container;
   private final String password;
@@ -214,5 +218,14 @@ final class ManagedAdministrator {
       text.append(cause.getMessage()).append('\n');
     }
     return text.toString();
+  }
+
+  /** O {@code GRANT} que o {@code HINT} da recusa manda rodar, para o teste rodar esse mesmo. */
+  static String grantOfTheHint(Throwable failure) {
+    Matcher command = GRANT_OF_THE_HINT.matcher(messages(failure));
+    if (!command.find()) {
+      throw new AssertionError("a recusa não traz o comando: " + messages(failure));
+    }
+    return command.group(1);
   }
 }

@@ -2,6 +2,7 @@ package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.io.IOException;
 import java.nio.file.Files;
@@ -220,19 +221,32 @@ class ManagedAdminMigrationIT {
     assertThat(rolesWithAnAdmin()).isEmpty();
   }
 
-  /** Sem a concessão, a recusa nomeia todos os papéis em que ela falta, e nada fica gravado. */
+  /**
+   * Sem a concessão, a recusa nomeia todos os papéis em que ela falta, e nada fica gravado. O
+   * comando do {@code HINT}, rodado como veio, basta para a cadeia terminar.
+   */
   @Test
   void runtimeRolesWithoutAdminAreRefusedNamingAllOfThem() throws SQLException {
     rolesOfASuperuser();
 
-    assertThatThrownBy(() -> migrate(ONE))
-        .satisfies(failure ->
-            assertThat(ManagedAdministrator.messages(failure))
-                .contains(
-                    administrator.name()
-                        + " has no ADMIN OPTION on"
-                        + " app_api, app_worker, app_seal, app_validator, app_ops;"));
+    Throwable refusal = catchThrowable(() -> migrate(ONE));
+    assertThat(ManagedAdministrator.messages(refusal))
+        .contains(
+            administrator.name()
+                + " has no ADMIN OPTION on"
+                + " app_api, app_worker, app_seal, app_validator, app_ops;");
     assertThat(rolesWithASetting()).isEmpty();
+
+    String command = ManagedAdministrator.grantOfTheHint(refusal);
+    assertThat(command)
+        .isEqualTo(
+            "GRANT app_api, app_worker, app_seal, app_validator, app_ops TO "
+                + administrator.name()
+                + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+    administrator.superuser("postgres", command);
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+    assertThat(rolesWithASetting()).containsExactlyElementsOf(RUNTIME_ROLES);
   }
 
   /** Um papel só, criado por outro administrador, para a cadeia até a concessão. */

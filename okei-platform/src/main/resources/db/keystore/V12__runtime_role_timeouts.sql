@@ -74,7 +74,12 @@ BEGIN
   IF without_admin <> '{}' THEN
     RAISE EXCEPTION 'role % has no ADMIN OPTION on %; grant it before this migration',
       current_user, pg_catalog.array_to_string(without_admin, ', ')
-      USING HINT = 'have a superuser grant it WITH ADMIN TRUE, SET FALSE, INHERIT FALSE';
+      USING HINT = pg_catalog.format(
+        'a superuser or a role with ADMIN on them runs: GRANT %s TO %I'
+        ' WITH ADMIN TRUE, SET FALSE, INHERIT FALSE; see docs/dev/implantacao-das-migracoes.md',
+        pg_catalog.array_to_string(
+          ARRAY(SELECT pg_catalog.quote_ident(r) FROM pg_catalog.unnest(without_admin) AS r), ', '),
+        current_user);
   END IF;
 END
 $$;

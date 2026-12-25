@@ -2,6 +2,7 @@ package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.security.SecureRandom;
 import java.sql.Connection;
@@ -125,12 +126,10 @@ class OpsRoleMigrationIT {
     String database = databaseAtTheVersionBefore();
     superuser("postgres", "CREATE ROLE app_ops LOGIN");
 
-    assertThatThrownBy(() -> migrateAsAdministrator(database))
-        .satisfies(failure ->
-            assertThat(messages(failure)).contains(ADMIN + " has no ADMIN OPTION on app_ops;"));
+    Throwable refusal = catchThrowable(() -> migrateAsAdministrator(database));
+    assertThat(messages(refusal)).contains(ADMIN + " has no ADMIN OPTION on app_ops;");
 
-    superuser(
-        "postgres", "GRANT app_ops TO " + ADMIN + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+    superuser("postgres", ManagedAdministrator.grantOfTheHint(refusal));
     migrateAsAdministrator(database);
     assertThat(
             superuserQuery(

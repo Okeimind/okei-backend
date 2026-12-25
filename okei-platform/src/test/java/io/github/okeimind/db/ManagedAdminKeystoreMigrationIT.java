@@ -2,6 +2,7 @@ package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -247,37 +248,47 @@ class ManagedAdminKeystoreMigrationIT {
   void maintainerOfAnotherAdministratorIsRefusedUntilTheGrant() throws SQLException {
     administrator.superuser("postgres", "CREATE ROLE ks_maintainer LOGIN");
 
-    assertThatThrownBy(() -> migrate(ONE))
-        .satisfies(failure ->
-            assertThat(ManagedAdministrator.messages(failure))
-                .contains(administrator.name() + " has no ADMIN OPTION on ks_maintainer;"));
+    Throwable refusal = catchThrowable(() -> migrate(ONE));
+    assertThat(ManagedAdministrator.messages(refusal))
+        .contains(administrator.name() + " has no ADMIN OPTION on ks_maintainer;");
+    String command = ManagedAdministrator.grantOfTheHint(refusal);
+    assertThat(command).isEqualTo(adminOver("ks_maintainer"));
 
-    administrator.superuser("postgres", adminOver("ks_maintainer"));
+    administrator.superuser("postgres", command);
     migrate(ONE);
     assertThat(pendingMigrations(ONE)).isZero();
   }
 
   /**
-   * O {@code ks_app} de outro administrador para já na migração antiga que grava os ajustes dele,
-   * com a mensagem do PostgreSQL. Quem perde a concessão depois dela recebe a recusa com o nome.
+   * O {@code ks_app} de outro administrador para já na migração antiga que grava os primeiros
+   * ajustes dele, com a mensagem do PostgreSQL. O comando do guia destrava a cadeia inteira.
    */
   @Test
-  void applicationRoleOfAnotherAdministratorIsRefusedUntilTheGrant() throws SQLException {
+  void applicationRoleOfAnotherAdministratorStopsAtItsFirstSettingsUntilTheGrant()
+      throws SQLException {
     administrator.superuser("postgres", "CREATE ROLE ks_app LOGIN");
     assertThatThrownBy(() -> migrate(ONE))
         .satisfies(failure ->
             assertThat(ManagedAdministrator.messages(failure))
                 .contains("permission denied to alter role"));
+    assertThat(appliedVersions(ONE)).endsWith("4");
 
     administrator.superuser("postgres", adminOver("ks_app"));
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  /** Quem perde a concessão depois dos primeiros ajustes recebe a recusa com o nome e o comando. */
+  @Test
+  void applicationRoleWhoseGrantWasRevokedIsRefusedNamingIt() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_app LOGIN", adminOver("ks_app"));
     administrator.flyway(ONE, LOCATION).target(BEFORE_THE_TIMEOUTS).load().migrate();
     administrator.superuser("postgres", "REVOKE ks_app FROM " + administrator.name());
-    assertThatThrownBy(() -> migrate(ONE))
-        .satisfies(failure ->
-            assertThat(ManagedAdministrator.messages(failure))
-                .contains(administrator.name() + " has no ADMIN OPTION on ks_app;"));
+    Throwable refusal = catchThrowable(() -> migrate(ONE));
+    assertThat(ManagedAdministrator.messages(refusal))
+        .contains(administrator.name() + " has no ADMIN OPTION on ks_app;");
 
-    administrator.superuser("postgres", adminOver("ks_app"));
+    administrator.superuser("postgres", ManagedAdministrator.grantOfTheHint(refusal));
     migrate(ONE);
     assertThat(pendingMigrations(ONE)).isZero();
   }
