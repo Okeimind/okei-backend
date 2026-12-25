@@ -15,6 +15,7 @@ import io.github.okeimind.shared.adapters.tsa.TsaProperties;
 import io.github.okeimind.shared.adapters.tsa.TsaTimestampAdapter;
 import io.github.okeimind.shared.adapters.worm.LocalWormAdapter;
 import io.github.okeimind.shared.adapters.worm.VersionAppendingWorm;
+import io.github.okeimind.shared.outbound.TestOutbound;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.io.UncheckedIOException;
@@ -80,13 +81,15 @@ public final class AnchorRig implements AutoCloseable {
                 Duration.ofMinutes(5),
                 Duration.ofSeconds(5),
                 Duration.ofSeconds(10),
+                32,
+                128,
                 DataSize.ofKilobytes(256),
                 Duration.ofMinutes(10),
                 endpoint(productionTsa, pki.anchorOf(pki.production)),
                 endpoint(sandboxTsa, pki.anchorOf(pki.sandbox))),
             db.clock,
             new SimpleMeterRegistry(),
-            true);
+            TestOutbound.localMode().build());
     worker = workerPool(4);
     worm = newLocalWorm();
     stamps = StoredTimestampVerifier.of(timestamps);

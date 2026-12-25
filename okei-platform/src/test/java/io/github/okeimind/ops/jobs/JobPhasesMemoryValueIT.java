@@ -3,12 +3,6 @@ package io.github.okeimind.ops.jobs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowable;
 
-import ch.qos.logback.classic.Level;
-import ch.qos.logback.classic.Logger;
-import ch.qos.logback.classic.LoggerContext;
-import ch.qos.logback.classic.spi.ILoggingEvent;
-import ch.qos.logback.classic.spi.ThrowableProxyUtil;
-import ch.qos.logback.core.AppenderBase;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.EphemeralValue;
@@ -34,7 +28,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Base64;
 import java.util.HexFormat;
 import java.util.List;
@@ -55,7 +48,6 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
-import org.slf4j.LoggerFactory;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -512,65 +504,6 @@ class JobPhasesMemoryValueIT {
       String content = String.valueOf(field.get(handler));
       for (String value : values) {
         assertThat(content).as(field.getName()).doesNotContain(value);
-      }
-    }
-  }
-
-  /**
-   * Todos os eventos de log em {@code DEBUG}, com a mensagem, os argumentos e a exceção, sem passar
-   * pelo encoder da aplicação, que mascara e tira mensagens de exceção.
-   */
-  private static final class DebugLogs implements AutoCloseable {
-
-    private static final List<String> LOGGERS =
-        List.of(
-            "io.github.okeimind", "org.springframework.jdbc", "org.springframework.transaction");
-
-    private final List<String> events = new CopyOnWriteArrayList<>();
-    private final List<Logger> loggers = new ArrayList<>();
-    private final List<Level> levels = new ArrayList<>();
-    private final Logger root;
-    private final AppenderBase<ILoggingEvent> appender =
-        new AppenderBase<>() {
-          @Override
-          protected void append(ILoggingEvent event) {
-            StringBuilder text = new StringBuilder(event.getFormattedMessage());
-            text.append(' ').append(event.getMDCPropertyMap());
-            text.append(' ').append(Arrays.toString(event.getArgumentArray()));
-            if (event.getThrowableProxy() != null) {
-              text.append(' ').append(ThrowableProxyUtil.asString(event.getThrowableProxy()));
-            }
-            events.add(text.toString());
-          }
-        };
-
-    private DebugLogs(LoggerContext context) {
-      root = context.getLogger(Logger.ROOT_LOGGER_NAME);
-      for (String name : LOGGERS) {
-        Logger logger = context.getLogger(name);
-        loggers.add(logger);
-        levels.add(logger.getLevel());
-        logger.setLevel(Level.DEBUG);
-      }
-      appender.setContext(context);
-      appender.start();
-      root.addAppender(appender);
-    }
-
-    static DebugLogs start() {
-      return new DebugLogs((LoggerContext) LoggerFactory.getILoggerFactory());
-    }
-
-    List<String> events() {
-      return List.copyOf(events);
-    }
-
-    @Override
-    public void close() {
-      root.detachAppender(appender);
-      appender.stop();
-      for (int index = 0; index < loggers.size(); index++) {
-        loggers.get(index).setLevel(levels.get(index));
       }
     }
   }
