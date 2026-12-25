@@ -28,8 +28,9 @@ import org.junit.jupiter.api.Test;
  * ArchitectureTest} não enxerga.
  *
  * <p>Única exceção do contexto: a classe da trava do agendador põe a transação dela em UTC, com o
- * texto exato de {@link #LOCK_TIME_ZONE}, uma vez. Outro valor, outra classe, uma repetição ou
- * outro comando na mesma string continuam reprovando.
+ * texto exato de {@link #LOCK_TIME_ZONE} na própria chamada que o executa, uma vez. Outro valor,
+ * outra classe, uma repetição, outro comando na mesma string ou o texto alterado antes de executar
+ * continuam reprovando.
  *
  * <p>Localização da credencial de API: só o módulo {@code iam} chama a função {@code
  * resolve_credential}.
@@ -158,9 +159,18 @@ class TenantSqlScanTest {
 
     assertThat(lockBait("followed", ".java")).containsExactly(source);
     assertThat(lockBait("followed", ".class")).containsExactly(compiled);
+    assertThat(lockBait("concatenated", ".java")).containsExactly(source);
     assertThat(lockBait("concatenated", ".class")).containsExactly(compiled);
 
+    assertThat(lockBait("followedbyreset", ".java")).containsExactly(source);
+    assertThat(lockBait("followedbyreset", ".class")).containsExactly(compiled);
+
     assertThat(lockBait("repeated", ".java")).containsExactly(source);
+
+    // O texto alterado em execução não aparece na classe compilada: só o fonte o acusa.
+    for (String altered : List.of("replaced", "variable", "readbyanother")) {
+      assertThat(lockBait(altered, ".java")).as(altered).containsExactly(source);
+    }
   }
 
   private static List<String> lockBait(String name, String extension) throws IOException {
@@ -287,9 +297,10 @@ class TenantSqlScanTest {
   }
 
   /**
-   * O texto do arquivo sem o fuso da trava, se for o arquivo dela e o texto aparecer uma vez só. A
-   * string precisa ser exatamente aquela: no fonte, entre as aspas; na classe, a constante com o
-   * tamanho dela, que muda se o compilador juntar outro trecho.
+   * O texto do arquivo da trava sem o primeiro uso do fuso; o que sobrar passa pela varredura. No
+   * fonte vale só a chamada inteira, porque a string solta pode virar outro comando antes de
+   * executar. Na classe vale a constante com o tamanho dela, que muda se o compilador juntar outro
+   * trecho.
    */
   private static String withoutTheLockTimeZone(String file, String text) {
     if (!LOCK_FILES.contains(file)) {
@@ -297,13 +308,12 @@ class TenantSqlScanTest {
     }
     String literal =
         file.endsWith(".java")
-            ? '"' + LOCK_TIME_ZONE + '"'
+            ? " statement.execute(\"" + LOCK_TIME_ZONE + "\");"
             : "\1\0" + (char) LOCK_TIME_ZONE.length() + LOCK_TIME_ZONE;
     int found = text.indexOf(literal);
-    if (found < 0 || text.indexOf(literal, found + 1) >= 0) {
-      return text;
-    }
-    return text.substring(0, found) + ' ' + text.substring(found + literal.length());
+    return found < 0
+        ? text
+        : text.substring(0, found) + ' ' + text.substring(found + literal.length());
   }
 
   private static List<String> scan(

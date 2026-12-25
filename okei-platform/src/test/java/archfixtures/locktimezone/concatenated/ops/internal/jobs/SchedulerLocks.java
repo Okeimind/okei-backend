@@ -3,7 +3,7 @@ package archfixtures.locktimezone.concatenated.ops.internal.jobs;
 import java.sql.SQLException;
 import java.sql.Statement;
 
-/** Isca: outro comando concatenado ao texto permitido; só a classe compilada mostra. */
+/** Isca: outro comando concatenado ao texto permitido, que o compilador junta. */
 public final class SchedulerLocks {
 
   private SchedulerLocks() {}
