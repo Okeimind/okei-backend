@@ -7,12 +7,14 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.okeimind.HookTestRepository.Result;
 import io.github.okeimind.shared.LocalCredentialsCheck;
 import io.github.okeimind.shared.MissingLocalCredentialsException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
@@ -447,18 +449,17 @@ class LocalEnvironmentCredentialsTest {
       command.addAll(List.of("register-operator", "--bootstrap", "--name", "Teste"));
     }
     ProcessBuilder builder = new ProcessBuilder(command).directory(empty.toFile());
-    builder.redirectErrorStream(true);
     builder.environment().keySet().removeIf(name -> name.startsWith("OKEI_"));
     builder.environment().put("OKEI_ENVIRONMENT", "local");
     builder
         .environment()
         .put("SPRING_PROFILES_ACTIVE", role.equals("ops") ? "local" : "local," + role);
 
-    Process process = builder.start();
-    String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+    // Sobe a aplicação de verdade, que numa máquina cheia demora mais que um script
+    Result start = CappedCommand.run(builder, Duration.ofSeconds(120));
 
-    assertThat(process.waitFor()).isNotZero();
-    assertThat(output)
+    assertThat(start.exitCode()).isNotZero();
+    assertThat(start.output())
         .contains(
             // A ferramenta de operação repete o motivo na linha de erro dela, fora do log
             (role.equals("ops") ? "erro: startup_failed (" : "")
