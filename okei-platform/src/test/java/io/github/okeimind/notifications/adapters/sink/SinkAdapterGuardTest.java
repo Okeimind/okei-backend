@@ -20,12 +20,15 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.FactoryBean;
 import org.springframework.beans.factory.support.RootBeanDefinition;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Configuration;
 import org.springframework.context.support.GenericApplicationContext;
 
 /**
@@ -236,9 +239,8 @@ class SinkAdapterGuardTest {
 
   // Provedor real
 
-  /** Duplo marcado como adaptador de provedor. Não chama ninguém. */
-  @ProviderAdapter
-  static final class FakeProvider implements NotificationPort {
+  /** Duplo de adaptador de provedor. Não chama ninguém. */
+  abstract static class ProviderDouble implements NotificationPort {
 
     @Override
     public NotificationChannel channel() {
@@ -259,6 +261,99 @@ class SinkAdapterGuardTest {
     public Accepted send(NotificationRequest request) {
       throw new AssertionError("not called");
     }
+  }
+
+  @ProviderAdapter
+  static final class FakeProvider extends ProviderDouble {}
+
+  static final class UnmarkedProvider extends ProviderDouble {}
+
+  /** O método devolve a interface: antes de o bean existir, a anotação não aparece. */
+  @Configuration(proxyBeanMethods = false)
+  static class MarkedBehindTheInterface {
+
+    @Bean
+    NotificationPort hidden() {
+      return new FakeProvider();
+    }
+  }
+
+  @Configuration(proxyBeanMethods = false)
+  static class UnmarkedBehindTheInterface {
+
+    @Bean
+    NotificationPort hidden() {
+      return new UnmarkedProvider();
+    }
+  }
+
+  @Configuration(proxyBeanMethods = false)
+  static class BehindAFactory {
+
+    @Bean
+    FactoryBean<NotificationPort> hidden() {
+      return new FactoryBean<>() {
+        @Override
+        public NotificationPort getObject() {
+          return new FakeProvider();
+        }
+
+        @Override
+        public Class<?> getObjectType() {
+          return NotificationPort.class;
+        }
+      };
+    }
+  }
+
+  /** Quem usa a porta, como o tratador do envio. O produto da fábrica só nasce quando pedido. */
+  record PortUser(NotificationPort port) {}
+
+  @ParameterizedTest(name = "{2}, perfis {0}, okei.environment={1}")
+  @CsvSource({
+    "worker, integration, MarkedBehindTheInterface",
+    "worker, integration, UnmarkedBehindTheInterface",
+    "worker, integration, BehindAFactory",
+    "'worker,local', local, MarkedBehindTheInterface",
+    "'worker,local', local, UnmarkedBehindTheInterface",
+    "'worker,local', local, BehindAFactory",
+    "'worker,test', test, MarkedBehindTheInterface",
+    "'worker,test', test, UnmarkedBehindTheInterface",
+    "'worker,test', test, BehindAFactory"
+  })
+  void portThatIsNotASinkIsRefusedByItsClass(
+      String profiles, String environment, String configuration) {
+    context(profiles, "okei.environment=" + environment)
+        .withUserConfiguration(configuration(configuration))
+        .withBean(PortUser.class)
+        .run(started ->
+            assertThat(started.getStartupFailure())
+                .hasRootCauseMessage(
+                    "Refusing to start: notification port [hidden] is not a sink, and only the"
+                        + " sinks are accepted when okei.environment is integration, local or"
+                        + " test."));
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {"MarkedBehindTheInterface", "UnmarkedBehindTheInterface", "BehindAFactory"})
+  void portThatIsNotASinkIsAcceptedInProduction(String configuration) {
+    context("worker", "okei.environment=production")
+        .withUserConfiguration(configuration(configuration))
+        .withBean(PortUser.class)
+        .run(started -> {
+          assertThat(started).hasNotFailed();
+          assertThat(started.getBean(PortUser.class).port()).isInstanceOf(ProviderDouble.class);
+        });
+  }
+
+  private static Class<?> configuration(String name) {
+    return switch (name) {
+      case "MarkedBehindTheInterface" -> MarkedBehindTheInterface.class;
+      case "UnmarkedBehindTheInterface" -> UnmarkedBehindTheInterface.class;
+      case "BehindAFactory" -> BehindAFactory.class;
+      default -> throw new IllegalArgumentException(name);
+    };
   }
 
   @ParameterizedTest(name = "perfis {0}, okei.environment={1}")

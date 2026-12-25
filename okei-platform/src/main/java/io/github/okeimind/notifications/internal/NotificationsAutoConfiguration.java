@@ -7,7 +7,7 @@ import org.springframework.context.annotation.Bean;
 @AutoConfiguration
 public class NotificationsAutoConfiguration {
 
-  /** Estático porque é {@code BeanFactoryPostProcessor} e roda antes dos outros beans. */
+  /** Estático porque processa a fábrica e os outros beans, e roda antes deles. */
   @Bean
   static NotificationEnvironment notificationEnvironment() {
     return new NotificationEnvironment();

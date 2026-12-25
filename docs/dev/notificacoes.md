@@ -107,4 +107,4 @@ Valem em todos os papéis. A mensagem nomeia a propriedade ou o bean e não repe
 | `integration` | Recusado | Sobe | Recusado |
 | Qualquer outro, ou ausente | Recusado | Recusado | Aceito |
 
-O adaptador de provedor real leva `@ProviderAdapter`, a anotação que a guarda procura.
+O adaptador de provedor real leva `@ProviderAdapter`, a anotação que a guarda procura antes de criar os beans. O método `@Bean` que devolve `NotificationPort` esconde a anotação; por isso, em `local`, `test` e `integration`, a guarda confere também a classe de cada porta na criação do bean e recusa toda porta que não é um dos sinks, com ou sem a anotação.

@@ -117,7 +117,9 @@ class NotificationDocsTest {
         .contains("| `local`, `test` | Sobe | Aceita, mas quem sobe é o sink local | Recusado |")
         .contains("| `integration` | Recusado | Sobe | Recusado |")
         .contains("| Qualquer outro, ou ausente | Recusado | Recusado | Aceito |")
-        .contains("não repete o valor", "`@ProviderAdapter`");
+        .contains("não repete o valor", "`@ProviderAdapter`")
+        .contains("devolve `NotificationPort` esconde a anotação")
+        .contains("recusa toda porta que não é um dos sinks, com ou sem a anotação");
   }
 
   @Test
