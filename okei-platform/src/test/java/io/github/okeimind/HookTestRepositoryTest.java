@@ -105,6 +105,54 @@ class HookTestRepositoryTest {
             "O comando não começou: [" + MISSING + ", argumento]: No such file");
   }
 
+  /** Sem o locale do ambiente, o perl avisa na mesma saída, antes de o comando começar. */
+  @Test
+  void aWarningFromPerlDoesNotHideTheCommandThatDoesNotStart() throws Exception {
+    assertThat(CappedCommand.run(withoutLocale("echo", "saída")).output())
+        .startsWith("perl: warning")
+        .endsWith("saída\n");
+
+    assertThatThrownBy(() -> CappedCommand.run(withoutLocale(MISSING, "argumento")))
+        .isInstanceOf(IOException.class)
+        .hasMessageStartingWith(
+            "O comando não começou: [" + MISSING + ", argumento]: No such file");
+  }
+
+  @Test
+  void theSameBuilderRunsAgain() throws Exception {
+    List<String> command = List.of("echo", "saída");
+    ProcessBuilder builder = new ProcessBuilder(command);
+
+    for (int i = 0; i < 2; i++) {
+      assertThat(CappedCommand.run(builder, CEILING))
+          .isEqualTo(new CappedCommand.Result(0, "saída\n"));
+      assertThat(builder.command()).isEqualTo(command);
+    }
+  }
+
+  /** O comando também volta ao builder quando nem o líder começa. */
+  @Test
+  void theBuilderKeepsItsCommandWhenTheLeaderDoesNotStart() {
+    List<String> command = List.of("echo", "saída");
+    ProcessBuilder builder =
+        new ProcessBuilder(command).directory(outside.resolve("ausente").toFile());
+
+    assertThatThrownBy(() -> CappedCommand.run(builder)).isInstanceOf(IOException.class);
+
+    assertThat(builder.command()).isEqualTo(command);
+  }
+
+  private static ProcessBuilder withoutLocale(String... command) {
+    ProcessBuilder builder = new ProcessBuilder(command);
+    builder
+        .environment()
+        .keySet()
+        .removeIf(name -> name.equals("LC_ALL") || name.equals("PERL_BADLANG"));
+    builder.environment().put("LANG", "xx_YY.UTF-8");
+    builder.environment().put("LC_CTYPE", "xx_YY.UTF-8");
+    return builder;
+  }
+
   /** Faz um commit que passa pelo hook dado e confere que o teto o encerrou. */
   private HookTestRepository assertEndedAtTheCeiling(String hook, String output) throws Exception {
     HookTestRepository git = HookTestRepository.create(repo, outside);

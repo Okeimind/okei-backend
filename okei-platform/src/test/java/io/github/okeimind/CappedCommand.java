@@ -34,7 +34,7 @@ public final class CappedCommand {
    * <p>O líder fecha a saída quando o comando termina e só sai quando o teste fecha a entrada dele.
    * Enquanto ele vive, o sistema não dá o número do grupo a outro processo.
    *
-   * <p>O primeiro argumento é a marca que abre a saída quando o comando não chega a começar.
+   * <p>O primeiro argumento é a marca que vai para a saída quando o comando não chega a começar.
    */
   private static final String LEADER =
       """
@@ -62,13 +62,20 @@ public final class CappedCommand {
   }
 
   public static Result run(ProcessBuilder builder, Duration ceiling) throws Exception {
-    List<String> command = List.copyOf(builder.command());
+    List<String> original = builder.command();
+    List<String> command = List.copyOf(original);
     String notStarted = UUID.randomUUID() + " ";
     List<String> led = new ArrayList<>(List.of("perl", "-e", LEADER, "--", notStarted));
     led.addAll(command);
     builder.command(led).redirectErrorStream(true);
 
-    Process leader = builder.start();
+    Process leader;
+    try {
+      leader = builder.start();
+    } finally {
+      // Sem isso, quem rodasse o mesmo builder de novo poria um líder dentro do outro
+      builder.command(original);
+    }
     // A leitura só termina quando o último processo com a saída aberta sai, então fica em outra
     // thread, e o teto conta desde o início
     ByteArrayOutputStream output = new ByteArrayOutputStream();
@@ -86,10 +93,13 @@ public final class CappedCommand {
       fail("O comando fechou a saída e não terminou: " + command);
     }
     Result result = new Result(leader.exitValue(), output.toString(StandardCharsets.UTF_8));
-    if (result.output().startsWith(notStarted)) {
+    // O perl pode avisar antes da marca, como na máquina sem o locale do ambiente
+    int failure = result.output().indexOf(notStarted);
+    if (failure >= 0) {
       throw new IOException(
           "O comando não começou: %s: %s"
-              .formatted(command, result.output().substring(notStarted.length()).strip()));
+              .formatted(
+                  command, result.output().substring(failure + notStarted.length()).strip()));
     }
     return result;
   }
