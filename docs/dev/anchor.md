@@ -205,7 +205,7 @@ Antes da primeira conclusão conhecida a série não existe, e ela nunca vale ze
 
 O alerta sobre essas séries é o `security_control_stale`, com os rótulos `control` e `environment`. Ele é avaliado no monitoramento, fora deste código, e ainda não está configurado. A regra é:
 
-- dispara quando a idade da última conclusão passa do teto do controle mais a margem: 1 h 15 min para o checkpoint, 26 h para a conferência e o verificador, 24 h para a reescrita e o ciclo de WAL;
+- dispara quando a idade da última conclusão passa do teto do controle mais a margem: 1 h 15 min para o checkpoint, 27 h para a conferência e o verificador, 24 h para a reescrita e o ciclo de WAL;
 - a idade é a da conclusão gravada, que atravessa o reinício. Só o controle que nunca concluiu fica sem série, e nesse caso a regra usa no lugar a idade da subida do processo, pelo `process.start.time` que o Micrometer já publica;
 - a ausência por mais de 15 min só conta na série da subida do `worker`, que mostra se ele está vivo. A da conferência e a do verificador saem do banco na subida e só faltam até a primeira conclusão deles;
 - o reinício em laço, que nunca deixaria a idade da subida crescer, é o `worker_restart_loop`: mais de 3 mudanças do `process.start.time` do `worker` em 1 h.

@@ -387,7 +387,7 @@ class AnchorDocsTest {
     assertThat(controls)
         .contains("`security_control_stale`", "`control`", "`environment`", "fora do `worker`")
         .contains("`process.start.time`", "`worker_restart_loop`", "mais de 3 mudanças")
-        .contains("1 h 15 min para o checkpoint", "26 h para a conferência e o verificador")
+        .contains("1 h 15 min para o checkpoint", "27 h para a conferência e o verificador")
         .contains("24 h para a reescrita e o ciclo de WAL", "mais de 15 min")
         .contains("nunca vale zero", "ainda não está configurado", "o maior valor entre elas")
         .contains("`anchor_gap`", "`keystore_wal_cycle_overdue`", "continuam como estão")
