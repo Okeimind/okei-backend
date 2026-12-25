@@ -47,6 +47,7 @@ final class SignRequestHandler {
       requestId = recorder.record(request);
     } catch (RuntimeException e) {
       events.refused(SignerEvents.Reason.LOG_WRITE_FAILED, request);
+      LostClass.rethrow(e);
       return SignResponse.refused(SignResult.UNAVAILABLE);
     }
     try {
@@ -56,6 +57,7 @@ final class SignRequestHandler {
       return response;
     } catch (RuntimeException e) {
       events.failedAfterRecord(requestId, request);
+      LostClass.rethrow(e);
       return SignResponse.refused(SignResult.UNAVAILABLE);
     }
   }

@@ -28,6 +28,12 @@ final class SignerProcess implements AutoCloseable {
 
   final SignerRig rig;
   final Path reachable;
+
+  /** Teto de descritores do processo; zero não muda o do sistema. */
+  int descriptors;
+
+  final List<String> jvmOptions = new ArrayList<>();
+
   private final Path materialDirectory;
   private final List<Process> started = new ArrayList<>();
 
@@ -72,7 +78,13 @@ final class SignerProcess implements AutoCloseable {
   /** Sobe {@code main} com o classpath de runtime do módulo e as entradas a mais dadas. */
   Process launch(String output, String main, String... classpath) throws IOException {
     List<String> command = new ArrayList<>();
+    if (descriptors > 0) {
+      // O exec mantém o PID, e o teto vale para o processo que fica no lugar do sh.
+      command.addAll(
+          List.of("/bin/sh", "-c", "ulimit -n " + descriptors + " && exec \"$@\"", "sh"));
+    }
     command.add(Path.of(System.getProperty("java.home"), "bin", "java").toString());
+    command.addAll(jvmOptions);
     command.add("-Djava.io.tmpdir=" + reachable.resolve("tmp"));
     rig.properties.forEach((name, value) -> command.add("-D" + name + "=" + value));
     List<String> entries = new ArrayList<>(List.of(classpath));

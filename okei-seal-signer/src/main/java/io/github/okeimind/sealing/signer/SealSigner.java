@@ -14,8 +14,8 @@ import java.util.function.UnaryOperator;
 /**
  * Uma instância do assinante, de um ambiente só. A subida confere tudo antes de abrir a porta, na
  * ordem: modo local, limites, blocos do {@code seal}, adaptadores, âncoras, material do canal,
- * pacote do PFX e cadeia do certificado de selo. Qualquer recusa sai como {@link
- * StartupRefusedException} e nada fica escutando.
+ * pacote do PFX, cadeia do certificado de selo e o {@link StartupRehearsal}. Qualquer recusa sai
+ * como {@link StartupRefusedException} e nada fica escutando.
  *
  * <p>O KMS é chamado uma vez, na abertura do pacote. Depois dela, uma falha do KMS não afeta as
  * assinaturas.
@@ -82,6 +82,7 @@ public final class SealSigner implements AutoCloseable {
     InetSocketAddress address = address(properties);
     SealKey key = openKey(properties, environment, keys, parts.opener());
     anchors.requireAccepted(key.chain(), clock.instant());
+    StartupRehearsal.oncePerJvm();
 
     SignerEvents events = new SignerEvents(environment);
     SignatureRecorder recorder =
@@ -158,12 +159,9 @@ public final class SealSigner implements AutoCloseable {
     return server.address();
   }
 
-  /** Roda a ação se o processo deixar de aceitar conexões sem {@link #close}. */
-  void whenAcceptingStops(Runnable action) {
-    server.whenAcceptingStops(() -> {
-      events.stoppedAccepting();
-      action.run();
-    });
+  /** Só volta se a instância não tiver mais como atender; depois de {@link #close}, nunca. */
+  void awaitFailure() {
+    events.failed(server.awaitFailure());
   }
 
   @Override

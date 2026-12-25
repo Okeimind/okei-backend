@@ -2,7 +2,9 @@ package io.github.okeimind.sealing.signer;
 
 import io.github.okeimind.sealing.protocol.SealEnvironment;
 import io.github.okeimind.sealing.protocol.SignRequest;
+import java.util.EnumMap;
 import java.util.Map;
+import java.util.ResourceBundle;
 import java.util.UUID;
 import java.util.concurrent.atomic.LongAdder;
 
@@ -34,14 +36,50 @@ final class SignerEvents {
 
   static final String LOGGER_NAME = "io.github.okeimind.sealing.signer";
 
-  private final System.Logger logger = System.getLogger(LOGGER_NAME);
+  private final System.Logger logger;
   private final SealEnvironment environment;
   private final Map<HandshakeRefusal, LongAdder> refusedHandshakes;
 
   SignerEvents(SealEnvironment environment) {
-    this.environment = environment;
     // Já na subida: carregar o JMX demora, e a primeira recusa não pode esperar por isso.
-    this.refusedHandshakes = HandshakeMetrics.counters(environment);
+    this(environment, System.getLogger(LOGGER_NAME), HandshakeMetrics.counters(environment));
+  }
+
+  private SignerEvents(
+      SealEnvironment environment,
+      System.Logger logger,
+      Map<HandshakeRefusal, LongAdder> refusedHandshakes) {
+    this.environment = environment;
+    this.logger = logger;
+    this.refusedHandshakes = refusedHandshakes;
+  }
+
+  /** Sem linha nem contador, para o que não é atendimento. */
+  static SignerEvents silent(SealEnvironment environment) {
+    Map<HandshakeRefusal, LongAdder> unread = new EnumMap<>(HandshakeRefusal.class);
+    for (HandshakeRefusal reason : HandshakeRefusal.values()) {
+      unread.put(reason, new LongAdder());
+    }
+    return new SignerEvents(environment, new Silence(), unread);
+  }
+
+  private static final class Silence implements System.Logger {
+
+    @Override
+    public String getName() {
+      return LOGGER_NAME;
+    }
+
+    @Override
+    public boolean isLoggable(Level level) {
+      return false;
+    }
+
+    @Override
+    public void log(Level level, ResourceBundle bundle, String message, Throwable thrown) {}
+
+    @Override
+    public void log(Level level, ResourceBundle bundle, String format, Object... values) {}
   }
 
   void ready(int port) {
@@ -52,8 +90,8 @@ final class SignerEvents {
     logger.log(System.Logger.Level.INFO, line("signer_stopped"));
   }
 
-  void stoppedAccepting() {
-    logger.log(System.Logger.Level.ERROR, line("accept_loop_ended"));
+  void failed(SealSignerServer.Failure failure) {
+    logger.log(System.Logger.Level.ERROR, line(failure.event()));
   }
 
   void signed(UUID requestId, SignRequest request) {

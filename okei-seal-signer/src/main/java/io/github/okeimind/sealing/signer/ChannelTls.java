@@ -45,7 +45,7 @@ final class ChannelTls {
   static final String KEY_STORE_PASSWORD_FILE = "okei.signer.channel.key-store-password-file";
   static final String CA_FILE = "okei.signer.channel.ca-file";
 
-  private static final String[] PROTOCOLS = {"TLSv1.3", "TLSv1.2"};
+  static final List<String> PROTOCOLS = List.of("TLSv1.3", "TLSv1.2");
   private static final int MAX_PASSWORD_BYTES = 1024;
 
   private final KeyManager[] ownIdentity;
@@ -74,15 +74,20 @@ final class ChannelTls {
       KeyStore keyStore = KeyStore.getInstance("PKCS12");
       keyStore.load(in, password);
       requireOwnIdentity(keyStore, ChannelIdentity.signer(environment));
-      KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
-      factory.init(keyStore, password);
-      return new ChannelTls(
-          factory.getKeyManagers(), cas.getFirst(), ChannelIdentity.seal(environment), clock);
+      return of(cas.getFirst(), environment, clock, keyStore, password);
     } catch (IOException | GeneralSecurityException e) {
       throw new StartupRefusedException(KEY_STORE_FILE + " could not be opened");
     } finally {
       Arrays.fill(password, '\0');
     }
+  }
+
+  static ChannelTls of(
+      X509Certificate ca, SealEnvironment environment, Clock clock, KeyStore own, char[] password)
+      throws GeneralSecurityException {
+    KeyManagerFactory factory = KeyManagerFactory.getInstance("PKIX");
+    factory.init(own, password);
+    return new ChannelTls(factory.getKeyManagers(), ca, ChannelIdentity.seal(environment), clock);
   }
 
   /** O validador do JDK não confere a validade da âncora, então ela é vista aqui. */
@@ -143,7 +148,7 @@ final class ChannelTls {
     SSLSocket socket =
         (SSLSocket) context.getSocketFactory().createSocket(accepted, (InputStream) null, true);
     SSLParameters parameters = socket.getSSLParameters();
-    parameters.setProtocols(PROTOCOLS);
+    parameters.setProtocols(PROTOCOLS.toArray(String[]::new));
     parameters.setNeedClientAuth(true);
     socket.setSSLParameters(parameters);
     return socket;

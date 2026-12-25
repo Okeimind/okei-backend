@@ -60,7 +60,7 @@ final class SealSignerServer implements AutoCloseable {
   private final Semaphore requests;
   private final Set<Socket> open = ConcurrentHashMap.newKeySet();
   private final Connector connector;
-  private final CompletableFuture<Void> stoppedAccepting = new CompletableFuture<>();
+  private final CompletableFuture<Failure> failure = new CompletableFuture<>();
   private final ScheduledThreadPoolExecutor deadlines =
       new ScheduledThreadPoolExecutor(
           1, Thread.ofPlatform().daemon().name("seal-signer-deadline").factory());
@@ -133,9 +133,37 @@ final class SealSignerServer implements AutoCloseable {
     }
   }
 
-  /** Roda a ação se o laço de aceitação acabar sem {@link #close}, mesmo que já tenha acabado. */
-  void whenAcceptingStops(Runnable action) {
-    stoppedAccepting.thenRun(action);
+  /** Por que o servidor não tem mais como atender, sem que alguém o tenha parado. */
+  enum Failure {
+    /** O laço de aceitação acabou. */
+    ACCEPT_LOOP("accept_loop_ended"),
+    /** A JVM não carregou uma classe, e ela não tenta de novo. */
+    CLASS_LOADING("class_loading_failed");
+
+    private final String event;
+
+    Failure(String event) {
+      this.event = event;
+    }
+
+    String event() {
+      return event;
+    }
+  }
+
+  boolean failed() {
+    return failure.isDone();
+  }
+
+  /** Só volta se o servidor falhar; depois de {@link #close}, nunca. */
+  Failure awaitFailure() {
+    return failure.join();
+  }
+
+  void noticeLostClass(Throwable e) {
+    if (LostClass.in(e).isPresent()) {
+      failure.complete(Failure.CLASS_LOADING);
+    }
   }
 
   InetSocketAddress address() {
@@ -150,6 +178,7 @@ final class SealSignerServer implements AutoCloseable {
         } catch (Throwable e) {
           // Também Error, como a falta de threads do sistema: perde-se a conexão, e não o laço.
           if (!listener.isClosed()) {
+            noticeLostClass(e);
             report(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
             LockSupport.parkNanos(PAUSE_AFTER_FAILURE_NANOS);
           }
@@ -157,17 +186,18 @@ final class SealSignerServer implements AutoCloseable {
       }
     } finally {
       if (!closing) {
-        stoppedAccepting.complete(null);
+        failure.complete(Failure.ACCEPT_LOOP);
       }
     }
   }
 
   /** O log também pode falhar quando falta memória, e isso não derruba quem chama. */
-  private static void report(Runnable line) {
+  private void report(Runnable line) {
     try {
       line.run();
     } catch (Throwable e) {
       // Sem onde registrar.
+      noticeLostClass(e);
     }
   }
 
@@ -217,6 +247,7 @@ final class SealSignerServer implements AutoCloseable {
           serve(channel.get());
         }
       } catch (Throwable e) {
+        noticeLostClass(e);
         report(() -> events.refused(SignerEvents.Reason.INTERNAL_ERROR));
       } finally {
         release();
@@ -233,10 +264,12 @@ final class SealSignerServer implements AutoCloseable {
           deadline.cancel();
           return admit(channel);
         } catch (IOException e) {
+          noticeLostClass(e);
           // A mensagem da exceção pode trazer o que veio pela conexão; só o motivo é contado.
           refusals.count(reason(e, deadline));
         }
       } catch (Throwable e) {
+        noticeLostClass(e);
         report(() -> refusals.count(HandshakeRefusal.NOT_ATTENDED));
       }
       return Optional.empty();
@@ -261,6 +294,7 @@ final class SealSignerServer implements AutoCloseable {
           deadline.cancel();
           respond(channel, handler.handle(message));
         } catch (IOException e) {
+          noticeLostClass(e);
           events.refused(
               deadline.expired() || e instanceof SocketTimeoutException
                   ? SignerEvents.Reason.READ_TIMEOUT

@@ -53,6 +53,7 @@ final class SignatureRecorder implements AutoCloseable {
    * Registra o pedido e devolve o id dele.
    *
    * @throws SignatureLogException se a gravação falha ou não termina no prazo
+   * @throws LinkageError se a gravação falhou porque a JVM não carregou uma classe
    */
   UUID record(SignRequest request) {
     Instant receivedAt = clock.instant();
@@ -73,6 +74,7 @@ final class SignatureRecorder implements AutoCloseable {
       return requestId;
     } catch (ExecutionException | TimeoutException e) {
       write.cancel(true);
+      LostClass.rethrow(e);
       throw new SignatureLogException();
     } catch (InterruptedException e) {
       write.cancel(true);

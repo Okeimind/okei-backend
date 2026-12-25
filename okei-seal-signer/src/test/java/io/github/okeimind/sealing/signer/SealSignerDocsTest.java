@@ -125,7 +125,8 @@ class SealSignerDocsTest {
     assertThat(section(guide, "Configuração"))
         .contains("até " + (handshakes + 2 * connections) + " além")
         .contains(handshakes + " dos handshakes", connections + " das conexões autenticadas")
-        .contains("sai com código 1");
+        .contains("sai com código 1", "`accept_loop_ended`", "`class_loading_failed`")
+        .contains("chave, certificados e registro descartáveis", "um descritor de arquivo");
   }
 
   @Test

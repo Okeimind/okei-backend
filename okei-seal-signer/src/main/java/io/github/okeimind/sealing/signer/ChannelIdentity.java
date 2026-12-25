@@ -31,6 +31,11 @@ final class ChannelIdentity {
     return new ChannelIdentity("urn:okei:role:seal-signer:" + environment.id());
   }
 
+  /** O valor do SAN. */
+  String uri() {
+    return expected;
+  }
+
   boolean matches(X509Certificate certificate) {
     Collection<List<?>> names;
     try {

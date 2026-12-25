@@ -204,7 +204,13 @@ O handshake e a leitura do pedido têm prazos separados. Mandar um byte de cada 
 
 Esses limites decidem quantas threads o processo pede ao sistema. Com os padrões, são até 64 além das que ele já usa parado: 32 dos handshakes, 16 das conexões autenticadas e 16 da gravação do registro. Num contêiner Linux com a JRE 25, ele usava 15 threads parado. O limite de threads ou de processos de onde ele roda precisa cobrir a soma.
 
-Quando o sistema nega uma thread, a conexão é fechada sem resposta e o processo segue atendendo. Se ele deixar de aceitar conexões sem ter sido parado, sai com código 1, para que a política de reinício o suba de novo.
+Cada conexão também ocupa um descritor de arquivo, e o adaptador local do registro abre mais um por gravação. Com os padrões, são até 64 além dos que o processo já usa parado: 32 dos handshakes, 16 das conexões autenticadas e 16 das gravações.
+
+Quando o sistema nega uma thread ou um descritor, a conexão é fechada sem resposta e o processo segue atendendo.
+
+Antes de abrir a porta, a subida faz um ensaio: um servidor igual ao de verdade assina para si mesmo em loopback, com chave, certificados e registro descartáveis. A chave de selo e o registro do ambiente não são usados. O ensaio carrega as classes do caminho inteiro, porque a JVM não tenta de novo uma carga que falhou por falta de descritores.
+
+O processo sai com código 1, para que a política de reinício o suba de novo, em três casos: a subida foi recusada, ele deixou de aceitar conexões sem ter sido parado (`accept_loop_ended` no log) ou uma classe não carregou durante o atendimento (`class_loading_failed`).
 
 As mensagens de recusa nomeiam a propriedade e nunca trazem o valor.
 
@@ -233,5 +239,5 @@ Nenhum deles precisa de Docker. O servidor sobe em loopback, com material gerado
 | `SealSignerAnchorIT` | Âncoras e a tabela de origem das ACs de teste |
 | `KeyCustodyScanIT` | Varredura de arquivos e saídas do processo |
 | `SignerStopLogIT` | Parada do processo real: código de saída e o que fica no log |
-| `SignerAcceptLoopIT` | Falhas de atendimento que não param o processo, e a saída quando ele para de aceitar |
+| `SignerAcceptLoopIT` | Falhas de atendimento que não param o processo, falta de descritores antes do primeiro pedido e a saída quando ele não tem mais como atender |
 | `SignerHandshakeBudgetIT` | Vagas e prazo do handshake, e o `seal` atendido durante um ataque de 60 s |

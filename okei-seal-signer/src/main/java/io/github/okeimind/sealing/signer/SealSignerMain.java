@@ -1,8 +1,10 @@
 package io.github.okeimind.sealing.signer;
 
+import java.util.function.Consumer;
+
 /**
- * Entrada do processo. Sai com código 1 quando a subida é recusada ou quando ele deixa de aceitar
- * conexões sem que alguém o tenha parado, para que quem o supervisiona o suba de novo.
+ * Entrada do processo. Sai com código 1 quando a subida é recusada ou quando ele não tem mais como
+ * atender sem que alguém o tenha parado, para que quem o supervisiona o suba de novo.
  */
 public final class SealSignerMain {
 
@@ -11,11 +13,16 @@ public final class SealSignerMain {
   private SealSignerMain() {}
 
   public static void main(String[] args) {
-    run(SignerProperties.system());
+    run(SignerProperties.system(), signer -> {});
   }
 
-  /** Só volta com a instância no ar. */
-  static SealSigner run(SignerProperties properties) {
+  /**
+   * Não volta. A thread principal fica à espera de uma falha, porque nessa hora o sistema pode não
+   * dar outra.
+   *
+   * @param started recebe a instância já no ar
+   */
+  static void run(SignerProperties properties, Consumer<SealSigner> started) {
     chooseLogManager();
     try {
       SealSigner signer = SealSigner.start(properties);
@@ -28,8 +35,8 @@ public final class SealSignerMain {
                     SignerLogManager.release();
                   },
                   "seal-signer-shutdown"));
-      signer.whenAcceptingStops(() -> System.exit(1));
-      return signer;
+      started.accept(signer);
+      signer.awaitFailure();
     } catch (StartupRefusedException e) {
       System.err.println(e.getMessage());
     } catch (RuntimeException | Error e) {
@@ -37,7 +44,6 @@ public final class SealSignerMain {
       System.err.println("Refusing to start: unexpected failure");
     }
     System.exit(1);
-    throw new IllegalStateException("unreachable");
   }
 
   /**

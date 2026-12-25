@@ -36,6 +36,7 @@ final class DigestSigner implements DigestSigning {
     try {
       return key.signDigestInfo(digestInfo);
     } catch (GeneralSecurityException e) {
+      LostClass.rethrow(e);
       throw new IllegalStateException("RSA signature failed");
     }
   }

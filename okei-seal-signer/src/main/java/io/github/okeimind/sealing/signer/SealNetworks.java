@@ -47,7 +47,7 @@ final class SealNetworks {
       if (deployment != Deployment.LOCAL) {
         throw new StartupRefusedException(PROPERTY + " is required");
       }
-      return new SealNetworks(List.of());
+      return none();
     }
     List<Block> blocks = new ArrayList<>();
     // Com -1, o split mantém os itens vazios, que caem como bloco malformado.
@@ -76,6 +76,11 @@ final class SealNetworks {
       throw new StartupRefusedException(
           PROPERTY + " must add up to at most four /16 in IPv4 and four /48 in IPv6");
     }
+  }
+
+  /** Sem nenhum bloco: nenhuma origem tem reserva. */
+  static SealNetworks none() {
+    return new SealNetworks(List.of());
   }
 
   boolean contains(InetAddress address) {
