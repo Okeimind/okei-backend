@@ -10,10 +10,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.LockSupport;
+import java.util.stream.Collectors;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
@@ -126,19 +128,40 @@ class ControlStartupRunTest {
         .isBetween(ControlStartupRun.SHUTDOWN_WAIT, Duration.ofSeconds(15));
   }
 
+  /** Threads vivas da rodada da subida; as de outros testes podem ainda não ter acabado. */
+  private static Set<Thread> startupThreads() {
+    return Thread.getAllStackTraces().keySet().stream()
+        .filter(thread -> thread.getName().startsWith(ControlStartupRun.THREAD_PREFIX))
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * O aviso de aplicação pronta que chega depois da parada não abre thread nem roda o controle. A
+   * segunda parte mostra que a busca acharia a thread de um controle que não parou.
+   */
   @Test
-  void aStoppedControlDoesNotStart() {
-    ControlStartupRun startup =
+  void aStoppedControlDoesNotStart() throws Exception {
+    AtomicBoolean ran = new AtomicBoolean();
+    ControlStartupRun stopped =
         new ControlStartupRun(
             new ControlRuns(mock(DataSource.class), Clock.systemUTC()),
             ControlRuns.Control.DESTRUCTION_VERIFIER,
             List.of(ControlRuns.ALL),
             () -> Duration.ofDays(1),
-            (environment, known) -> {});
-    startup.destroy();
+            (environment, known) -> ran.set(true));
+    stopped.destroy();
+    Set<Thread> before = startupThreads();
 
-    startup.onApplicationEvent(mock(ApplicationReadyEvent.class));
+    stopped.onApplicationEvent(mock(ApplicationReadyEvent.class));
 
-    assertThat(startup.isRunning()).isFalse();
+    assertThat(startupThreads()).isSubsetOf(before);
+    assertThat(ran).isFalse();
+
+    ControlStartupRun alive = running(new SlowRound(Duration.ZERO));
+    try {
+      assertThat(startupThreads()).filteredOn(thread -> !before.contains(thread)).hasSize(1);
+    } finally {
+      alive.destroy();
+    }
   }
 }
