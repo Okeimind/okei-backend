@@ -151,12 +151,18 @@ public final class LocalEnvironmentGuard implements BeanFactoryPostProcessor, En
     }
   }
 
+  /**
+   * A saída que serve a um ambiente implantado vem primeiro. Quem chama a homologação de {@code
+   * test} e completa o par desliga as guardas dela.
+   */
   private static IllegalStateException refusal(String reason) {
     return new IllegalStateException(
         "Refusing to start: "
             + reason
-            + ". The local mode needs the local or test profile and "
+            + ". Outside a development machine, give "
             + ENVIRONMENT_PROPERTY
-            + " set to local or test, together.");
+            + " a name other than local and test, and activate neither profile. Only a development"
+            + " machine runs the local mode, with the local or test profile and one of the two"
+            + " names.");
   }
 }
