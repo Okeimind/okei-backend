@@ -3,12 +3,15 @@ package io.github.okeimind;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.shared.ExpectedRoleMemberships;
+import io.github.okeimind.shared.RoleDatabase;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -76,8 +79,51 @@ class DeploymentDocsTest {
             "| `app_queue` | `SET TRUE, INHERIT TRUE` |",
             "| `ks_migrator` | `SET TRUE, INHERIT TRUE` |")
         .contains("`CREATE` no schema `public`");
-    assertThat(section(guide, "## Papéis criados por outro administrador"))
+  }
+
+  /** O criador sem superusuário fica membro do papel, e a subida não o aceita. */
+  @Test
+  void guideOnlyAcceptsRolesCreatedByWhoMigratesOrByASuperuser() throws IOException {
+    String guide = read(GUIDE);
+
+    assertThat(section(guide, "## Quem pode criar os papéis"))
+        .contains("Só o administrador que migra ou um superusuário cria os papéis")
+        .contains("com `ADMIN`, e não consegue desfazer", "nenhum processo daquele banco sobe")
+        .contains("A troca do administrador que migra ainda não está descrita")
         .contains("GRANT app_migrator, app_bootstrap, app_queue TO", "GRANT ks_migrator TO");
+    assertThat(guide).doesNotContain("outro administrador que criou", "outro administrador criou");
+  }
+
+  /** A consulta e o comando rodam no {@code RoleMembershipStartupIT}; aqui, o texto e a lista. */
+  @Test
+  void guideShowsWhoGrantedAMembershipAndHowToRevokeIt() throws IOException {
+    String guide = read(GUIDE);
+    String section = section(guide, "### Quem concedeu uma filiação");
+
+    assertThat(section)
+        .contains("só tira a concessão de quem o roda", "quem.oid = m.grantor")
+        .contains("REVOKE papel_concedido FROM papel_membro GRANTED BY quem_concedeu CASCADE;")
+        .contains("não tira a filiação automática de quem criou o papel")
+        .contains("papel interno do ambiente", "Por isso a consulta roda antes dessa escolha");
+    assertThat(quoted(section, "papel.rolname IN \\(([^)]*)\\)"))
+        .containsExactlyInAnyOrderElementsOf(
+            Stream.of(RoleDatabase.values())
+                .flatMap(database -> ExpectedRoleMemberships.ownerRoles(database).stream())
+                .toList());
+    assertThat(quoted(section, "membro.rolname IN \\(([^)]*)\\)"))
+        .containsExactlyInAnyOrderElementsOf(ExpectedRoleMemberships.all().keySet());
+    assertThat(section(guide, "## Pré-condições do administrador do banco principal"))
+        .contains("nenhum papel interno do ambiente", "Quem concedeu uma filiação");
+  }
+
+  private static List<String> quoted(String text, String list) {
+    Matcher found = Pattern.compile(list).matcher(text);
+    assertThat(found.find()).as(list).isTrue();
+    return Pattern.compile("'(\\w+)'")
+        .matcher(found.group(1))
+        .results()
+        .map(name -> name.group(1))
+        .toList();
   }
 
   @Test

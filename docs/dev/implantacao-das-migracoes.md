@@ -12,7 +12,7 @@ O banco principal e o keystore têm cada um a sua cadeia de migrações do Flywa
 
 `SUPERUSER` não é preciso. O administrador do Compose local e o dos contêineres de teste são superusuários, e a mesma cadeia passa com eles.
 
-Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco. Se um ambiente não os der, ele não serve sem uma revisão da arquitetura.
+Critério de escolha do ambiente de banco: o administrador que ele entrega precisa receber esses atributos e a posse do banco, e nenhum papel interno do ambiente pode ser membro dos papéis donos que ele cria. Se um ambiente não atender, ele não serve sem uma revisão da arquitetura. Para conferir os membros antes da escolha, aplique as migrações num banco de teste do ambiente e rode a consulta de "Quem concedeu uma filiação".
 
 ## Pré-condições do administrador do keystore
 
@@ -190,9 +190,13 @@ REVOKE app_api, app_worker, app_seal, app_validator, app_ops FROM CURRENT_USER;
 
 Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administra o cluster.
 
-## Papéis criados por outro administrador
+## Quem pode criar os papéis
 
-Um papel que já existe com os atributos certos passa, mesmo que quem migra não tenha `ADMIN` sobre ele. Se foi outro administrador que criou os papéis, ele faz antes o que a migração não pode fazer:
+Só o administrador que migra ou um superusuário cria os papéis da aplicação. Um administrador sem superusuário que cria um papel vira membro dele, com `ADMIN`, e não consegue desfazer essa filiação. Se ele não for o administrador que migra, um papel dono criado por ele fica com um membro a mais, e nenhum processo daquele banco sobe.
+
+A troca do administrador que migra ainda não está descrita neste guia.
+
+Um papel que um superusuário criou com os atributos certos passa na migração, mesmo que quem migra não tenha `ADMIN` sobre ele. O superusuário faz antes o que a migração não pode fazer:
 
 ```sql
 -- banco principal
@@ -212,8 +216,8 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 | `permission denied to create role` | Falta um atributo ao administrador, e o detalhe da mensagem diz qual: `CREATEROLE` ou `BYPASSRLS`. |
 | `tuple concurrently updated` | Bancos do mesmo cluster migraram ao mesmo tempo e alteraram o mesmo papel. A migração volta inteira: aplicar de novo, ou migrar um banco por vez. |
 | `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
-| `permission denied to alter role` | Falta um atributo num papel que outro administrador criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como quem criou o papel. |
-| `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la com `REVOKE`. |
+| `permission denied to alter role` | Falta um atributo num papel que um superusuário criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como superusuário. |
+| `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la como em "Quem concedeu uma filiação". |
 | `role ks_maintainer lacks <direito>; the WAL cycle of the keystore cannot run without it` | Ver abaixo. |
 
 Cada migração roda numa transação: a que falha não deixa nada para trás, e a cadeia continua dela depois da correção.
@@ -268,6 +272,38 @@ As mensagens começam por `Refusing to start:` e trazem só nomes de papel, de a
 | `role <papel> is not a known runtime role` | O processo está com a credencial errada. Usar a do papel de runtime dele. |
 | `<propriedade> is required outside the local mode` | Definir a propriedade com o nome do papel que aplica as migrações daquele banco. |
 | `the connection role of the <banco> could not be checked` | O banco não respondeu ou recusou a conexão. O `SQLSTATE` diz o motivo: `08001` é rede ou endereço, `28P01` é senha. |
+
+### Quem concedeu uma filiação
+
+O mesmo papel pode receber a mesma filiação de mais de uma pessoa, e o PostgreSQL guarda cada concessão com quem a fez. O `REVOKE <outro> FROM <papel>` só tira a concessão de quem o roda, e a de outra pessoa continua lá. Rodado por um superusuário, ele tira a do superusuário que inicializou o cluster. Esta consulta mostra cada concessão e quem a fez, com qualquer papel que conecte:
+
+```sql
+SELECT papel.rolname AS papel,
+       membro.rolname AS membro,
+       quem.rolname AS concedido_por,
+       m.admin_option, m.inherit_option, m.set_option
+  FROM pg_auth_members m
+  JOIN pg_roles papel ON papel.oid = m.roleid
+  JOIN pg_roles membro ON membro.oid = m.member
+  JOIN pg_roles quem ON quem.oid = m.grantor
+ WHERE papel.rolname IN ('app_migrator', 'app_bootstrap', 'app_queue', 'ks_migrator')
+    OR membro.rolname IN (
+         'app_migrator', 'app_api', 'app_worker', 'app_seal', 'app_validator',
+         'app_bootstrap', 'app_queue', 'app_ops', 'ks_migrator', 'ks_app', 'ks_maintainer')
+ ORDER BY papel, membro, concedido_por;
+```
+
+Depois das migrações, só aparecem o administrador que migra, como membro de cada papel dono, e o `ks_maintainer`, como membro do `pg_checkpoint`. Qualquer outra linha impede a subida. Para tirá-la, use o nome da coluna `concedido_por`:
+
+```sql
+REVOKE papel_concedido FROM papel_membro GRANTED BY quem_concedeu CASCADE;
+```
+
+Quem roda o comando precisa ter os privilégios de `quem_concedeu`, ou ser superusuário. O `CASCADE` tira também o que o membro concedeu a outros com o `ADMIN` que recebeu; sem ele, o comando falha quando há concessões assim. Rode a consulta de novo no fim.
+
+O comando não tira a filiação automática de quem criou o papel sem ser superusuário. Quem a concede é o superusuário que inicializou o cluster, e o criador não tem os privilégios dele. Ela aparece na consulta com `admin_option` verdadeiro e as outras duas opções falsas. No administrador que migra, ela é esperada.
+
+O membro também pode ser um papel interno do ambiente, que ninguém da equipe criou. A conferência não abre exceção para ele: os processos não sobem, e a escolha do ambiente de banco precisa ser revista. Por isso a consulta roda antes dessa escolha.
 
 ## Migração publicada não muda
 
