@@ -27,16 +27,19 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
+import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.QueryTimeoutException;
 import org.springframework.transaction.TransactionDefinition;
@@ -51,6 +54,7 @@ class JobReleaseTest {
   private static final String TYPE = "tests.single";
   private static final Duration DEADLINE = Duration.ofSeconds(60);
   private static final Duration RESERVE = Duration.ofSeconds(5);
+  private static final int SWEEP = 20_000;
 
   private final JobStore store = mock(JobStore.class);
   private final RecordingTenants tenants = new RecordingTenants();
@@ -59,21 +63,47 @@ class JobReleaseTest {
   private final JobStop stop = new JobStop(DEADLINE, elapsed::get);
   private final List<UUID> handled = new ArrayList<>();
 
-  /** De quem começa e quem devolve ao mesmo tempo, só um recebe o job. */
-  @Test
+  /**
+   * De quem começa e quem devolve ao mesmo tempo, só um recebe o job. As duas threads percorrem a
+   * mesma lista lado a lado: numa barreira, cada uma acorda num momento, e uma troca em dois
+   * passos, que dura nanossegundos, quase nunca apareceria.
+   */
+  @RepeatedTest(5)
   void startAndReleaseNeverBothWin() throws Exception {
-    CyclicBarrier together = new CyclicBarrier(2);
+    ClaimedJob job = claimed();
+    List<JobClaim> claims = Stream.generate(() -> new JobClaim(job)).limit(SWEEP).toList();
+    boolean[] started = new boolean[SWEEP];
+    boolean[] released = new boolean[SWEEP];
+    AtomicInteger loop = new AtomicInteger(-1);
+    AtomicInteger stopping = new AtomicInteger(-1);
     try (ExecutorService other = Executors.newSingleThreadExecutor()) {
-      for (int i = 0; i < 3_000; i++) {
-        JobClaim claim = new JobClaim(claimed());
-        Future<Boolean> started =
-            other.submit(() -> {
-              together.await(10, TimeUnit.SECONDS);
-              return claim.start();
-            });
-        together.await(10, TimeUnit.SECONDS);
-        boolean released = claim.release();
-        assertThat(started.get(10, TimeUnit.SECONDS)).isNotEqualTo(released);
+      Future<?> starting =
+          other.submit(() -> {
+            for (int i = 0; i < SWEEP; i++) {
+              meet(loop, stopping, i);
+              started[i] = claims.get(i).start();
+            }
+          });
+      for (int i = 0; i < SWEEP; i++) {
+        meet(stopping, loop, i);
+        released[i] = claims.get(i).release();
+      }
+      starting.get(30, TimeUnit.SECONDS);
+    }
+
+    assertThat(IntStream.range(0, SWEEP).filter(i -> started[i] == released[i]))
+        .as("jobs que as duas levaram, ou nenhuma")
+        .isEmpty();
+  }
+
+  /** Espera a outra thread chegar ao mesmo passo. Cede o processador se ela demorar. */
+  private static void meet(AtomicInteger mine, AtomicInteger theirs, int step) {
+    mine.set(step);
+    for (int spins = 0; theirs.get() < step; spins++) {
+      if (spins < 10_000) {
+        Thread.onSpinWait();
+      } else {
+        Thread.yield();
       }
     }
   }

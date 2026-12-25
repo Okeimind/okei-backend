@@ -287,16 +287,16 @@ class JobReleaseStopIT {
   }
 
   /**
-   * O contexto do Spring fechando de verdade: a fase tem prazo, e depois dela o pool fecha. A linha
-   * travada por meio segundo faz a devolução durar; sem a reserva, o pool fecharia no meio dela.
+   * O contexto do Spring fechando de verdade: depois da fase, o pool fecha. A linha travada segura
+   * a devolução, e o pool continua aberto até ela acabar. Sem a reserva, a devolução só viria no
+   * fim da fase, bem depois do que o teste espera.
    */
   @Test
   void theReleaseEndsBeforeTheContextClosesThePool() throws Exception {
     List<Enqueued> batch = enqueue(3);
     HikariDataSource own = jobs.workerPool(2);
     CountingStore ownStore = new CountingStore(own);
-    CountDownLatch never = new CountDownLatch(1);
-    JobHandler outliving =
+    JobHandler crossingTheReserve =
         new JobHandler() {
           @Override
           public String type() {
@@ -307,16 +307,17 @@ class JobReleaseStopIT {
           public void handle(Job job) throws Exception {
             handled.add(job.id());
             working.countDown();
-            never.await(30, TimeUnit.SECONDS);
+            assertThat(proceed.await(60, TimeUnit.SECONDS)).isTrue();
           }
         };
-    Duration phase = Duration.ofSeconds(4);
+    Duration reserve = Duration.ofSeconds(60);
+    Duration phase = reserve.plusMillis(300);
     JobPolling polling =
         JobLoops.polling(
-            PhasedJobs.runner(ownStore, own, List.of(outliving)),
+            PhasedJobs.runner(ownStore, own, List.of(crossingTheReserve)),
             Duration.ofMillis(20),
             phase,
-            Duration.ofSeconds(3),
+            reserve,
             System::nanoTime);
     DefaultLifecycleProcessor lifecycle = new DefaultLifecycleProcessor();
     lifecycle.setTimeoutPerShutdownPhase(phase.toMillis());
@@ -342,12 +343,15 @@ class JobReleaseStopIT {
               + "') FOR UPDATE");
 
       Future<?> closed = closing.submit(context::close);
-      long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
-      while (ownStore.releases().isEmpty() && System.nanoTime() < giveUp) {
-        Thread.sleep(10);
+      try {
+        jobs.awaitWorkerLockWait();
+        assertThat(own.isClosed()).as("a devolução ainda precisa do pool").isFalse();
+        blocking.rollback();
+        await(() -> ownStore.releases().size() == 2);
+      } finally {
+        blocking.rollback();
+        proceed.countDown();
       }
-      Thread.sleep(500);
-      blocking.rollback();
       closed.get(30, TimeUnit.SECONDS);
 
       assertThat(own.isClosed()).isTrue();

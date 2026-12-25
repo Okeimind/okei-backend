@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -247,6 +248,27 @@ final class PhasedJobs implements AutoCloseable {
       statement.setObject(3, job);
       assertThat(statement.executeUpdate()).isEqualTo(1);
     }
+  }
+
+  /** Espera uma sessão do {@code app_worker} ficar parada numa trava. */
+  void awaitWorkerLockWait() throws SQLException, InterruptedException {
+    long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      while (System.nanoTime() < giveUp) {
+        try (ResultSet result =
+            statement.executeQuery(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity"
+                    + " WHERE usename = 'app_worker' AND wait_event_type = 'Lock')")) {
+          result.next();
+          if (result.getBoolean(1)) {
+            return;
+          }
+        }
+        Thread.sleep(10);
+      }
+    }
+    throw new AssertionError("no worker session waited for a lock");
   }
 
   /** Sessões do {@code app_worker} com transação aberta, pelo catálogo do banco. */
