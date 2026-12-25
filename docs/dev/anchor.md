@@ -252,7 +252,7 @@ O teto é o maior prazo que a subida aceita na propriedade da trava (seção "Li
 
 Quem corta a trava ainda não consegue tomá-la, e agenda uma tentativa única para 1 minuto depois do novo prazo, com a mesma trava. Se ela encontrar a trava tomada de novo, não se repete, e o agendamento normal não muda. A tentativa fica na memória da instância: se o `worker` reiniciar antes, valem a rodada da subida e o agendamento normal.
 
-Cada corte soma um no contador `okei.scheduler.lock.clock.anomaly`, com o rótulo `task`, e deixa uma linha de log com o nome da tarefa, sem o instante nem o prazo. Se o próprio corte falha, o log leva a classe da exceção, e a trava é tentada mesmo assim. A tentativa agendada sai como `scheduler lock retry scheduled`, e a que falha, como `scheduler lock retry failed`.
+Cada corte soma um no contador `okei.scheduler.lock.clock.anomaly`, com o rótulo `task`, e deixa uma linha de log com o nome da tarefa, sem o instante nem o prazo. Se o próprio corte falha, o log leva a classe da exceção, e a trava é tentada mesmo assim. A tentativa agendada sai como `scheduler lock retry scheduled`, e a que falha, como `scheduler lock retry failed`. A parada do `worker` descarta a tentativa que espera e interrompe a que roda; isso não é falha, e quando deixa linha ela é `scheduler lock retry ended by the shutdown`, em INFO.
 
 O pior tempo sem rodar depois de corrigido o relógio, contado da primeira tentativa, é o teto da trava mais 1 minuto:
 

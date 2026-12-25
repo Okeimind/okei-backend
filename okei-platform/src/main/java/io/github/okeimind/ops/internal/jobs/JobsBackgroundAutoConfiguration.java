@@ -6,11 +6,11 @@ import java.time.Clock;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.spring.annotation.EnableSchedulerLock;
-import org.springframework.beans.factory.ListableBeanFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.scheduling.annotation.EnableScheduling;
 
@@ -35,12 +35,12 @@ public class JobsBackgroundAutoConfiguration {
       DataSource dataSource,
       Clock clock,
       ObjectProvider<MeterRegistry> registry,
-      ListableBeanFactory beans) {
+      ConfigurableApplicationContext context) {
     return SchedulerLocks.jdbc(
         dataSource,
         clock,
         registry.getIfAvailable(SimpleMeterRegistry::new),
-        new LockedTaskRetries(beans));
+        new LockedTaskRetries(context));
   }
 
   @Bean

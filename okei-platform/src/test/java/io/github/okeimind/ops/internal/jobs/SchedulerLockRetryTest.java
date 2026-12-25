@@ -22,12 +22,32 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Delayed;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.BooleanSupplier;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.ClockProvider;
+import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.slf4j.LoggerFactory;
+import org.springframework.boot.autoconfigure.AutoConfigurations;
+import org.springframework.boot.autoconfigure.context.LifecycleAutoConfiguration;
+import org.springframework.boot.autoconfigure.task.TaskSchedulingAutoConfiguration;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
+import org.springframework.context.ApplicationContext;
+import org.springframework.context.ApplicationListener;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.Lifecycle;
+import org.springframework.context.event.ContextClosedEvent;
+import org.springframework.core.Ordered;
+import org.springframework.scheduling.concurrent.ThreadPoolTaskScheduler;
 
 /**
  * A tentativa única depois do corte, no laço de tarefas do {@code worker}, com a resposta do banco
@@ -38,6 +58,11 @@ class SchedulerLockRetryTest {
   /** O teto da trava da conferência mais um minuto, e não o prazo de 1 hora configurado. */
   private static final Instant AFTER_THE_CUT =
       ScheduledTasksContext.NOW.plus(Duration.ofMinutes(121));
+
+  private static final String TASK = "audit-anchor-conference";
+  private static final String ENDED = "scheduler lock retry ended by the shutdown: task=" + TASK;
+  private static final Class<ConfigurableApplicationContext> CONTEXT =
+      ConfigurableApplicationContext.class;
 
   private final ScheduledTasksContext tasks = new ScheduledTasksContext();
   private final Logger logger = (Logger) LoggerFactory.getLogger(LockedTaskRetries.class);
@@ -204,5 +229,169 @@ class SchedulerLockRetryTest {
               .startsWith("scheduler lock retry failed: task=audit-anchor-conference")
               .endsWith("NoSuchBeanDefinitionException");
         });
+  }
+
+  /** O laço do {@code worker} com o agendador do Spring e a configuração da aplicação. */
+  private ApplicationContextRunner worker() {
+    return ScheduledTasksContext.withoutScheduler(dataSource())
+        .withInitializer(new ConfigDataApplicationContextInitializer())
+        .withConfiguration(
+            AutoConfigurations.of(
+                LifecycleAutoConfiguration.class, TaskSchedulingAutoConfiguration.class))
+        .withPropertyValues(
+            "spring.profiles.active=worker", "spring.lifecycle.timeout-per-shutdown-phase=100ms");
+  }
+
+  private static ScheduledThreadPoolExecutor executor(ApplicationContext context) {
+    return context.getBean(ThreadPoolTaskScheduler.class).getScheduledThreadPoolExecutor();
+  }
+
+  private static void await(BooleanSupplier condition) {
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (!condition.getAsBoolean()) {
+      assertThat(System.nanoTime()).as("condição não atendida em 30 s").isLessThan(deadline);
+      LockSupport.parkNanos(Duration.ofMillis(5).toNanos());
+    }
+  }
+
+  /** Terminado o agendador, com a fila vazia, a tentativa não tem mais como rodar. */
+  @Test
+  void theShutdownDropsTheRetryThatIsWaiting() {
+    worker()
+        .run(context -> {
+          DailyTask task = context.getBean(DailyTask.class);
+          ScheduledThreadPoolExecutor executor = executor(context);
+          future = true;
+          task.daily();
+          assertThat(executor.getQueue())
+              .extracting(waiting -> ((Delayed) waiting).getDelay(TimeUnit.SECONDS))
+              .as("a tentativa única, ao lado do agendamento diário")
+              .filteredOn(seconds -> seconds < Duration.ofHours(23).toSeconds())
+              .singleElement(InstanceOfAssertFactories.LONG)
+              .isBetween(Duration.ofMinutes(119).toSeconds(), Duration.ofMinutes(121).toSeconds());
+
+          context.close();
+
+          try {
+            await(executor::isTerminated);
+            assertThat(executor.getQueue()).isEmpty();
+            assertThat(task.runs()).isZero();
+            assertThat(lines())
+                .containsExactly("scheduler lock retry scheduled: task=audit-anchor-conference");
+          } finally {
+            executor.shutdownNow();
+          }
+        });
+  }
+
+  /** O agendador ainda dispara as adiadas até o fim da parada; a tentativa não começa nela. */
+  @Test
+  void aRetryDueDuringTheShutdownDoesNotStart() {
+    AtomicInteger fired = new AtomicInteger();
+    worker()
+        .withInitializer(context ->
+            context.addApplicationListener(
+                new FirstOnClose(() -> {
+                  new LockedTaskRetries(context).schedule(TASK, Duration.ZERO);
+                  await(() -> executor(context).getCompletedTaskCount() > 0);
+                  fired.incrementAndGet();
+                })))
+        .run(context -> {
+          DailyTask task = context.getBean(DailyTask.class);
+          free = true;
+
+          context.close();
+
+          assertThat(fired).hasValue(1);
+          assertThat(task.runs()).isZero();
+          assertThat(lines())
+              .containsExactlyInAnyOrder(
+                  "scheduler lock retry scheduled: task=audit-anchor-conference", ENDED);
+        });
+  }
+
+  @Test
+  void aRetryInterruptedByTheShutdownIsNotLoggedAsAFailure() {
+    CountDownLatch running = new CountDownLatch(1);
+    worker()
+        .run(context -> {
+          ScheduledThreadPoolExecutor executor = executor(context);
+          context
+              .getBean(DailyTask.class)
+              .does(() -> {
+                running.countDown();
+                try {
+                  Thread.sleep(Duration.ofMinutes(2));
+                } catch (InterruptedException e) {
+                  throw new IllegalStateException("interrupted", e);
+                }
+              });
+          free = true;
+          new LockedTaskRetries(context.getSourceApplicationContext(CONTEXT))
+              .schedule(TASK, Duration.ZERO);
+          assertThat(running.await(30, TimeUnit.SECONDS)).isTrue();
+
+          context.close();
+
+          await(executor::isTerminated);
+          assertThat(lines()).contains(ENDED).noneMatch(line -> line.contains("failed"));
+        });
+  }
+
+  /** Uma tarefa corta a trava com o agendador já fechado: não há onde agendar, nem falha. */
+  @Test
+  void aCutDuringTheShutdownIsNotLoggedAsAFailure() {
+    CutOnStop cut = new CutOnStop();
+    worker()
+        .withBean(CutOnStop.class, () -> cut)
+        .run(context -> {
+          ScheduledThreadPoolExecutor executor = executor(context);
+          DailyTask task = context.getBean(DailyTask.class);
+          cut.action =
+              () -> {
+                assertThat(executor.isShutdown()).isTrue();
+                future = true;
+                task.daily();
+              };
+
+          context.close();
+
+          assertThat(cut.isRunning()).isFalse();
+          assertThat(lines()).containsExactly(ENDED);
+        });
+  }
+
+  /** Roda antes de o agendador ouvir que o contexto fechou. */
+  private record FirstOnClose(Runnable action)
+      implements ApplicationListener<ContextClosedEvent>, Ordered {
+    @Override
+    public void onApplicationEvent(ContextClosedEvent event) {
+      action.run();
+    }
+
+    @Override
+    public int getOrder() {
+      return Ordered.HIGHEST_PRECEDENCE;
+    }
+  }
+
+  /** Para depois de o agendador recusar tarefas e antes de os beans serem destruídos. */
+  private static final class CutOnStop implements Lifecycle {
+    private volatile Runnable action = () -> {};
+    private volatile boolean running = true;
+
+    @Override
+    public void start() {}
+
+    @Override
+    public void stop() {
+      action.run();
+      running = false;
+    }
+
+    @Override
+    public boolean isRunning() {
+      return running;
+    }
   }
 }

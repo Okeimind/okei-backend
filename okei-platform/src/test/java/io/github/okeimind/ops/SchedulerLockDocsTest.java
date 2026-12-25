@@ -45,7 +45,10 @@ class SchedulerLockDocsTest {
     assertThat(lock)
         .contains("agenda uma tentativa única para 1 minuto depois do novo prazo")
         .contains("não se repete, e o agendamento normal não muda")
-        .contains("`scheduler lock retry scheduled`", "`scheduler lock retry failed`");
+        .contains(
+            "`scheduler lock retry scheduled`",
+            "`scheduler lock retry failed`",
+            "`scheduler lock retry ended by the shutdown`");
   }
 
   /** Uma linha por tarefa, com o teto da trava dela e o teto mais 1 minuto. */
