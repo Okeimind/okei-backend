@@ -59,7 +59,7 @@ SELECT r.rolname AS papel, s.rolname AS vem_de, s.rolsuper AS superusuario,
  ORDER BY 1, 2;
 ```
 
-`papel` é o que a conferência acusa, e `vem_de` é ele mesmo ou o papel de que ele é membro e que tem o privilégio. Um superusuário aparece como membro de todos, e a linha que importa é a dele com ele mesmo. O `MainTriggerGuardIT` roda esta consulta com o texto daqui.
+`papel` é o que a conferência acusa, e `vem_de` é ele mesmo ou o papel de que ele é membro e que tem o privilégio. Quem migra é membro dos papéis da aplicação: um privilégio que chega a um deles aparece também na linha do administrador, com o mesmo `vem_de`, e é nesse papel que se tira o privilégio. Um superusuário aparece como membro de todos, e a linha que importa é a dele com ele mesmo. O `MainTriggerGuardIT` roda esta consulta com o texto daqui.
 
 Os quatro itens são lidos cada um com a própria consulta e a própria conexão. Se a leitura de um falha, os desvios dos outros saem do mesmo jeito, na métrica e no log, e a rodada conta uma vez em `failures`, sem avançar o `last.success`. A falha sai no log pela classe da exceção e não derruba o `worker`; a rodada seguinte tenta de novo.
 

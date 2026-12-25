@@ -502,7 +502,8 @@ class MainTriggerGuardIT {
                         + " pg_catalog.text)'::regprocedure)"))
             .singleElement()
             .asString()
-            .contains("\"public\".\"status_transition_allowed\"(\"p_machine\" pg_catalog.text");
+            .contains(
+                "\"public\".\"status_transition_allowed\"(\"p_machine\" \"pg_catalog\".\"text\"");
       }
       assertThat(verify()).isEmpty();
 
@@ -1013,7 +1014,11 @@ class MainTriggerGuardIT {
     try {
       superuser(PRIVILEGE_WITHOUT_INHERITANCE);
       assertThat(verify()).containsExactly(REPLICA_ROLE);
-      assertThat(rolesFoundByTheGuide()).containsExactly("app_worker replica_holder f t f");
+      // Quem migra é membro do app_worker e chega ao privilégio por ele
+      assertThat(rolesFoundByTheGuide())
+          .containsExactly(
+              "app_worker replica_holder f t f",
+              database.migrationUser() + " replica_holder f t f");
     } finally {
       superuser(WITHOUT_THE_HOLDER);
     }
