@@ -15,8 +15,8 @@ import org.jspecify.annotations.Nullable;
 
 /**
  * Credenciais de API de teste. A chave nasce pelo gerador de produção a cada execução, e a linha é
- * gravada pelo administrador do banco, que ignora a RLS: nenhum papel de runtime grava em {@code
- * api_credential}.
+ * gravada pelo administrador do banco, que ignora a RLS e grava também a credencial já revogada, o
+ * que nenhum papel de runtime faz.
  */
 public final class CredentialFixtures {
 
