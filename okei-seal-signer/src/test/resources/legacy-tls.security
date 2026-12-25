@@ -1,0 +1,5 @@
+# Só para os *IT: a lista do JDK 25 sem TLSv1, TLSv1.1 e as assinaturas SHA-1 do handshake deles.
+# Com ela, um cliente do teste consegue oferecer TLS 1.0 e 1.1, e quem recusa é o servidor.
+jdk.tls.disabledAlgorithms=SSLv3, DTLSv1.0, RC4, DES, \
+    MD5withRSA, DH keySize < 1024, EC keySize < 224, 3DES_EDE_CBC, anon, NULL, \
+    ECDH, TLS_RSA_*

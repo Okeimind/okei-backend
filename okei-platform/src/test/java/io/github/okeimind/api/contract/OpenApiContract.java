@@ -1,6 +1,7 @@
 package io.github.okeimind.api.contract;
 
 import java.io.IOException;
+import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -11,6 +12,11 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.events.AliasEvent;
+import org.yaml.snakeyaml.events.Event;
 import tools.jackson.core.StreamReadFeature;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
@@ -31,7 +37,6 @@ public final class OpenApiContract {
   static final Set<String> METHODS =
       Set.of("get", "put", "post", "delete", "options", "head", "patch", "trace");
 
-  /** Chave repetida no mesmo objeto do YAML é recusada: senão a última valeria em silêncio. */
   private static final YAMLMapper YAML =
       YAMLMapper.builder().enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION).build();
 
@@ -53,7 +58,21 @@ public final class OpenApiContract {
     }
   }
 
+  /**
+   * Lê o YAML em dois passos. O SnakeYAML recusa a chave repetida, o aninhamento fundo e o excesso
+   * de aliases, com os limites padrão dele. O Jackson monta a árvore, mas lê um alias como texto, e
+   * por isso o contrato não usa nenhum: o que se repete vira componente e entra por {@code $ref}.
+   */
   static OpenApiContract parse(String yaml) {
+    LoaderOptions limits = new LoaderOptions();
+    limits.setAllowDuplicateKeys(false);
+    Yaml reader = new Yaml(new SafeConstructor(limits));
+    reader.load(yaml);
+    for (Event event : reader.parse(new StringReader(yaml))) {
+      if (event instanceof AliasEvent) {
+        throw new IllegalArgumentException("the contract uses a YAML alias; use $ref");
+      }
+    }
     JsonNode tree = YAML.readTree(yaml);
     if (!(tree instanceof ObjectNode object)) {
       throw new IllegalArgumentException("the contract is not a YAML object");
@@ -91,6 +110,11 @@ public final class OpenApiContract {
 
   /** Todas as operações, na ordem do contrato. */
   public List<Operation> operations() {
+    return operationsOf(root);
+  }
+
+  /** Todas as operações da árvore de um contrato. */
+  static List<Operation> operationsOf(JsonNode root) {
     List<Operation> operations = new ArrayList<>();
     JsonNode paths = root.path("paths");
     for (Map.Entry<String, JsonNode> path : paths.properties()) {

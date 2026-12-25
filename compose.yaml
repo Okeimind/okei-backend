@@ -146,7 +146,7 @@ services:
         shopt -s nullglob
         jars=(/opt/okei-devtools/okei-devtools-*.jar)
         if [ $${#jars[@]} -ne 1 ]; then
-          echo "esperado um jar em okei-devtools/target; rode ./mvnw -pl okei-devtools package" >&2
+          echo "esperado um jar em okei-devtools/target; rode ./mvnw -pl okei-devtools -am package" >&2
           exit 1
         fi
         exec java -jar "$${jars[0]}" serve --dir /opt/okei-local/pki --bind 0.0.0.0 --tsa-port 18318

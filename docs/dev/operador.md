@@ -58,7 +58,7 @@ java -cp okei-platform/target/okei-platform-0.1.0-SNAPSHOT.jar \
   create-organization --environment sandbox --name "Organização" --operator <id>
 ```
 
-No ambiente local, na raiz do repositório e com o Compose de pé, basta `OKEI_ENVIRONMENT=local SPRING_PROFILES_ACTIVE=local` no lugar da URL e da senha: o perfil `local` lê a senha do `app_ops` do `.okei-local/compose.env`. O `LocalEnvironmentIT` sobe a ferramenta assim, confere que ela conecta como `app_ops` e provisiona uma organização no banco do Compose.
+No ambiente local, na raiz do repositório e com o Compose de pé, basta `OKEI_ENVIRONMENT=local SPRING_PROFILES_ACTIVE=local` no lugar da URL e da senha: o perfil `local` lê a senha do `app_ops` do `.okei-local/roles/ops.env`, e só ele a recebe. O `LocalEnvironmentIT` sobe a ferramenta assim, confere que ela conecta como `app_ops` e provisiona uma organização no banco do Compose.
 
 ## Comandos
 

@@ -21,15 +21,16 @@ import org.junit.jupiter.api.io.TempDir;
 /**
  * O seal-signer guarda a chave de selo e não pode carregar parser de PDF. O teste lê o classpath de
  * runtime que o maven-dependency-plugin grava em {@code target/runtime-classpath.txt}, soma as
- * classes do próprio módulo e falha se achar alguma classe do PDFBox ou do DSS PAdES.
+ * classes do próprio módulo e falha se achar alguma classe do PDFBox, do DSS PAdES ou do {@code
+ * okei-devtools}, que emite certificados de teste.
  */
 class RuntimeClasspathTest {
 
   private static final List<String> FORBIDDEN_PACKAGES =
-      List.of("org/apache/pdfbox/", "eu/europa/esig/dss/pades/");
+      List.of("org/apache/pdfbox/", "eu/europa/esig/dss/pades/", "io/github/okeimind/devtools/");
 
   @Test
-  void runtimeClasspathHasNoPdfboxNorDssPadesClass() throws IOException {
+  void runtimeClasspathHasNoPdfboxDssPadesNorDevtoolsClass() throws IOException {
     List<Path> entries = runtimeClasspath();
 
     assertEquals(List.of(), forbiddenClasses(entries));
@@ -43,6 +44,7 @@ class RuntimeClasspathTest {
           List.of(
               "org/apache/pdfbox/Loader.class",
               "META-INF/versions/21/eu/europa/esig/dss/pades/PAdESService.class",
+              "io/github/okeimind/devtools/TestPkiGenerator.class",
               "org/apache/pdfbox/resources/glyphlist.txt",
               "org/example/Allowed.class")) {
         zip.putNextEntry(new ZipEntry(name));
@@ -61,6 +63,7 @@ class RuntimeClasspathTest {
         List.of(
             jar + "!org/apache/pdfbox/Loader.class",
             jar + "!META-INF/versions/21/eu/europa/esig/dss/pades/PAdESService.class",
+            jar + "!io/github/okeimind/devtools/TestPkiGenerator.class",
             classes + "!org/apache/pdfbox/pdmodel/PDDocument.class"),
         forbiddenClasses(List.of(jar, classes, temp.resolve("missing.jar"))));
   }
