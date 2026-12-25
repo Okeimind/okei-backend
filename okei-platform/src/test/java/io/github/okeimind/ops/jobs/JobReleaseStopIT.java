@@ -409,8 +409,7 @@ class JobReleaseStopIT {
     try {
       assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
       polling.stop(stopped::countDown);
-      // A parada roda noutra thread: sem esta espera, a devolução adiantada passaria despercebida.
-      assertThat(stopped.await(500, TimeUnit.MILLISECONDS)).isFalse();
+      JobLoops.awaitStopWaitingForTheLoop();
       assertThat(store.releases()).as("antes de os que cabem terminarem").isEmpty();
     } finally {
       proceed.countDown();

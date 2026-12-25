@@ -1,6 +1,7 @@
 package io.github.okeimind.ops.internal.jobs;
 
 import java.time.Duration;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.CyclicBarrier;
 import java.util.concurrent.ExecutorService;
@@ -25,6 +26,26 @@ public final class JobLoops {
       Duration releaseReserve,
       LongSupplier nanoTime) {
     return new JobPolling(runner, pollInterval, phaseDeadline, releaseReserve, nanoTime);
+  }
+
+  /**
+   * Espera a parada pedida com retorno chegar à espera pelo laço. O que ela fizesse antes dessa
+   * espera já estaria feito, por mais lenta que a máquina esteja.
+   */
+  public static void awaitStopWaitingForTheLoop() throws InterruptedException {
+    long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    while (System.nanoTime() < giveUp) {
+      boolean waiting =
+          Thread.getAllStackTraces().entrySet().stream()
+              .filter(thread -> thread.getKey().getName().equals(JobPolling.THREAD_PREFIX + "stop"))
+              .flatMap(thread -> Arrays.stream(thread.getValue()))
+              .anyMatch(frame -> frame.getMethodName().equals("awaitTermination"));
+      if (waiting) {
+        return;
+      }
+      Thread.sleep(5);
+    }
+    throw new AssertionError("the stop did not reach the wait for the loop");
   }
 
   /**

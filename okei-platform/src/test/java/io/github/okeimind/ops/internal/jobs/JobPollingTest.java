@@ -3,10 +3,10 @@ package io.github.okeimind.ops.internal.jobs;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -155,7 +155,8 @@ class JobPollingTest {
     try {
       assertThat(working.await(10, TimeUnit.SECONDS)).isTrue();
       polling.stop(stopped::countDown);
-      verify(runner, after(300).never()).releaseNotStarted(any(), any());
+      JobLoops.awaitStopWaitingForTheLoop();
+      verify(runner, never()).releaseNotStarted(any(), any());
     } finally {
       release.countDown();
     }
