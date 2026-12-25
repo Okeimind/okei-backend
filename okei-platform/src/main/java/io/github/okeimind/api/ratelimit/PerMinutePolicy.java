@@ -12,6 +12,11 @@ record PerMinutePolicy(long perMinute) implements BucketPolicy {
     }
   }
 
+  /** Esta política multiplicada por {@code factor}, no ritmo e no tamanho. */
+  PerMinutePolicy times(int factor) {
+    return new PerMinutePolicy(Math.multiplyExact(perMinute, factor));
+  }
+
   @Override
   public long burst() {
     return perMinute;

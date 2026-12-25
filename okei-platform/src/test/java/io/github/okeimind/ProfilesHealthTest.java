@@ -44,6 +44,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -143,6 +144,8 @@ class ProfilesHealthTest {
       registerKeystore(registry);
     }
   }
+
+  private static final String RATE_LIMIT_PACKAGE = "io.github.okeimind.api.ratelimit";
 
   /** Perfis em que a porta do carimbo do tempo existe. */
   private static final Set<String> WITH_TIMESTAMP_PORT = Set.of("worker", "seal");
@@ -373,6 +376,26 @@ class ProfilesHealthTest {
     void awsSdkLoggersStayAtWarnOrAbove() {
       assertThat(LoggerFactory.getLogger("software.amazon.awssdk.request").isInfoEnabled())
           .isFalse();
+    }
+
+    /**
+     * Sem os beans do pacote, o papel não monta mapa de baldes nenhum, nem o dos blocos de IPv6.
+     */
+    @Test
+    void rateLimiterAndItsMapsExistOnlyInTheApiRole() {
+      List<String> limiterBeans =
+          Arrays.stream(context.getBeanDefinitionNames())
+              .filter(name -> {
+                Class<?> type = context.getType(name);
+                return type != null && type.getPackageName().startsWith(RATE_LIMIT_PACKAGE);
+              })
+              .toList();
+
+      if (profile.equals("api")) {
+        assertThat(limiterBeans).contains("publicRouteRateLimiter", "authFailureLimiter");
+      } else {
+        assertThat(limiterBeans).isEmpty();
+      }
     }
 
     @Test

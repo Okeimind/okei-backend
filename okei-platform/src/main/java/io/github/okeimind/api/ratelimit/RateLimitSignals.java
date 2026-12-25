@@ -42,9 +42,20 @@ final class RateLimitSignals {
     TABLE_FULL("table_full"),
     /**
      * O mapa local estava no teto, ou a instância já tinha criado as linhas do minuto de uma classe
-     * por endereço: a chave nova seguiu sem limite ou gastou do balde de transbordo da instância.
+     * por endereço em IPv4: a chave nova seguiu sem limite ou gastou do balde de transbordo da
+     * instância.
      */
-    LOCAL_FULL("local_full");
+    LOCAL_FULL("local_full"),
+    /**
+     * A instância já tinha criado as linhas do minuto da classe em IPv6: decidiu o balde do bloco
+     * de 48 bits do endereço, que aprovou ou recusou.
+     */
+    PREFIX_BUCKET("prefix_bucket"),
+    /**
+     * O mesmo, com o mapa de blocos no teto: a requisição seguiu sem limite ou gastou do balde de
+     * transbordo da instância. Não conta também em {@link #LOCAL_FULL}.
+     */
+    PREFIX_FULL("prefix_full");
 
     private final String label;
 
@@ -86,6 +97,14 @@ final class RateLimitSignals {
 
   void localFull(BucketClass bucketClass) {
     decision(bucketClass, DecisionResult.LOCAL_FULL);
+  }
+
+  void prefixBucket(BucketClass bucketClass) {
+    decision(bucketClass, DecisionResult.PREFIX_BUCKET);
+  }
+
+  void prefixFull(BucketClass bucketClass) {
+    decision(bucketClass, DecisionResult.PREFIX_FULL);
   }
 
   private void decision(BucketClass bucketClass, DecisionResult result) {

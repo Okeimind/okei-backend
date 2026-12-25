@@ -7,6 +7,7 @@ import io.github.okeimind.api.internal.ratelimit.StoreResult;
 import io.github.okeimind.api.ratelimit.BucketClass.WhenFull;
 import java.time.Duration;
 import java.util.Objects;
+import java.util.function.Supplier;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -21,7 +22,8 @@ import org.jspecify.annotations.Nullable;
  *
  * <p>A classe pode ter também um teto na tabela ({@link BucketAdmission}). A chave nova que não
  * cabe não cria linha: com {@code overflowKey}, gasta de um balde de transbordo na própria tabela,
- * dividido por todas as instâncias; sem ele, tem o mesmo destino do mapa local no teto.
+ * dividido por todas as instâncias; sem ele, tem o mesmo destino do mapa local no teto. As classes
+ * por endereço dão o próprio teto e a própria decisão a cada chave ({@link AddressLimiter}).
  */
 final class ClassLimiter {
 
@@ -56,14 +58,20 @@ final class ClassLimiter {
 
   /** Consome uma ficha do balde {@code key} até {@code deadlineNanos} e diz se passa. */
   RateLimitDecision consume(byte[] key, BucketPolicy policy, long deadlineNanos) {
-    return consume(key, policy, deadlineNanos, admission);
+    return consume(key, policy, deadlineNanos, admission, () -> withoutRow(policy, deadlineNanos));
   }
 
   /**
    * Como {@link #consume(byte[], BucketPolicy, long)}, com o teto da chave no lugar do da classe.
+   *
+   * @param refused decide a chave nova que {@code admitted} recusa
    */
   RateLimitDecision consume(
-      byte[] key, BucketPolicy policy, long deadlineNanos, BucketAdmission admitted) {
+      byte[] key,
+      BucketPolicy policy,
+      long deadlineNanos,
+      BucketAdmission admitted,
+      Supplier<RateLimitDecision> refused) {
     KeyCoalescer buckets = store.coalescer();
     if (buckets == null) {
       return new RateLimitDecision.Unlimited();
@@ -85,32 +93,42 @@ final class ClassLimiter {
         signals.queueFull(bucketClass);
         yield queueFull(policy);
       }
-      case StoreResult.NoRoom noRoom -> {
-        byte[] shared = overflowKey;
-        if (shared == null) {
-          yield fromLocal(policy, withoutRoom(policy));
-        }
-        signals.tableFull(bucketClass);
-        yield consume(shared, policy, deadlineNanos, BucketAdmission.ANY);
-      }
+      case StoreResult.NoRoom noRoom -> refused.get();
       case StoreResult.Failed failed -> {
         signals.storeFailure(bucketClass, failed.failure());
-        yield fromLocal(policy, decideLocally(key, policy));
+        yield decideLocally(key, policy);
       }
     };
   }
 
-  private LocalBuckets.Decision decideLocally(byte[] key, BucketPolicy policy) {
+  private RateLimitDecision decideLocally(byte[] key, BucketPolicy policy) {
     LocalBuckets.Decision decision = local.decide(key, policy.burst(), policy.perMinute());
-    return decision instanceof LocalBuckets.Decision.Full ? withoutRoom(policy) : decision;
+    return decision instanceof LocalBuckets.Decision.Full
+        ? withoutRoom(policy)
+        : fromLocal(policy, decision);
   }
 
-  /** O destino da chave nova sem lugar, no mapa local ou na tabela. */
-  private LocalBuckets.Decision withoutRoom(BucketPolicy policy) {
+  /** A chave nova sem lugar na tabela: o balde de transbordo de lá, ou o destino da classe. */
+  private RateLimitDecision withoutRow(BucketPolicy policy, long deadlineNanos) {
+    byte[] shared = overflowKey;
+    if (shared == null) {
+      return withoutRoom(policy);
+    }
+    signals.tableFull(bucketClass);
+    return consume(shared, policy, deadlineNanos, BucketAdmission.ANY, () -> withoutRoom(policy));
+  }
+
+  /** O destino da chave nova sem lugar, no mapa local ou na tabela, contado na métrica. */
+  RateLimitDecision withoutRoom(BucketPolicy policy) {
     signals.localFull(bucketClass);
+    return whenFull(policy);
+  }
+
+  /** O destino que a classe dá à chave sem lugar: sem limite ou balde de transbordo. */
+  RateLimitDecision whenFull(BucketPolicy policy) {
     return bucketClass.whenFull() == WhenFull.OVERFLOW
-        ? local.decideOverflow(policy.burst(), policy.perMinute())
-        : new LocalBuckets.Decision.Full();
+        ? fromLocal(policy, local.decideOverflow(policy.burst(), policy.perMinute()))
+        : new RateLimitDecision.Unlimited();
   }
 
   /**

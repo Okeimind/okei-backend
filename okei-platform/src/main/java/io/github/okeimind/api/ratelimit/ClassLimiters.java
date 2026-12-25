@@ -44,6 +44,16 @@ final class ClassLimiters {
     return of(bucketClass, localMaxKeys, BucketAdmission.ANY);
   }
 
+  /**
+   * Os baldes por bloco de IPv6 de uma classe, num mapa novo com no máximo {@code maxKeys} blocos.
+   *
+   * @param policy a política do bloco, já com o fator
+   */
+  PrefixBuckets prefixes(
+      BucketKeys keys, BucketClass bucketClass, PerMinutePolicy policy, int maxKeys) {
+    return new PrefixBuckets(keys, bucketClass, policy, new LocalBuckets(maxKeys, clock), signals);
+  }
+
   private ClassLimiter create(
       BucketClass bucketClass,
       int localMaxKeys,

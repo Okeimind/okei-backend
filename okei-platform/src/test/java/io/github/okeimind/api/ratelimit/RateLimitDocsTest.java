@@ -3,6 +3,7 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.zaxxer.hikari.HikariConfig;
+import io.github.okeimind.shared.PublicRouteClass;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -47,14 +48,39 @@ class RateLimitDocsTest {
         .contains("K vezes o teto");
   }
 
-  /** O que o teto do IPv6 não resolve fica escrito, até haver o balde do bloco maior. */
   @Test
-  void whatRemainsOfAnIpv6AttackIsDeclared() {
-    assertThat(section("## Teto de linhas novas por endereço"))
-        .contains("cerca de 1.000 requisições por minuto")
-        .contains("`/48`")
-        .contains("ainda não existe")
-        .contains("a proteção é a de borda");
+  void theBucketOfTheBlockIsDeclaredWithItsFactorItsCeilingAndItsMemory() {
+    AddressRateLimitProperties defaults = AddressRateLimitPropertiesTest.bound(Map.of());
+    int factor = defaults.prefixBucketFactor();
+    String section = section("## Balde por bloco `/48` acima do teto");
+
+    assertThat(section)
+        .contains("só entra acima do teto e só para a rede sem linha")
+        .contains("`okei.ratelimit.prefix-bucket-factor` (" + factor + ") vezes a cota da classe")
+        .contains("operadora móvel")
+        .contains("`prefix-bucket-max-keys` (10.000 por classe e por instância)")
+        .contains("Um mapa cheio ocupa 1,9 MB")
+        .contains("`result=prefix_bucket`")
+        .contains("`result=prefix_full`")
+        .contains("tem o destino da classe");
+    for (PublicRouteClass each : PublicRouteClass.values()) {
+      long perMinute = defaults.policyOf(each).perMinute();
+      assertThat(section).contains("| " + perMinute + " | " + factor * perMinute + " |");
+    }
+    assertThat(AddressRateLimitProperties.DEFAULT_PREFIX_BUCKET_MAX_KEYS).isEqualTo(10_000);
+  }
+
+  /** O que sobra de um ataque em IPv6 fica escrito, com quem protege. */
+  @Test
+  void whatTheBucketOfTheBlockDoesNotSolveIsDeclared() {
+    assertThat(section("### O que o balde do bloco não resolve"))
+        .contains("Quem divide o `/48` com o atacante divide o balde")
+        .contains("também em assinar")
+        .contains("16 vezes a cota da classe")
+        .contains("Quem tem muitos `/48` tem um balde em cada um, e pode encher o mapa")
+        .contains("Cada instância tem o seu mapa")
+        .contains("Contra muitos `/48` e com muitas instâncias, a proteção é a de borda");
+    assertThat(section("## Teto de linhas novas por endereço")).contains("a proteção é a de borda");
   }
 
   @Test
@@ -146,6 +172,9 @@ class RateLimitDocsTest {
             .orElseThrow();
 
     assertThat(list).contains("`queue_full`", "`table_full`", "`local_full`");
+    for (RateLimitSignals.DecisionResult each : RateLimitSignals.DecisionResult.values()) {
+      assertThat(list).contains("`" + each.label() + "`");
+    }
   }
 
   /** O texto entre o título {@code heading} e o próximo título, de qualquer nível. */

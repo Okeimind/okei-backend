@@ -24,7 +24,8 @@ class RateLimitSignalsTest {
   @Test
   void resultsAreAClosedList() {
     assertThat(Arrays.stream(DecisionResult.values()).map(DecisionResult::label))
-        .containsExactlyInAnyOrder("queue_full", "table_full", "local_full");
+        .containsExactlyInAnyOrder(
+            "queue_full", "table_full", "local_full", "prefix_bucket", "prefix_full");
     assertThat(Arrays.stream(FailureClass.values()).map(FailureClass::label))
         .containsExactlyInAnyOrder("contended", "unavailable", "saturated");
   }
@@ -35,16 +36,19 @@ class RateLimitSignalsTest {
     signals.queueFull(bucketClass);
     signals.tableFull(bucketClass);
     signals.localFull(bucketClass);
+    signals.prefixBucket(bucketClass);
+    signals.prefixFull(bucketClass);
     for (FailureClass failure : FailureClass.values()) {
       signals.storeFailure(bucketClass, failure);
     }
 
     assertThat(results("okei.ratelimit.decision"))
-        .containsExactlyInAnyOrder("queue_full", "table_full", "local_full");
+        .containsExactlyInAnyOrder(
+            "queue_full", "table_full", "local_full", "prefix_bucket", "prefix_full");
     assertThat(results("okei.ratelimit.store_failure"))
         .containsExactlyInAnyOrder("contended", "unavailable", "saturated");
     assertThat(registry.getMeters())
-        .hasSize(6)
+        .hasSize(8)
         .allSatisfy(meter -> {
           assertThat(meter.getId().getTags())
               .extracting(Tag::getKey)
