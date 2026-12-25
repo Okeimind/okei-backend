@@ -15,6 +15,8 @@ import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampException;
 import io.github.okeimind.shared.TimestampRejectedException;
 import io.github.okeimind.shared.TimestampUnavailableException;
+import io.github.okeimind.shared.outbound.AddressPolicy;
+import io.github.okeimind.shared.outbound.HostLookup;
 import java.math.BigInteger;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -531,7 +533,7 @@ class TimestampAttackIT {
     AtomicInteger lookups = new AtomicInteger();
     InetAddress publicAddress = InetAddress.getByName("203.0.113.7");
     InetAddress internal = InetAddress.getByName("127.0.0.1");
-    TsaEndpoint.Resolver rebinding =
+    HostLookup rebinding =
         host -> {
           if (!host.equals(TestTls.REBINDING_HOST)) {
             throw new UnknownHostException("unknown");
@@ -550,6 +552,8 @@ class TimestampAttackIT {
                         fixtures.anchorOf(fixtures.production)))
                 .outsideLocalAndTest()
                 .resolver(rebinding)
+                .approvedAddress(address ->
+                    address.equals(publicAddress) || AddressPolicy.publicOnly().test(address))
                 .connectTimeout(Duration.ofMillis(300))
                 .readTimeout(Duration.ofMillis(600))
                 .build()) {
@@ -567,15 +571,15 @@ class TimestampAttackIT {
   /**
    * A conexão vai exatamente ao endereço aprovado. Aqui a política aprova só o {@code 127.0.0.1}, e
    * o {@code ::1} faz o papel do endereço interno, com outra espiã na mesma porta: quando o nome
-   * resolve para os dois, só a espiã do endereço aprovado recebe o pedido; quando uma conexão nova
-   * resolve só para o interno, ninguém recebe.
+   * resolve para o aprovado, só a espiã dele recebe o pedido; quando uma conexão nova resolve para
+   * o interno, ninguém recebe.
    */
   @Test
   void connectionGoesExactlyToTheApprovedAddress() throws Exception {
     TestTls tls = TestTls.get();
     InetAddress approved = InetAddress.getByName("127.0.0.1");
     InetAddress internal = InetAddress.getByName("::1");
-    AtomicReference<List<InetAddress>> answer = new AtomicReference<>(List.of(internal, approved));
+    AtomicReference<List<InetAddress>> answer = new AtomicReference<>(List.of(approved));
     try (SpyTsa approvedTsa = SpyTsa.https(tls.server, valid(fixtures.production));
         SpyTsa internalTsa =
             SpyTsa.https(
@@ -613,6 +617,45 @@ class TimestampAttackIT {
               e ->
                   assertThat(e.kind())
                       .isEqualTo(TimestampUnavailableException.Reason.BLOCKED_ADDRESS));
+    }
+  }
+
+  /**
+   * Resposta de DNS com um endereço aprovado e um interno, em qualquer ordem: a tentativa inteira é
+   * recusada e nenhuma das duas espiãs, na mesma porta, recebe conexão.
+   */
+  @ParameterizedTest
+  @ValueSource(booleans = {true, false})
+  void dnsAnswerMixingAnApprovedAndAnInternalAddressRefusesTheAttempt(boolean approvedFirst)
+      throws Exception {
+    TestTls tls = TestTls.get();
+    InetAddress approved = InetAddress.getByName("127.0.0.1");
+    InetAddress internal = InetAddress.getByName("::1");
+    List<InetAddress> answer =
+        approvedFirst ? List.of(approved, internal) : List.of(internal, approved);
+    try (SpyTsa approvedTsa = SpyTsa.https(tls.server, valid(fixtures.production));
+        SpyTsa internalTsa =
+            SpyTsa.https(
+                tls.server,
+                valid(fixtures.production),
+                new InetSocketAddress(internal, approvedTsa.port()));
+        TsaTimestampAdapter port =
+            PortBuilder.with(CLOCK)
+                .production(
+                    approvedTsa.uri(TestTls.PINNED_HOST), fixtures.anchorOf(fixtures.production))
+                .resolver(host -> answer)
+                .approvedAddress(approved::equals)
+                .build()) {
+      TimestampException failure = TimestampFailureIT.invoke(port, PRODUCTION);
+
+      assertThat(failure)
+          .isInstanceOfSatisfying(
+              TimestampUnavailableException.class,
+              e ->
+                  assertThat(e.kind())
+                      .isEqualTo(TimestampUnavailableException.Reason.BLOCKED_ADDRESS));
+      assertThat(approvedTsa.received()).isEmpty();
+      assertThat(internalTsa.received()).isEmpty();
     }
   }
 

@@ -791,6 +791,89 @@ class LogPiiScanTest {
   }
 
   /**
+   * Falhas do cliente de saída (endereço recusado, redirecionamento, prazo, resposta grande, TLS,
+   * conexão e porta) e URL recusada na leitura, com canário na URL, no nome consultado, no {@code
+   * Location}, nos cabeçalhos e nos corpos, com o log raiz em {@code DEBUG}. Nem o log, nem a
+   * exceção, nem a métrica trazem um canário ou o endereço.
+   */
+  @Test
+  void outboundFailuresLeaveOnlyTheClientAndTheReasonInLogs() {
+    io.github.okeimind.shared.outbound.OutboundLogScan scan =
+        io.github.okeimind.shared.outbound.OutboundLogScan.run(false);
+
+    assertThat(scan.outcomes)
+        .contains(
+            "blocked_address",
+            "redirect",
+            "timeout",
+            "response_too_large",
+            "tls",
+            "connect",
+            "port",
+            "status 200",
+            "status 500",
+            "url scheme",
+            "url user_info",
+            "url reserved_name",
+            "url host",
+            "url port",
+            "url illegal_character",
+            "url malformed",
+            "url fragment",
+            "url ip_literal",
+            "url too_long")
+        .doesNotContain("accepted");
+    String output =
+        String.join("", scan.lines)
+            + String.join("", scan.exceptionTexts)
+            + String.join("", scan.metricTags);
+    assertThat(canariesIn(scan, output)).as("canary found").isEmpty();
+    assertThat(output).doesNotContain(scan.addresses);
+    assertThat(scan.metricTags)
+        .contains("okei.outbound.failures", "client=webhook", "client=tsa", "reason=redirect")
+        .allMatch(tag ->
+            tag.equals("okei.outbound.failures")
+                || Set.of("client=webhook", "client=tsa").contains(tag)
+                || tag.startsWith("reason=")
+                    && Set.of(
+                            "blocked_address",
+                            "redirect",
+                            "timeout",
+                            "response_too_large",
+                            "tls",
+                            "connect",
+                            "port")
+                        .contains(tag.substring("reason=".length())));
+    assertThat(String.join("", scan.lines))
+        .contains("outbound attempt failed client=webhook reason=blocked_address")
+        .contains("outbound attempt failed client=tsa reason=tls");
+    for (String line : scan.lines) {
+      assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
+    }
+  }
+
+  /** Controle: em {@code DEBUG}, o HttpClient registra a URL; quem o segura é a configuração. */
+  @Test
+  void httpClientDebugLogWouldCarryTheUrlAndIsHeldByTheConfiguration() {
+    LoggerContext context = (LoggerContext) LoggerFactory.getILoggerFactory();
+    assertThat(context.getLogger("org.apache.hc").getLevel())
+        .isEqualTo(ch.qos.logback.classic.Level.WARN);
+
+    io.github.okeimind.shared.outbound.OutboundLogScan scan =
+        io.github.okeimind.shared.outbound.OutboundLogScan.run(true);
+
+    assertThat(canariesIn(scan, String.join("", scan.lines))).contains("host", "path", "query");
+  }
+
+  private static List<String> canariesIn(
+      io.github.okeimind.shared.outbound.OutboundLogScan scan, String output) {
+    List<String> found = new ArrayList<>();
+    scan.canaries.forEach((name, value) ->
+        formsOf(value).stream().filter(output::contains).forEach(form -> found.add(name)));
+    return found;
+  }
+
+  /**
    * Caminhos de falha de {@code INSERT} e {@code UPDATE} das sete tabelas do envelope: o driver
    * devolve a linha inteira na mensagem, e nenhuma linha de log nem texto de exceção traz o contato
    * cifrado, o nome cifrado, a chave de objeto, a referência, o nome do documento, o motivo do
@@ -889,7 +972,7 @@ class LogPiiScanTest {
             + scan.valueTexts;
     assertThat(output)
         .contains("failed on attempt 1", "lost its lease before finishing")
-        .contains("ended with java.lang.AssertionError and keeps its lease")
+        .contains("ended with java.lang.AssertionError", "keeps its lease")
         .contains("something failed after its commit: java.lang.IllegalStateException")
         .contains("something failed after its commit: java.lang.AssertionError")
         .doesNotContain(scan.canaries);

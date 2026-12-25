@@ -44,6 +44,7 @@ import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
@@ -200,15 +201,35 @@ class JobPhasesContractTest {
         kind.equals("error")
             ? AssertionError.class.getName()
             : IllegalStateException.class.getName();
+    List<String> expected = new ArrayList<>();
+    if (kind.equals("error")) {
+      expected.add("ERROR " + THE_JOB + " ended with " + recorded);
+    }
+    expected.add(
+        "ERROR " + THE_JOB + " is done, and something failed after its commit: " + recorded);
+    assertThat(logged).containsExactlyElementsOf(expected);
+    assertThat(String.join("", logged)).doesNotContain(canary);
+  }
+
+  /**
+   * A linha com a classe do {@code Error} sai antes da transação que lê o estado: com o banco sem
+   * responder, ela já está no log.
+   */
+  @Test
+  void errorIsLoggedBeforeTheDatabaseIsAskedForTheState() {
+    claimOnce(1);
+    StepHandler handler = new StepHandler();
+    handler.callFailure = new AssertionError("x");
+    tenants.onBegin = () -> LoggerFactory.getLogger(JobRunner.class).info("transaction");
+
+    List<String> logged = loggedBy(() -> catchThrowable(() -> runner(handler).runOnce(TYPE)));
+
     assertThat(logged)
         .containsExactly(
-            "ERROR job "
-                + JOB
-                + " of type "
-                + TYPE
-                + " is done, and something failed after its commit: "
-                + recorded);
-    assertThat(String.join("", logged)).doesNotContain(canary);
+            "INFO transaction",
+            "ERROR " + THE_JOB + " ended with java.lang.AssertionError",
+            "INFO transaction",
+            "WARN " + THE_JOB + " keeps its lease");
   }
 
   /** O {@code Error} da primeira fase deixa o job em execução, com o lease. */
@@ -222,47 +243,46 @@ class JobPhasesContractTest {
 
     assertThat(logged)
         .containsExactly(
-            "ERROR job "
-                + JOB
-                + " of type "
-                + TYPE
-                + " ended with java.lang.AssertionError and keeps its lease");
+            "ERROR " + THE_JOB + " ended with java.lang.AssertionError",
+            "WARN " + THE_JOB + " keeps its lease");
   }
 
-  /** Outra reivindicação já tem o job: a falha desta não é dada como gravada. */
+  /** Outra reivindicação já tem o job, em execução ou concluído: esta não diz que o guarda. */
   @ParameterizedTest
-  @ValueSource(booleans = {false, true})
-  void failureOfAJobThatBelongsToAnotherClaimIsNotLoggedAsRecorded(boolean error) {
+  @CsvSource({"exception, running", "exception, done", "error, running", "error, done"})
+  void failureOfAJobThatBelongsToAnotherClaimIsNotLoggedAsRecorded(String kind, String status) {
     claimOnce(1);
     StepHandler handler = new StepHandler();
+    boolean error = kind.equals("error");
     handler.callFailure = error ? new AssertionError("x") : new IllegalStateException("x");
     when(store.find(JOB))
         .thenReturn(Optional.of(stored("running", 1)))
         .thenReturn(Optional.of(stored("running", 1)))
-        .thenReturn(Optional.of(stored("done", 2)));
+        .thenReturn(Optional.of(stored(status, 2)));
 
     List<String> logged = loggedBy(() -> catchThrowable(() -> runner(handler).runOnce(TYPE)));
 
-    assertThat(logged)
-        .containsExactly(
-            "WARN job "
-                + JOB
-                + " of type "
-                + TYPE
-                + " lost its lease before its failure was recorded: "
-                + handler.callFailure.getClass().getName());
+    String name = handler.callFailure.getClass().getName();
+    List<String> expected = new ArrayList<>();
+    if (error) {
+      expected.add("ERROR " + THE_JOB + " ended with " + name);
+    }
+    expected.add("WARN " + THE_JOB + " lost its lease before its failure was recorded: " + name);
+    assertThat(logged).containsExactlyElementsOf(expected);
   }
 
-  /** O estado que não se lê não troca o {@code Error} que chega ao agendador. */
-  @Test
-  void errorStillLeavesTheLoopWhenTheStateCannotBeRead() {
+  /** A leitura do estado que falha, também com {@code Error}, não troca o que sai do laço. */
+  @ParameterizedTest
+  @ValueSource(classes = {IllegalStateException.class, StackOverflowError.class})
+  void errorStillLeavesTheLoopWhenTheStateCannotBeRead(Class<? extends Throwable> reading)
+      throws Exception {
     claimOnce(1);
     StepHandler handler = new StepHandler();
     handler.callFailure = new AssertionError("x");
     when(store.find(JOB))
         .thenReturn(Optional.of(stored("running", 1)))
         .thenReturn(Optional.of(stored("running", 1)))
-        .thenThrow(new IllegalStateException("canary"));
+        .thenThrow(reading.getConstructor(String.class).newInstance("canary"));
 
     List<String> logged =
         loggedBy(() ->
@@ -272,12 +292,11 @@ class JobPhasesContractTest {
 
     assertThat(logged)
         .containsExactly(
-            "ERROR job "
-                + JOB
-                + " of type "
-                + TYPE
-                + " ended with java.lang.AssertionError, and its state could not be read:"
-                + " java.lang.IllegalStateException");
+            "ERROR " + THE_JOB + " ended with java.lang.AssertionError",
+            "WARN "
+                + THE_JOB
+                + " may still hold its lease, its state could not be read: "
+                + reading.getName());
   }
 
   /** Sem o valor, a primeira fase é desfeita: nada vai ao COMMIT e a chamada não acontece. */
@@ -654,6 +673,9 @@ class JobPhasesContractTest {
 
   private static final UUID JOB = UUID.randomUUID();
 
+  /** Começo de toda linha do laço sobre o job. */
+  private static final String THE_JOB = "job " + JOB + " of type " + TYPE;
+
   private static ClaimedJob claimed(int attempt) {
     return new ClaimedJob(
         JOB, TYPE, UUID.randomUUID(), UUID.randomUUID(), "production", attempt, UUID.randomUUID());
@@ -791,6 +813,7 @@ class JobPhasesContractTest {
     private final List<String> steps;
     private final List<Integer> timeouts = new ArrayList<>();
     private final List<Throwable> crossed = new ArrayList<>();
+    private Runnable onBegin = () -> {};
     private @Nullable Throwable commitFailure;
 
     /** Quantos {@code COMMIT} passam antes do que falha. */
@@ -809,6 +832,7 @@ class JobPhasesContractTest {
     public <T extends @Nullable Object> T call(
         TenantScope scope, TransactionDefinition transaction, TransactionCallback<T> work) {
       steps.add("begin");
+      onBegin.run();
       timeouts.add(transaction.getTimeout());
       try {
         T result = work.doInTransaction(new SimpleTransactionStatus());
