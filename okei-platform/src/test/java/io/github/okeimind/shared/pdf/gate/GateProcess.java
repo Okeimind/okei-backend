@@ -180,6 +180,11 @@ public final class GateProcess {
                 return refused;
               } catch (PdfBusyException e) {
                 Thread.sleep(20);
+              } catch (OutOfMemoryError e) {
+                // Sem isto as outras chamadas disputam por minutos a heap que sobrou.
+                System.out.println("OutOfMemoryError");
+                System.out.flush();
+                Runtime.getRuntime().halt(1);
               }
             }
           };

@@ -12,24 +12,34 @@ import org.springframework.util.unit.DataSize;
  * a recusa da subida diz o nome dela e a faixa, sem o valor.
  *
  * @param role papel do processo, que diz a heap de cada uso
- * @param maxValues valores lidos por arquivo; segura a memória de cada abertura
+ * @param maxMemory heap estimada que os valores de um arquivo podem ocupar
+ * @param maxValues valores lidos por arquivo; limita o tempo de cada abertura
  * @param cleanup quando a memória dos nomes é limpa e quanto uma abertura espera por isso
  * @param openDocuments usos simultâneos da porta
  * @param reservedHeap heap que o papel precisa para todo o resto
  */
 record PdfGateSettings(
-    String role, int maxValues, NameCleanup cleanup, int openDocuments, DataSize reservedHeap) {
+    String role,
+    DataSize maxMemory,
+    int maxValues,
+    NameCleanup cleanup,
+    int openDocuments,
+    DataSize reservedHeap) {
 
+  static final String MAX_MEMORY = "okei.pdf.max-memory";
   static final String MAX_VALUES = "okei.pdf.max-values";
   static final String NAME_VOLUME = "okei.pdf.name-cleanup-volume";
   static final String LONGEST_WAIT = "okei.pdf.longest-wait";
   static final String OPEN_DOCUMENTS = "okei.pdf.open-documents";
   static final String RESERVED_HEAP = "okei.pdf.reserved-heap";
 
-  /** Heap de cada uso no papel que só abre o documento. O pior aceito medido abre com 192 MiB. */
+  /** Maior teto com que o pior arquivo de cada tipo abre no piso de heap abaixo. */
+  private static final DataSize MOST_MEMORY = DataSize.ofMegabytes(160);
+
+  /** Heap de cada uso no papel que só abre o documento. O pior aceito abre com 224 MiB. */
   private static final DataSize HEAP_PER_DOCUMENT = DataSize.ofMegabytes(256);
 
-  /** Heap de cada uso em {@code seal} e {@code validator}, que abrem também uma revisão. */
+  /** Em {@code seal} e {@code validator}, que abrem também uma revisão. O pior abre com 352 MiB. */
   private static final DataSize HEAP_WITH_REVISION = DataSize.ofMegabytes(384);
 
   /** Os nomes que esperam a limpeza cabem na folga entre o pior arquivo medido e o reservado. */
@@ -53,14 +63,22 @@ record PdfGateSettings(
         };
     return new PdfGateSettings(
         role,
+        DataSize.ofBytes(
+            require(
+                MAX_MEMORY,
+                value,
+                PdfGateSettings::bytes,
+                DataSize.ofMegabytes(16).toBytes(),
+                MOST_MEMORY.toBytes(),
+                "a size from 16MB to 160MB")),
         (int)
             require(
                 MAX_VALUES,
                 value,
                 Long::parseLong,
                 10_000,
-                2_000_000,
-                "an integer from 10000 to 2000000"),
+                10_000_000,
+                "an integer from 10000 to 10000000"),
         new NameCleanup(
             require(
                 NAME_VOLUME,
@@ -121,7 +139,8 @@ record PdfGateSettings(
 
   private static String local(String property) {
     return switch (property) {
-      case MAX_VALUES -> "1000000";
+      case MAX_MEMORY -> "160MB";
+      case MAX_VALUES -> "5000000";
       case NAME_VOLUME -> "64MB";
       case LONGEST_WAIT -> "5s";
       case OPEN_DOCUMENTS -> "2";

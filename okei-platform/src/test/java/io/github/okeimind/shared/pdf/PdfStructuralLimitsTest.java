@@ -78,7 +78,7 @@ class PdfStructuralLimitsTest {
   /** Com o limite de objetos frouxo, vale o tamanho do arquivo: cada entrada ocupa algum byte. */
   @Test
   void moreReferencesThanBytesInTheFileAreRefused() throws IOException {
-    PdfLimits loose = new PdfLimits(3, 1_000_000, 1_000_000, 1 << 20, 1 << 20, 4, 8);
+    PdfLimits loose = new PdfLimits(3, 1_000_000, 1_000_000, 1L << 30, 1 << 20, 1 << 20, 4, 8);
     assertThat(refusal(HostilePdfs.manyReferences(100), loose))
         .isNotEqualTo(PdfRefusal.LIMIT_EXCEEDED);
     assertThat(refusal(HostilePdfs.manyReferences(50_000), loose))

@@ -183,16 +183,17 @@ public final class BoundedPdf implements AutoCloseable {
         value = reference.getObject();
       }
       if (value instanceof COSArray array && seen.add(array)) {
-        array.forEach(item -> pushIfPresent(pending, item));
+        array.forEach(item -> pushIfContainer(pending, item));
       } else if (value instanceof COSDictionary dictionary && seen.add(dictionary)) {
-        dictionary.getValues().forEach(item -> pushIfPresent(pending, item));
+        dictionary.getValues().forEach(item -> pushIfContainer(pending, item));
       }
     }
     return unlisted;
   }
 
-  private static void pushIfPresent(Deque<COSBase> pending, @Nullable COSBase value) {
-    if (value != null) {
+  /** Só o que leva a outro valor, para a pilha não crescer com os números e os nomes. */
+  private static void pushIfContainer(Deque<COSBase> pending, @Nullable COSBase value) {
+    if (value instanceof COSObject || value instanceof COSArray || value instanceof COSDictionary) {
       pending.push(value);
     }
   }

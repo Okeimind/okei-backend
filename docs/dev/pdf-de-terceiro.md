@@ -38,7 +38,8 @@ Fora do modo local todas são obrigatórias nos três papéis, sem valor padrão
 
 | Propriedade | Faixa | O que é |
 |---|---|---|
-| `okei.pdf.max-values` | 10.000 a 2.000.000 | Valores lidos por arquivo. Use 1.000.000 em produção |
+| `okei.pdf.max-memory` | 16 MB a 160 MB | Heap que os valores de um arquivo podem ocupar, estimada durante a leitura. Use 160 MB em produção |
+| `okei.pdf.max-values` | 10.000 a 10.000.000 | Valores lidos por arquivo, para limitar o tempo. Use 5.000.000 em produção |
 | `okei.pdf.name-cleanup-volume` | 1 MB a 64 MB | Nomes lidos desde a última limpeza que a deixam pendente |
 | `okei.pdf.longest-wait` | 1 ms a 5 s | Quanto uma abertura espera a limpeza pendente |
 | `okei.pdf.open-documents` | 1 ou mais | Usos ao mesmo tempo. Use 2 em `api` e `validator`; em `seal`, o número de jobs de selo simultâneos |
@@ -76,9 +77,13 @@ A `PdfRefusedException` leva só o motivo. A exceção do PDFBox nunca vai junto
 
 O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no heap, fora do cache limitado, e reserva a linha do preditor pelo número escrito no arquivo. Por isso cada fluxo é decodificado antes com a saída contada e descartada, e só depois chega à biblioteca.
 
-`PdfCeilings`, somado ao teto de valores da porta, dá o teto de páginas, de objetos indiretos, de valores lidos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
+`PdfCeilings`, somado aos tetos de memória e de valores da porta, dá o teto de páginas, de objetos indiretos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As entradas da tabela e os objetos de um fluxo também não passam do tamanho do arquivo em bytes, e os números da tabela em fluxo (`/W`, `/Index` e `/Size`) precisam bater entre si. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
 
-Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. Com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB. Com uma revisão dele aberta ao mesmo tempo, esgota 256 MiB e abre com 384 MiB.
+A memória é estimada valor a valor, antes de cada um ser criado. Vetor, dicionário, entrada de dicionário, número, texto, nome, objeto e fluxo somam um custo fixo pelo tipo, e o texto soma também o tamanho. O nome repetido e a referência a um objeto da tabela custam só o lugar que tomam. Os custos ficam no `ValueBudget` e são maiores que o tamanho real medido. O `PdfMemoryEstimateIT` monta, para cada tipo, o arquivo que enche o teto só com ele e o abre com 224 MiB de heap; o mesmo arquivo com uma revisão aberta junto passa com 352 MiB. Os 32 MiB que faltam para o piso são a parte de cada uso nos nomes que esperam a limpeza.
+
+A quantidade de valores só limita o tempo. Treze milhões de números de um algarismo, o que cabe num arquivo de 25 MB, abrem em menos de 3 segundos.
+
+Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`.
 
 O que os limites não cobrem:
 
@@ -109,13 +114,17 @@ A medida usa um corpus fora do repositório, de arquivos gerados para isso com c
 
 | Origem | Arquivos | Recusados |
 |---|---|---|
-| Três bibliotecas de PDF em JavaScript, com texto, imagem, formulário, junção e página que é uma foto | 75 | 0 |
-| Impressão para PDF de dois navegadores | 50 | 0 |
-| Impressão do sistema operacional, de texto formatado, de texto puro e de imagem | 75 | 0 |
-| Conversor que reescreve o PDF do navegador | 25 | 0 |
+| Três bibliotecas de PDF em JavaScript, com texto, imagem, formulário, junção e página que é uma foto | 88 | 0 |
+| Impressão para PDF de dois navegadores | 64 | 1 |
+| Impressão do sistema operacional, de texto formatado, de texto puro e de imagem | 77 | 0 |
+| Conversor que reescreve o PDF do navegador | 27 | 0 |
 | PDFs que vêm com o sistema operacional e com aplicativos | 809 | 1 |
 
-O recusado é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela não recusou nenhum. Os arquivos gerados têm de 1 a 162 páginas.
+Cada produtor tem também os documentos grandes que consegue gerar: tabela de 8 colunas com 2.800 e 5.600 linhas, documento marcado para acessibilidade, formulário com 1.000 a 2.000 campos e documento de mais de 400 páginas. A impressão de texto do sistema não terminou a tabela nem o documento longo; dela, o maior tem 120 páginas.
+
+O recusado do sistema é um ícone de 676 bytes cujo `startxref` aponta para dentro do conteúdo. A regra do objeto que falta na tabela, a do número repetido e a dos 2 KB finais não recusaram nenhum.
+
+O recusado do navegador é uma tabela marcada para acessibilidade, com 9.300 linhas e 24 MB. Nela cada célula vira dois objetos, e o arquivo passa do teto de objetos e do de memória. A tabela de 5.600 linhas, com 15 MB, usa 157 dos 160 MB e é aceita. Sem a marcação, a de 9.300 linhas tem 1,4 MB e usa menos de 1 MB. Fora essas, o maior custo do corpus é de 79 MB e o segundo produtor mais pesado chega a 24 MB.
 
 A digitalização por aplicativo de celular e por scanner de mesa ainda não foi medida, nem o PDF exportado por editor de texto e planilha instalados: falta amostra.
 
@@ -129,4 +138,4 @@ O mapa é limpo quando o último documento aberto fecha. Com carga contínua ess
 
 ## Trocar a versão do PDFBox
 
-A proteção usa métodos `protected` da biblioteca. O `PdfBoxExtensionPointsTest` prende a versão conferida e quebra de propósito quando ela muda. Antes de trocar o número, rode o `PdfSixBombsIT`, que abre as bombas de verdade num processo filho, e o `DifferentialCorpusIT` com um corpus, e leia no fonte se todo fluxo, todo valor e todo nome ainda passam pelos métodos que o `BoundedPdfParser` redefine.
+A proteção usa métodos `protected` da biblioteca. O `PdfBoxExtensionPointsTest` prende a versão conferida e quebra de propósito quando ela muda. Antes de trocar o número, rode o `PdfSixBombsIT`, que abre as bombas de verdade num processo filho, e o `DifferentialCorpusIT` com um corpus, e leia no fonte se todo fluxo, todo valor e todo nome ainda passam pelos métodos que o `BoundedPdfParser` redefine. O `PdfMemoryEstimateIT` mostra se algum tipo de valor passou a ocupar mais que o custo dele.

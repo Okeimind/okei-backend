@@ -32,7 +32,7 @@ class PdfGateStartupTest {
         assertThat(context)
             .getFailure()
             .rootCause()
-            .hasMessageContaining(PdfGateSettings.MAX_VALUES + " is required"));
+            .hasMessageContaining(PdfGateSettings.MAX_MEMORY + " is required"));
     outside
         .withPropertyValues(TestPdfGate.properties())
         .run(context -> assertThat(context).hasSingleBean(PdfGate.class));
@@ -72,7 +72,13 @@ class PdfGateStartupTest {
   void theHeapHoldsTheReserveAndEveryOpenDocument(
       String role, int perDocument, String needed, String documents) {
     PdfGateSettings settings =
-        new PdfGateSettings(role, 1_000_000, HostilePdfs.CLEANUP, 3, DataSize.ofMegabytes(400));
+        new PdfGateSettings(
+            role,
+            DataSize.ofMegabytes(160),
+            5_000_000,
+            HostilePdfs.CLEANUP,
+            3,
+            DataSize.ofMegabytes(400));
     long enough = DataSize.ofMegabytes(400 + 3 * perDocument).toBytes();
 
     assertThatCode(() -> settings.requireHeap(enough)).doesNotThrowAnyException();

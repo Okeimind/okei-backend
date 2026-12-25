@@ -381,7 +381,7 @@ class StrictPdfParserTest {
 
   @Test
   void limitsArePositive() {
-    assertThatIllegalArgumentException().isThrownBy(() -> new PdfLimits(0, 1, 1, 1, 1, 1, 1));
-    assertThatIllegalArgumentException().isThrownBy(() -> new PdfLimits(1, 1, 1, 1, 0, 1, 1));
+    assertThatIllegalArgumentException().isThrownBy(() -> new PdfLimits(0, 1, 1, 1, 1, 1, 1, 1));
+    assertThatIllegalArgumentException().isThrownBy(() -> new PdfLimits(1, 1, 1, 0, 1, 1, 1, 1));
   }
 }

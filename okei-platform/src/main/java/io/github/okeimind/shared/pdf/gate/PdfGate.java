@@ -48,7 +48,7 @@ public final class PdfGate {
   }
 
   PdfLimits limits(PdfCeilings ceilings) {
-    return ceilings.withValues(settings.maxValues());
+    return ceilings.within(settings.maxValues(), settings.maxMemory().toBytes());
   }
 
   BoundedPdf open(PdfSource source, PdfLimits limits) throws IOException {

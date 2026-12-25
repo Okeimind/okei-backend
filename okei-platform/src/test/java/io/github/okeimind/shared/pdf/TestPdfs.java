@@ -11,7 +11,7 @@ import org.jspecify.annotations.Nullable;
 final class TestPdfs {
 
   static final int STREAM = 20_000;
-  static final PdfLimits LIMITS = new PdfLimits(3, 20, 400, STREAM, 50_000, 4, 8);
+  static final PdfLimits LIMITS = new PdfLimits(3, 20, 400, 1 << 20, STREAM, 50_000, 4, 8);
 
   /** Abre, lê tudo e conta as páginas. Devolve o motivo da recusa, ou nulo. */
   static @Nullable PdfRefusal refusal(byte[] pdf, PdfLimits limits) throws IOException {

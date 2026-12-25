@@ -44,7 +44,12 @@ class PdfGateFairLockIT {
   private PdfGate gate(Duration longestWait) {
     PdfGateSettings settings =
         new PdfGateSettings(
-            "test", 1_000_000, new NameCleanup(1 << 20, longestWait), 4, DataSize.ofMegabytes(1));
+            "test",
+            DataSize.ofMegabytes(160),
+            5_000_000,
+            new NameCleanup(1 << 20, longestWait),
+            4,
+            DataSize.ofMegabytes(1));
     return new PdfGate(settings, new PdfGateMetrics(registry, settings.cleanup()));
   }
 

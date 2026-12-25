@@ -97,9 +97,13 @@ final class BoundedPdfParser extends PDFParser {
 
   private final Map<Long, Map<COSObjectKey, @Nullable COSBase>> objectStreams = new HashMap<>();
   private final Map<Long, Set<Long>> compressedNumbers = new HashMap<>();
-  private final Set<COSName> names = new HashSet<>();
-  private long values;
+
+  /** Bytes que cada possível fluxo de objetos ocupa descomprimido, com o que os filtros guardam. */
+  private final Map<Long, Long> expanded = new HashMap<>();
+
+  private final ValueBudget budget;
   private long decoded;
+  private long buffered;
   private int nesting;
   private int resolving;
 
@@ -108,6 +112,10 @@ final class BoundedPdfParser extends PDFParser {
     super(content, "", null, null, cache);
     this.limits = limits;
     this.length = content.length();
+    this.budget =
+        new ValueBudget(
+            limits,
+            (number, generation) -> Integer.valueOf(generation).equals(generations.get(number)));
     this.xrefTrailerResolver = new CountingResolver();
   }
 
@@ -118,6 +126,7 @@ final class BoundedPdfParser extends PDFParser {
 
     @Override
     public void nextXrefObj(long startBytePos, XRefType type) {
+      budget.section();
       containers.add(new HashSet<>());
       sectionOffsets.add(startBytePos);
       super.nextXrefObj(startBytePos, type);
@@ -125,14 +134,14 @@ final class BoundedPdfParser extends PDFParser {
 
     @Override
     public void setXRef(COSObjectKey key, long offset) {
-      countValue();
+      budget.entry();
       entries++;
       if (entries > length) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
       if (objects.putIfAbsent(key, containers.size() - 1) == null
           && objects.size() > limits.objects()) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
       requireOneEntry(key);
       if (offset < 0) {
@@ -160,31 +169,6 @@ final class BoundedPdfParser extends PDFParser {
     return super.parseXrefTable(startByteOffset);
   }
 
-  /** O nome repetido no arquivo ocupa o mapa uma vez só, e só a primeira conta. */
-  private void countName(COSName name, long bytes) {
-    if (names.add(name)) {
-      ParsedNames.SHARED.read(1, bytes);
-    }
-  }
-
-  private void countValue() {
-    values++;
-    if (values > limits.values()) {
-      throw exceeded();
-    }
-    requireNotInterrupted();
-  }
-
-  private static void requireNotInterrupted() {
-    if (Thread.currentThread().isInterrupted()) {
-      throw new PdfRefusedException(PdfRefusal.INTERRUPTED);
-    }
-  }
-
-  private static PdfRefusedException exceeded() {
-    return new PdfRefusedException(PdfRefusal.LIMIT_EXCEEDED);
-  }
-
   private static PdfRefusedException malformed() {
     return new PdfRefusedException(PdfRefusal.MALFORMED);
   }
@@ -192,28 +176,51 @@ final class BoundedPdfParser extends PDFParser {
   private void enter() {
     nesting++;
     if (nesting > limits.depth()) {
-      throw exceeded();
+      throw ValueBudget.exceeded();
     }
   }
 
   @Override
   protected COSBase parseDirObject() throws IOException {
-    countValue();
-    return super.parseDirObject();
+    skipSpaces();
+    budget.value(source);
+    if (source.peek() == 'R') {
+      budget.reference();
+    }
+    COSBase value = super.parseDirObject();
+    budget.read(value);
+    return value;
+  }
+
+  /** No dicionário, o PDFBox lê a letra da referência por aqui. */
+  @Override
+  protected void readExpectedChar(char expected) throws IOException {
+    if (expected == 'R') {
+      budget.reference();
+    }
+    super.readExpectedChar(expected);
+  }
+
+  @Override
+  protected String readString() throws IOException {
+    skipSpaces();
+    budget.word(source, this::isEndOfName);
+    return super.readString();
   }
 
   @Override
   protected COSName parseCOSName() throws IOException {
-    countValue();
+    budget.nameAhead(source, this::isEndOfName);
     long start = source.getPosition();
     COSName name = super.parseCOSName();
-    countName(name, source.getPosition() - start);
+    budget.name(name, source.getPosition() - start);
     return name;
   }
 
   @Override
   protected COSArray parseCOSArray() throws IOException {
     enter();
+    budget.array();
     try {
       return super.parseCOSArray();
     } finally {
@@ -224,11 +231,18 @@ final class BoundedPdfParser extends PDFParser {
   @Override
   protected COSDictionary parseCOSDictionary(boolean isDirect) throws IOException {
     enter();
+    budget.dictionary();
     try {
       return super.parseCOSDictionary(isDirect);
     } finally {
       nesting--;
     }
+  }
+
+  @Override
+  protected String readLine() throws IOException {
+    budget.word(source, this::isEOL);
+    return super.readLine();
   }
 
   // Leitura de objeto
@@ -249,7 +263,7 @@ final class BoundedPdfParser extends PDFParser {
     nesting = 0;
     try {
       if (resolving > limits.depth()) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
       Long offset = document.getXrefTable().get(key);
       COSObject reference = document.getObjectFromPool(key);
@@ -287,6 +301,9 @@ final class BoundedPdfParser extends PDFParser {
       }
       source.seek(end);
       value = parseCOSStream(dictionary);
+      if (dictionary.containsKey(COSName.N)) {
+        expanded.put(key.getNumber(), buffered);
+      }
     } else {
       source.seek(end);
     }
@@ -323,6 +340,7 @@ final class BoundedPdfParser extends PDFParser {
 
   private @Nullable COSObjectKey objectAt(long position) {
     if (objectOffsets == null) {
+      budget.offsets(document.getXrefTable().size());
       Map<Long, COSObjectKey> offsets = new HashMap<>();
       document
           .getXrefTable()
@@ -355,6 +373,7 @@ final class BoundedPdfParser extends PDFParser {
           || stream.getInt(COSName.N) > length) {
         throw malformed();
       }
+      budget.require(expanded.getOrDefault(number, 0L));
       ObjectStreamParser parser = new ObjectStreamParser(stream, document);
       content = parser.parseAllObjects();
       objectStreams.put(number, content);
@@ -378,7 +397,7 @@ final class BoundedPdfParser extends PDFParser {
         }
         objectStream(container);
         for (long number : compressedNumbers.get(container)) {
-          countValue();
+          budget.count();
           if (!seen.add(number)) {
             throw malformed();
           }
@@ -398,7 +417,7 @@ final class BoundedPdfParser extends PDFParser {
     /** O PDFBox só chama este método aqui para o cabeçalho do fluxo. */
     @Override
     protected long readObjectNumber() throws IOException {
-      countValue();
+      budget.compressedNumber();
       long number = super.readObjectNumber();
       if (!numbers.add(number)) {
         throw malformed();
@@ -406,24 +425,53 @@ final class BoundedPdfParser extends PDFParser {
       return number;
     }
 
+    /** O mapa de chaves da tabela é o mesmo para todos os fluxos, em vez de um para cada. */
+    @Override
+    protected COSObjectKey getObjectKey(long number, int generation) {
+      return BoundedPdfParser.this.getObjectKey(number, generation);
+    }
+
     @Override
     protected COSBase parseDirObject() throws IOException {
-      countValue();
-      return super.parseDirObject();
+      skipSpaces();
+      budget.value(source);
+      if (source.peek() == 'R') {
+        budget.reference();
+      }
+      COSBase value = super.parseDirObject();
+      budget.read(value);
+      return value;
+    }
+
+    /** No dicionário, o PDFBox lê a letra da referência por aqui. */
+    @Override
+    protected void readExpectedChar(char expected) throws IOException {
+      if (expected == 'R') {
+        budget.reference();
+      }
+      super.readExpectedChar(expected);
+    }
+
+    @Override
+    protected String readString() throws IOException {
+      skipSpaces();
+      budget.word(source, this::isEndOfName);
+      return super.readString();
     }
 
     @Override
     protected COSName parseCOSName() throws IOException {
-      countValue();
+      budget.nameAhead(source, this::isEndOfName);
       long start = source.getPosition();
       COSName name = super.parseCOSName();
-      countName(name, source.getPosition() - start);
+      budget.name(name, source.getPosition() - start);
       return name;
     }
 
     @Override
     protected COSArray parseCOSArray() throws IOException {
       enter();
+      budget.array();
       try {
         return super.parseCOSArray();
       } finally {
@@ -434,6 +482,7 @@ final class BoundedPdfParser extends PDFParser {
     @Override
     protected COSDictionary parseCOSDictionary(boolean isDirect) throws IOException {
       enter();
+      budget.dictionary();
       try {
         return super.parseCOSDictionary(isDirect);
       } finally {
@@ -477,6 +526,7 @@ final class BoundedPdfParser extends PDFParser {
    */
   @Override
   protected COSStream parseCOSStream(COSDictionary dictionary) throws IOException {
+    budget.stream();
     long start = source.getPosition();
     long declared =
         dictionary.getDictionaryObject(COSName.LENGTH) instanceof COSNumber number
@@ -494,6 +544,9 @@ final class BoundedPdfParser extends PDFParser {
       tableNumbers.clear();
     }
     measure(stream, filters);
+    if (resolving == 0) {
+      budget.referenceStream(buffered);
+    }
     source.seek(position);
     return stream;
   }
@@ -525,7 +578,7 @@ final class BoundedPdfParser extends PDFParser {
         throw malformed();
       }
       if (counted > length) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
     }
   }
@@ -539,7 +592,7 @@ final class BoundedPdfParser extends PDFParser {
     List<COSName> filters = new ArrayList<>();
     if (value instanceof COSArray array) {
       if (array.size() > limits.filters()) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
       for (int i = 0; i < array.size(); i++) {
         if (!(array.getObject(i) instanceof COSName name)) {
@@ -560,6 +613,7 @@ final class BoundedPdfParser extends PDFParser {
 
   private void measure(COSStream stream, List<COSName> filters) throws IOException {
     requirePredictorRowWithinLimit(stream);
+    buffered = filters.isEmpty() ? stream.getLong(COSName.LENGTH) : 0;
     @Nullable RandomAccessRead previous = null;
     for (int i = 0; i < filters.size(); i++) {
       COSName filter = filters.get(i);
@@ -613,8 +667,9 @@ final class BoundedPdfParser extends PDFParser {
     }
     long rowBits = colors * bits * columns;
     if (rowBits > Integer.MAX_VALUE - 7 || rowBits / 8 > limits.streamBytes()) {
-      throw exceeded();
+      throw ValueBudget.exceeded();
     }
+    budget.require(rowBits / 4);
   }
 
   /** Conta os bytes decodificados e os descarta, ou os guarda para o filtro seguinte. */
@@ -645,11 +700,15 @@ final class BoundedPdfParser extends PDFParser {
 
     private void count(int length) {
       written += length;
+      buffered += length;
       decoded += length;
       if (written > limits.streamBytes() || decoded > limits.totalBytes()) {
-        throw exceeded();
+        throw ValueBudget.exceeded();
       }
-      requireNotInterrupted();
+      if (next != null) {
+        budget.require(buffered);
+      }
+      ValueBudget.requireNotInterrupted();
     }
   }
 }

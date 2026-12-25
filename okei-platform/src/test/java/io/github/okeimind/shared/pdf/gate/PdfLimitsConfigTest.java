@@ -27,8 +27,10 @@ class PdfLimitsConfigTest {
 
   static Stream<Arguments> accepted() {
     return Stream.of(
+        Arguments.of(PdfGateSettings.MAX_MEMORY, "16MB"),
+        Arguments.of(PdfGateSettings.MAX_MEMORY, "160MB"),
         Arguments.of(PdfGateSettings.MAX_VALUES, "10000"),
-        Arguments.of(PdfGateSettings.MAX_VALUES, "2000000"),
+        Arguments.of(PdfGateSettings.MAX_VALUES, "10000000"),
         Arguments.of(PdfGateSettings.NAME_VOLUME, "1MB"),
         Arguments.of(PdfGateSettings.NAME_VOLUME, "64MB"),
         Arguments.of(PdfGateSettings.LONGEST_WAIT, "1ms"),
@@ -47,7 +49,8 @@ class PdfLimitsConfigTest {
 
   static Stream<Arguments> refused() {
     return Stream.of(
-            Arguments.of(PdfGateSettings.MAX_VALUES, new String[] {"9999", "2000001"}, "10000"),
+            Arguments.of(PdfGateSettings.MAX_MEMORY, new String[] {"15MB", "161MB"}, "16MB"),
+            Arguments.of(PdfGateSettings.MAX_VALUES, new String[] {"9999", "10000001"}, "10000"),
             Arguments.of(PdfGateSettings.NAME_VOLUME, new String[] {"1023KB", "65MB"}, "1MB"),
             Arguments.of(PdfGateSettings.LONGEST_WAIT, new String[] {"0s", "5001ms"}, "5s"),
             Arguments.of(PdfGateSettings.OPEN_DOCUMENTS, new String[] {"2147483648"}, "positive"),
@@ -93,7 +96,8 @@ class PdfLimitsConfigTest {
   @Test
   void theLocalModeHasItsOwnValuesAndStillChecksTheRange() {
     PdfGateSettings local = PdfGateSettings.from(new MockEnvironment(), "api", true);
-    assertThat(local.maxValues()).isEqualTo(1_000_000);
+    assertThat(local.maxMemory()).isEqualTo(DataSize.ofMegabytes(160));
+    assertThat(local.maxValues()).isEqualTo(5_000_000);
     assertThat(local.cleanup().pendingAbove()).isEqualTo(DataSize.ofMegabytes(64).toBytes());
     assertThat(local.cleanup().longestWait()).isEqualTo(Duration.ofSeconds(5));
     assertThat(local.openDocuments()).isEqualTo(2);

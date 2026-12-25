@@ -7,7 +7,7 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-/** Dez chamadas ao mesmo tempo, com o maior arquivo aceito e 256 MiB por vaga. */
+/** Mais chamadas do que vagas, com o maior arquivo aceito e 256 MiB por vaga. */
 class PdfGatePermitsIT {
 
   @TempDir private Path directory;
@@ -25,6 +25,6 @@ class PdfGatePermitsIT {
   void withoutThePermitsTheSameCallersExhaustTheHeap() throws Exception {
     Path file = Files.write(directory.resolve("worst.pdf"), PdfBombMemoryIT.worstAccepted());
 
-    assertThat(GateProcess.run(512, "callers", 10, 10, file)).startsWith("OutOfMemoryError");
+    assertThat(GateProcess.run(512, "callers", 5, 5, file)).startsWith("OutOfMemoryError");
   }
 }

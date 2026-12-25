@@ -41,12 +41,13 @@ class PdfThirdPartyDocsTest {
   void everyPropertyIsListedWithItsRange() {
     assertThat(section("Configuração"))
         .contains(
+            PdfGateSettings.MAX_MEMORY,
             PdfGateSettings.MAX_VALUES,
             PdfGateSettings.NAME_VOLUME,
             PdfGateSettings.LONGEST_WAIT,
             PdfGateSettings.OPEN_DOCUMENTS,
             PdfGateSettings.RESERVED_HEAP)
-        .contains("10.000 a 2.000.000", "1 MB a 64 MB", "1 ms a 5 s")
+        .contains("16 MB a 160 MB", "10.000 a 10.000.000", "1 MB a 64 MB", "1 ms a 5 s")
         .contains("256 MiB em `api`", "384 MiB em `seal` e `validator`", "`-Xmx`");
   }
 
@@ -67,9 +68,10 @@ class PdfThirdPartyDocsTest {
   @Test
   void theLimitsOfTheProtectionAreDeclared() {
     assertThat(section("Limites"))
-        .contains("que ninguém conhece ainda", "derrubar a instância", "Nenhum dado se perde");
+        .contains("que ninguém conhece ainda", "derrubar a instância", "Nenhum dado se perde")
+        .contains("antes de cada um ser criado", "só limita o tempo");
     assertThat(section("Quantos arquivos legítimos são recusados"))
-        .contains("digitalização", "não foi medida");
+        .contains("digitalização", "não foi medida", "teto de objetos e do de memória");
   }
 
   @Test

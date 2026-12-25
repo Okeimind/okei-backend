@@ -15,7 +15,8 @@ public final class TestPdfGate {
   /** Valores de produção, com a reserva mínima. */
   private static final Map<String, String> PROPERTIES =
       Map.of(
-          PdfGateSettings.MAX_VALUES, "1000000",
+          PdfGateSettings.MAX_MEMORY, "160MB",
+          PdfGateSettings.MAX_VALUES, "5000000",
           PdfGateSettings.NAME_VOLUME, "64MB",
           PdfGateSettings.LONGEST_WAIT, "5s",
           PdfGateSettings.OPEN_DOCUMENTS, "2",
@@ -47,7 +48,12 @@ public final class TestPdfGate {
   static PdfGate gate(int openDocuments, MeterRegistry registry) {
     PdfGateSettings settings =
         new PdfGateSettings(
-            "test", 1_000_000, HostilePdfs.CLEANUP, openDocuments, DataSize.ofMegabytes(1));
+            "test",
+            DataSize.ofMegabytes(160),
+            5_000_000,
+            HostilePdfs.CLEANUP,
+            openDocuments,
+            DataSize.ofMegabytes(1));
     return new PdfGate(settings, new PdfGateMetrics(registry, settings.cleanup()));
   }
 
