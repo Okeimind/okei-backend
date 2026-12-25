@@ -26,18 +26,6 @@ import org.springframework.core.env.SystemEnvironmentPropertySource;
  */
 class LocalEnvironmentGuardTest {
 
-  /** Sem banco: a inicialização não pode depender do Compose. */
-  private static final String[] WITHOUT_DATABASE = {
-    "spring.flyway.enabled=false",
-    "OKEI_DB_API_PASSWORD=unused",
-    "OKEI_DB_ADMIN_PASSWORD=unused",
-    "OKEI_KEYSTORE_DB_ADMIN_PASSWORD=unused",
-    "OKEI_KEYSTORE_DB_APP_PASSWORD=unused",
-    "OKEI_KEYSTORE_DB_MAINTAINER_PASSWORD=unused",
-    "OKEI_S3_ACCESS_KEY=unused",
-    "OKEI_S3_SECRET_KEY=unused"
-  };
-
   @LocalAdapter
   static final class FakeLocalAdapter {}
 
@@ -45,7 +33,9 @@ class LocalEnvironmentGuardTest {
     return new SpringApplicationBuilder(OkeiApplication.class)
         .web(WebApplicationType.NONE)
         .profiles(profiles)
-        .properties(WITHOUT_DATABASE);
+        // Sem banco: a inicialização não pode depender do Compose
+        .properties("spring.flyway.enabled=false")
+        .properties(TestEnvironments.UNUSED_LOCAL_CREDENTIALS);
   }
 
   private static SpringApplicationBuilder withLocalAdapter(SpringApplicationBuilder builder) {

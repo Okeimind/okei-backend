@@ -430,6 +430,9 @@ class StorageRoutingIT {
                 profile.equals("local")
                     ? TestEnvironments.LOCAL
                     : TestEnvironments.OUTSIDE_LOCAL_MODE);
+    if (profile.equals("local")) {
+      builder.properties(TestEnvironments.UNUSED_LOCAL_CREDENTIALS);
+    }
     if (!profile.isEmpty()) {
       builder.profiles(profile);
     }
