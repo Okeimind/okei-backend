@@ -103,7 +103,8 @@ class DeploymentDocsTest {
         .contains("O recomendado é manter o papel e trocar só a senha")
         .contains("Num banco gerenciado sem superusuário, só a senha se troca")
         .contains("Trocar o papel é operação de superusuário")
-        .contains("ainda não está provado até o fim", "sem implantação no meio")
+        .contains("em todos os passos", "o `DROP ROLE` dele apaga as concessões")
+        .contains("sem implantação no meio")
         .contains("A subida dos processos não acusa")
         .containsSubsequence(
             "GRANT app_migrator, app_bootstrap, app_queue TO administrador_novo",

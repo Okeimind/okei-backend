@@ -210,9 +210,9 @@ O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajus
 
 O recomendado é manter o papel e trocar só a senha, com `ALTER ROLE <administrador> PASSWORD`. Se a troca é por suspeita de vazamento, siga "Suspeita de vazamento da credencial". Num banco gerenciado sem superusuário, só a senha se troca: o administrador antigo não consegue passar a posse do banco ao novo.
 
-Trocar o papel é operação de superusuário. O administrador novo precisa antes dos atributos e direitos das pré-condições do banco dele. Faça a troca sem implantação no meio: até o fim, os papéis donos têm dois membros, e um processo que reinicia não sobe. Os que já rodam continuam.
+Trocar o papel é operação de superusuário, em todos os passos. Se quem concede for o administrador antigo, o `DROP ROLE` dele apaga as concessões, e o novo deixa de assumir os papéis donos. O administrador novo precisa antes dos atributos e direitos das pré-condições do banco dele. Faça a troca sem implantação no meio: até o fim, os papéis donos têm dois membros, e um processo que reinicia não sobe. Os que já rodam continuam.
 
-1. No banco principal, como superusuário:
+1. No banco principal, como superusuário, com os papéis donos que já existem nele:
 
    ```sql
    GRANT app_migrator, app_bootstrap, app_queue TO administrador_novo WITH SET TRUE, INHERIT TRUE;
@@ -244,8 +244,6 @@ Trocar o papel é operação de superusuário. O administrador novo precisa ante
    SET ROLE ks_migrator;
    RESET ROLE;
    ```
-
-Este procedimento ainda não está provado até o fim: falta aplicar uma migração nova depois da troca. Até lá, prefira trocar só a senha.
 
 A subida dos processos não acusa um administrador que deixou de assumir os papéis donos. Quem acusa é a próxima migração, com `permission denied to set role`.
 
