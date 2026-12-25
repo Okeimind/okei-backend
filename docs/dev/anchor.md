@@ -102,7 +102,7 @@ Cada rodada, por ambiente:
 8. escrita na WORM só se a chave não existir;
 9. linha e folhas no banco, em transação curta.
 
-Nenhuma transação do banco fica aberta, nem conexão do pool reservada, durante o carimbo e a escrita na WORM: cada leitura e escrita do banco pega a conexão, confirma e devolve. A unicidade do id vem da escrita condicional da WORM: a rodada que perde a disputa pelo id não grava linha e termina com `KEY_TAKEN`, e a seguinte lê o anterior da WORM e segue.
+Nenhuma transação do banco fica aberta, nem conexão do pool reservada, durante o carimbo e a escrita na WORM: cada leitura e escrita do banco pega a conexão, confirma e devolve. A unicidade do id vem da escrita condicional da WORM: a rodada que perde a disputa pelo id não grava linha e termina com `KEY_TAKEN`, e a seguinte lê o anterior da WORM e segue. O adaptador também lista a chave logo antes da gravação e não grava se ela já aparece (seção "Gravação").
 
 | Falha | Efeito |
 |---|---|
@@ -156,6 +156,8 @@ VALUES ('production', '<id da parada>', '<id do operador>', now());
 ```
 
 Nenhum papel de runtime tem `INSERT` nessa tabela; o `app_worker` só a lê. Depois do reconhecimento, a rodada seguinte relê a WORM e o banco; se a divergência continuar, grava uma parada nova na mesma rodada. A parada de um ambiente não para o outro.
+
+Com mais de uma versão na última chave, o reconhecimento não destrava o ambiente. A segunda versão fica na WORM até o fim da retenção, e cada rodada depois de reconhecer a encontra e grava outra parada com `extra_version`. Nenhum comando de hoje libera a âncora desse ambiente: ele fica sem checkpoint novo, e a trilha continua sendo gravada no banco sem âncora. O operador investiga as duas versões, compara a mais antiga com a linha do banco e mantém o alerta aberto.
 
 Podem existir duas paradas pendentes da mesma divergência, com o mesmo motivo e o mesmo id, quando o job e a conferência diária a encontram ao mesmo tempo. O operador reconhece todas as paradas pendentes do ambiente: enquanto restar uma, o job não grava.
 
@@ -269,7 +271,7 @@ Os casos em que a trava segura uma tarefa, ou a solta antes da hora:
 
 - **Queda, ou parada que não terminou a tempo, no meio da rodada.** A trava fica presa pelo prazo configurado, sem corte. Um controle diário vencido roda pela repetição da subida, em até 1 h 15 min na conferência e 45 min no verificador, com os prazos padrão. Se nenhuma instância subir depois da queda, ele espera o agendamento normal.
 - **Relógio do banco adiantado e depois corrigido.** A trava fica no futuro, a tentativa seguinte a corta, e a tarefa roda no tempo da tabela.
-- **Relógio do banco atrasado e depois corrigido para a frente.** A trava vence antes da hora, e outra instância pode rodar a mesma tarefa junto, uma vez só. Isso é próprio de trava por tempo, e o corte não muda a trava vencida. A reescrita tem a trava da própria partição, e a conferência e o verificador só leem e gravam a conclusão. No checkpoint, a escrita condicional recusa a segunda gravação, e o ambiente segue. No modo de escrita `unconditional`, as duas podem gravar a mesma chave: a segunda versão gera `anchor_extra_version` e a parada do ambiente, até o operador investigar e reconhecer. É raro, não tira a integridade da trilha e aparece pelo alerta.
+- **Relógio do banco atrasado e depois corrigido para a frente.** A trava vence antes da hora, e outra instância pode rodar a mesma tarefa junto, uma vez só. Isso é próprio de trava por tempo, e o corte não muda a trava vencida. A reescrita tem a trava da própria partição, e a conferência e o verificador só leem e gravam a conclusão. No checkpoint, a rodada lista a chave antes de gravar e não grava se ela já aparece na listagem, e a escrita condicional recusa a segunda gravação quando as duas a listam vazia: o ambiente segue. Num provedor sem a condição (`unconditional`), ou que a aceita e a ignora, a listagem estreita a corrida, sem fechá-la: se as duas listam a chave vazia, as duas gravam, e a segunda versão gera `anchor_extra_version` e a parada do ambiente, e reconhecer a parada não o destrava (seção "Como se reconhece"). É raro, não tira a integridade da trilha e aparece pelo alerta.
 
 O corte à mão, no banco principal, faz o mesmo que o `worker` faz sozinho. Fica só para o caso de um defeito impedir o corte, que aparece no log como `scheduler lock limit failed`. Rode com o papel `app_worker`. Entre os papéis da aplicação, só ele e o `app_seal` têm `UPDATE` na `shedlock`; o `app_ops` não tem. Antes, confira com `SELECT now()` que o relógio do banco já está certo.
 
@@ -380,17 +382,19 @@ A retenção padrão de cada bucket precisa ser maior ou igual à maior retenç�
 A gravação não manda modo nem data de retenção: vale a retenção padrão do bucket, e a identidade do `worker` não precisa da permissão de mudar retenção. O modo de escrita diz só se vai a condição de gravar apenas se a chave não existir (`If-None-Match: *`):
 
 - `conditional`: o provedor atende a escrita condicional e recusa a chave que já existe;
-- `unconditional`: o provedor não atende, e a segunda gravação cria uma versão nova.
+- `unconditional`: o provedor não atende, e uma segunda gravação criaria uma versão nova.
 
 Não há valor padrão. O valor sai do item (d) da sonda rodada no provedor do ambiente (seção "Sonda de Object Lock"). A aplicação não descobre sozinha, porque descobrir exige gravar, e o que se grava em modo compliance não se apaga.
 
-Nos dois modos, depois de gravar, o adaptador lista as versões da chave. Só devolve sucesso se houver uma, a que acabou de gravar; com mais de uma, sai `WormObjectExistsException`. Isso também pega o provedor que ignora a condição em silêncio. O custo é uma listagem por checkpoint e por lápide.
+Nos dois modos, depois de gravar, o adaptador lista as versões da chave. Só devolve sucesso se houver uma, a que acabou de gravar; com mais de uma, sai `WormObjectExistsException`. Isso também pega o provedor que ignora a condição em silêncio.
+
+Também nos dois modos, o adaptador lista as versões da chave antes de gravar, depois do carimbo e logo antes da gravação. Se a chave já aparece na listagem, com o mesmo conteúdo ou com outro, nada é gravado, e sai `WormObjectExistsException`, como na recusa do provedor. O custo das duas conferências são duas listagens por checkpoint e por lápide. A rodada da âncora termina com `KEY_TAKEN`, e a seguinte compara o objeto com o banco pela tabela da seção "O anterior vem da WORM": segue se os dois conferem, regrava a linha se só ela falta, e para se diferem. Se essa listagem falha, nada é gravado, e a rodada seguinte tenta de novo.
 
 A gravação não é repetida automaticamente, nem quando a conexão cai sem resposta. Tempo esgotado, queda da conexão, 5xx e 403 saem como `WormException`, nunca como sucesso nem como chave existente. Quando o provedor aplicou a gravação e a resposta não chegou, o objeto fica na WORM sem a linha no banco; a rodada seguinte lê a WORM primeiro, regrava a linha e emite `anchor_restored_from_worm`. Esse alerta logo depois de uma `WORM_UNAVAILABLE` pode vir só disso, sem ataque.
 
-No modo `unconditional`, repetir uma gravação cria uma versão que fica até o fim da retenção. Por isso nenhum chamador repete uma gravação sem ler antes: o job da âncora lê a última chave da WORM no começo da rodada, e a destruição de chave (`docs/dev/keystore.md`) lista as versões da lápide e só grava se não houver nenhuma. Repetir uma destruição, inclusive depois de um tempo esgotado em que o provedor já tinha gravado, usa a lápide que está lá.
+Num provedor sem a condição, ou que a ignora, repetir uma gravação criaria uma versão que fica até o fim da retenção. A listagem de antes evita isso para todo gravador da WORM, o checkpoint e a lápide da destruição de chave (`docs/dev/keystore.md`). Repetir uma destruição, inclusive depois de um tempo esgotado em que o provedor já tinha gravado, usa a lápide que está lá.
 
-A leitura não fecha a corrida: no modo `unconditional`, duas destruições da mesma chave ao mesmo tempo leem vazio e gravam as duas. As duas terminam certas, com a lápide mais antiga, mas a segunda versão fica até o fim da retenção, e o verificador de destruição emite `anchor_extra_version` em toda rodada. Hoje nenhum código de produção chama a destruição. Quem passar a chamar usa a fila de jobs, com no máximo um job pendente por chave. Uma chamada fora da fila durante o job ainda pode causar esse alerta, que se investiga como qualquer segunda versão. O modo `conditional` fecha a corrida no provedor.
+Listar e gravar são dois passos, e a listagem estreita a corrida sem fechá-la. Num provedor sem a condição, ou que a aceita e a ignora em silêncio, duas rodadas da âncora que listam a chave vazia ao mesmo tempo gravam as duas, e o ambiente para com `anchor_extra_version` sem que o reconhecimento o destrave. Do mesmo modo, duas destruições da mesma chave ao mesmo tempo leem vazio e gravam as duas. As duas terminam certas, com a lápide mais antiga, mas a segunda versão fica até o fim da retenção, e o verificador de destruição emite `anchor_extra_version` em toda rodada. Hoje nenhum código de produção chama a destruição. Quem passar a chamar usa a fila de jobs, com no máximo um job pendente por chave. Uma chamada fora da fila durante o job ainda pode causar esse alerta, que se investiga como qualquer segunda versão. O modo `conditional`, num provedor que cumpre a condição, fecha a corrida.
 
 ### Leitura e marcador de exclusão
 
@@ -487,7 +491,7 @@ No perfil `local`, a WORM fica em `.okei-local/worm` da raiz do repositório, fo
 | `SchedulerLockLimitIT`, `SchedulerLockConcurrencyIT` | O corte da trava no futuro até o teto da própria tarefa, com a hora do banco; a trava de uma instância com prazo maior intacta; a tentativa única depois do corte; o detentor que ainda roda protegido, com duas e quatro instâncias; a trava em uso e a vencida intactas |
 | `SchedulerLockCoverageTest`, `SchedulerLockMetricsTest` | Toda tarefa agendada com trava e teto, e um só `LockProvider`, o que corta; o contador e o log de cada corte |
 | `SchedulerLockRetryTest` | A tentativa única: a hora dela, a tarefa que roda, a que não se repete e a falha pela classe |
-| `AnchorWriteModesTest`, `AnchorLateClockIT` | Duas rodadas juntas nos dois modos de escrita: a segunda recusada com a condição, e o ambiente parado com o alerta sem ela |
+| `AnchorWriteModesTest`, `AnchorLateClockIT` | Duas rodadas juntas nos dois modos de escrita: a segunda recusada pela listagem antes de gravar ou pela condição, e o ambiente parado com o alerta só quando as duas listaram a chave vazia; a chave que já existe com o mesmo conteúdo, com outro e sem a linha no banco |
 | `ControlStartupRepeatIT` | A repetição da rodada da subida: trava com outra instância, WORM com falha, duas instâncias, conclusão pelo agendamento normal e as tarefas agendadas iguais |
 | `ControlLockProcedureIT` | Os comandos desta página que cortam a trava no futuro, rodados com o `app_worker`: corte até o teto da tarefa, trava em uso e de outra tarefa intactas, e os papéis que não podem rodá-los |
 | `ControlRestartLoopIT` | Reinício a cada 20 h: os dois controles rodam 4 h depois da subida, com a idade máxima em `target/control-restart-loop.txt` |

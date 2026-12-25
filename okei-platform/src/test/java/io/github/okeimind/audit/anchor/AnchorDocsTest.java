@@ -186,10 +186,18 @@ class AnchorDocsTest {
   void providerAdapterWriteModesFailuresAndDeleteMarker() {
     assertThat(section(guide, "WORM do provedor"))
         .contains("escrita condicional", "`conditional`", "`unconditional`", "Não há valor padrão")
-        .contains("Nos dois modos, depois de gravar, o adaptador lista as versões")
+        .contains(
+            "Nos dois modos, depois de gravar, o adaptador lista as versões",
+            "Também nos dois modos")
         .contains("não é repetida automaticamente", "`anchor_restored_from_worm`", "sem ataque")
         .contains("marcador de exclusão", "sem a chave", "compliance")
-        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`");
+        .contains("ao mesmo tempo", "fora da fila", "`anchor_extra_version`")
+        .contains(
+            "depois do carimbo e logo antes da gravação",
+            "já aparece na listagem",
+            "ou que a aceita e a ignora em silêncio")
+        .contains("Se essa listagem falha, nada é gravado", "estreita a corrida sem fechá-la")
+        .contains("listam a chave vazia ao mesmo tempo gravam as duas");
   }
 
   /** Os textos valem para qualquer provedor S3: nem nome de provedor nem de região. */
@@ -334,6 +342,9 @@ class AnchorDocsTest {
         .contains("`audit_anchor_halt`", "`audit_anchor_halt_ack`", "operador", "runbook")
         .contains("outra instância", "reinício", "não para o outro", "parada nova")
         .contains("duas paradas pendentes", "reconhece todas as paradas pendentes")
+        .contains(
+            "Com mais de uma versão na última chave, o reconhecimento não destrava o ambiente",
+            "Nenhum comando de hoje libera a âncora desse ambiente")
         .contains(
             "`checkpoint_differs`",
             "`checkpoints_missing`",

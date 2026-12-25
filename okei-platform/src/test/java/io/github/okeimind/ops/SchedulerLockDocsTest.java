@@ -76,8 +76,15 @@ class SchedulerLockDocsTest {
         .contains("próprio de trava por tempo")
         .contains("A reescrita tem a trava da própria partição")
         .contains("a conferência e o verificador só leem e gravam a conclusão")
-        .contains("a escrita condicional recusa a segunda gravação, e o ambiente segue")
-        .contains("`unconditional`", "`anchor_extra_version` e a parada do ambiente");
+        .contains("a escrita condicional recusa a segunda gravação", "o ambiente segue")
+        .contains(
+            "`unconditional`",
+            "ou que a aceita e a ignora",
+            "não grava se ela já aparece na listagem",
+            "sem fechá-la")
+        .contains("`anchor_extra_version` e a parada do ambiente")
+        .contains("reconhecer a parada não o destrava")
+        .doesNotContain("até o operador investigar e reconhecer");
   }
 
   @Test

@@ -51,6 +51,23 @@ public final class SimulatedWorm implements AutoCloseable {
     return new SimulatedWorm(clock, accessKey, secretKey);
   }
 
+  /** Como o provedor trata a gravação numa chave que já existe. */
+  public enum Provider {
+    /** Atende a condição. */
+    CONDITIONAL,
+    /** Não atende a condição, e o adaptador não a manda. */
+    UNCONDITIONAL,
+    /** Aceita a condição, não a cumpre e não avisa. */
+    IGNORES_THE_CONDITION
+  }
+
+  public WormPort port(Provider provider) {
+    if (provider == Provider.IGNORES_THE_CONDITION) {
+      server.ignoringTheWriteCondition();
+    }
+    return provider == Provider.UNCONDITIONAL ? unconditional() : conditional();
+  }
+
   public WormPort conditional() {
     return adapter(WriteMode.CONDITIONAL, buckets());
   }

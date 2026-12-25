@@ -24,7 +24,7 @@ import net.javacrumbs.shedlock.core.SimpleLock;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.ValueSource;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -78,10 +78,15 @@ class AnchorLateClockIT {
     }
   }
 
+  /**
+   * A outra rodada inteira cabe antes de a atrasada gravar ou, no pior caso, quando a atrasada já
+   * listou a chave vazia e a gravação dela está a caminho.
+   */
   @ParameterizedTest
-  @ValueSource(booleans = {true, false})
-  void twoRoundsTogetherHaltTheEnvironmentOnlyWithoutTheConditionalWrite(boolean conditional)
-      throws SQLException {
+  @CsvSource({"true, false", "true, true", "false, false", "false, true"})
+  void twoRoundsTogetherHaltTheEnvironmentOnlyWhenBothFindTheKeyEmptyWithoutTheCondition(
+      boolean conditional, boolean writeOnItsWay) throws SQLException {
+    boolean halts = !conditional && writeOnItsWay;
     rig.reset();
     try (SimulatedWorm provider = SimulatedWorm.start(rig.db.clock)) {
       WormPort worm = conditional ? provider.conditional() : provider.unconditional();
@@ -91,17 +96,18 @@ class AnchorLateClockIT {
       DataSource secondPool = rig.workerPool(2);
       List<Outcome> outcomes = new ArrayList<>();
       Checkpointer second = rig.checkpointer(secondPool, Checkpointer.Hooks.NONE);
+      Runnable other =
+          () -> {
+            theLockEndsEarly();
+            SimpleLock repeated = instance(secondPool).lock(lock()).orElseThrow();
+            outcomes.add(second.run(PRODUCTION).outcome());
+            repeated.unlock();
+          };
       Checkpointer first =
           rig.checkpointer(
               firstPool,
               new Checkpointer.Hooks(
-                  () -> {
-                    theLockEndsEarly();
-                    SimpleLock repeated = instance(secondPool).lock(lock()).orElseThrow();
-                    outcomes.add(second.run(PRODUCTION).outcome());
-                    repeated.unlock();
-                  },
-                  () -> {}));
+                  writeOnItsWay ? () -> provider.server.beforeNextWrite(other) : other, () -> {}));
 
       SimpleLock running = instance(firstPool).lock(lock()).orElseThrow();
       outcomes.add(first.run(PRODUCTION).outcome());
@@ -112,18 +118,17 @@ class AnchorLateClockIT {
       rig.db.clock.advance(Duration.ofMinutes(5));
       SimpleLock next = instance(secondPool).lock(lock()).orElseThrow();
       assertThat(second.run(PRODUCTION).outcome())
-          .isEqualTo(conditional ? Outcome.WRITTEN : Outcome.HALTED);
+          .isEqualTo(halts ? Outcome.HALTED : Outcome.WRITTEN);
       next.unlock();
-      assertThat(worm.versions(CheckpointWorm.key(PRODUCTION, 1))).hasSize(conditional ? 1 : 2);
-      assertThat(rig.halts(PRODUCTION))
-          .isEqualTo(conditional ? List.of() : List.of("extra_version 1"));
+      assertThat(worm.versions(CheckpointWorm.key(PRODUCTION, 1))).hasSize(halts ? 2 : 1);
+      assertThat(rig.halts(PRODUCTION)).isEqualTo(halts ? List.of("extra_version 1") : List.of());
       assertThat(
               rig.registry
                   .get(AnchorMetrics.ALERTS)
                   .tags("alert", "anchor_extra_version", "environment", PRODUCTION)
                   .counter()
                   .count())
-          .isEqualTo(conditional ? 0 : 1);
+          .isEqualTo(halts ? 1 : 0);
     }
   }
 }

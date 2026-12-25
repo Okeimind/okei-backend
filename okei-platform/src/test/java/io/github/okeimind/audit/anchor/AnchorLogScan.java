@@ -344,6 +344,16 @@ public final class AnchorLogScan {
   }
 
   /** Falhas e avisos do adaptador do provedor, direto e pelo job. */
+  private void failing(Runnable call) {
+    try {
+      call.run();
+    } catch (WormException e) {
+      StringWriter trace = new StringWriter();
+      e.printStackTrace(new PrintWriter(trace));
+      exceptionTexts.add(e.getMessage() + trace);
+    }
+  }
+
   private void provider(Instant start) {
     MutableClock clock = new MutableClock(start, ZoneOffset.UTC);
     try (SimulatedWorm simulated =
@@ -377,15 +387,12 @@ public final class AnchorLogScan {
       for (Consumer<String> failure : failures) {
         server.healthy();
         operations.forEach(failure);
-        for (Runnable call : calls) {
-          try {
-            call.run();
-          } catch (WormException e) {
-            StringWriter trace = new StringWriter();
-            e.printStackTrace(new PrintWriter(trace));
-            exceptionTexts.add(e.getMessage() + trace);
-          }
-        }
+        calls.forEach(this::failing);
+        // Só a gravação: com a listagem falhando junto, ela nem sai
+        server.healthy();
+        failure.accept("PutObject");
+        failing(() -> worm.putIfAbsent(key + "-put", new byte[] {1}));
+        operations.forEach(failure);
         UnitRig rig = new UnitRig(start);
         rig.store.heads("production", List.of(UnitRig.head("a", 1)));
         job(

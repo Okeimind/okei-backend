@@ -101,10 +101,7 @@ class S3WormAdapterIT {
     assertThatThrownBy(() -> worm.putIfAbsent(key, SECOND))
         .isInstanceOf(WormObjectExistsException.class);
 
-    assertThat(worm.versions(key))
-        .hasSize(mode == WriteMode.CONDITIONAL ? 1 : 2)
-        .first()
-        .isEqualTo(version);
+    assertThat(worm.versions(key)).hasSize(1).first().isEqualTo(version);
     assertThat(worm.read(key, version)).hasValue(FIRST);
   }
 
