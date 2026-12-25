@@ -13,14 +13,18 @@
 -- valor antigo até fechar. O prazo de leitura do cliente, em cada pool, é maior que o do servidor;
 -- quem muda um valor daqui, numa migração nova, muda também o do pool.
 --
--- Só grava o que difere, e por isso o papel que já tem os valores dispensa a concessão. Dois bancos do
--- mesmo cluster podem migrar juntos: a segunda migração espera a primeira confirmar, recebe 23505 ou
--- XX000, relê o catálogo e segue se o valor já está lá.
+-- Só grava o que difere, e por isso o papel que já tem os valores dispensa a concessão. Sem ela, a
+-- migração falha com o nome dos papéis em que falta, e nada fica gravado.
+--
+-- Dois bancos do mesmo cluster podem migrar juntos: a segunda migração espera a primeira confirmar,
+-- recebe 23505 ou XX000, relê o catálogo e segue se o valor já está lá.
 
 DO $$
 DECLARE
   expected record;
+  without_admin text[] := '{}';
 BEGIN
+  <<settings>>
   FOR expected IN
     SELECT * FROM (VALUES
       ('app_api', 'statement_timeout', '10s'),
@@ -43,6 +47,13 @@ BEGIN
          WHERE s.setdatabase = 0
            AND r.rolname = expected.role_name
            AND expected.parameter || '=' || expected.value = ANY (s.setconfig));
+      IF NOT pg_catalog.pg_has_role(
+           current_user, expected.role_name::name, 'MEMBER WITH ADMIN OPTION') THEN
+        IF expected.role_name <> ALL (without_admin) THEN
+          without_admin := without_admin || expected.role_name::text;
+        END IF;
+        CONTINUE settings;
+      END IF;
       BEGIN
         EXECUTE format(
           'ALTER ROLE %I SET %I = %L', expected.role_name, expected.parameter, expected.value);
@@ -64,5 +75,10 @@ BEGIN
         expected.role_name, expected.parameter;
     END IF;
   END LOOP;
+  IF without_admin <> '{}' THEN
+    RAISE EXCEPTION 'role % has no ADMIN OPTION on %; grant it before this migration',
+      current_user, pg_catalog.array_to_string(without_admin, ', ')
+      USING HINT = 'have a superuser grant it WITH ADMIN TRUE, SET FALSE, INHERIT FALSE';
+  END IF;
 END
 $$;

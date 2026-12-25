@@ -92,14 +92,18 @@ class OpsRoleMigrationIT {
   }
 
   /**
-   * O papel criado por um superusuário (como o script do Compose) com os atributos certos passa sem
-   * que o administrador tenha {@code ADMIN} sobre ele: a migração não emite {@code ALTER ROLE}
-   * quando nada difere.
+   * O papel criado por um superusuário (como o script do Compose) com os atributos e os prazos
+   * certos passa sem que o administrador tenha {@code ADMIN} sobre ele: nenhuma migração emite
+   * {@code ALTER ROLE} quando nada difere.
    */
   @Test
   void roleCreatedByASuperuserWithTheRightAttributesPassesWithoutAdminOverIt() throws SQLException {
     String database = databaseAtTheVersionBefore();
-    superuser("postgres", "CREATE ROLE app_ops LOGIN");
+    superuser(
+        "postgres",
+        "CREATE ROLE app_ops LOGIN",
+        "ALTER ROLE app_ops SET statement_timeout = '60s'",
+        "ALTER ROLE app_ops SET idle_in_transaction_session_timeout = '30s'");
     assertThat(
             superuserQuery(
                 "postgres",
@@ -113,6 +117,27 @@ class OpsRoleMigrationIT {
     migrateAsAdministrator(database);
 
     assertThat(attributes()).startsWith("login=true super=false");
+  }
+
+  /** Sem os prazos e sem {@code ADMIN}, a cadeia para nomeando o papel, até a concessão. */
+  @Test
+  void roleOfAnotherAdministratorWithoutTheTimeoutsIsRefusedUntilTheGrant() throws SQLException {
+    String database = databaseAtTheVersionBefore();
+    superuser("postgres", "CREATE ROLE app_ops LOGIN");
+
+    assertThatThrownBy(() -> migrateAsAdministrator(database))
+        .satisfies(failure ->
+            assertThat(messages(failure)).contains(ADMIN + " has no ADMIN OPTION on app_ops;"));
+
+    superuser(
+        "postgres", "GRANT app_ops TO " + ADMIN + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+    migrateAsAdministrator(database);
+    assertThat(
+            superuserQuery(
+                "postgres",
+                "SELECT array_to_string(s.setconfig, ',') FROM pg_db_role_setting s"
+                    + " JOIN pg_roles r ON r.oid = s.setrole WHERE r.rolname = 'app_ops'"))
+        .contains("statement_timeout=60s", "idle_in_transaction_session_timeout=30s");
   }
 
   /**
@@ -206,6 +231,9 @@ class OpsRoleMigrationIT {
       other.setAutoCommit(false);
       try (Statement statement = other.createStatement()) {
         statement.execute("CREATE ROLE app_ops LOGIN");
+        // Com os prazos já certos, a corrida é só a da criação do papel.
+        statement.execute("ALTER ROLE app_ops SET statement_timeout = '60s'");
+        statement.execute("ALTER ROLE app_ops SET idle_in_transaction_session_timeout = '30s'");
       }
       Future<?> migration =
           pool.submit(() -> {
@@ -254,8 +282,9 @@ class OpsRoleMigrationIT {
 
   /**
    * Banco novo, com o administrador como dono, e as migrações até a versão anterior à da ferramenta
-   * aplicadas pelo superusuário. Em seguida, a concessão que o administrador precisa para assumir o
-   * {@code app_migrator} e gravar o histórico do Flyway.
+   * aplicadas pelo superusuário, que por isso criou os outros papéis. Em seguida, as concessões do
+   * guia: assumir o {@code app_migrator}, gravar o histórico do Flyway e administrar os papéis de
+   * runtime que já existem.
    */
   private static String databaseAtTheVersionBefore() throws SQLException {
     String database = "ops_role_" + (++counter);
@@ -269,6 +298,9 @@ class OpsRoleMigrationIT {
     superuser(
         database,
         "GRANT app_migrator TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE",
+        "GRANT app_api, app_worker, app_seal, app_validator TO "
+            + ADMIN
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE",
         "GRANT ALL ON public.flyway_schema_history TO " + ADMIN);
     DATABASES.add(database);
     return database;

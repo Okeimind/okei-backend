@@ -220,15 +220,50 @@ class ManagedAdminMigrationIT {
     assertThat(rolesWithAnAdmin()).isEmpty();
   }
 
-  /** Sem a concessão, a recusa é a do PostgreSQL. */
+  /** Sem a concessão, a recusa nomeia todos os papéis em que ela falta, e nada fica gravado. */
   @Test
-  void runtimeRoleCreatedByASuperuserNeedsAdminForTheTimeouts() throws SQLException {
+  void runtimeRolesWithoutAdminAreRefusedNamingAllOfThem() throws SQLException {
     rolesOfASuperuser();
 
     assertThatThrownBy(() -> migrate(ONE))
         .satisfies(failure ->
             assertThat(ManagedAdministrator.messages(failure))
-                .contains("permission denied to alter role"));
+                .contains(
+                    administrator.name()
+                        + " has no ADMIN OPTION on"
+                        + " app_api, app_worker, app_seal, app_validator, app_ops;"));
+    assertThat(rolesWithASetting()).isEmpty();
+  }
+
+  /** Um papel só, criado por outro administrador, para a cadeia até a concessão. */
+  @ParameterizedTest
+  @ValueSource(strings = {"app_api", "app_worker", "app_seal", "app_validator", "app_ops"})
+  void oneRoleOfAnotherAdministratorIsRefusedUntilTheGrant(String role) throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE " + role + " LOGIN");
+
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains(" has no ADMIN OPTION on " + role + ";"));
+    assertThat(rolesWithASetting()).isEmpty();
+
+    administrator.superuser(
+        "postgres",
+        "GRANT "
+            + role
+            + " TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+    assertThat(rolesWithASetting()).containsExactlyElementsOf(RUNTIME_ROLES);
+  }
+
+  private static List<String> rolesWithASetting() throws SQLException {
+    return administrator.query(
+        "postgres",
+        "SELECT DISTINCT r.rolname FROM pg_db_role_setting s JOIN pg_roles r ON r.oid = s.setrole"
+            + " WHERE starts_with(r.rolname, 'app_') ORDER BY 1");
   }
 
   /**

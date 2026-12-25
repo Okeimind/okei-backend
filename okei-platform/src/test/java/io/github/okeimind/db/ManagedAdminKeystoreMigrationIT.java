@@ -32,6 +32,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class ManagedAdminKeystoreMigrationIT {
 
   private static final String LOCATION = "classpath:db/keystore";
+
+  /** Uma versão anterior à que grava os prazos dos papéis de runtime. */
+  private static final String BEFORE_THE_TIMEOUTS = "10";
+
   private static final String ONE = "keystore_one";
   private static final String TWO = "keystore_two";
   private static final List<String> ROLES = List.of("ks_migrator", "ks_app", "ks_maintainer");
@@ -238,15 +242,52 @@ class ManagedAdminKeystoreMigrationIT {
     }
   }
 
-  /** Sem a concessão, a recusa é a do PostgreSQL. */
+  /** Sem a concessão, a recusa nomeia o papel; depois dela, a mesma migração passa. */
   @Test
-  void maintainerCreatedByASuperuserNeedsAdminForTheTimeouts() throws SQLException {
+  void maintainerOfAnotherAdministratorIsRefusedUntilTheGrant() throws SQLException {
     administrator.superuser("postgres", "CREATE ROLE ks_maintainer LOGIN");
 
     assertThatThrownBy(() -> migrate(ONE))
         .satisfies(failure ->
             assertThat(ManagedAdministrator.messages(failure))
+                .contains(administrator.name() + " has no ADMIN OPTION on ks_maintainer;"));
+
+    administrator.superuser("postgres", adminOver("ks_maintainer"));
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  /**
+   * O {@code ks_app} de outro administrador para já na migração antiga que grava os ajustes dele,
+   * com a mensagem do PostgreSQL. Quem perde a concessão depois dela recebe a recusa com o nome.
+   */
+  @Test
+  void applicationRoleOfAnotherAdministratorIsRefusedUntilTheGrant() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_app LOGIN");
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
                 .contains("permission denied to alter role"));
+
+    administrator.superuser("postgres", adminOver("ks_app"));
+    administrator.flyway(ONE, LOCATION).target(BEFORE_THE_TIMEOUTS).load().migrate();
+    administrator.superuser("postgres", "REVOKE ks_app FROM " + administrator.name());
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains(administrator.name() + " has no ADMIN OPTION on ks_app;"));
+
+    administrator.superuser("postgres", adminOver("ks_app"));
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  private static String adminOver(String role) {
+    return "GRANT "
+        + role
+        + " TO "
+        + administrator.name()
+        + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE";
   }
 
   @Test
