@@ -15,6 +15,11 @@
 
 SET LOCAL ROLE app_migrator;
 
+-- CREATE TRIGGER espera as gravações em curso na tabela, e as novas esperam atrás dele; a leitura
+-- da autenticação não espera. Se a trava não vier em 5 segundos, a migração falha e pode ser
+-- repetida.
+SET LOCAL lock_timeout = '5s';
+
 CREATE FUNCTION public.api_credential_revocation_guard()
   RETURNS trigger
   LANGUAGE plpgsql

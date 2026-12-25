@@ -151,9 +151,11 @@ A autenticação não escreve em `api_credential`.
 
 ### Último uso
 
-No papel `api`, cada requisição autenticada é anotada em memória (`LastUsedAccumulator`), com o maior instante do `Clock` por credencial, sem banco e sem espera. Requisição recusada não conta. A cada `okei.iam.last-used.flush-interval` (padrão 5 minutos) e no desligamento ordenado, a instância grava `last_used_at` uma vez por credencial usada, numa transação própria, no escopo da credencial, com o maior entre o instante anotado e o que já está na linha. Por isso duas instâncias não se atrapalham, e o valor nunca recua. A aplicação recusa subir com intervalo menor ou igual a zero ou acima de 15 minutos.
+No papel `api`, cada requisição autenticada é anotada em memória (`LastUsedAccumulator`), com o maior instante do `Clock` por credencial, sem banco e sem espera. Requisição recusada não conta. A cada `okei.iam.last-used.flush-interval` (padrão 5 minutos) e no desligamento ordenado, a instância grava `last_used_at` uma vez por credencial usada, numa transação própria, no escopo da credencial, com o maior entre o instante anotado e o que já está na linha. Por isso duas instâncias não se atrapalham, e a gravação da aplicação nunca faz o valor recuar. A aplicação recusa subir com intervalo menor ou igual a zero ou acima de 15 minutos.
 
-O valor é informativo e atrasado:
+O `last_used_at` é informação de operação, não prova de uso. Quem o faz só avançar é o comando da aplicação, e não o banco: o `app_api` tem `UPDATE` na coluna, e quem o controlasse também poderia deixar de gravar. O registro que serve de prova é o da trilha de auditoria (`docs/dev/audit.md`).
+
+O valor é atrasado:
 
 - a leitura mostra o último uso com atraso de até um intervalo, no máximo 15 minutos pela configuração, e nulo antes da primeira gravação;
 - a queda de uma instância sem desligamento ordenado perde o que ela anotou desde a última gravação;
