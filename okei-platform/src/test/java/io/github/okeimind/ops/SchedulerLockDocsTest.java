@@ -74,6 +74,8 @@ class SchedulerLockDocsTest {
     assertThat(lock)
         .contains("atrasado e depois corrigido para a frente", "uma vez só")
         .contains("próprio de trava por tempo")
+        .contains("`locked_by` o nome da máquina e um sufixo aleatório", "nem no mesmo processo")
+        .contains("pelo nome da tarefa e pelo prazo, qualquer que seja o dono")
         .contains("A reescrita tem a trava da própria partição")
         .contains("a conferência e o verificador só leem e gravam a conclusão")
         .contains("a escrita condicional recusa a segunda gravação", "o ambiente segue")

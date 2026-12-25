@@ -228,4 +228,41 @@ class SchedulerLockLimitIT {
     assertThat(second.lock(task(name, TERM))).isEmpty();
     assertThat(cuts(name)).isZero();
   }
+
+  /**
+   * A rodada da subida e a agendada do mesmo processo usam o mesmo provedor. A da subida perde a
+   * trava antes da hora e a agendada entra: ao terminar, a da subida não solta a trava da agendada.
+   */
+  @Test
+  void theStartupRunDoesNotFreeTheLockOfTheScheduledRunOfItsProcess() throws Exception {
+    SimpleLock startup = first.lock(task(name, TERM)).orElseThrow();
+    locks.until(name, Duration.ofSeconds(-1));
+    SimpleLock scheduled = first.lock(task(name, TERM)).orElseThrow();
+
+    startup.unlock();
+
+    assertThat(second.lock(task(name, TERM))).as("a agendada ainda roda").isEmpty();
+    scheduled.unlock();
+    assertThat(second.lock(task(name, TERM))).as("a agendada terminou").isPresent();
+  }
+
+  /**
+   * O caso contrário: com o mesmo dono nas duas rodadas, como seria sem o sufixo, a primeira que
+   * termina solta a trava da outra, e uma terceira entra.
+   */
+  @Test
+  void withTheSameOwnerTheFirstToFinishFreesTheLockOfTheOther() throws Exception {
+    SimpleLock running = first.lock(task(name, TERM)).orElseThrow();
+    String owner = locks.row(name).lockedBy();
+    locks.until(name, Duration.ofSeconds(-1));
+    assertThat(second.lock(task(name, TERM))).isPresent();
+    assertThat(locks.row(name).lockedBy()).as("um dono por tomada").isNotEqualTo(owner);
+
+    locks.ownedBy(name, owner);
+    running.unlock();
+
+    assertThat(first.lock(task(name, TERM)))
+        .as("a terceira rodada, com a segunda ainda em curso")
+        .isPresent();
+  }
 }

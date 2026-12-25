@@ -9,6 +9,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.ClockProvider;
@@ -16,6 +17,8 @@ import net.javacrumbs.shedlock.core.LockConfiguration;
 import net.javacrumbs.shedlock.core.LockProvider;
 import net.javacrumbs.shedlock.core.SimpleLock;
 import net.javacrumbs.shedlock.provider.jdbctemplate.JdbcTemplateLockProvider;
+import net.javacrumbs.shedlock.provider.sql.DatabaseProduct;
+import net.javacrumbs.shedlock.support.Utils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -59,6 +62,9 @@ public final class SchedulerLocks {
           "keystore-rewrite", Duration.ofMinutes(30),
           "destruction-verifier", Duration.ofMinutes(30));
 
+  /** Tamanho da coluna {@code locked_by}. */
+  static final int OWNER_LENGTH = 255;
+
   /** Folga da tentativa única depois do prazo cortado. */
   static final Duration RETRY_SLACK = Duration.ofMinutes(1);
 
@@ -77,15 +83,34 @@ public final class SchedulerLocks {
     ClockProvider.setClock(clock);
     JdbcTemplate jdbc = new JdbcTemplate(dataSource);
     UtcTransactions transactions = new UtcTransactions(dataSource);
+    String hostname = Utils.getHostname();
+    // Um provedor por tentativa, porque o ShedLock fixa o dono no provedor. A trava tomada guarda o
+    // dela, e solta com o mesmo dono
     LockProvider locks =
-        new JdbcTemplateLockProvider(
-            JdbcTemplateLockProvider.Configuration.builder()
-                .withJdbcTemplate(jdbc)
-                .withTransactionManager(transactions)
-                .withTableName(TABLE)
-                .usingDbTime()
-                .build());
+        configuration ->
+            new JdbcTemplateLockProvider(
+                    JdbcTemplateLockProvider.Configuration.builder()
+                        .withJdbcTemplate(jdbc)
+                        .withTransactionManager(transactions)
+                        .withTableName(TABLE)
+                        .withDatabaseProduct(DatabaseProduct.POSTGRES_SQL)
+                        .withLockedByValue(owner(hostname))
+                        .usingDbTime()
+                        .build())
+                .lock(configuration);
     return new LimitedLocks(locks, jdbc, transactions, registry, retries);
+  }
+
+  /**
+   * O dono gravado na trava, um por tomada: o nome da máquina e um sufixo aleatório. O ShedLock
+   * solta a trava pelo nome da tarefa e pelo dono. Com o nome da máquina só, o padrão dele, a
+   * rodada que perdeu a trava antes da hora soltaria, ao terminar, a trava da rodada seguinte, no
+   * mesmo processo ou em outro de mesmo nome, e uma terceira entraria.
+   */
+  static String owner(String hostname) {
+    String suffix = "-" + UUID.randomUUID();
+    int room = OWNER_LENGTH - suffix.length();
+    return hostname.substring(0, Math.min(hostname.length(), room)) + suffix;
   }
 
   /**

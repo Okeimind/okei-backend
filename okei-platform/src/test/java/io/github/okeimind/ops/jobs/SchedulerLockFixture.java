@@ -63,6 +63,17 @@ final class SchedulerLockFixture {
     }
   }
 
+  /** Põe na trava o dono dado, como se a instância que a tomou o tivesse. */
+  void ownedBy(String task, String owner) throws SQLException {
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("UPDATE public.shedlock SET locked_by = ? WHERE name = ?")) {
+      statement.setString(1, owner);
+      statement.setString(2, task);
+      assertThat(statement.executeUpdate()).isEqualTo(1);
+    }
+  }
+
   Row row(String task) throws SQLException {
     try (Connection admin = database.admin();
         PreparedStatement statement =
