@@ -13,8 +13,9 @@ import org.junit.jupiter.api.Test;
 /**
  * Termos-chave do guia {@code docs/dev/jobs.md}, na seção certa, sem fixar a frase inteira: o que
  * cada fase pode e não pode, o lease e a soma dos prazos, o valor só em memória, o que acontece
- * depois de uma queda, com o limite dos dois valores, o resultado e a falha da chamada e a regra
- * contra a transação suspensa. As listas esperadas ficam fixas aqui.
+ * depois de uma queda, com o limite dos dois valores, o resultado e a falha da chamada, a regra
+ * contra a transação suspensa e a regra contra a sincronização de transação. As listas esperadas
+ * ficam fixas aqui.
  */
 class JobPhasesDocsTest {
 
@@ -131,6 +132,66 @@ class JobPhasesDocsTest {
     assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
         .contains("`KeyDestruction`", "`docs/dev/keystore.md`", "com a lápide só na WORM")
         .contains("nenhuma transação aberta em `call` envolve a chamada externa");
+  }
+
+  /** A proibição, os dois tratadores citados pelo nome e a exceção única, cada um seguro. */
+  @Test
+  void callOpensNoTransactionAlsoInTheOtpAndInTheSealHandlers() {
+    assertThat(section(guide, "`NOT_SUPPORTED` em tratador"))
+        .contains("Fora desse caso, `call` não abre transação")
+        .contains("vale também para o tratador do OTP e para o do selo")
+        .contains("a `KeyDestruction`, na destruição de chave, é a única exceção");
+    assertThat(section(guide, "Testes"))
+        .contains("Todo tratador novo de três fases tem", "o teste do pool");
+  }
+
+  @Test
+  void handlerRegistersNoSynchronizationAndTheListHasOneExceptionWithTheReason() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("tudo o que ele alcança não registram `TransactionSynchronization`")
+        .contains("`afterCompletion` com a mensagem e a causa, fora do `JobRunner`")
+        .contains("não põe esse valor em exceção", "`JobHandlerSynchronizationRuleTest`")
+        .contains("uma exceção, o `TenantContext`", "só solta e devolve essa marca");
+  }
+
+  @Test
+  void failureAfterTheCommitGoesThroughTheRunnerAndLeavesOnlyItsClass() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("passa pelo `JobRunner`, que registra só a classe da exceção")
+        .contains("a mensagem e as causas não vão para o log, para o `last_error`")
+        .contains("| Fase 1 | Falha técnica: volta à fila com o backoff, sem chamada")
+        .contains("continua assim", "O `Error` sai do laço só com a classe e a pilha")
+        .contains("`is done, and something failed after its commit`")
+        .contains("Essa linha não pede para repetir o job")
+        .contains("`ended with`, com a classe, sai antes de qualquer acesso ao banco")
+        .contains("Com o banco sem responder, a segunda demora ou não sai");
+  }
+
+  /** O que a regra da sincronização não vê fica escrito, forma por forma. */
+  @Test
+  void guideListsTheRegistrationsTheBuildRuleDoesNotSee() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("a regra não vê", "por reflexão", "dentro de uma biblioteca")
+        .contains("- o método com `@EventListener` que registra a sincronização")
+        .contains("- o tratador de uma transação só, chamado pela interface `JobHandler`")
+        .contains("`Runnable`");
+  }
+
+  @Test
+  void transactionalEventListenerIsRefusedInAnyClass() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("recusa `@TransactionalEventListener` em qualquer classe de produção")
+        .contains("implementa `TransactionalApplicationListener`", "a chamada a `forPayload`")
+        .contains("vai para o log com a mensagem e a causa");
+  }
+
+  /** O que o job da primeira fase guarda depois da falha, e a entrada que perdeu o uso. */
+  @Test
+  void guideSaysWhatStaysAfterTheFirstCommitAndWhatTheListRefuses() {
+    assertThat(section(guide, "Sincronização de transação em tratador"))
+        .contains("sem chamada. O que `prepare` gravou fica |")
+        .contains("Na fase 1, o job fica com o lease.")
+        .contains("A entrada que deixou de registrar é recusada.");
   }
 
   @Test
