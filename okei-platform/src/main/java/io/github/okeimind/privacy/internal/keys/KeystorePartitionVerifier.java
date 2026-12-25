@@ -36,7 +36,8 @@ import org.slf4j.LoggerFactory;
  * kek}, da {@code tombstone_log}, da {@code maintenance_run} e da {@code signer_key_rewrite} contra
  * a lista fixa {@link #TRIGGERS}, as funções {@code SECURITY DEFINER} que o {@code ks_app} executa
  * em qualquer esquema (menos as do sistema, pelo {@code oid}) e o corpo, o {@code search_path}, o
- * dono e o {@code SECURITY DEFINER} da {@code destroy_signer_key}. Um gatilho dispara com o
+ * dono e o {@code SECURITY DEFINER} da {@code destroy_signer_key}, e o mesmo da função do gatilho
+ * da {@code maintenance_run}, que não é {@code SECURITY DEFINER}. Um gatilho dispara com o
  * privilégio do dono da função dele sem que o {@code EXECUTE} seja conferido, e uma função trocada
  * apaga chave sem lápide pelo único caminho que o {@code ks_app} tem.
  *
@@ -69,10 +70,17 @@ public final class KeystorePartitionVerifier {
 
   /**
    * Gatilhos esperados nas tabelas lidas, fora os internos do sistema (os das chaves estrangeiras).
-   * Lista fixa: os dois da {@code tombstone_log}, habilitados ({@code O}).
+   * Lista fixa, todos habilitados ({@code O}): os dois da {@code tombstone_log} e o da {@code
+   * maintenance_run}, que grava os instantes do ciclo de WAL com o relógio do banco.
    */
   static final Set<Trigger> TRIGGERS =
       Set.of(
+          new Trigger(
+              MAINTENANCE_RUN,
+              "maintenance_run_database_time",
+              "BEFORE ROW INSERT UPDATE",
+              "public.maintenance_run_database_time()",
+              "O"),
           new Trigger(
               TOMBSTONE_LOG,
               "tombstone_log_append_only",
@@ -104,8 +112,12 @@ public final class KeystorePartitionVerifier {
   static final String DESTROY_BODY_SHA256 =
       "adc4d93d3813e17482ad41df07ee4b1db2b3b83a937663b265df576247c72d24";
 
-  /** Ajustes da {@code destroy_signer_key} ({@code proconfig}), como o catálogo os guarda. */
-  static final List<String> DESTROY_CONFIG = List.of("search_path=pg_catalog, pg_temp");
+  /** SHA-256 do texto do corpo da {@code maintenance_run_database_time}. */
+  static final String DATABASE_TIME_BODY_SHA256 =
+      "b4ca906c4f24b2d77d3d90d74701566502bff3b4743f7cab75d058c99a45a3e9";
+
+  /** Ajustes das duas funções conferidas ({@code proconfig}), como o catálogo os guarda. */
+  static final List<String> FUNCTION_CONFIG = List.of("search_path=pg_catalog, pg_temp");
 
   /** Primeiro {@code oid} de objeto criado depois do {@code initdb}: abaixo dele, só o sistema. */
   static final int FIRST_NORMAL_OID = 16384;
@@ -174,6 +186,12 @@ public final class KeystorePartitionVerifier {
      * search_path}, outro dono ou sem {@code SECURITY DEFINER}.
      */
     DESTROY_FUNCTION("destroy_function"),
+    /**
+     * A função do gatilho da {@code maintenance_run} ausente, com outro corpo, outro {@code
+     * search_path}, outro dono ou com {@code SECURITY DEFINER}: trocada, ela aceita um instante
+     * escolhido por quem grava, e um ciclo de WAL parado parece concluído.
+     */
+    DATABASE_TIME_FUNCTION("database_time_function"),
     /**
      * Regra ({@code CREATE RULE}) na pai, numa partição, na {@code kek}, na {@code tombstone_log},
      * na {@code maintenance_run} ou na {@code signer_key_rewrite}: a ação dela roda com o
@@ -318,6 +336,9 @@ public final class KeystorePartitionVerifier {
       }
       if (!destroyFunctionAsMigrated(connection)) {
         findings.add(new Finding(PARENT, Item.DESTROY_FUNCTION));
+      }
+      if (!databaseTimeFunctionAsMigrated(connection)) {
+        findings.add(new Finding(MAINTENANCE_RUN, Item.DATABASE_TIME_FUNCTION));
       }
     }
     for (int remainder = 0; remainder < SignerKeyPartition.MODULUS; remainder++) {
@@ -528,24 +549,43 @@ public final class KeystorePartitionVerifier {
    * SECURITY DEFINER}. O {@code EXECUTE} dela fica fora: só o CI o confere.
    */
   private static boolean destroyFunctionAsMigrated(Connection connection) throws SQLException {
+    return functionAsMigrated(
+        connection, "destroy_signer_key", "2950 1184 25", DESTROY_BODY_SHA256, true);
+  }
+
+  /**
+   * A função do gatilho da {@code maintenance_run} existe com o corpo da migração, o {@code
+   * search_path} fixo, o dono {@value #OWNER} e sem {@code SECURITY DEFINER}.
+   */
+  private static boolean databaseTimeFunctionAsMigrated(Connection connection) throws SQLException {
+    return functionAsMigrated(
+        connection, "maintenance_run_database_time", "", DATABASE_TIME_BODY_SHA256, false);
+  }
+
+  private static boolean functionAsMigrated(
+      Connection connection, String name, String argumentTypes, String body, boolean definer)
+      throws SQLException {
     try (PreparedStatement statement =
-            connection.prepareStatement(
-                "SELECT f.prosrc, f.prosecdef, f.proconfig,"
-                    + " pg_catalog.pg_get_userbyid(f.proowner)"
-                    + " FROM pg_catalog.pg_proc f"
-                    + " JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
-                    + " WHERE n.nspname = 'public' AND f.proname = 'destroy_signer_key'"
-                    + " AND f.proargtypes = '2950 1184 25'::pg_catalog.oidvector");
-        ResultSet result = statement.executeQuery()) {
-      if (!result.next()) {
-        return false;
+        connection.prepareStatement(
+            "SELECT f.prosrc, f.prosecdef, f.proconfig,"
+                + " pg_catalog.pg_get_userbyid(f.proowner)"
+                + " FROM pg_catalog.pg_proc f"
+                + " JOIN pg_catalog.pg_namespace n ON n.oid = f.pronamespace"
+                + " WHERE n.nspname = 'public' AND f.proname = ?"
+                + " AND f.proargtypes = ?::pg_catalog.oidvector")) {
+      statement.setString(1, name);
+      statement.setString(2, argumentTypes);
+      try (ResultSet result = statement.executeQuery()) {
+        if (!result.next()) {
+          return false;
+        }
+        String source = result.getString(1);
+        return source != null
+            && body.equals(sha256(source))
+            && result.getBoolean(2) == definer
+            && FUNCTION_CONFIG.equals(strings(result.getArray(3)))
+            && OWNER.equals(result.getString(4));
       }
-      String body = result.getString(1);
-      return body != null
-          && DESTROY_BODY_SHA256.equals(sha256(body))
-          && result.getBoolean(2)
-          && DESTROY_CONFIG.equals(strings(result.getArray(3)))
-          && OWNER.equals(result.getString(4));
     }
   }
 

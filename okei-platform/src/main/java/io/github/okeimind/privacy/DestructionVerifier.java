@@ -4,12 +4,14 @@ import io.github.okeimind.privacy.internal.keys.SignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.SignerKeyTombstoneRepository;
 import io.github.okeimind.privacy.internal.keys.WormTombstones;
 import io.github.okeimind.shared.ClockAnomaly;
+import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.LastSuccessGauge;
 import io.github.okeimind.shared.WormPort;
 import io.micrometer.core.instrument.Counter;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import java.time.Clock;
+import java.time.Instant;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
@@ -42,9 +44,11 @@ import org.slf4j.LoggerFactory;
  * alerta e uma linha de log por alerta, só com o nome e a contagem: nenhum {@code key_ref} em
  * rótulo de métrica nem no log.
  *
- * <p>A execução que termina, com ou sem achado, publica o instante dela em {@value
- * #LAST_SUCCESS_METRIC}. A que falha na leitura de uma fonte não mexe nele, e antes da primeira
- * conclusão do processo a série não existe.
+ * <p>{@link #verify} só confere, e serve também a quem pede a verificação fora do agendamento. Quem
+ * conclui o controle é a tarefa agendada, que chama {@link #concluded} depois de uma execução que
+ * terminou, com ou sem achado: o instante dela sai em {@value #LAST_SUCCESS_METRIC}. Um operador
+ * que rode a verificação à mão não esconde assim um agendador parado. Antes da primeira conclusão
+ * conhecida a série não existe.
  */
 public final class DestructionVerifier {
 
@@ -122,7 +126,6 @@ public final class DestructionVerifier {
   private final SignerKeyTombstoneRepository mainTombstones;
   private final WormTombstones worm;
   private final List<Check> extraChecks;
-  private final Clock clock;
   private final LastSuccessGauge lastSuccess;
   private final ClockAnomaly clockAnomaly;
   private final Map<Alert, AtomicInteger> gauges = new EnumMap<>(Alert.class);
@@ -140,7 +143,6 @@ public final class DestructionVerifier {
     this.mainTombstones = mainTombstones;
     this.worm = new WormTombstones(worm);
     this.extraChecks = List.copyOf(extraChecks);
-    this.clock = clock;
     this.clockAnomaly = new ClockAnomaly(registry, "destruction_verifier");
     this.lastSuccess =
         new LastSuccessGauge(
@@ -213,11 +215,27 @@ public final class DestructionVerifier {
 
     Report report = new Report(findings, investigate);
     publish(report);
+    return report;
+  }
+
+  /** O controle agendado concluiu neste instante. */
+  public void concluded(Instant at) {
     if (lastSuccess.ahead()) {
       clockAnomaly.record();
     }
-    lastSuccess.concluded(clock.instant());
-    return report;
+    lastSuccess.concluded(at);
+  }
+
+  /**
+   * A última conclusão do controle, achada no banco na subida. O tempo decorrido é o que o banco
+   * calculou, e um instante no futuro dele conta como anomalia e não é publicado.
+   */
+  public void restored(ControlRuns.Conclusion last) {
+    if (ClockAnomaly.ahead(last.elapsed())) {
+      clockAnomaly.record();
+    } else {
+      lastSuccess.restoredIfUnknown(last.at(), last.elapsed());
+    }
   }
 
   private void publish(Report report) {

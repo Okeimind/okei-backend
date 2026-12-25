@@ -87,7 +87,9 @@ class EnvironmentCatalogIT {
           "public.audit_anchor_halt",
           "parada persistente da âncora por ambiente, com motivo, id do checkpoint e instante",
           "public.audit_anchor_halt_ack",
-          "reconhecimento da parada da âncora, com o id do operador e o instante");
+          "reconhecimento da parada da âncora, com o id do operador e o instante",
+          "public.control_run",
+          "última conclusão dos controles periódicos, com o controle, o instante e a contagem");
 
   /** Condição de ambiente da política, como o {@code pg_get_expr} a escreve. */
   private static final Pattern ENVIRONMENT_CONDITION =

@@ -166,6 +166,17 @@ class RlsCatalogIT {
           "app_api public.rate_limit_bucket UPDATE");
 
   /**
+   * Privilégios esperados dos papéis de runtime em control_run, a tabela sem tenant das últimas
+   * conclusões dos controles periódicos: só o app_worker, com INSERT e UPDATE por coluna, nunca do
+   * instante (o ControlRunSchemaIT confere as colunas).
+   */
+  private static final List<String> CONTROL_RUN_GRANTS =
+      List.of(
+          "app_worker public.control_run INSERT",
+          "app_worker public.control_run SELECT",
+          "app_worker public.control_run UPDATE");
+
+  /**
    * Privilégios esperados dos papéis de runtime em outbox_event: os três papéis que gravam trilha
    * leem e inserem, sem UPDATE, DELETE nem TRUNCATE; o app_validator fica sem acesso.
    */
@@ -605,6 +616,7 @@ class RlsCatalogIT {
               "19 true",
               "21 true",
               "22 true",
+              "23 true",
               "1000 true");
       assertThat(
               strings(
@@ -1261,6 +1273,34 @@ class RlsCatalogIT {
                 "app_validator public.rate_limit_bucket DELETE",
                 "app_worker public.rate_limit_bucket SELECT"));
         assertThat(runtimeGrantsOn(admin, "public.rate_limit_bucket"))
+            .containsExactlyInAnyOrderElementsOf(expected);
+      } finally {
+        admin.rollback();
+      }
+    }
+  }
+
+  @Test
+  void runtimeRolesHaveExactlyTheControlRunGrants() throws SQLException {
+    try (Connection admin = database.admin()) {
+      assertThat(runtimeGrantsOn(admin, "public.control_run"))
+          .containsExactlyInAnyOrderElementsOf(CONTROL_RUN_GRANTS);
+    }
+  }
+
+  /** Um acesso de outro papel, ou um DELETE do worker, aparece na matriz. */
+  @Test
+  void controlRunGrantCheckPointsToTheOtherRolesAndToADelete() throws SQLException {
+    try (Connection admin = database.admin()) {
+      admin.setAutoCommit(false);
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("GRANT SELECT ON public.control_run TO app_api");
+        statement.execute("GRANT DELETE ON public.control_run TO app_worker");
+
+        List<String> expected = new ArrayList<>(CONTROL_RUN_GRANTS);
+        expected.addAll(
+            List.of("app_api public.control_run SELECT", "app_worker public.control_run DELETE"));
+        assertThat(runtimeGrantsOn(admin, "public.control_run"))
             .containsExactlyInAnyOrderElementsOf(expected);
       } finally {
         admin.rollback();
