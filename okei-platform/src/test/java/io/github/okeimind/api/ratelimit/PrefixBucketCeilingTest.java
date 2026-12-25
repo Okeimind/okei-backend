@@ -239,7 +239,10 @@ class PrefixBucketCeilingTest {
     }
   }
 
-  /** Com o mapa de blocos cheio, a recusa do transbordo não gasta nem prende a ficha da rede. */
+  /**
+   * Com o mapa de blocos cheio, a recusa do transbordo não gasta nem prende a ficha da rede: um
+   * pouco depois, com lugar para o bloco, a rede recusada só pelo transbordo tem a cota inteira.
+   */
   @ParameterizedTest
   @FieldSource("io.github.okeimind.api.ratelimit.MemoryLimiters#BY_ADDRESS")
   void refusalsOfTheOverflowCostNothingToTheNetwork(BucketClass bucketClass) {
@@ -252,10 +255,15 @@ class PrefixBucketCeilingTest {
       for (int i = 0; i < 50; i++) {
         passed += limiters.consume(bucketClass, single).isEmpty() ? 1 : 0;
       }
-      assertThat(passed).isEqualTo(bucketClass.whenFull() == WhenFull.OVERFLOW ? 0 : perMinute);
+      boolean overflow = bucketClass.whenFull() == WhenFull.OVERFLOW;
+      assertThat(passed).isEqualTo(overflow ? 0 : perMinute);
 
       limiters.clock.advance(Duration.ofMinutes(1).dividedBy(perMinute));
-      assertThat(limiters.consume(bucketClass, single)).isEmpty();
+      int after = 0;
+      for (int i = 0; i < 2 * perMinute; i++) {
+        after += limiters.consume(bucketClass, single).isEmpty() ? 1 : 0;
+      }
+      assertThat(after).isEqualTo(overflow ? perMinute : 1);
       assertThat(limiters.rows).hasSize(1);
     }
   }
