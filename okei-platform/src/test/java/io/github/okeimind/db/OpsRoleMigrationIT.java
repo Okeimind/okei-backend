@@ -29,10 +29,11 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 /**
  * A migração do papel da ferramenta com um administrador do banco sem superusuário, como num
  * PostgreSQL gerenciado: o administrador é dono do banco, tem {@code CREATEROLE} e {@code
- * BYPASSRLS} e pode assumir o {@code app_migrator}. As migrações anteriores rodam com o
- * superusuário do contêiner. Os casos: o papel não existe; já existe, criado por outro, com os
- * atributos certos; tem um atributo ou uma filiação a mais; está sem o {@code LOGIN}; e é criado ao
- * mesmo tempo por outra sessão, o que chega como {@code unique_violation}.
+ * BYPASSRLS} e pode assumir o {@code app_migrator} e o {@code app_queue}, que é dono de função de
+ * migração posterior. As migrações anteriores rodam com o superusuário do contêiner. Os casos: o
+ * papel não existe; já existe, criado por outro, com os atributos certos; tem um atributo ou uma
+ * filiação a mais; está sem o {@code LOGIN}; e é criado ao mesmo tempo por outra sessão, o que
+ * chega como {@code unique_violation}.
  */
 @Testcontainers
 class OpsRoleMigrationIT {
@@ -255,8 +256,8 @@ class OpsRoleMigrationIT {
 
   /**
    * Banco novo, com o administrador como dono, e as migrações até a versão anterior à da ferramenta
-   * aplicadas pelo superusuário. Em seguida, a concessão que o administrador precisa para assumir o
-   * {@code app_migrator} e gravar o histórico do Flyway.
+   * aplicadas pelo superusuário. Em seguida, as concessões que o guia de implantação pede quando
+   * outro administrador criou os papéis, e a de gravar o histórico do Flyway.
    */
   private static String databaseAtTheVersionBefore() throws SQLException {
     String database = "ops_role_" + (++counter);
@@ -269,7 +270,7 @@ class OpsRoleMigrationIT {
         .migrate();
     superuser(
         database,
-        "GRANT app_migrator TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE",
+        "GRANT app_migrator, app_queue TO " + ADMIN + " WITH SET TRUE, INHERIT TRUE",
         "GRANT ALL ON public.flyway_schema_history TO " + ADMIN);
     DATABASES.add(database);
     return database;
