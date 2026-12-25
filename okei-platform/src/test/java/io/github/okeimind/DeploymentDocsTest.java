@@ -269,6 +269,15 @@ class DeploymentDocsTest {
         .contains("is required outside the local mode", "could not be checked");
   }
 
+  @Test
+  void theGuidesListTheNamesOfTheEnvironment() throws IOException {
+    assertThat(read("docs/dev/ambiente-local.md"))
+        .contains("lista fechada `local`, `test`, `integration`, `staging` e `production`")
+        .contains("maiúscula ou espaço a mais também não sobe");
+    assertThat(read("README.md"))
+        .contains("`local`, `test`, `integration`, `staging` ou `production`, exatamente assim");
+  }
+
   /** A seção se acha pela mensagem do Flyway e traz os três comandos na ordem. */
   @Test
   void localGuideTellsHowToRecreateTheDatabaseAfterTheChecksumMismatch() throws IOException {

@@ -11,6 +11,7 @@ import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.PagingTestConfiguration;
 import io.github.okeimind.api.paging.TestCursorKeys;
+import io.github.okeimind.notifications.internal.NotificationLogScan;
 import io.github.okeimind.ops.logging.LogFields;
 import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.RoleCatalogDriver;
@@ -1068,6 +1069,53 @@ class LogPiiScanTest {
     for (String line : scan.lines) {
       assertThat(LogFields.DEFAULT_ALLOWED).containsAll(JSON.readTree(line).propertyNames());
     }
+  }
+
+  /**
+   * Envio do código de uso único por e-mail e por SMS, no {@code JobRunner} real e sobre os sinks,
+   * com um servidor que repete o endereço na resposta: aceite, destino recusado, recusa provisória,
+   * servidor fora do ar, conteúdo recusado, identificador repetido no banco e tentativas esgotadas.
+   * O logger raiz fica em TRACE, com os níveis próprios do {@code application.yml}, e os eventos
+   * são lidos antes da máscara.
+   */
+  @Test
+  void destinationAndCodeOfANotificationStayOutOfLogsMetricsAndRecordedErrors() throws Exception {
+    NotificationLogScan scan = NotificationLogScan.run();
+
+    assertThat(scan.outcomes)
+        .containsExactlyInAnyOrder(
+            "email accepted: done",
+            "email refused: done",
+            "email busy: io.github.okeimind.notifications.NotificationUnavailableException",
+            "email down: io.github.okeimind.notifications.NotificationUnavailableException",
+            "email link: done",
+            "email duplicate: io.github.okeimind.notifications.internal"
+                + ".NotificationRepository$DuplicateMessageException",
+            "email exhausted: io.github.okeimind.notifications.internal"
+                + ".OtpSendHandler$SendAttemptsExhaustedException",
+            "sms accepted: done",
+            "sms refused: done",
+            "sms busy: io.github.okeimind.notifications.NotificationUnavailableException",
+            "sms down: io.github.okeimind.notifications.NotificationUnavailableException",
+            "sms link: done",
+            "sms duplicate: io.github.okeimind.notifications.internal"
+                + ".NotificationRepository$DuplicateMessageException",
+            "sms exhausted: io.github.okeimind.notifications.internal"
+                + ".OtpSendHandler$SendAttemptsExhaustedException");
+    assertThat(scan.serverReplies).as("controle: o servidor repete o endereço").isNotEmpty();
+    assertThat(scan.serverReplies).allMatch(reply -> reply.contains("@"));
+    assertThat(String.join("", scan.controlEvents))
+        .as("controle: o valor escrito de propósito aparece na captura")
+        .contains(scan.sentinels.getFirst());
+    assertThat(scan.sentinels).hasSizeGreaterThanOrEqualTo(14 * 2);
+    String output = String.join("\n", scan.events) + String.join("\n", scan.meters);
+    assertThat(output)
+        .contains("status sent, provider local_sink", "status failed, provider local_sink")
+        .contains("notification not sent: channel email", "notification not sent: channel sms")
+        .contains("okei.notifications.sent")
+        .as("controle: a captura está em TRACE")
+        .contains("Executing prepared SQL statement");
+    assertThat(scan.sentinels).allSatisfy(value -> assertThat(output).doesNotContain(value));
   }
 
   private static String scopeOf(AuditLogScan scan) {
