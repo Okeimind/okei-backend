@@ -27,7 +27,7 @@ O PDFBox descomprime a tabela de referências e os fluxos de objetos direto no h
 
 `PdfLimits` tem o teto de páginas, de objetos indiretos, de valores lidos, de bytes decodificados por fluxo e somados, de filtros encadeados e de aninhamento. O valor igual ao teto passa. As páginas são contadas pelo percurso da árvore, sem usar o `/Count`.
 
-Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. Reserve 256 MiB de heap para cada documento aberto ao mesmo tempo: com um milhão de valores, o pior arquivo medido usa 125 MiB, e com 64 MiB ele esgota a memória.
+Os limites valem também na leitura tardia. O PDFBox lê objetos sob demanda, e qualquer uso do documento pode sair com `PdfRefusedException`. Reserve 256 MiB de heap para cada documento aberto ao mesmo tempo: com o teto de um milhão de valores, o pior arquivo aceito que foi medido, de dicionários vazios, esgota 160 MiB e abre com 192 MiB.
 
 O que os limites não cobrem:
 
