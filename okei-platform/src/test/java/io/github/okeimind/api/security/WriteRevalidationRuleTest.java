@@ -51,6 +51,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
+import org.springframework.core.Ordered;
 import org.springframework.core.annotation.AnnotatedElementUtils;
 import org.springframework.http.HttpHeaders;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -150,6 +151,14 @@ class WriteRevalidationRuleTest {
   }
 
   /** Rotas de teste com cada escopo, um autenticador e uma nova leitura controlados pelo teste. */
+  /** Com a mesma ordem, quem vem antes dependeria do registro dos beans. */
+  @Test
+  void theOrderOfTheNewReadIsStrictlyBeforeTheIdempotency(
+      @Autowired @Qualifier("accessChangeAdvisor") Advisor newRead,
+      @Autowired @Qualifier("idempotencyAdvisor") Advisor idempotency) {
+    assertThat(((Ordered) newRead).getOrder()).isLessThan(((Ordered) idempotency).getOrder());
+  }
+
   @Nested
   @NestedTestConfiguration(EnclosingConfiguration.OVERRIDE)
   @SpringBootTest(
