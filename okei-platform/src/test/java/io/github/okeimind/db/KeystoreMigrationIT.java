@@ -1667,7 +1667,8 @@ class KeystoreMigrationIT {
             "7 secret statistics without partition locks",
             "8 wal cycle",
             "9 wal cycle grants check",
-            "10 maintenance run database time");
+            "10 maintenance run database time",
+            "12 runtime role timeouts");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 
