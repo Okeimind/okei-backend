@@ -32,7 +32,8 @@ class MainTriggerGuardDocsTest {
         .contains("`trigger`", "`trigger_function`", "SHA-256 do `prosrc`", "`proconfig`")
         .contains("desligado (`D`)", "só em réplica (`R`)", "outro dono", "`app_worker`")
         .contains("`rule`", "`CREATE RULE`", "partição", "`_RETURN` das visões", "`other`")
-        .contains("`status_transition_allowed`", "`role`", "`none`", "`pg_parameter_acl`")
+        .contains("`status_transition_allowed`", "`role`", "`none`", "`has_parameter_privilege`")
+        .contains("a `PUBLIC` ou por filiação, em qualquer salto")
         .contains("O estado (`tgenabled`) esperado é `O`")
         .contains(MainTriggerExpectations.TABLES.stream().map(name -> "`" + name + "`").toList());
   }

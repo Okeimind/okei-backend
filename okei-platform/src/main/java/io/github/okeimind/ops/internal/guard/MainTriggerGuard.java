@@ -340,22 +340,23 @@ public final class MainTriggerGuard {
 
   /**
    * Algum papel da aplicação, o dono do banco ou um membro direto do dono das tabelas, que é quem
-   * aplica as migrações, é superusuário ou tem privilégio no {@code session_replication_role}. Os
-   * dois contam também por filiação, em qualquer salto e com qualquer opção, e o privilégio dado a
-   * {@code PUBLIC} conta para todos. {@code ALTER SYSTEM} conta como {@code SET}: muda o padrão do
-   * parâmetro para toda sessão.
+   * aplica as migrações, é superusuário ou tem privilégio no {@code session_replication_role}.
+   * {@code has_parameter_privilege} resolve o privilégio dado a {@code PUBLIC} e o herdado, em
+   * qualquer salto. Ela não vê o da filiação sem herança, a que o papel chega com {@code SET ROLE},
+   * e por isso é perguntada de cada papel de que ele é membro. {@code ALTER SYSTEM} conta como
+   * {@code SET}: muda o padrão do parâmetro para toda sessão.
    */
   private static boolean replicaRole(Connection connection) throws SQLException {
     try (PreparedStatement statement =
         connection.prepareStatement(
             "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_roles s WHERE s.rolsuper"
                 + " AND pg_catalog.pg_has_role(r.oid, s.oid, 'MEMBER')),"
-                + " EXISTS (SELECT 1 FROM pg_catalog.pg_parameter_acl p,"
-                + " pg_catalog.aclexplode(p.paracl) a"
-                + " WHERE p.parname OPERATOR(pg_catalog.=)"
-                + " 'session_replication_role'::pg_catalog.text"
-                + " AND (a.grantee OPERATOR(pg_catalog.=) 0::pg_catalog.oid"
-                + " OR pg_catalog.pg_has_role(r.oid, a.grantee, 'MEMBER')))"
+                + " EXISTS (SELECT 1 FROM pg_catalog.pg_roles s"
+                + " WHERE pg_catalog.pg_has_role(r.oid, s.oid, 'MEMBER')"
+                + " AND (pg_catalog.has_parameter_privilege("
+                + "s.oid, 'session_replication_role', 'SET')"
+                + " OR pg_catalog.has_parameter_privilege("
+                + "s.oid, 'session_replication_role', 'ALTER SYSTEM')))"
                 + " FROM pg_catalog.pg_roles r"
                 + " WHERE r.rolname::pg_catalog.text OPERATOR(pg_catalog.=) ANY (?)"
                 + " OR EXISTS (SELECT 1 FROM pg_catalog.pg_database d"

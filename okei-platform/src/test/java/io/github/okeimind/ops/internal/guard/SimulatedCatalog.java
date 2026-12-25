@@ -175,7 +175,7 @@ final class SimulatedCatalog {
     if (sql.contains("pg_catalog.pg_rewrite")) {
       return rules.stream().map(row -> new Object[] {row.table(), row.kind(), row.rule()}).toList();
     }
-    if (sql.contains("pg_catalog.pg_parameter_acl")) {
+    if (sql.contains("pg_catalog.has_parameter_privilege(")) {
       return roles.stream().map(row -> new Object[] {row.superuser(), row.parameter()}).toList();
     }
     return functions(names);

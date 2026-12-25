@@ -681,7 +681,8 @@ class MainTriggerGuardIT {
                   + " ORDER BY rolname");
     }
     assertThat(roles)
-        .containsExactly("app_api", "app_ops", "app_seal", "app_validator", "app_worker");
+        .containsExactly(
+            "app_api", "app_migrator", "app_ops", "app_seal", "app_validator", "app_worker");
     for (String role : roles) {
       try (Connection connection = database.connectAs(role)) {
         assertThat(
@@ -717,6 +718,16 @@ class MainTriggerGuardIT {
             "herdado por filiação",
             List.of(holder, set + "replica_holder", "GRANT replica_holder TO app_worker"),
             List.of(revoke + "replica_holder", drop),
+            List.of(SET_REPLICA)),
+        Arguments.of(
+            "herdado a dois saltos",
+            List.of(
+                holder,
+                "CREATE ROLE replica_group NOLOGIN",
+                set + "replica_holder",
+                "GRANT replica_holder TO replica_group",
+                "GRANT replica_group TO app_worker"),
+            List.of(revoke + "replica_holder", drop, "DROP ROLE replica_group"),
             List.of(SET_REPLICA)),
         Arguments.of(
             "por filiação sem herança, com SET ROLE",

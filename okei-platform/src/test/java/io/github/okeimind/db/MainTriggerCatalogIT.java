@@ -23,7 +23,7 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
-import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -302,22 +302,32 @@ class MainTriggerCatalogIT {
     assertThat(guard().verify()).isEmpty();
   }
 
-  @ParameterizedTest(name = "{0}")
-  @CsvSource({
-    "any_rule on organization, organization",
-    "any_rule on parent, parent",
-    "any_rule on child, child",
-    "_RETURN on organization, organization"
-  })
-  void aRuleOnAnyKindOfTableFailsHereAndAtRuntime(String rule, String table) throws SQLException {
-    String name = rule.substring(0, rule.indexOf(' '));
+  @ParameterizedTest
+  @ValueSource(strings = {"organization", "parent", "child"})
+  void aRuleOnAnyKindOfTableFailsHereAndAtRuntime(String table) throws SQLException {
     execute(
         "CREATE TABLE public.parent (id int) PARTITION BY LIST (id)",
         "CREATE TABLE public.child PARTITION OF public.parent FOR VALUES IN (1)",
-        "CREATE RULE \"" + name + "\" AS ON INSERT TO public." + table + " DO INSTEAD NOTHING");
+        "CREATE RULE any_rule AS ON INSERT TO public." + table + " DO INSTEAD NOTHING");
 
-    assertThat(rules()).containsExactly(rule);
+    assertThat(rules()).containsExactly("any_rule on " + table);
     assertThat(guard().verify()).containsExactly(new Finding("other", Item.RULE));
+  }
+
+  /** O nome da regra de uma visão não serve de disfarce: o banco o recusa numa tabela. */
+  @Test
+  void theDatabaseRefusesTheNameOfTheRuleOfAViewOnATable() throws SQLException {
+    assertThat(
+            EnvelopeFixtures.sqlState(() ->
+                execute(
+                    "CREATE RULE \"_RETURN\" AS ON INSERT TO public.organization"
+                        + " DO INSTEAD NOTHING")))
+        .isEqualTo("42P17");
+    execute("CREATE RULE any_rule AS ON INSERT TO public.organization DO INSTEAD NOTHING");
+    assertThat(
+            EnvelopeFixtures.sqlState(
+                () -> execute("ALTER RULE any_rule ON public.organization RENAME TO \"_RETURN\"")))
+        .isEqualTo("42P17");
   }
 
   @Test
@@ -344,7 +354,7 @@ class MainTriggerCatalogIT {
           "app_queue",
           "app_ops");
 
-  /** Dos papéis dados, os que são superusuário ou podem mudar o parâmetro na própria sessão. */
+  /** Dos papéis dados, os que são superusuário ou podem mudar o parâmetro ou o padrão dele. */
   private List<String> replicaRoles(String administrator) throws SQLException {
     List<String> found = new ArrayList<>();
     try (Connection admin =
@@ -361,8 +371,8 @@ class MainTriggerCatalogIT {
     List<String> flags =
         EnvelopeFixtures.strings(
             admin,
-            "SELECT (rolsuper OR has_parameter_privilege(oid, 'session_replication_role', 'SET'))"
-                + "::text FROM pg_catalog.pg_roles WHERE rolname = ?",
+            "SELECT (rolsuper OR has_parameter_privilege(oid, 'session_replication_role',"
+                + " 'SET, ALTER SYSTEM'))::text FROM pg_catalog.pg_roles WHERE rolname = ?",
             role);
     assertThat(flags).as("o papel existe: " + role).hasSize(1);
     return flags.contains("true") ? List.of(role) : List.of();
@@ -373,15 +383,51 @@ class MainTriggerCatalogIT {
     assertThat(replicaRoles(database.migrationUser())).isEmpty();
   }
 
-  /** O superusuário do contêiner prova que a consulta enxerga; o privilégio dado, também. */
+  /** O superusuário do contêiner prova que a consulta enxerga. */
   @Test
-  void aRoleWithThePrivilegeAndASuperuserAreFound() throws SQLException {
+  void aSuperuserIsFound() throws SQLException {
     assertThat(replicaRoles(POSTGRES.getUsername())).containsExactly(POSTGRES.getUsername());
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"SET", "ALTER SYSTEM"})
+  void aRoleWithThePrivilegeIsFound(String privilege) throws SQLException {
     try {
-      execute("GRANT SET ON PARAMETER session_replication_role TO app_api");
+      execute("GRANT " + privilege + " ON PARAMETER session_replication_role TO app_api");
       assertThat(replicaRoles(database.migrationUser())).containsExactly("app_api");
     } finally {
-      execute("REVOKE SET ON PARAMETER session_replication_role FROM app_api");
+      execute("REVOKE " + privilege + " ON PARAMETER session_replication_role FROM app_api");
+    }
+  }
+
+  @Test
+  void aRoleThatInheritsThePrivilegeTwoHopsAwayIsFound() throws SQLException {
+    try {
+      execute(
+          "CREATE ROLE replica_holder NOLOGIN",
+          "CREATE ROLE replica_group NOLOGIN",
+          "GRANT SET ON PARAMETER session_replication_role TO replica_holder",
+          "GRANT replica_holder TO replica_group",
+          "GRANT replica_group TO app_api");
+      assertThat(replicaRoles(database.migrationUser())).containsExactly("app_api");
+    } finally {
+      execute(
+          "REVOKE SET ON PARAMETER session_replication_role FROM replica_holder",
+          "DROP ROLE replica_holder",
+          "DROP ROLE replica_group");
+    }
+  }
+
+  @Test
+  void thePrivilegeGivenToPublicIsFoundInEveryRole() throws SQLException {
+    try {
+      execute("GRANT SET ON PARAMETER session_replication_role TO PUBLIC");
+      assertThat(replicaRoles(database.migrationUser()))
+          .hasSize(ROLES.size() + 1)
+          .containsAll(ROLES)
+          .contains(database.migrationUser());
+    } finally {
+      execute("REVOKE SET ON PARAMETER session_replication_role FROM PUBLIC");
     }
   }
 }
