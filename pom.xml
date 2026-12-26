@@ -329,9 +329,7 @@
             <configuration>
               <rules>
                 <!-- O Maven só avisa e usa a última declaração -->
-                <banDuplicatePomDependencyVersions>
-                  <message>A mesma dependência está declarada duas vezes no pom.</message>
-                </banDuplicatePomDependencyVersions>
+                <banDuplicatePomDependencyVersions/>
               </rules>
             </configuration>
           </execution>

@@ -185,8 +185,7 @@ class ParentPomTest {
                 "/*[local-name()='project']/*[local-name()='build']/*[local-name()='plugins']"
                     + "/*[local-name()='plugin']"
                     + "[*[local-name()='artifactId']='maven-enforcer-plugin']"
-                    + "//*[local-name()='banDuplicatePomDependencyVersions']"
-                    + "/*[local-name()='message']"))
+                    + "//*[local-name()='banDuplicatePomDependencyVersions']"))
         .hasSize(1);
   }
 
