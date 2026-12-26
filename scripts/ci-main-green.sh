@@ -25,6 +25,7 @@ REPO="Okeimind/okei-backend"
 CI_JOBS="Referência do contrato
 Build, licenças e segredos
 Estresse do outbox
+Testes com o Compose
 Build recusa o JDK 21
 Resultado do CI"
 TERMS_JOBS="Atribuição a IA no histórico

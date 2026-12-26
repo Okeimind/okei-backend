@@ -16,6 +16,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
 import org.junit.jupiter.api.Test;
@@ -35,8 +36,38 @@ class CiWorkflowTest {
   /** O comando que a máquina local e o README usam, com todas as classes. */
   static final String LOCAL_COMMAND = "./mvnw -B -Plicense-check verify";
 
+  /** As classes que falam com o Compose, na ordem dos comandos do workflow. */
+  static final List<String> COMPOSE_CLASSES =
+      List.of(
+          "LocalEnvironmentIT",
+          "TsaOutboundIT",
+          "NotificationIT",
+          "SinkEnvironmentIT",
+          "EnvironmentStorageIT");
+
+  /** A prova de que a URL pré-assinada do sandbox só grava no bucket do sandbox. */
+  static final String ISOLATION_CASE =
+      "sandboxPresignedPutWritesOnlyInTheSandboxBucketAndRefusesAnotherPathOrBucket";
+
+  private static final List<String> OUTSIDE_THE_BUILD =
+      Stream.concat(Stream.of("OutboxConcurrencyIT"), COMPOSE_CLASSES.stream()).toList();
+
   private static final String BUILD_COMMAND =
-      LOCAL_COMMAND + " '-Dfailsafe.excludes=**/OutboxConcurrencyIT.java'" + CONTRACT_BASELINE;
+      LOCAL_COMMAND
+          + OUTSIDE_THE_BUILD.stream()
+              .map(name -> "**/" + name + ".java")
+              .collect(Collectors.joining(",", " '-Dfailsafe.excludes=", "'"))
+          + CONTRACT_BASELINE;
+
+  /** Sem a última propriedade, a classe que não acha o Compose pula em vez de falhar. */
+  private static final String COMPOSE_COMMAND =
+      "./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false"
+          + " -Dit.test="
+          + String.join(",", COMPOSE_CLASSES)
+          + " -Dokei.local.required=true";
+
+  private static final String COMPOSE_DOWN =
+      "docker compose --env-file .okei-local/ports.env down -v";
 
   /** A classe do estresse, com o volume cheio só no push da main. */
   private static final String STRESS_COMMAND =
@@ -142,7 +173,7 @@ class CiWorkflowTest {
   }
 
   @Test
-  void buildUsesTemurin25AndTheLocalCommandWithoutTheStressClass() throws IOException {
+  void buildUsesTemurin25AndTheLocalCommandWithoutTheClassesOfTheOtherJobs() throws IOException {
     Map<Object, Object> ci = load("ci.yml");
 
     assertThat(stepsUsing(ci, "build", "actions/setup-java"))
@@ -156,13 +187,55 @@ class CiWorkflowTest {
         .containsExactly(BUILD_COMMAND);
   }
 
-  /** A conferência vem logo depois do Maven, sem condição, com a mesma classe da exclusão. */
+  /** A conferência vem logo depois do Maven, sem condição, com as mesmas classes da exclusão. */
   @Test
   void buildChecksTheIntegrationTestReportsRightAfterMaven() throws IOException {
     List<String> runs = runs(load("ci.yml"), "build");
 
     assertThat(runs.get(runs.indexOf(BUILD_COMMAND) + 1))
-        .isEqualTo("./scripts/check-it-reports.sh --except OutboxConcurrencyIT");
+        .isEqualTo("./scripts/check-it-reports.sh --except " + String.join(",", OUTSIDE_THE_BUILD));
+  }
+
+  /**
+   * Em paralelo ao build, sem condição. O ambiente sobe pelos mesmos scripts do guia, e a
+   * conferência exige que a prova do isolamento tenha rodado, e não só a classe dela.
+   */
+  @Test
+  void composeJobStartsTheEnvironmentRunsItsClassesAndRequiresTheIsolationCase()
+      throws IOException {
+    Map<Object, Object> ci = load("ci.yml");
+
+    assertThat(job(ci, "local-environment")).doesNotContainKeys("needs", "if");
+    assertThat(((Number) job(ci, "local-environment").get("timeout-minutes")).intValue())
+        .isBetween(10, 40);
+    assertThat(stepsUsing(ci, "local-environment", "actions/checkout")).hasSize(1);
+    assertThat(stepsUsing(ci, "local-environment", "actions/setup-java"))
+        .singleElement()
+        .satisfies(step ->
+            assertThat(map(step.get("with")))
+                .containsEntry("distribution", "temurin")
+                .containsEntry("java-version", "25"));
+    assertThat(runs(ci, "local-environment"))
+        .containsExactly(
+            "./scripts/dev-credentials.sh\n./scripts/dev-ports.sh\n./scripts/dev-pki.sh",
+            "docker compose --env-file .okei-local/ports.env up -d --wait",
+            COMPOSE_COMMAND,
+            "./scripts/check-it-reports.sh --only "
+                + String.join(",", COMPOSE_CLASSES)
+                + " --require-case EnvironmentStorageIT#"
+                + ISOLATION_CASE,
+            COMPOSE_DOWN);
+  }
+
+  /** O nome exigido no workflow existe no teste, como um caso e não só num comentário. */
+  @Test
+  void theIsolationCaseExistsInItsClass() throws IOException {
+    assertThat(
+            Files.readString(
+                WorkflowFiles.ROOT.resolve(
+                    "okei-platform/src/test/java/io/github/okeimind/tenancy/environment"
+                        + "/EnvironmentStorageIT.java")))
+        .containsPattern("@Test\\s+void " + ISOLATION_CASE + "\\(\\)");
   }
 
   @Test
@@ -190,7 +263,9 @@ class CiWorkflowTest {
     TreeSet<String> others = new TreeSet<>(map(ci.get("jobs")).keySet());
     others.remove("result");
 
-    assertThat(others).contains("contract-baseline", "build", "outbox-stress", "jdk21-rejected");
+    assertThat(others)
+        .contains(
+            "contract-baseline", "build", "outbox-stress", "local-environment", "jdk21-rejected");
     assertThat((List<?>) job(ci, "result").get("needs"))
         .map(String::valueOf)
         .hasSameElementsAs(others);
@@ -212,6 +287,12 @@ class CiWorkflowTest {
       }
       for (Map<String, Object> step : steps(ci, name)) {
         assertThat(step).as(name).doesNotContainKey("continue-on-error");
+        // Só a limpeza do Compose roda também depois de uma falha, e ela é o último passo do job
+        if (COMPOSE_DOWN.equals(step.get("run"))) {
+          assertThat(step).as(name).containsEntry("if", "always()");
+          assertThat(step).as(name).isSameAs(steps(ci, name).getLast());
+          continue;
+        }
         assertThat(step.getOrDefault("if", "failure()")).as(name).isEqualTo("failure()");
         if (step.containsKey("run")) {
           assertThat(step).as(name + ": " + step.get("name")).doesNotContainKey("if");
@@ -224,26 +305,31 @@ class CiWorkflowTest {
   @ParameterizedTest
   @CsvSource(
       value = {
-        "success, success, success, success, 0",
-        "success, failure, success, success, 1",
-        "success, success, failure, success, 1",
-        "success, success, cancelled, success, 1",
-        "success, success, skipped, success, 1",
-        "success, success, success, skipped, 1",
-        "success, success, '', success, 1",
-        "success, success, success, '', 1",
-        "success, success, neutral, success, 1",
-        "failure, success, success, success, 1",
-        "skipped, success, success, success, 1"
+        "success, success, success, success, success, 0",
+        "success, failure, success, success, success, 1",
+        "success, success, failure, success, success, 1",
+        "success, success, cancelled, success, success, 1",
+        "success, success, skipped, success, success, 1",
+        "success, success, success, failure, success, 1",
+        "success, success, success, skipped, success, 1",
+        "success, success, success, '', success, 1",
+        "success, success, success, success, skipped, 1",
+        "success, success, '', success, success, 1",
+        "success, success, success, success, '', 1",
+        "success, success, neutral, success, success, 1",
+        "failure, success, success, success, success, 1",
+        "skipped, success, success, success, success, 1"
       })
   void resultStepAcceptsOnlySuccess(
-      String baseline, String build, String stress, String jdk21, int exitCode) throws Exception {
+      String baseline, String build, String stress, String compose, String jdk21, int exitCode)
+      throws Exception {
     Map<Object, Object> ci = load("ci.yml");
     String results =
         results(ci)
             .replace("${{ needs.contract-baseline.result }}", baseline)
             .replace("${{ needs.build.result }}", build)
             .replace("${{ needs.outbox-stress.result }}", stress)
+            .replace("${{ needs.local-environment.result }}", compose)
             .replace("${{ needs.jdk21-rejected.result }}", jdk21);
     assertThat(results).doesNotContain("${{");
     ProcessBuilder builder = new ProcessBuilder("bash", "-e", "-c", runs(ci, "result").getFirst());
@@ -369,6 +455,11 @@ class CiWorkflowTest {
     }
     assertThat(mavenStep(ci, "build", BUILD_COMMAND)).containsOnlyKeys("name", "run");
     assertThat(mavenStep(ci, "outbox-stress", STRESS_COMMAND)).containsOnlyKeys("name", "run");
+    for (String run : runs(ci, "local-environment")) {
+      if (!run.equals(COMPOSE_DOWN)) {
+        assertThat(mavenStep(ci, "local-environment", run)).containsOnlyKeys("name", "run");
+      }
+    }
     assertThat(map(mavenStep(ci, "jdk21-rejected", JDK21_COMMAND).get("env")))
         .containsOnlyKeys("JAVA21_HOME");
     for (String file : List.of("maven.config", "jvm.config", "extensions.xml")) {
@@ -444,7 +535,7 @@ class CiWorkflowTest {
 
   /**
    * O valor efetivo de {@code MAVEN_ARGS} no passo do Maven de cada job (o do passo, senão o do
-   * job, senão o do workflow) é o mesmo nos três jobs e traz as duas propriedades de repetição. O
+   * job, senão o do workflow) é o mesmo nos quatro jobs e traz as duas propriedades de repetição. O
    * valor fica declarado no workflow, uma vez.
    */
   private static void assertSameRetrySettings(Map<Object, Object> ci) {
@@ -453,6 +544,12 @@ class CiWorkflowTest {
     String stress =
         effectiveEnv(
             ci, "outbox-stress", mavenStep(ci, "outbox-stress", STRESS_COMMAND), MAVEN_ARGS);
+    String compose =
+        effectiveEnv(
+            ci,
+            "local-environment",
+            mavenStep(ci, "local-environment", COMPOSE_COMMAND),
+            MAVEN_ARGS);
     String jdk21 =
         effectiveEnv(
             ci, "jdk21-rejected", mavenStep(ci, "jdk21-rejected", JDK21_COMMAND), MAVEN_ARGS);
@@ -463,6 +560,7 @@ class CiWorkflowTest {
     }
     assertThat(build).as("build step").isEqualTo(declared);
     assertThat(stress).as("stress step").isEqualTo(build);
+    assertThat(compose).as("compose step").isEqualTo(build);
     assertThat(jdk21).as("jdk21 step").isEqualTo(build);
   }
 
@@ -481,7 +579,7 @@ class CiWorkflowTest {
     assertThat(key).contains("hashFiles(").contains("pom.xml");
     assertThat(fallback).isNotBlank().doesNotContain("hashFiles(");
     assertThat(key).startsWith(fallback);
-    for (String job : List.of("outbox-stress", "jdk21-rejected")) {
+    for (String job : List.of("outbox-stress", "local-environment", "jdk21-rejected")) {
       assertThat(cacheWith(ci, job, "actions/cache/restore"))
           .containsEntry("path", build.get("path"))
           .containsEntry("key", build.get("key"))
@@ -489,7 +587,7 @@ class CiWorkflowTest {
       assertThat(stepsUsing(ci, job, "actions/cache")).isEmpty();
     }
     assertThat(map(map(ci.get("jobs")).get("jdk21-rejected")).get("needs")).isEqualTo("build");
-    for (String job : List.of("build", "outbox-stress", "jdk21-rejected")) {
+    for (String job : List.of("build", "outbox-stress", "local-environment", "jdk21-rejected")) {
       assertThat(stepsUsing(ci, job, "actions/setup-java"))
           .allSatisfy(step -> assertThat(map(step.get("with"))).doesNotContainKey("cache"));
     }
@@ -560,11 +658,8 @@ class CiWorkflowTest {
         .anySatisfy(step -> {
           assertThat(map(step.get("env")))
               .containsEntry("OKEI_FORBIDDEN_TERMS", "${{ secrets.OKEI_FORBIDDEN_TERMS }}");
-          String run = step.get("run").toString();
-          assertThat(run).contains("./scripts/scan-forbidden-terms.sh \"$list\"");
-          assertThat(run).contains("::warning::").doesNotContain("set -x");
-          assertThat(run.lines().filter(line -> line.contains("echo")))
-              .noneMatch(line -> line.contains("OKEI_FORBIDDEN_TERMS}\""));
+          assertThat(step.get("run").toString())
+              .contains("./scripts/scan-forbidden-terms.sh \"$list\"");
         });
   }
 

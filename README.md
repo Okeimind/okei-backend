@@ -307,6 +307,7 @@ O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso ú
 - JDK 25. O enforcer recusa outra versão.
 - Maven 3.9.16, baixado pelo Maven Wrapper (`./mvnw`). Use sempre o wrapper.
 - Docker, para os testes `*IT`, que sobem o PostgreSQL 18 (imagem `postgres:18`) pelo Testcontainers, e para o ambiente local do `compose.yaml`.
+- Python 3 (`python3` no `PATH`), para o `scripts/check-it-reports.sh` e o teste dele. Só usa a biblioteca padrão.
 
 ## Como compilar
 
@@ -359,19 +360,28 @@ Os workflows ficam em `.github/workflows/` e rodam em push e pull request para `
 | Workflow | O que faz |
 |---|---|
 | `ci.yml` | Build, testes, licenças, SBOM e a recusa do JDK 21, nos jobs da tabela abaixo. |
-| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. Sem o segredo, o job avisa e pula essa varredura. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
+| `forbidden-terms.yml` | Roda `scripts/scan-forbidden-terms.sh` sobre a árvore, o histórico, os metadados dos commits e os nomes de branch e de tag. A lista vem do segredo `OKEI_FORBIDDEN_TERMS`, um termo por linha. A saída mostra o commit ou o arquivo e o campo, nunca o termo. O segredo é obrigatório no repositório original: no push para a `main` e no pull request de um ramo do próprio repositório, o job falha se ele estiver ausente, vazio ou só com comentários. No pull request que vem de um fork, e dentro de um fork, o GitHub não entrega o segredo; ali o job avisa, pula essa varredura e termina verde. Outro job, que não depende do segredo e tem limite de 5 minutos, roda `scripts/check-ai-attribution.sh --history`: aplica as regras de atribuição a IA do hook de commit-msg à mensagem, ao autor e ao committer de cada commit de todos os refs e à mensagem e ao tagger de cada tag anotada, e mostra só o commit ou a tag, o campo e a regra. |
 
 Jobs do `ci.yml`:
 
 | Job | O que faz |
 |---|---|
 | `contract-baseline` | Aparece como `Referência do contrato`. Escolhe, com `scripts/contract-baseline.sh`, o commit com que o `build` compara o contrato: a branch de destino no pull request e, no push, o último commit da `main` que o CI comparou e deixou verde (`docs/dev/api.md`). É o único job com token, que só lê e só vai no push. Limite de 5 minutos. |
-| `build` | Depois do `contract-baseline`, roda o gitleaks sobre o histórico, com os commits de merge, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT` e com o contrato da API comparado com o do commit que o `contract-baseline` escolheu, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela e que houve caso executado em cada módulo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
+| `build` | Depois do `contract-baseline`, roda o gitleaks sobre o histórico, com os commits de merge, depois `./mvnw -B -Plicense-check verify` no Temurin 25, sem o `OutboxConcurrencyIT` e sem as classes do `local-environment`, e com o contrato da API comparado com o do commit que o `contract-baseline` escolheu, confere com `scripts/check-it-reports.sh` que cada classe `*IT` deixou o relatório dela, que houve caso executado em cada módulo e que nenhum caso foi pulado fora da lista abaixo, e publica o SBOM e o relatório do JaCoCo como artefatos. Limite de 60 minutos. |
 | `outbox-stress` | Roda só o `OutboxConcurrencyIT`, em paralelo ao `build`: 200.000 transações por rodada no push para a `main` e 5.000 no pull request (`docs/dev/outbox.md`). Confere com o mesmo script que a classe rodou. Limite de 30 minutos. |
+| `local-environment` | Aparece como `Testes com o Compose`. Em paralelo ao `build`, gera as credenciais, as portas e a PKI de teste, sobe o Compose e roda, com `-Dokei.local.required=true`, os cinco testes que falam com ele: `LocalEnvironmentIT`, `TsaOutboundIT`, `NotificationIT`, `SinkEnvironmentIT` e `EnvironmentStorageIT`. Confere com o mesmo script que as cinco classes rodaram e que rodou o caso que prova que a URL pré-assinada do sandbox é recusada no bucket de produção. No fim, derruba o Compose (`docs/dev/ambiente-local.md`). Limite de 20 minutos. |
 | `jdk21-rejected` | Depois do `build` e com o cache do Maven que ele salvou, instala o Temurin 21 e roda `scripts/check-jdk21-rejected.sh`. Limite de 15 minutos. |
 | `result` | Aparece como `Resultado do CI`. Roda sempre, depois dos outros, e falha se algum deles não terminou em `success`. Limite de 5 minutos. |
 
-O `build`, o `outbox-stress` e o `jdk21-rejected` usam mais tentativas quando o repositório do Maven responde 429 ou 503. A exclusão do `OutboxConcurrencyIT` fica só na linha de comando do `build`: o `verify` local roda todas as classes, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora dos dois jobs ou rodar nos dois. No push, cada commit tem a execução dele, que o push seguinte não cancela.
+O `build`, o `outbox-stress`, o `local-environment` e o `jdk21-rejected` usam mais tentativas quando o repositório do Maven responde 429 ou 503. As classes que rodam em outro job são excluídas só na linha de comando do `build`: o `verify` local roda todas, e o `CiTestClassesTest` falha se alguma classe de teste ficar fora de todos os jobs ou rodar em mais de um. No push, cada commit tem a execução dele, que o push seguinte não cancela.
+
+### Casos que podem ser pulados
+
+O Maven termina em sucesso mesmo quando um teste é pulado. No CI, um caso de integração pulado reprova o job, a não ser que esteja em `scripts/ci-allowed-skips.txt`, uma lista fechada com um caso por linha: a classe com o pacote, `#`, o caso, um espaço e o motivo. A permissão é do caso, e outro caso pulado da mesma classe reprova. O `scripts/check-it-reports.sh` também reprova a linha sem motivo, a repetida, a de classe ou caso que não existe nos fontes e a de caso que não foi pulado quando a classe rodou.
+
+Para acrescentar um caso, escreva a linha com o motivo e mude no mesmo commit o `CiTestClassesTest`, que repete a lista. A mudança precisa de aprovação na revisão. Os cinco testes que falam com o Compose não entram nela.
+
+A regra é do CI. No `verify` local sem `-Dokei.local.required=true`, os testes que falam com o Compose continuam sendo pulados, com aviso, quando ele está fora do ar.
 
 ### Quando a `main` está verde
 
@@ -388,7 +398,7 @@ A `main` recebe push direto depois do `verify` local, então o resultado do CI s
 | 2 | Sem resultado: execução em andamento, ou execução ou job ausente. |
 | 3 | Erro de consulta: sem login, commit inexistente, resposta que não dá para ler ou que é de outro commit. |
 
-Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `contract-baseline` sai com 2.
+Só a saída 0 permite registrar a `main` como verde. Com a `main` vermelha, quem fez a última mudança corrige, e o merge seguinte espera a saída 0. A execução de um pull request pode dar a saída 1, nunca a 0, porque ela roda o estresse com o volume comum. Commit anterior ao job `local-environment` sai com 2.
 
 ## Hooks de pre-commit e commit-msg
 
