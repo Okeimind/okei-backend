@@ -75,7 +75,7 @@ A reescrita diária do keystore prende uma partição por vez. A leitura, a grav
 
 Cada partição é reescrita uma vez a cada 23 h ou mais. Há um limite: enquanto uma transação longa do keystore ainda enxerga chaves destruídas, a reescrita da partição delas não conta como feita e é repetida a cada nova tentativa (`okei.keystore.rewrite.retry-interval`, padrão de 15 min). Cada repetição prende a partição de novo, e as leituras dela voltam a receber 503. O `okei.keystore.rewrite.incomplete` conta essas repetições por partição; a saída é encerrar a transação.
 
-As leituras em massa das lápides e das chaves presentes vão em páginas de 10.000, para cada consulta caber no prazo do `ks_app`. Uma página de chaves toca todas as partições, e a que encontra uma presa é repetida.
+As leituras em massa das lápides e das chaves presentes vão em páginas de 10.000, para cada consulta caber no prazo do `ks_app`. Uma página de chaves toca todas as partições, e a que encontra uma presa é repetida. As páginas não são uma leitura única: a lápide gravada antes da primeira sempre aparece, e a gravada no meio pode ficar para a leitura seguinte.
 
 ## Onde ficam as medições
 
@@ -83,9 +83,30 @@ O prazo de consulta de cada papel passa da maior consulta medida, com folga:
 
 | Quem consulta | Prazo | Maior consulta medida | Volume | Teste |
 |---|---|---|---|---|
-| `ks_maintainer`, na reescrita | 30 s | 171 ms | 1 milhão de chaves | `KeystoreTimeoutMeasureIT` |
-| `ks_app` | 3 s | 24 ms | 1 milhão de chaves | `KeystoreTimeoutMeasureIT` |
-| Prova da trilha (`okei.audit.verify.query-timeout`) | 60 s | 16,6 ms | 1 milhão de eventos | `AnchorVerifierTimeoutMeasureIT` |
+| `ks_maintainer`, na reescrita | 30 s | 443 ms | 10 milhões de chaves | `KeystoreTimeoutMeasureIT` |
+| `ks_app` | 3 s | 271 ms | 10 milhões de chaves | `KeystoreTimeoutMeasureIT` |
+| Prova da trilha (`okei.audit.verify.query-timeout`) | 60 s | 12,7 ms | 1 milhão de eventos | `AnchorVerifierTimeoutMeasureIT` |
 | `app_ops` | 60 s | 1 ms | 1 milhão de organizações | `OpsTimeoutMeasureIT` |
 
-As medidas são de 25 de dezembro de 2026, no PostgreSQL 18 em contêiner, num Mac de desenvolvimento. O que a reescrita custa a quem usa as chaves sai do `KeystoreLockTimeoutMeasureIT`: com 1 milhão de chaves, nenhuma leitura recebeu 503. Com 10 milhões, nem os prazos do keystore nem os 503 foram medidos ainda. A duração da reescrita de cada partição com esse volume está em "Teto e medição", em `docs/dev/keystore.md`, e passa de 1 s: ali, 503 são esperados.
+As medidas são de 26 de dezembro de 2026, no commit `3e5084ca`, com o PostgreSQL 18 em contêiner num Mac de desenvolvimento. A máquina estava calma, com carga de no máximo 6,7. Com 1 milhão de chaves, a maior consulta do `ks_maintainer` levou 155 ms, e a do `ks_app`, 24 ms. Outro processo rodou na máquina durante a medida de 1 milhão e no começo da de 10 milhões, quando os dados ainda eram carregados. Ele só pode ter deixado os tempos maiores. Ainda não há medida no provedor em que o keystore vai rodar.
+
+### O que a reescrita custa a quem usa as chaves
+
+O `KeystoreLockTimeoutMeasureIT` lê, grava e destrói chaves enquanto a reescrita roda, em três rodadas por volume, com 50 leituras por segundo. Na medida de 26 de dezembro:
+
+| Volume | Partição mais lenta | Leituras | 503 | Espera mais longa de uma chave |
+|---|---|---|---|---|
+| 1 milhão de chaves | 89 ms | 255 | 0 | 130 ms |
+| 10 milhões de chaves | 536 ms | 951 | 0 | 417 ms |
+
+A amostra é pequena: nenhum 503 em 951 leituras não prova uma fração menor que 0,1%, porque uma de cerca de 0,3% ainda caberia. O que sustenta o resultado é a espera mais longa, abaixo da trava de 1 s do `ks_app`.
+
+Com a máquina ocupada, 503 são esperados. Nas medições anteriores de dezembro, com 10 milhões de chaves, a mediana por partição passou de 1 s em cinco de seis execuções, e o máximo com `fsync` ligado foi de 5,7 s ("Teto e medição", em `docs/dev/keystore.md`). O volume, o `fsync`, o `max_wal_size` e o Mac da execução de 5,7 s são os mesmos da medida nova. A carga da máquina era outra, entre 15 e 19, e só a carga dos dados levou 1.698 s, contra cerca de 3 min agora. É um indício forte de que a máquina ocupada explica a diferença, e não uma prova.
+
+Para quem opera, o que decide é a duração da reescrita de cada partição (`okei.keystore.rewrite.duration`):
+
+- **Até 1 s:** a leitura espera a trava e responde.
+- **Acima de 1 s:** pode haver 503. O pedido que precisa de uma chave dessa partição, fora do cache, espera 1 s e recebe 503 com `Retry-After: 1`. As chaves das outras 15 partições continuam respondendo.
+- **Acima de cerca de 3 s:** os 503 da partição duram mais de 2 s, e quem repete no prazo pedido pode receber dois seguidos. Com 5,7 s, podem ser três. Isso é conta, e não medida.
+
+O alerta `keystore_rewrite_slow` só dispara acima de 5 s. Uma reescrita entre 1 s e 5 s pode causar 503 sem nenhum aviso.

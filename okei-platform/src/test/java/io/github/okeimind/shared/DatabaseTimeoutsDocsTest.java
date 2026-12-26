@@ -98,17 +98,32 @@ class DatabaseTimeoutsDocsTest {
   @Test
   void keyInAPartitionBeingRewrittenFailsFast() {
     assertThat(section("## A chave numa partição em reescrita"))
-        .contains("falham em 1 s com o SQLSTATE 55P03", "páginas de 10.000");
+        .contains("falham em 1 s com o SQLSTATE 55P03", "páginas de 10.000")
+        .contains("a gravada no meio pode ficar para a leitura seguinte");
   }
 
   @Test
   void measurementsHaveTheLimitTheVolumeAndTheTest() {
     assertThat(section("## Onde ficam as medições"))
         .contains("| `ks_maintainer`, na reescrita | 30 s |", "`KeystoreTimeoutMeasureIT`")
+        .contains("| 30 s | 443 ms | 10 milhões de chaves |")
+        .contains("| `ks_app` | 3 s | 271 ms | 10 milhões de chaves |")
         .contains("| Prova da trilha (`okei.audit.verify.query-timeout`) | 60 s |")
         .contains("`AnchorVerifierTimeoutMeasureIT`")
         .contains("| `app_ops` | 60 s |", "`OpsTimeoutMeasureIT`")
-        .contains("`KeystoreLockTimeoutMeasureIT`", "Com 10 milhões");
+        .contains("A máquina estava calma", "Ainda não há medida no provedor");
+  }
+
+  @Test
+  void costOfTheRewriteIsDeclaredForACalmAndForABusyMachine() {
+    assertThat(section("### O que a reescrita custa a quem usa as chaves"))
+        .contains("`KeystoreLockTimeoutMeasureIT`")
+        .contains("| 10 milhões de chaves | 536 ms | 951 | 0 | 417 ms |")
+        .contains("não prova uma fração menor que 0,1%")
+        .contains("Com a máquina ocupada, 503 são esperados", "foi de 5,7 s")
+        .contains("`okei.keystore.rewrite.duration`", "**Acima de 1 s:** pode haver 503")
+        .contains("**Acima de cerca de 3 s:**", "pode receber dois seguidos")
+        .contains("`keystore_rewrite_slow` só dispara acima de 5 s", "sem nenhum aviso");
   }
 
   /** A concessão que a migração dos prazos pede, nos dois bancos. */
