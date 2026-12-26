@@ -9,8 +9,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 /**
- * Termos-chave do CI que precisam continuar no README e no guia do outbox: o que cada job roda, os
- * limites de tempo e o que conta como verde na main. Os limites são conferidos contra o ci.yml.
+ * Termos-chave do CI que precisam continuar no README e nos guias do outbox e do ambiente local: o
+ * que cada job roda, os limites de tempo, o que pode ser pulado e o que conta como verde na main.
+ * Os limites são conferidos contra o ci.yml.
  */
 class CiDocsTest {
 
@@ -38,9 +39,41 @@ class CiDocsTest {
           .contains(WorkflowFiles.job(ci, job).get("timeout-minutes") + " minutos");
     }
     assertThat(jobLine("build"))
-        .contains(CiWorkflowTest.LOCAL_COMMAND, "sem o `OutboxConcurrencyIT`");
+        .contains(CiWorkflowTest.LOCAL_COMMAND, "sem o `OutboxConcurrencyIT`")
+        .contains("sem as classes do `local-environment`")
+        .contains("nenhuma classe foi pulada fora da lista");
     assertThat(jobLine("outbox-stress")).contains("em paralelo", "200.000", "5.000");
+    assertThat(jobLine("local-environment"))
+        .contains("Em paralelo ao `build`", "sobe o Compose", "`-Dokei.local.required=true`")
+        .contains(CiWorkflowTest.COMPOSE_CLASSES)
+        .contains("a URL pré-assinada do sandbox é recusada no bucket de produção");
     assertThat(jobLine("result")).contains("`success`");
+  }
+
+  @Test
+  void readmeSaysHowAClassMayBeSkipped() throws IOException {
+    assertThat(section("README.md", "CI"))
+        .contains("### Classes que podem ser puladas")
+        .contains("uma classe de integração com caso pulado reprova o job")
+        .contains("`scripts/ci-allowed-skips.txt`, uma lista fechada")
+        .contains("o nome com o pacote, um espaço e o motivo")
+        .contains("a linha sem motivo, a repetida, a de classe que não existe nos fontes")
+        .contains("a de classe que rodou sem pular nada")
+        .contains("escreva a linha com o motivo", "precisa de aprovação")
+        .contains("Os cinco testes que falam com o Compose não entram nela")
+        .contains("No `verify` local sem `-Dokei.local.required=true`", "continuam sendo pulados");
+  }
+
+  @Test
+  void localEnvironmentGuideSaysWhatChangesOnTheCi() throws IOException {
+    assertThat(section("docs/dev/ambiente-local.md", "Testes"))
+        .contains("rodam no job `local-environment`")
+        .contains(CiWorkflowTest.COMPOSE_CLASSES)
+        .contains("a falta de um serviço reprova em vez de pular")
+        .contains("a recusa da URL pré-assinada do sandbox no bucket de produção")
+        .contains("ele falha se esse caso não rodar")
+        .contains("lista fechada, com o motivo")
+        .contains("sem `-Dokei.local.required=true` eles são pulados, com aviso");
   }
 
   @Test
