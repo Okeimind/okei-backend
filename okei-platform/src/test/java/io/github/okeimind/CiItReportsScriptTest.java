@@ -248,6 +248,15 @@ class CiItReportsScriptTest {
     assertBuild(0, "pulado, com o motivo na lista: a.b.BetaIT#case1 (2)");
   }
 
+  /** Só o nome do método, com ou sem os parâmetros, é o caso da lista. */
+  @ParameterizedTest
+  @ValueSource(strings = {"case1 outro", "case1-outro", "case1Outro"})
+  void aSkippedCaseWhoseNameOnlyStartsLikeAListedOneFails(String name) throws Exception {
+    cases("okei-two", "BetaIT", with(name, "<skipped/>"), executed("case2"));
+
+    assertBuild(1, "pulado fora de scripts/ci-allowed-skips.txt: a.b.BetaIT#" + name + " (1)");
+  }
+
   /** O pulo que só está na conta do cabeçalho não tem nome para conferir na lista. */
   @Test
   void aSkipThatOnlyTheCountShowsFails() throws Exception {
@@ -484,6 +493,143 @@ class CiItReportsScriptTest {
     Files.writeString(report, Files.readString(report) + "<system-out>cortado");
 
     assertBuild(1, "não dá para ler", "TEST-a.b.AlphaIT.xml");
+  }
+
+  /** O texto impresso por um teste, com o fechamento do CDATA escapado como o Failsafe faz. */
+  private static String printed(String text) {
+    return "<system-out><![CDATA[" + text.replace("]]>", "]]]]><![CDATA[>") + "]]></system-out>";
+  }
+
+  /** O relatório com a conta de pulados dada, porque o texto impresso não entra nela. */
+  private void casesWithSkips(String module, String name, int skipped, String... cases)
+      throws IOException {
+    cases(module, name, cases);
+    Path report = reportFile(module, name);
+    Files.writeString(
+        report,
+        Files.readString(report).replaceFirst(" skipped=\"\\d+\"", " skipped=\"" + skipped + "\""));
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "</testcase>\n", "]]>\n", "]]></system-out></testcase>\n"})
+  void aSkipThatATestPrintedIsNotASkip(String before) throws Exception {
+    casesWithSkips(
+        "okei-one", "AlphaIT", 0, with("other", printed(before + with("case9", "<skipped/>"))));
+
+    assertBuild(0, "okei-one: 1 classes de integração, 1 casos executados");
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "a.b.AlphaIT#case2",
+        "</testcase>",
+        "</testcase>\n<testcase name=\"case2\" classname=\"a.b.AlphaIT\" time=\"0.2\"/>",
+        "]]></system-out></testcase>",
+        "<![CDATA[ aberto </testcase>",
+        "</testcase>\n</testsuite>\n"
+      })
+  void whatATestPrintedDoesNotHideASkip(String text) throws Exception {
+    String message = "pulado fora de scripts/ci-allowed-skips.txt: a.b.AlphaIT#case2 (1)";
+    for (String content : List.of(printed(text) + "<skipped/>", "<skipped/>" + printed(text))) {
+      casesWithSkips("okei-one", "AlphaIT", 1, executed("case1"), with("case2", content));
+      assertBuild(1, message);
+    }
+
+    casesWithSkips(
+        "okei-one",
+        "AlphaIT",
+        1,
+        with("case1", printed(text)),
+        with("case2", "<skipped/>"),
+        with("case3", printed(text)));
+    assertBuild(1, message);
+  }
+
+  /** A conta fecharia: some um pulo real e aparece, no lugar, o impresso que está na lista. */
+  @Test
+  void aPrintedSkipOfTheListDoesNotReplaceARealOne() throws Exception {
+    casesWithSkips(
+        "okei-two",
+        "BetaIT",
+        1,
+        with("case2", printed("</testcase>") + "<skipped/>"),
+        with("case3", printed("</testcase>\n" + with("case1", "<skipped/>"))));
+
+    assertBuild(1, "pulado fora de scripts/ci-allowed-skips.txt: a.b.BetaIT#case2 (1)");
+  }
+
+  @ParameterizedTest
+  @ValueSource(strings = {"", "</testcase>\n", "]]>\n", "]]></system-out></testcase>\n"})
+  void theRequiredCaseThatATestPrintedDoesNotCount(String before) throws Exception {
+    String text = printed("AlphaIT#keepsApart\n" + before + executed("keepsApart"));
+    casesWithSkips("okei-one", "AlphaIT", 0, with("other", text));
+    assertCase(1, "ausente");
+
+    source("okei-one", "AlphaIT", "class AlphaIT {\n  @Test void keepsApart() {}\n}");
+    allowSkips(LISTED, "a.b.AlphaIT#keepsApart um motivo");
+    for (String content : List.of(text + "<skipped/>", "<skipped/>" + text)) {
+      casesWithSkips("okei-one", "AlphaIT", 1, with("other", text), with("keepsApart", content));
+      assertCase(1, "pulado");
+    }
+  }
+
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "&#27;[31mvermelho",
+        "<![CDATA[ aberto",
+        "<testsuite name=\"x\" tests=\"9\" errors=\"1\" skipped=\"9\" failures=\"1\">"
+      })
+  void whatATestPrintedIsOnlyText(String text) throws Exception {
+    casesWithSkips("okei-one", "AlphaIT", 0, with("other", printed(text)));
+
+    assertBuild(0, "okei-one: 1 classes de integração, 1 casos executados");
+  }
+
+  /** Uma entidade poderia trazer um caso que não rodou, do próprio arquivo ou de outro. */
+  @ParameterizedTest
+  @ValueSource(
+      strings = {
+        "<!DOCTYPE testsuite [<!ENTITY caso \"<testcase name='keepsApart' time='1'/>\">]>",
+        "<!DOCTYPE testsuite [<!ENTITY caso SYSTEM \"caso.xml\">]>",
+        "<!DOCTYPE testsuite SYSTEM \"caso.dtd\">",
+        ""
+      })
+  void aReportWithAnEntityFails(String doctype) throws Exception {
+    Files.writeString(repository.resolve("caso.xml"), executed("keepsApart"));
+    Files.writeString(
+        reportFile("okei-one", "caso").resolveSibling("caso.xml"), executed("keepsApart"));
+    Path report = reportFile("okei-one", "AlphaIT");
+    Files.writeString(
+        report,
+        Files.readString(report)
+            .replace("<testsuite ", doctype + "\n<testsuite ")
+            .replace("</testsuite>", "&caso;\n</testsuite>"));
+
+    assertBuild(1, "não dá para ler", "TEST-a.b.AlphaIT.xml");
+  }
+
+  /** Cortado no texto impresso, o arquivo pode terminar num fechamento que não é o dele. */
+  @ParameterizedTest
+  @CsvSource({"failsafe-reports, AlphaIT", "surefire-reports, GammaTest"})
+  void aReportCutInsideTheOutputOfATestFails(String directory, String name) throws Exception {
+    String green = Files.readString(reportFile("okei-one", "AlphaIT"));
+    cases(
+        "okei-one",
+        "AlphaIT",
+        with("other", printed(executed("keepsApart") + "\n</testsuite>\nresto")));
+    String whole = Files.readString(reportFile("okei-one", "AlphaIT"));
+    Files.writeString(reportFile("okei-one", "AlphaIT"), green);
+    Path report =
+        Files.createDirectories(repository.resolve("okei-one/target").resolve(directory))
+            .resolve("TEST-a.b." + name + ".xml");
+    Files.writeString(report, whole);
+    assertBuild(0, "okei-one: 1 classes de integração");
+
+    String end = "</testsuite>";
+    Files.writeString(report, whole.substring(0, whole.indexOf(end) + end.length()));
+    assertBuild(1, "não dá para ler", "TEST-a.b." + name + ".xml");
   }
 
   /** Sem o atributo, uma falha não apareceria na conta. */

@@ -307,6 +307,7 @@ O `LogPiiScanTest` manda token de link, segredo de credencial, código de uso ú
 - JDK 25. O enforcer recusa outra versão.
 - Maven 3.9.16, baixado pelo Maven Wrapper (`./mvnw`). Use sempre o wrapper.
 - Docker, para os testes `*IT`, que sobem o PostgreSQL 18 (imagem `postgres:18`) pelo Testcontainers, e para o ambiente local do `compose.yaml`.
+- Python 3 (`python3` no `PATH`), para o `scripts/check-it-reports.sh` e o teste dele. Só usa a biblioteca padrão.
 
 ## Como compilar
 

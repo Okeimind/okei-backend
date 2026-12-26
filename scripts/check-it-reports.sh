@@ -23,7 +23,8 @@
 # existe nos fontes ou de caso que não foi pulado quando a classe rodou. A classe
 # que o filtro do Maven deixou de fora não conta como pulada.
 #
-# Sai com 1 e mostra a diferença se algo não bater. Precisa do perl no PATH.
+# Sai com 1 e mostra a diferença se algo não bater. Precisa do python3 no PATH, só
+# com a biblioteca padrão.
 set -euo pipefail
 export LC_ALL=C
 
@@ -79,28 +80,87 @@ expected_classes() {
   done
 }
 
-# O relatório inteiro: o cabeçalho com as quatro contas e o fechamento no fim.
-readable() {
-  local suite count
-  suite="$(grep -m1 '<testsuite ' "$1" || true)"
-  for count in tests errors skipped failures; do
-    [[ "$suite" =~ \ $count=\"[0-9]+\" ]] || return 1
-  done
-  [ "$(tail -n 1 "$1")" = '</testsuite>' ]
+# Lê com um parser de XML os relatórios de $work/files. Arquivo cortado, CDATA aberto
+# e entidade quebrada não passam, e o texto que um teste imprimiu nunca vira caso. O
+# DOCTYPE, que o Failsafe não escreve, é recusado antes de qualquer entidade. Sai uma
+# linha por achado, com os campos separados por tabulação:
+#
+#   ilegivel  <arquivo>  <motivo>
+#   falha     <arquivo>
+#   classe    <módulo>  <classe de fora>  <casos>  <pulados>
+#   caso      <módulo>  <classe de fora>  <caso>  executado|pulado|com falha
+#
+# As duas primeiras valem para o Failsafe e o Surefire; as outras, só para o Failsafe.
+# As repetições de um caso parametrizado e as classes internas contam para o caso e
+# para a classe de fora. Pulada antes dos casos, a classe só com parametrizados sai
+# como initializationError.
+read_reports() {
+  python3 -I -X utf8 - "$work/files" <<'PYTHON'
+import re
+import sys
+import xml.etree.ElementTree as ElementTree
+
+
+class Builder(ElementTree.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("tem DOCTYPE")
+
+
+def parse(path):
+    parser = ElementTree.XMLParser(target=Builder())
+    suite = ElementTree.parse(path, parser).getroot()
+    if suite.tag != "testsuite":
+        raise ValueError("a raiz não é testsuite")
+    counts = {}
+    for count in ("tests", "errors", "skipped", "failures"):
+        if not re.fullmatch("[0-9]+", suite.get(count, "")):
+            raise ValueError("sem a conta " + count)
+        counts[count] = int(suite.get(count))
+    return suite, counts
+
+
+def name_of(case):
+    name = case.get("name", "")
+    known = re.fullmatch(r"([A-Za-z0-9_]*)(\(.*)?", name, re.DOTALL)
+    return known[1] if known else " ".join(name.split())
+
+
+def state_of(case):
+    tags = [child.tag.lower() for child in case]
+    if "skipped" in tags:
+        return "pulado"
+    if any(tag.endswith(("failure", "error")) for tag in tags):
+        return "com falha"
+    return "executado"
+
+
+def show(*fields):
+    print(*fields, sep="\t")
+
+
+with open(sys.argv[1], encoding="utf-8") as files:
+    paths = files.read().splitlines()
+for path in paths:
+    try:
+        suite, counts = parse(path)
+    except (ElementTree.ParseError, ValueError) as error:
+        show("ilegivel", path, error)
+        continue
+    if counts["errors"] or counts["failures"]:
+        show("falha", path)
+    module, *_, directory, file = path.split("/")
+    if directory != "failsafe-reports":
+        continue
+    outer = file[len("TEST-") : -len(".xml")].split("$")[0]
+    show("classe", module, outer, counts["tests"], counts["skipped"])
+    for case in suite.findall("testcase"):
+        show("caso", module, outer, name_of(case), state_of(case))
+PYTHON
 }
 
-# Uma linha por relatório: a classe de fora, os casos e os pulados.
+# Uma linha por relatório do módulo: a classe de fora, os casos e os pulados.
 reports() {
-  local directory="$1/target/failsafe-reports" file name suite
-  [ -d "$directory" ] || return 0
-  find "$directory" -name 'TEST-*.xml' | while IFS= read -r file; do
-    name="$(basename "$file" .xml)"
-    name="${name#TEST-}"
-    suite="$(grep -m1 '<testsuite ' "$file" || true)"
-    echo "${name%%\$*}" \
-      "$(sed -nE 's/.* tests="([0-9]+)".*/\1/p' <<<"$suite")" \
-      "$(sed -nE 's/.* skipped="([0-9]+)".*/\1/p' <<<"$suite")"
-  done
+  awk -F '\t' -v module="$1" '$1 == "classe" && $2 == module { print $3, $4, $5 }' "$work/read"
 }
 
 # Os casos da lista vão para $work/allowed, e cada defeito dela para a saída.
@@ -129,27 +189,10 @@ read_allowed_skips() {
   done <"$allowed_skips"
 }
 
-# Os casos pulados dos relatórios do módulo, um por linha, como <classe>#<caso>. As
-# repetições de um caso parametrizado e as classes internas contam para o caso e
-# para a classe de fora. Pulada antes dos casos, a classe só com parametrizados sai
-# como initializationError.
+# Os casos pulados do módulo, um por linha, como <classe>#<caso>.
 skipped_cases() {
-  local directory="$1/target/failsafe-reports"
-  [ -d "$directory" ] || return 0
-  find "$directory" -name 'TEST-*.xml' -exec perl -e '
-    for my $file (@ARGV) {
-      my ($class) = $file =~ m{/TEST-([^/]*?)(?:\$[^/]*)?\.xml$};
-      open(my $in, "<", $file) or die "$file: $!\n";
-      my $report = do { local $/; <$in> };
-      $report =~ s/<!\[CDATA\[.*?\]\]>//gs;
-      while ($report =~ m{<testcase\b((?:[^>"]|"[^"]*")*?)(?:/>|>(.*?)</testcase>)}gs) {
-        my ($attributes, $body) = ($1, $2 // "");
-        next unless $body =~ /<skipped\b/;
-        my ($case) = $attributes =~ /\sname="([A-Za-z0-9_]*)/;
-        print $class, "#", $case // "", "\n";
-      }
-    }
-  ' {} +
+  awk -F '\t' -v module="$1" \
+    '$1 == "caso" && $2 == module && $5 == "pulado" { print $3 "#" $4 }' "$work/read"
 }
 
 # Confere os pulos de um módulo contra a lista e mostra cada um. $1 é a saída de
@@ -180,27 +223,19 @@ check_skips() {
 }
 
 # O estado do caso $2 nos relatórios da classe $1: executado, pulado, com falha ou
-# ausente. O texto que o teste imprimiu fica num CDATA e sai antes da leitura.
+# ausente. Uma repetição que não passou vale pelo caso inteiro.
 case_state() {
-  find okei-*/ -path '*/target/failsafe-reports/TEST-*.xml' \
-    \( -name "TEST-*.$1.xml" -o -name "TEST-*.$1\$*.xml" \) \
-    -exec perl -e '
-      my $case = shift;
-      my %found;
-      for my $file (@ARGV) {
-        open(my $in, "<", $file) or die "$file: $!\n";
-        my $report = do { local $/; <$in> };
-        $report =~ s/<!\[CDATA\[.*?\]\]>//gs;
-        while ($report =~ m{<testcase\b((?:[^>"]|"[^"]*")*?)(?:/>|>(.*?)</testcase>)}gs) {
-          my ($attributes, $body) = ($1, $2 // "");
-          next unless $attributes =~ /\sname="\Q$case\E(?:\([^"]*)?"/;
-          $found{$body =~ /<skipped\b/ ? "pulado"
-            : $body =~ /<\w*(?:failure|error)\b/i ? "com falha" : "executado"}++;
-        }
-      }
-      my ($state) = grep { $found{$_} } "com falha", "pulado", "executado";
-      print $state // "ausente", "\n";
-    ' "$2" {} +
+  awk -F '\t' -v class="$1" -v name="$2" '
+    $1 == "caso" && $4 == name {
+      parts = split($3, part, ".")
+      if (part[parts] == class) found[$5] = 1
+    }
+    END {
+      if ("com falha" in found) print "com falha"
+      else if ("pulado" in found) print "pulado"
+      else if ("executado" in found) print "executado"
+      else print "ausente"
+    }' "$work/read"
 }
 
 # O argumento com nome errado deixaria a classe certa sem conferência.
@@ -219,11 +254,11 @@ if [ -s "$work/list-problems" ]; then
 fi
 
 find okei-*/ -path '*/target/*-reports/TEST-*.xml' | sort >"$work/files"
-while IFS= read -r file; do
-  readable "$file" || echo "relatório que não dá para ler: $file"
-done <"$work/files" >"$work/unreadable"
-if [ -s "$work/unreadable" ]; then
-  cat "$work/unreadable"
+read_reports >"$work/read"
+unreadable="$(awk -F '\t' '$1 == "ilegivel" { print "  " $2 " (" $3 ")" }' "$work/read")"
+if [ -n "$unreadable" ]; then
+  echo "relatórios que não dá para ler:"
+  echo "$unreadable"
   exit 1
 fi
 
@@ -255,12 +290,11 @@ done
 
 if [ -n "$required" ]; then
   state="$(case_state "${required%%#*}" "${required#*#}")"
-  echo "caso exigido ${state:-ausente}: $required"
+  echo "caso exigido $state: $required"
   [ "$state" = executado ] || failed=1
 fi
 
-failures="$(find okei-*/ -path '*/target/*-reports/TEST-*.xml' \
-  -exec grep -lE '<testsuite .* (errors|failures)="[1-9]' {} + | sort | sed 's/^/  /' || true)"
+failures="$(awk -F '\t' '$1 == "falha" { print "  " $2 }' "$work/read")"
 if [ -n "$failures" ]; then
   echo "relatórios com falha que o Maven ignorou:"
   echo "$failures"

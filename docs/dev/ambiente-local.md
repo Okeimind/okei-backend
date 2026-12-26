@@ -7,6 +7,7 @@ O `compose.yaml` da raiz sobe as dependências do `okei-platform` na máquina: d
 - JDK 25 (`JAVA_HOME` apontando para ele).
 - Docker com o Compose v2 (`docker compose`).
 - Bash, para os scripts de `scripts/`.
+- Python 3 (`python3` no `PATH`), para o `scripts/check-it-reports.sh`, que lê os relatórios dos testes de integração, e para o teste dele.
 
 ## Primeira subida
 
