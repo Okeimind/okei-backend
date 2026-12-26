@@ -117,13 +117,18 @@ final class PhasedJobs implements AutoCloseable {
   }
 
   static JobRunner runner(JobStore store, DataSource worker, List<TypedJobHandler> handlers) {
+    return runner(store, worker, handlers, BATCH);
+  }
+
+  static JobRunner runner(
+      JobStore store, DataSource worker, List<TypedJobHandler> handlers, int batch) {
     return new JobRunner(
         store,
         new JdbcTenantContext(worker, new DataSourceTransactionManager(worker)),
         handlers,
         CLOCK,
         new Backoff(BACKOFF, Duration.ofHours(1), 0.0, () -> 0.0),
-        BATCH,
+        batch,
         LEASE);
   }
 

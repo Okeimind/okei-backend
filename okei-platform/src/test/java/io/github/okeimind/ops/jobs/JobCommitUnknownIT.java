@@ -6,6 +6,7 @@ import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.db.MigratedPostgres;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
+import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.ops.jobs.ChallengeHandler.Outcome;
 import io.github.okeimind.ops.jobs.PhasedJobs.Enqueued;
 import io.github.okeimind.shared.PoolTimeouts;
@@ -15,6 +16,7 @@ import java.io.IOException;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Duration;
+import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
@@ -133,9 +135,9 @@ class JobCommitUnknownIT {
     assertThat(proxy.connectionsOpened()).isEqualTo(openedBefore[0]);
   }
 
+  /** Lote de um: num maior, o laço abre conexão para pedir o próximo job, e ela não é deste. */
   private JobRunner runner(String type, Runnable whileCalling) {
-    return PhasedJobs.runner(
-        worker,
+    ChallengeHandler handler =
         new ChallengeHandler(
             type,
             worker,
@@ -145,7 +147,8 @@ class JobCommitUnknownIT {
               calls.incrementAndGet();
               whileCalling.run();
               return Outcome.ACCEPTED;
-            }));
+            });
+    return PhasedJobs.runner(new JobStore(worker), worker, List.of(handler), 1);
   }
 
   private static void assertRecordedBy(UUID challenge, int attempt) throws SQLException {
