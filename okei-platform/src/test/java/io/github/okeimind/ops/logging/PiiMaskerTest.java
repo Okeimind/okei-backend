@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
@@ -449,6 +451,28 @@ class PiiMaskerTest {
     for (String text : texts) {
       assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
     }
+  }
+
+  /**
+   * O canário das varreduras de log sai da máscara como entrou, também com bytes que em hexadecimal
+   * dariam só dígitos. Em hexadecimal, oito dígitos seguidos bastam para ela o esconder.
+   */
+  @Test
+  void canaryOfTheLogScansIsNeverHiddenByTheMask() {
+    byte[] allDigits = {0x64, 0x14, 0x29, 0x00, 0x12, 0x35, 0x78, (byte) 0x99};
+    String hidden = "canary-" + HexFormat.of().formatHex(allDigits);
+    assertThat(PiiMasker.mask(hidden)).isNotEqualTo(hidden);
+    assertThat(LogTestData.lettersOnly(allDigits)).isEqualTo("mkhkipgghijlnopp");
+
+    Stream.concat(
+            Stream.of(LogTestData.lettersOnly(allDigits)),
+            Stream.generate(() -> LogTestData.letters(16)).limit(200))
+        .forEach(letters -> {
+          assertThat(letters).matches("[a-p]+");
+          for (String prefix : List.of("canary-", "canario", "canary.t", "Canario ", "+55 71 ")) {
+            assertThat(PiiMasker.mask(prefix + letters)).isEqualTo(prefix + letters);
+          }
+        });
   }
 
   /**

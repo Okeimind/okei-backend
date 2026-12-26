@@ -8,6 +8,7 @@ import io.github.okeimind.api.ratelimit.PublicRouteTestController;
 import io.github.okeimind.api.security.RateLimitIT.RemoteAddressFromTheTest;
 import io.github.okeimind.db.CredentialFixtures.Credential;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.http.HttpResponse;
@@ -80,7 +81,7 @@ class RateLimitLogScanIT extends ApiTestBase {
   @Autowired MeterRegistry meters;
 
   private final Map<String, HttpResponse<String>> responses = new LinkedHashMap<>();
-  private final String canary = "canario" + HexFormat.of().formatHex(random(16));
+  private final String canary = "canario" + LogTestData.letters(16);
   private List<String> lines = List.of();
   private final List<byte[]> bucketKeys = new ArrayList<>();
   private Credential credential;

@@ -1,6 +1,7 @@
 package io.github.okeimind.privacy.crypto;
 
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.privacy.KeyEnvironment;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
 import java.nio.charset.StandardCharsets;
@@ -54,7 +55,7 @@ public final class CryptoLogScan {
     byte[] signerKey = CryptoFixture.random(32);
     UUID keyRef = fixture.knownKey(signerKey, account, KeyEnvironment.PRODUCTION);
     UUID other = fixture.newKey(account, KeyEnvironment.PRODUCTION);
-    String plaintext = "canary-" + HexFormat.of().formatHex(CryptoFixture.random(12));
+    String plaintext = "canary-" + LogTestData.letters(12);
 
     canary("signer key", signerKey);
     canary("trail subkey", CryptoFixture.subkey(signerKey, "trail-hmac-v1"));

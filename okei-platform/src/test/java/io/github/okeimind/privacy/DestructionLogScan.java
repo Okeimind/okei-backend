@@ -4,6 +4,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.privacy.internal.keys.Aead;
 import io.github.okeimind.privacy.internal.keys.KeyMaintenanceSchedules;
 import io.github.okeimind.privacy.internal.keys.KeyWrapping;
@@ -246,8 +247,8 @@ public final class DestructionLogScan {
     // Reescrita por partição e verificação de partições, com o canário nas mensagens do servidor
     String wrappedCanary = canaries.get("wrapped key").iterator().next();
     UUID keyRefCanary = UUID.randomUUID();
-    String triggerName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
-    String bodyCanary = HexFormat.of().formatHex(TestMasterKeys.randomBytes(12));
+    String triggerName = "okei_" + LogTestData.letters(8);
+    String bodyCanary = LogTestData.letters(12);
     String body =
         "\nBEGIN\n  DELETE FROM public.signer_key WHERE key_ref <> '"
             + keyRefCanary
@@ -268,8 +269,8 @@ public final class DestructionLogScan {
                     .digest(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     textCanary("function body hash", hash, hash.toUpperCase(java.util.Locale.ROOT));
     textCanary("function config", FakeKeystoreCatalog.SWAPPED_CONFIG);
-    String ruleName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
-    String functionName = "okei_" + HexFormat.of().formatHex(TestMasterKeys.randomBytes(8));
+    String ruleName = "okei_" + LogTestData.letters(8);
+    String functionName = "okei_" + LogTestData.letters(8);
     textCanary("rule name", ruleName);
     textCanary("function name", functionName);
     clock.advance(Duration.ofHours(24));

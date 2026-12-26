@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import io.github.okeimind.api.HmacKeys;
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.KeystoreTestSupport;
 import io.github.okeimind.shared.MutableClock;
@@ -17,7 +18,6 @@ import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
-import java.security.SecureRandom;
 import java.time.Duration;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
@@ -65,7 +65,7 @@ class TimestampLogScanTest {
 
   private static final MutableClock CLOCK = new MutableClock(TsaTestPki.START, ZoneOffset.UTC);
 
-  private final String canary = "canario" + new BigInteger(80, new SecureRandom()).toString(36);
+  private final String canary = "canario" + LogTestData.letters(10);
   private final String password = "senha" + canary;
   private final List<String> lines = new ArrayList<>();
   private final List<String> exceptionTexts = new ArrayList<>();

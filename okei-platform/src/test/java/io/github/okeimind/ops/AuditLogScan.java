@@ -90,10 +90,10 @@ final class AuditLogScan {
     canaries.put("cpf", LogTestData.cpf());
     canaries.put("phone", LogTestData.phone());
     canaries.put("email", LogTestData.email());
-    canaries.put("name", "Canario " + UUID.randomUUID().toString().substring(0, 8));
+    canaries.put("name", "Canario " + LogTestData.letters(4));
     canaries.put("document", "documento-" + UUID.randomUUID());
     canaries.put("ip", "198.51.100." + (1 + new java.security.SecureRandom().nextInt(250)));
-    canaries.put("refusal", "Recuso o documento " + UUID.randomUUID().toString().substring(0, 8));
+    canaries.put("refusal", "Recuso o documento " + LogTestData.letters(4));
     Map<String, Object> data = new LinkedHashMap<>();
     data.put("cpf", canaries.get("cpf"));
     data.put("phone", canaries.get("phone"));

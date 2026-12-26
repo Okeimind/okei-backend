@@ -8,6 +8,7 @@ import io.github.okeimind.envelopes.state.EnvelopeStatus;
 import io.github.okeimind.envelopes.state.SignerStatus;
 import io.github.okeimind.envelopes.state.SigningLinkStatus;
 import io.github.okeimind.files.internal.FileRepository;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TableAccessException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
@@ -275,9 +276,7 @@ final class EnvelopeWriteLogScan {
   }
 
   private static String text(String label) {
-    byte[] bytes = new byte[12];
-    RANDOM.nextBytes(bytes);
-    return label + "-" + HexFormat.of().formatHex(bytes);
+    return label + "-" + LogTestData.letters(12);
   }
 
   /** Texto cifrado de teste com o canário em claro dentro: o pior caso para a varredura. */

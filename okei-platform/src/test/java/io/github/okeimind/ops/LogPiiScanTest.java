@@ -418,7 +418,7 @@ class LogPiiScanTest {
     "role=app_worker, acts as app_worker but its session belongs to app_api."
   })
   void startupRefusedByTheDatabaseRoleCheckTellsNoConnectionValue(String catalog, String reason) {
-    String databaseName = "db" + UUID.randomUUID().toString().replace("-", "");
+    String databaseName = "db" + LogTestData.letters(16);
     String password = LogTestData.linkToken();
     SpringApplicationBuilder application =
         new SpringApplicationBuilder(OkeiApplication.class)
@@ -680,8 +680,6 @@ class LogPiiScanTest {
     assertThat(scan.exceptionTexts).hasSize(25);
     assertThat(scan.lines).hasSizeGreaterThanOrEqualTo(25);
     assertThat(scan.canary).as("canário sem dígitos").doesNotContainPattern("[0-9]");
-    assertThat(ObjectKeyLogScan.lettersOnly(new byte[] {0x01, 0x23, 0x45, 0x67, (byte) 0x89}))
-        .isEqualTo("ghijklmnop");
     assertThat(String.join("", scan.controlLines)).as("controle").contains(scan.canary);
     String output = String.join("", scan.lines) + String.join("", scan.exceptionTexts);
     assertThat(output).doesNotContain(scan.canary);

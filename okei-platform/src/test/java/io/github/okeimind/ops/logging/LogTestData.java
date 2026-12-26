@@ -25,6 +25,26 @@ public final class LogTestData {
     return HexFormat.of().formatHex(bytes);
   }
 
+  /**
+   * Parte sorteada de um canário, com {@code bytes} bytes, só de letras. O canário procurado no log
+   * usa esta forma: em hexadecimal, oito dígitos seguidos passam por telefone ou documento, a
+   * máscara os esconde e a varredura não acha o que vazou.
+   */
+  public static String letters(int bytes) {
+    byte[] random = new byte[bytes];
+    RANDOM.nextBytes(random);
+    return lettersOnly(random);
+  }
+
+  /** Hexadecimal com os dígitos 0 a 9 trocados pelas letras g a p. */
+  static String lettersOnly(byte[] bytes) {
+    StringBuilder text = new StringBuilder(2 * bytes.length);
+    for (char c : HexFormat.of().formatHex(bytes).toCharArray()) {
+      text.append(Character.isDigit(c) ? (char) ('g' + (c - '0')) : c);
+    }
+    return text.toString();
+  }
+
   /** Código de uso único com 6 dígitos, sem zero à esquerda. */
   public static String otp() {
     return Integer.toString(100_000 + RANDOM.nextInt(900_000));

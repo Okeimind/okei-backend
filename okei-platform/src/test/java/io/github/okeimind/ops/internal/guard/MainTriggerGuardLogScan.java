@@ -5,14 +5,13 @@ import io.github.okeimind.ops.internal.guard.MainTriggers.Trigger;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.FunctionRow;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RoleRow;
 import io.github.okeimind.ops.internal.guard.SimulatedCatalog.RuleRow;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,8 +23,6 @@ import java.util.Map;
  * texto do banco. Cada nome e cada texto que quem ataca escolhe leva um canário gerado por código.
  */
 public final class MainTriggerGuardLogScan {
-
-  private static final SecureRandom RANDOM = new SecureRandom();
 
   public final Map<String, String> canaries = new LinkedHashMap<>();
   public final List<String> lines = new ArrayList<>();
@@ -49,9 +46,7 @@ public final class MainTriggerGuardLogScan {
   }
 
   private String canary(String name) {
-    byte[] bytes = new byte[8];
-    RANDOM.nextBytes(bytes);
-    String value = "canary_" + HexFormat.of().formatHex(bytes);
+    String value = "canary_" + LogTestData.letters(8);
     canaries.put(name, value);
     return value;
   }
