@@ -137,7 +137,9 @@ No trecho não cabem comentário nem byte nulo. São aceitas quatro formas, e qu
 
 Dentro de um fluxo de objetos, o que sobra depois do valor é aceito, porque cada objeto é lido pela posição que o cabeçalho do fluxo diz.
 
-No corpo do arquivo há uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Toda tolerância nova, no trecho ou no corpo, entra com nome e teste, e nunca pelo modo tolerante da biblioteca.
+No nome, o byte de 0x80 a 0xFF pode vir escrito direto, sem o `#`: a norma só recomenda a troca, e, nos arquivos com página-isca, nenhum dos quatro leitores mostrou a isca. Nenhum arquivo legítimo do corpus tem essa forma. O byte de controle e o 0x7F continuam recusados.
+
+No corpo do arquivo há mais uma tolerância. Um gerador conhecido omite o `endobj` de um objeto, e o arquivo é aceito quando, depois do valor completo, só há espaço ou comentário até o cabeçalho do objeto seguinte ou a tabela, na posição exata que a tabela ou o `startxref` diz. Com qualquer outra coisa no meio, é recusado. Toda tolerância nova, no trecho ou no corpo, entra com nome e teste, e nunca pelo modo tolerante da biblioteca.
 
 ## Quantos arquivos legítimos são recusados
 

@@ -101,10 +101,11 @@ class ObjectSyntax {
     advance();
   }
 
+  /** O byte acima de 0x7F pode vir direto, sem {@code #}: a norma só recomenda a troca. */
   private void name() throws IOException {
     expect('/');
     while (isRegular(current)) {
-      if (current < '!' || current > '~') {
+      if (current < '!' || current == 0x7F) {
         throw malformed();
       }
       boolean escaped = current == '#';

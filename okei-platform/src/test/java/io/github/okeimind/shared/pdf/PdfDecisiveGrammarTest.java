@@ -283,6 +283,9 @@ class PdfDecisiveGrammarTest {
             "<</A -1.5/B +.5/C 4./D 12>>",
             "<</A\u00001%c >>\n/B(\r\n)>>",
             "<</A#20B 1/ 2>>",
+            "<</A\u0080 1>>",
+            "<</A\u00c3\u00a9 1/A\u00e9 2>>",
+            "/A\u00ff",
             "[]",
             "(a\\(b)",
             "<>",
@@ -317,8 +320,9 @@ class PdfDecisiveGrammarTest {
             "<</A<0A>>",
             "<</A#0G 1>>",
             "<</A#00 1>>",
-            "<</Aé 1>>",
-            "<</A\u0001 1>>")) {
+            "<</A\u0001 1>>",
+            "<</A\u001f 1>>",
+            "<</A\u007f 1>>")) {
       assertThat(ofObject(value, packed)).as(value).isEqualTo(PdfRefusal.MALFORMED);
     }
   }

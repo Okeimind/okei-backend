@@ -259,6 +259,12 @@ class ReaderAgreementTest {
       String where = packed ? " in an object stream" : "";
       files.add(
           page(
+              "bytes above 0x7F in names" + where,
+              packed,
+              page.replace("/Contents", "/A\u0080 1/A\u00c3\u00a9 2/A\u00e9 3/A\u00ff 4/Contents"),
+              new Reading(NEW, NEW, NEW, NEW)));
+      files.add(
+          page(
               "dictionary closed by one sign" + where,
               packed,
               page.substring(0, page.length() - 1),
