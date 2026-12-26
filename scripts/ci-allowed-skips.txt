@@ -1,5 +1,5 @@
-# Classes de integração que podem ter caso pulado no CI, lidas pelo
-# scripts/check-it-reports.sh. Uma por linha: o nome com o pacote, um espaço e o
-# motivo. Classe pulada fora daqui reprova o job, e a linha de uma classe que
-# rodou sem pular nada também. Como acrescentar uma: README, seção "CI".
-io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT um caso sonda um provedor de S3 real e só roda com as propriedades okei.probe.s3.*; os outros casos rodam no CI
+# Casos de integração que podem ser pulados no CI, lidos pelo
+# scripts/check-it-reports.sh. Um por linha: a classe com o pacote, #, o caso, um
+# espaço e o motivo. Caso pulado fora daqui reprova o job, e a linha de um caso
+# que não foi pulado também. Como acrescentar um: README, seção "CI".
+io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT#theConfiguredProvider sonda um provedor de S3 real e só roda com as propriedades okei.probe.s3.*

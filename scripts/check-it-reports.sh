@@ -17,10 +17,11 @@
 # Failsafe ou do Surefire: com a falha de teste ignorada no pom, o Maven termina
 # em sucesso. Relatório cortado também não passa.
 #
-# Classe com caso pulado reprova, a não ser que esteja em
-# scripts/ci-allowed-skips.txt com o motivo. Também reprova a linha da lista sem
-# motivo, repetida, de classe que não existe ou de classe que rodou sem pular
-# nada. A classe que o filtro do Maven deixou de fora não conta como pulada.
+# Caso pulado reprova, a não ser que esteja em scripts/ci-allowed-skips.txt com
+# o motivo. A permissão é do caso, e outro caso pulado da mesma classe reprova.
+# Também reprova a linha da lista sem motivo, repetida, de classe ou caso que não
+# existe nos fontes ou de caso que não foi pulado quando a classe rodou. A classe
+# que o filtro do Maven deixou de fora não conta como pulada.
 #
 # Sai com 1 e mostra a diferença se algo não bater. Precisa do perl no PATH.
 set -euo pipefail
@@ -102,51 +103,80 @@ reports() {
   done
 }
 
-# Os nomes da lista vão para $work/allowed, e cada defeito dela para a saída.
+# Os casos da lista vão para $work/allowed, e cada defeito dela para a saída.
 read_allowed_skips() {
-  local line name reason
+  local line entry reason source
   : >"$work/allowed"
   if [ ! -r "$allowed_skips" ]; then
     echo "$allowed_skips não existe"
     return
   fi
   while IFS= read -r line || [ -n "$line" ]; do
-    read -r name reason <<<"${line%$'\r'}"
-    case "$name" in "" | \#*) continue ;; esac
-    if ! [[ "$name" =~ ^[A-Za-z0-9_.]+$ ]] ||
-      [ -z "$(find okei-*/src/test/java -path "*/src/test/java/${name//.//}.java" 2>/dev/null)" ]; then
-      echo "$allowed_skips: classe que não existe nos fontes: $name"
+    read -r entry reason <<<"${line%$'\r'}"
+    case "$entry" in "" | \#*) continue ;; esac
+    source=""
+    if [[ "$entry" =~ ^([A-Za-z0-9_.]+)#($class_name)$ ]]; then
+      source="$(find okei-*/src/test/java -path "*/src/test/java/${BASH_REMATCH[1]//.//}.java" 2>/dev/null)"
     fi
-    [[ "$reason" =~ [A-Za-z] ]] || echo "$allowed_skips: classe sem motivo: $name"
-    if grep -qxF -- "$name" "$work/allowed"; then
-      echo "$allowed_skips: classe repetida: $name"
+    if [ -z "$source" ] || ! grep -qE "(^|[^A-Za-z0-9_])${entry#*#}\(" "$source"; then
+      echo "$allowed_skips: caso que não existe nos fontes: $entry"
     fi
-    echo "$name" >>"$work/allowed"
+    [[ "$reason" =~ [A-Za-z] ]] || echo "$allowed_skips: caso sem motivo: $entry"
+    if grep -qxF -- "$entry" "$work/allowed"; then
+      echo "$allowed_skips: caso repetido: $entry"
+    fi
+    echo "$entry" >>"$work/allowed"
   done <"$allowed_skips"
 }
 
-# Confere os pulos de um arquivo de reports() contra a lista e mostra cada um.
+# Os casos pulados dos relatórios do módulo, um por linha, como <classe>#<caso>. As
+# repetições de um caso parametrizado e as classes internas contam para o caso e
+# para a classe de fora. Pulada antes dos casos, a classe só com parametrizados sai
+# como initializationError.
+skipped_cases() {
+  local directory="$1/target/failsafe-reports"
+  [ -d "$directory" ] || return 0
+  find "$directory" -name 'TEST-*.xml' -exec perl -e '
+    for my $file (@ARGV) {
+      my ($class) = $file =~ m{/TEST-([^/]*?)(?:\$[^/]*)?\.xml$};
+      open(my $in, "<", $file) or die "$file: $!\n";
+      my $report = do { local $/; <$in> };
+      $report =~ s/<!\[CDATA\[.*?\]\]>//gs;
+      while ($report =~ m{<testcase\b((?:[^>"]|"[^"]*")*?)(?:/>|>(.*?)</testcase>)}gs) {
+        my ($attributes, $body) = ($1, $2 // "");
+        next unless $body =~ /<skipped\b/;
+        my ($case) = $attributes =~ /\sname="([A-Za-z0-9_]*)/;
+        print $class, "#", $case // "", "\n";
+      }
+    }
+  ' {} +
+}
+
+# Confere os pulos de um módulo contra a lista e mostra cada um. $1 é a saída de
+# reports() e $2, a de skipped_cases().
 check_skips() {
-  local name tests skipped
-  while read -r name tests skipped; do
-    if [ "$skipped" -eq 0 ]; then
-      if grep -qxF -- "$name" "$work/allowed"; then
-        echo "  na lista de classes puladas, mas nada foi pulado: $name"
-        failed=1
-      fi
-      continue
-    fi
-    if [ "$skipped" -eq "$tests" ]; then
-      echo "  todos os casos pulados: $name"
+  local count entry declared found
+  while read -r count entry; do
+    if grep -qxF -- "$entry" "$work/allowed"; then
+      echo "  pulado, com o motivo na lista: $entry ($count)"
     else
-      echo "  casos pulados: $name, $skipped de $tests"
-    fi
-    if ! grep -qxF -- "$name" "$work/allowed"; then
-      echo "  classe pulada fora de $allowed_skips: $name"
+      echo "  pulado fora de $allowed_skips: $entry ($count)"
       failed=1
     fi
-  done < <(awk '{ tests[$1] += $2; skipped[$1] += $3 }
-    END { for (name in tests) print name, tests[name], skipped[name] }' "$1" | sort)
+  done < <(sort "$2" | uniq -c)
+  while IFS= read -r entry; do
+    if grep -q "^${entry%%#*} " "$1" && ! grep -qxF -- "$entry" "$2"; then
+      echo "  na lista de casos pulados, mas não foi pulado: $entry"
+      failed=1
+    fi
+  done < <(sort -u "$work/allowed")
+  # O pulo que só aparece na conta do cabeçalho não tem nome para procurar na lista.
+  declared="$(awk '{ sum += $3 } END { print sum + 0 }' "$1")"
+  found="$(wc -l <"$2")"
+  if [ "$declared" -ne "$found" ]; then
+    echo "  os relatórios contam $declared casos pulados e mostram $((found))"
+    failed=1
+  fi
 }
 
 # O estado do caso $2 nos relatórios da classe $1: executado, pulado, com falha ou
@@ -210,7 +240,8 @@ for directory in okei-*/; do
   if [ "$expected" -gt 0 ] || [ -s "$work/reported" ]; then
     echo "$module: $expected classes de integração, $executed casos executados"
   fi
-  check_skips "$work/reports"
+  skipped_cases "$module" >"$work/skipped"
+  check_skips "$work/reports" "$work/skipped"
   if ! cmp -s "$work/expected" "$work/reported"; then
     comm -23 "$work/expected" "$work/reported" | sed 's/^/  sem relatório: /'
     comm -13 "$work/expected" "$work/reported" | sed 's/^/  relatório a mais: /'

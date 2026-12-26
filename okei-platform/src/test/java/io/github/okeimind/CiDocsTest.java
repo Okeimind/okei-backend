@@ -41,7 +41,7 @@ class CiDocsTest {
     assertThat(jobLine("build"))
         .contains(CiWorkflowTest.LOCAL_COMMAND, "sem o `OutboxConcurrencyIT`")
         .contains("sem as classes do `local-environment`")
-        .contains("nenhuma classe foi pulada fora da lista");
+        .contains("nenhum caso foi pulado fora da lista");
     assertThat(jobLine("outbox-stress")).contains("em paralelo", "200.000", "5.000");
     assertThat(jobLine("local-environment"))
         .contains("Em paralelo ao `build`", "sobe o Compose", "`-Dokei.local.required=true`")
@@ -51,14 +51,15 @@ class CiDocsTest {
   }
 
   @Test
-  void readmeSaysHowAClassMayBeSkipped() throws IOException {
+  void readmeSaysHowACaseMayBeSkipped() throws IOException {
     assertThat(section("README.md", "CI"))
-        .contains("### Classes que podem ser puladas")
-        .contains("uma classe de integração com caso pulado reprova o job")
+        .contains("### Casos que podem ser pulados")
+        .contains("um caso de integração pulado reprova o job")
         .contains("`scripts/ci-allowed-skips.txt`, uma lista fechada")
-        .contains("o nome com o pacote, um espaço e o motivo")
-        .contains("a linha sem motivo, a repetida, a de classe que não existe nos fontes")
-        .contains("a de classe que rodou sem pular nada")
+        .contains("a classe com o pacote, `#`, o caso, um espaço e o motivo")
+        .contains("outro caso pulado da mesma classe reprova")
+        .contains("a linha sem motivo, a repetida, a de classe ou caso que não existe nos fontes")
+        .contains("a de caso que não foi pulado quando a classe rodou")
         .contains("escreva a linha com o motivo", "precisa de aprovação")
         .contains("Os cinco testes que falam com o Compose não entram nela")
         .contains("No `verify` local sem `-Dokei.local.required=true`", "continuam sendo pulados");

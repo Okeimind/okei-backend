@@ -236,11 +236,11 @@ class CiTestClassesTest {
   }
 
   /**
-   * A lista inteira, escrita aqui também: classe nova nela muda este teste, com o motivo e a
+   * A lista inteira, escrita aqui também: caso novo nela muda este teste, com o motivo e a
    * aprovação que o README pede. Nenhuma das que falam com o Compose pode entrar.
    */
   @Test
-  void theListOfAllowedSkipsHasOnlyTheKnownClass() throws IOException {
+  void theListOfAllowedSkipsHasOnlyTheKnownCase() throws IOException {
     List<String> lines =
         Files.readAllLines(ROOT.resolve("scripts/ci-allowed-skips.txt")).stream()
             .filter(line -> !line.isBlank() && !line.startsWith("#"))
@@ -249,7 +249,8 @@ class CiTestClassesTest {
     assertThat(lines)
         .singleElement()
         .asString()
-        .startsWith("io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT ")
+        .startsWith(
+            "io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT#theConfiguredProvider ")
         .contains("okei.probe.s3.*");
     assertThat(lines)
         .noneMatch(line -> CiWorkflowTest.COMPOSE_CLASSES.stream().anyMatch(line::contains));
