@@ -312,7 +312,7 @@ class BeanValidationContextTest {
   /** Na leitura do corpo, a chave de mapa também não volta, nem vai ao log. */
   @Test
   void mapKeyOfAnUnreadableValueStaysOutOfTheResponseAndOfTheLog() throws Exception {
-    String key = "k" + HexFormat.of().formatHex(bytes(16));
+    String key = "k" + LogTestData.letters(16);
     try (CapturedLogs logs = CapturedLogs.start()) {
       HttpResponse<String> response =
           post(

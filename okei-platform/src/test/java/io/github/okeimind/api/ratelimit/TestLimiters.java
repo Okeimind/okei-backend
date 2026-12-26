@@ -36,6 +36,11 @@ final class TestLimiters implements AutoCloseable {
     limiters = new ClassLimiters(store, new RateLimitSignals(registry), new ClockTimeMeter(clock));
   }
 
+  /** Os baldes por bloco de uma classe, com a política dela sem fator. */
+  PrefixBuckets prefixes(BucketClass bucketClass, PerMinutePolicy policy) {
+    return limiters.prefixes(keys, bucketClass, policy, 1_000);
+  }
+
   static byte[] randomBytes() {
     byte[] bytes = new byte[32];
     new SecureRandom().nextBytes(bytes);

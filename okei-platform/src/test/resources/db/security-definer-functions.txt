@@ -20,3 +20,4 @@ bootstrap | public | list_destroyed_key_events | p_after uuid, p_limit integer |
 transition | public | complete_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone | app_queue | app_seal, app_worker
 transition | public | reschedule_job | p_job_id uuid, p_lease_token uuid, p_delay interval, p_error text | app_queue | app_seal, app_worker
 transition | public | fail_job | p_job_id uuid, p_lease_token uuid, p_finished_at timestamp with time zone, p_error text | app_queue | app_seal, app_worker
+transition | public | release_job | p_job_id uuid, p_lease_token uuid | app_queue | app_seal, app_worker

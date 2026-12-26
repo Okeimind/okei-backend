@@ -8,10 +8,10 @@ import io.github.okeimind.api.ratelimit.PublicRouteTestController;
 import io.github.okeimind.api.security.RateLimitIT.RemoteAddressFromTheTest;
 import io.github.okeimind.db.CredentialFixtures.Credential;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.micrometer.core.instrument.Meter;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.net.http.HttpResponse;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.Statement;
 import java.time.Duration;
@@ -36,7 +36,8 @@ import org.springframework.test.context.TestPropertySource;
  * armazenamento dos baldes, e o {@code key_id} dela com um segredo de canário, num 401. Nenhuma
  * linha traz o identificador da credencial, o {@code key_id}, o segredo, o canário nem a chave do
  * balde gravada na tabela; nenhuma resposta de erro traz esses valores; as métricas do limitador só
- * têm os rótulos da classe do balde e do resultado.
+ * têm os rótulos da classe do balde e do resultado, e a contagem de redes por bloco troca o
+ * resultado pelo nível; os três têm valores de listas fechadas.
  *
  * <p>As requisições chegam por um proxy confiável, com o endereço do cliente no {@code
  * X-Forwarded-For}, e há também falhas de autenticação até o 429 e uma rota pública até o 429, com
@@ -52,14 +53,38 @@ class RateLimitLogScanIT extends ApiTestBase {
   private static final String CLIENT_V6 = "2001:db8:77:1::5";
   private static final int FAILURES_PER_MINUTE = 30;
 
+  // Escritos aqui, e não lidos do código: um valor novo na métrica tem de passar por este teste.
+  private static final Set<String> BUCKETS =
+      Set.of(
+          "credential",
+          "public_token_otp",
+          "public_sign",
+          "public_validator_code",
+          "public_validator_file",
+          "auth_failure_ip",
+          "auth_failure_key_id");
+  private static final Set<String> RESULTS =
+      Set.of(
+          "contended",
+          "unavailable",
+          "saturated",
+          "queue_full",
+          "table_full",
+          "local_full",
+          "prefix_bucket",
+          "prefix_refused",
+          "prefix_full");
+  private static final Set<String> NETWORK_LEVELS =
+      Set.of("1", "4", "16", "64", "256", "1024", "2048");
+
   @Autowired MeterRegistry meters;
 
   private final Map<String, HttpResponse<String>> responses = new LinkedHashMap<>();
-  private final String canary = "canario" + HexFormat.of().formatHex(random(16));
+  private final String canary = "canario" + LogTestData.letters(16);
   private List<String> lines = List.of();
   private final List<byte[]> bucketKeys = new ArrayList<>();
   private Credential credential;
-  private final String inventedKeyId = HexFormat.of().formatHex(random(16));
+  private final String inventedKeyId = LogTestData.hexKeptByTheMask(16);
 
   @BeforeAll
   void sendRequestsCarryingTheCredential() throws Exception {
@@ -178,42 +203,54 @@ class RateLimitLogScanIT extends ApiTestBase {
             .filter(meter -> meter.getId().getName().startsWith("okei.ratelimit"))
             .toList();
 
-    assertThat(limiter).isNotEmpty();
+    assertThat(limiter)
+        .extracting(meter -> meter.getId().getName())
+        .contains("okei.ratelimit.store_failure", "okei.ratelimit.prefix_networks");
     for (Meter meter : limiter) {
+      Map<String, Set<String>> allowed =
+          meter.getId().getName().equals("okei.ratelimit.prefix_networks")
+              ? Map.of("bucket", BUCKETS, "at_least", NETWORK_LEVELS)
+              : Map.of("bucket", BUCKETS, "result", RESULTS);
       assertThat(meter.getId().getTags())
-          .allSatisfy(tag -> assertThat(tag.getKey()).isIn("bucket", "result"));
+          .as(meter.getId().getName())
+          .allSatisfy(tag -> {
+            assertThat(tag.getKey()).isIn(allowed.keySet());
+            assertThat(tag.getValue()).isIn(allowed.get(tag.getKey()));
+          });
       for (String sensitive : sensitiveValues()) {
         assertThat(meter.getId().toString()).doesNotContain(sensitive);
       }
     }
   }
 
-  /** Identificador, {@code key_id}, segredo, canário e chave do balde, em texto e codificados. */
+  /**
+   * Identificador, {@code key_id}, segredo, canário e chave do balde, em texto e codificados, crus
+   * e como a máscara do log os deixaria.
+   */
   private Set<String> sensitiveValues() {
-    Set<String> values = new LinkedHashSet<>();
+    Set<String> raw = new LinkedHashSet<>();
     String id = credential.id().toString();
-    values.add(id);
-    values.add(id.replace("-", ""));
-    values.add(credential.keyId());
-    values.add(credential.secret());
-    values.add(credential.secret().substring(0, 16));
-    values.add(canary);
-    values.add(inventedKeyId);
-    values.addAll(List.of(PROXY, CLIENT, CLIENT_V6, "2001:db8:77:1:0:0:0:5", "2001:db8:77:1:"));
+    raw.add(id);
+    raw.add(id.replace("-", ""));
+    raw.add(credential.keyId());
+    raw.add(credential.secret());
+    raw.add(canary);
+    raw.add(inventedKeyId);
+    raw.addAll(List.of(PROXY, CLIENT, CLIENT_V6, "2001:db8:77:1:0:0:0:5", "2001:db8:77:1:"));
     // Os bits que entram no resumo do balde, em hexadecimal.
-    values.addAll(List.of("cb00714d", "c00002c8", "20010db800770001"));
+    raw.addAll(List.of("cb00714d", "c00002c8", "20010db800770001"));
+    Set<String> prefixed = new LinkedHashSet<>(List.of(credential.secret()));
     for (byte[] key : bucketKeys) {
-      values.add(HexFormat.of().formatHex(key).substring(0, 16));
-      values.add(HexFormat.of().withUpperCase().formatHex(key).substring(0, 16));
-      values.add(Base64.getEncoder().encodeToString(key).substring(0, 16));
-      values.add(Base64.getUrlEncoder().withoutPadding().encodeToString(key).substring(0, 16));
+      prefixed.add(HexFormat.of().formatHex(key));
+      prefixed.add(HexFormat.of().withUpperCase().formatHex(key));
+      prefixed.add(Base64.getEncoder().encodeToString(key));
+      prefixed.add(Base64.getUrlEncoder().withoutPadding().encodeToString(key));
     }
+    Set<String> values = new LinkedHashSet<>();
+    raw.forEach(value -> values.addAll(LogTestData.loggedForms(value)));
+    // Máscara antes do corte: ela conta os dígitos do valor inteiro.
+    prefixed.forEach(
+        value -> LogTestData.loggedForms(value).forEach(form -> values.add(form.substring(0, 16))));
     return values;
-  }
-
-  private static byte[] random(int size) {
-    byte[] bytes = new byte[size];
-    new SecureRandom().nextBytes(bytes);
-    return bytes;
   }
 }

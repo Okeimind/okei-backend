@@ -324,7 +324,8 @@ class RateLimitStoreFailureTest {
                 BucketClass.AUTH_FAILURE_IP,
                 policy,
                 limiters.of(BucketClass.AUTH_FAILURE_IP, 1_000),
-                AddressAdmission.ANY),
+                AddressAdmission.ANY,
+                limiters.prefixes(keys, BucketClass.AUTH_FAILURE_IP, policy, 1_000)),
             limiters.of(BucketClass.AUTH_FAILURE_KEY_ID, 1_000),
             policy);
     MockHttpServletRequest request = new MockHttpServletRequest();

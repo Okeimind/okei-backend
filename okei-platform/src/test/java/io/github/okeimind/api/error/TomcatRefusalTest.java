@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.api.ApiRole;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
 import jakarta.servlet.ServletException;
 import java.io.IOException;
@@ -58,7 +59,7 @@ class TomcatRefusalTest {
 
   @Autowired private WebServerApplicationContext context;
 
-  private final String canary = "canario" + UUID.randomUUID().toString().replace("-", "");
+  private final String canary = "canario" + LogTestData.letters(16);
 
   @TestConfiguration(proxyBeanMethods = false)
   static class ThrowingValveOnTheEngine {

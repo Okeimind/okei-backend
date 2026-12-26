@@ -32,6 +32,7 @@ class CiMainGreenScriptTest {
   private static final String BASELINE = "Referência do contrato";
   private static final String BUILD = "Build, licenças e segredos";
   private static final String STRESS = "Estresse do outbox";
+  private static final String COMPOSE = "Testes com o Compose";
   private static final String JDK21 = "Build recusa o JDK 21";
   private static final String RESULT = "Resultado do CI";
   private static final String ATTRIBUTION = "Atribuição a IA no histórico";
@@ -84,6 +85,7 @@ class CiMainGreenScriptTest {
         job(BASELINE, "success"),
         job(BUILD, "success"),
         job(STRESS, "success"),
+        job(COMPOSE, "success"),
         job(JDK21, "success"),
         job(RESULT, "success"));
   }
@@ -208,6 +210,7 @@ class CiMainGreenScriptTest {
             job(BASELINE, "success"),
             job(BUILD, "success"),
             job(STRESS, conclusion),
+            job(COMPOSE, "success"),
             job(JDK21, "success"),
             job(RESULT, "failure")));
 
@@ -223,10 +226,10 @@ class CiMainGreenScriptTest {
   }
 
   @ParameterizedTest
-  @ValueSource(strings = {BASELINE, BUILD, STRESS, JDK21, RESULT})
+  @ValueSource(strings = {BASELINE, BUILD, STRESS, COMPOSE, JDK21, RESULT})
   void aJobThatDidNotAppearIsNotGreen(String missing) throws Exception {
     List<String> present =
-        new ArrayList<>(List.of(BASELINE, BUILD, STRESS, JDK21, RESULT))
+        new ArrayList<>(List.of(BASELINE, BUILD, STRESS, COMPOSE, JDK21, RESULT))
             .stream()
                 .filter(name -> !name.equals(missing))
                 .map(name -> job(name, "success"))
@@ -270,6 +273,7 @@ class CiMainGreenScriptTest {
             job(BASELINE, "success"),
             job(BUILD, "success"),
             job(STRESS, 1, "completed", first),
+            job(COMPOSE, "success"),
             job(JDK21, "success"),
             job(RESULT, 1, "completed", first),
             job(RESULT, 2, "completed", last)));
@@ -330,6 +334,7 @@ class CiMainGreenScriptTest {
             job(BUILD, "success"),
             job(STRESS, "success"),
             job(STRESS, 2, "in_progress", null),
+            job(COMPOSE, "success"),
             job(JDK21, "success"),
             job(RESULT, "success")));
 

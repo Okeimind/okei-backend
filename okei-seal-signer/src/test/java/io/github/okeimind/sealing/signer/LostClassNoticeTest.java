@@ -172,32 +172,63 @@ class LostClassNoticeTest {
     assertThat(server.failed()).isTrue();
   }
 
+  /** Não sai nem com a interrupção que a parada manda à tarefa de prazo. */
+  private static void hold(CountDownLatch reached, CountDownLatch release) {
+    reached.countDown();
+    while (release.getCount() > 0) {
+      LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
+      Thread.interrupted();
+    }
+  }
+
+  private static boolean holdDeadlineTask(Runnable hold) {
+    if (Thread.currentThread().getName().equals("seal-signer-deadline")) {
+      hold.run();
+    }
+    return false;
+  }
+
+  /**
+   * As três esperas da parada dividem um teto só, de 5 s. Com um teto para cada uma, duas threads
+   * presas já somariam 10 s.
+   */
+  @Test
+  void theThreeWaitsOfTheCloseShareOneLimit() throws Exception {
+    CountDownLatch connection = new CountDownLatch(1);
+    CountDownLatch deadline = new CountDownLatch(1);
+    CountDownLatch acceptLoop = new CountDownLatch(1);
+    CountDownLatch release = new CountDownLatch(1);
+    onRead = () -> hold(connection, release);
+    fails = () -> holdDeadlineTask(() -> hold(deadline, release));
+    rig.start();
+
+    try (Socket first = new Socket("127.0.0.1", rig.port())) {
+      // O prazo da conexão presa vence, e a tarefa dele prende também.
+      assertThat(connection.await(10, TimeUnit.SECONDS)).isTrue();
+      assertThat(deadline.await(10, TimeUnit.SECONDS)).isTrue();
+      onSource = () -> hold(acceptLoop, release);
+      try (Socket second = new Socket("127.0.0.1", rig.port())) {
+        assertThat(acceptLoop.await(10, TimeUnit.SECONDS)).isTrue();
+        long start = System.nanoTime();
+        server().close();
+        assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(8));
+      }
+    } finally {
+      release.countDown();
+    }
+  }
+
   /** Com uma thread presa além do teto, a parada volta, mas o servidor não se diz parado. */
   @ParameterizedTest
   @ValueSource(strings = {"accept loop", "connection", "deadline task"})
   void aThreadThatOutlivesTheCloseIsNotAStoppedServer(String stuck) throws Exception {
     CountDownLatch reached = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
-    Runnable hold =
-        () -> {
-          reached.countDown();
-          while (release.getCount() > 0) {
-            LockSupport.parkNanos(TimeUnit.MILLISECONDS.toNanos(10));
-            // A parada interrompe a tarefa de prazo, e ela continua presa.
-            Thread.interrupted();
-          }
-        };
+    Runnable hold = () -> hold(reached, release);
     switch (stuck) {
       case "accept loop" -> onSource = hold;
       case "connection" -> onRead = hold::run;
-      default ->
-          fails =
-              () -> {
-                if (Thread.currentThread().getName().equals("seal-signer-deadline")) {
-                  hold.run();
-                }
-                return false;
-              };
+      default -> fails = () -> holdDeadlineTask(hold);
     }
     rig.start();
     SealSignerServer server = server();
