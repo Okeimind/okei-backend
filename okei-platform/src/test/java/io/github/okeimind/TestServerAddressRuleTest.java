@@ -48,6 +48,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * primeiros são lidos do bytecode, com as constantes já resolvidas, e o endereço precisa estar na
  * mesma anotação ou no mesmo método da porta. O contêiner tem a sua própria conferência, porque o
  * endereço dele não é escrito em cada teste.
+ *
+ * <p>Fica de fora a aplicação com servidor web montada no código sem {@code server.port}, que
+ * abriria a porta padrão em todas as interfaces.
  */
 class TestServerAddressRuleTest {
 
@@ -59,12 +62,16 @@ class TestServerAddressRuleTest {
 
   private static final Pattern CONTAINER = Pattern.compile("org\\.testcontainers\\..*Container");
 
+  /** Um argumento, que pode ter dentro uma chamada sem outra chamada dentro dela. */
+  private static final String ARGUMENT = "(?:[^,()]|\\([^()]*\\))++";
+
   /** Sem o endereço, o soquete escuta em todas as interfaces. */
   private static final Pattern OPEN_SOCKET =
       Pattern.compile(
-          "new ServerSocket\\(\\s*[^\\s,()][^,()]*(?:,[^,()]*)?\\)"
-              + "|\\.createServerSocket\\(\\s*[^\\s,()][^,()]*(?:,[^,()]*)?\\)"
-              + "|new InetSocketAddress\\(\\s*[^\\s,()][^,()]*\\)");
+          "(?:new (?:java\\.net\\.)?ServerSocket|\\.createServerSocket)"
+              + "\\(ARGUMENT(?:,ARGUMENT)?\\)".replace("ARGUMENT", ARGUMENT)
+              + "|new (?:java\\.net\\.)?InetSocketAddress\\(ARGUMENT\\)"
+                  .replace("ARGUMENT", ARGUMENT));
 
   @Test
   void everySpringTestWithARealServerListensOnlyOnLoopback() throws Exception {
@@ -153,7 +160,10 @@ class TestServerAddressRuleTest {
             "new ServerSocket(0)",
             "new ServerSocket(0, 50)",
             ".createServerSocket(0)",
-            "new InetSocketAddress(0)");
+            "new InetSocketAddress(0)",
+            "new java.net.ServerSocket(0)",
+            "new java.net.InetSocketAddress(0)",
+            "new ServerSocket(taken.getLocalPort())");
   }
 
   private static List<String> annotationWithoutAddress(ClassModel type) {

@@ -16,6 +16,12 @@ public class OpenSockets {
     new ServerSocket().bind(new InetSocketAddress(0));
   }
 
+  void openByFullName(ServerSocket taken) throws IOException {
+    new java.net.ServerSocket(0).close();
+    new ServerSocket().bind(new java.net.InetSocketAddress(0));
+    new ServerSocket(taken.getLocalPort()).close();
+  }
+
   /** Controle: estes têm o endereço. */
   void onLoopback(ServerSocketFactory factory) throws IOException {
     InetAddress loopback = InetAddress.getLoopbackAddress();
