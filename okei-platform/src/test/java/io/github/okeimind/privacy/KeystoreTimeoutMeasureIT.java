@@ -1,6 +1,7 @@
 package io.github.okeimind.privacy;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
@@ -9,12 +10,14 @@ import io.github.okeimind.db.StatementDurations;
 import io.github.okeimind.db.StatementDurations.Longest;
 import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
+import io.github.okeimind.privacy.internal.keys.KeystoreWalCycle;
 import io.github.okeimind.privacy.internal.keys.SignerKeyRepository.StoredSignerKey;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -22,8 +25,12 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
+import java.util.regex.Pattern;
+import org.assertj.core.api.SoftAssertions;
 import org.junit.jupiter.api.Test;
 import org.postgresql.ds.PGSimpleDataSource;
+import org.testcontainers.containers.output.OutputFrame.OutputType;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -50,6 +57,16 @@ class KeystoreTimeoutMeasureIT {
    */
   private static final double LONGEST_ROUND_SECONDS = 1_800;
 
+  private static final List<String> ROLES = List.of("ks_app", "ks_maintainer");
+
+  private static final String SLEEP = "SELECT pg_catalog.pg_sleep(10)";
+
+  /** O erro do corte e, quando o servidor a escreve logo abaixo, a instrução. */
+  private static final Pattern CUT =
+      Pattern.compile(
+          "(?m)^role=(\\w+) ERROR:\\s+canceling statement due to statement timeout"
+              + "(?:\\R(?:role=\\1 CONTEXT:.*\\R(?:\\t.*\\R)*)?role=\\1 STATEMENT:\\s+(.{0,80}))?");
+
   /** Servidor com {@code fsync}, como o do keystore; o padrão do Testcontainers o desliga. */
   @Container
   private static final PostgreSQLContainer KEYSTORE =
@@ -62,7 +79,11 @@ class KeystoreTimeoutMeasureIT {
     KeystoreLoad.fill(keystore, rows);
     KeystoreLoad.fillTombstones(keystore, rows);
     try (Connection admin = keystore.admin()) {
-      StatementDurations.record(admin, "ks_app", "ks_maintainer");
+      // A instrução cortada é procurada no log pelo texto do servidor, que muda com o idioma.
+      try (Statement statement = admin.createStatement()) {
+        statement.execute("ALTER SYSTEM SET lc_messages = 'C'");
+      }
+      StatementDurations.record(admin, ROLES.toArray(String[]::new));
     }
 
     useKeys(keystore);
@@ -75,7 +96,10 @@ class KeystoreTimeoutMeasureIT {
                 KeystoreRewrite.DEFAULT_LOCK_TIMEOUT)
             .rewriteNow();
     double seconds = (System.nanoTime() - started) / 1e9;
-    assertThat(round.allRewritten()).isTrue();
+    for (String role : ROLES) {
+      cutOnPurpose(keystore, role);
+    }
+    List<String> cut = awaitCutStatements();
 
     Map<String, Longest> longest = StatementDurations.longest(KEYSTORE);
     StringBuilder report =
@@ -92,12 +116,60 @@ class KeystoreTimeoutMeasureIT {
                 statement.statement())));
     Files.createDirectories(REPORT.getParent());
     Files.writeString(REPORT, report);
+    SoftAssertions.assertSoftly(softly -> {
+      softly
+          .assertThat(cut)
+          .as("instruções cortadas pelo prazo, com a provocada de cada papel no fim")
+          .containsExactlyElementsOf(ROLES.stream().map(role -> role + ": " + SLEEP).toList());
+      softly.assertThat(round.allRewritten()).as("todas as partições reescritas").isTrue();
+      softly
+          .assertThat(round.walCycle().map(KeystoreWalCycle.Result::outcome))
+          .as("ciclo de WAL")
+          .hasValue(KeystoreWalCycle.Outcome.COMPLETED);
+    });
     assertThat(seconds).as("rodada, em segundos").isLessThan(LONGEST_ROUND_SECONDS);
     assertThat(longest).containsOnlyKeys(LIMITS.keySet());
     longest.forEach((role, statement) ->
         assertThat(statement.millis())
             .as("%s em %s", role, statement.statement())
             .isLessThan(LIMITS.get(role)));
+  }
+
+  /**
+   * Uma instrução que o prazo corta de propósito. Ela prova, a cada medida, que o corte aparece no
+   * log; e, por ser a última, que o log já traz tudo o que veio antes.
+   */
+  private static void cutOnPurpose(KeystorePostgres keystore, String role) throws SQLException {
+    try (Connection connection = dataSource(keystore, role).getConnection();
+        Statement statement = connection.createStatement()) {
+      statement.execute("SET statement_timeout = '50ms'");
+      assertThatThrownBy(() -> statement.execute(SLEEP))
+          .isInstanceOfSatisfying(
+              SQLException.class, failure -> assertThat(failure.getSQLState()).isEqualTo("57014"));
+    }
+  }
+
+  /**
+   * As instruções que o {@code statement_timeout} cortou, na ordem do log. A cortada não tem
+   * duração registrada, e a reescrita e o ciclo de WAL não a lançam: sem isto, a maior instrução
+   * sairia menor que o prazo justamente quando ele corta.
+   */
+  private static List<String> awaitCutStatements() throws InterruptedException {
+    String last = ROLES.getLast() + ": " + SLEEP;
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    List<String> cut = cutStatements();
+    while (!cut.contains(last) && System.nanoTime() < deadline) {
+      TimeUnit.MILLISECONDS.sleep(200);
+      cut = cutStatements();
+    }
+    return cut;
+  }
+
+  private static List<String> cutStatements() {
+    return CUT.matcher(KEYSTORE.getLogs(OutputType.STDERR))
+        .results()
+        .map(line -> line.group(1) + ": " + line.group(2))
+        .toList();
   }
 
   /** Numa conexão só: uma por chamada seriam milhares, e a medição contaria a abertura delas. */
