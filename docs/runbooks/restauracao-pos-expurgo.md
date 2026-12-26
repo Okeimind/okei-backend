@@ -84,6 +84,8 @@ TombstoneUnion.UnionReport report =
         () -> union.apply(new DestructionActor("operator", operator, null)));
 ```
 
+Se a chamada falhar com `KeystoreAccessException` e SQLSTATE 55P03 na mensagem, uma chave estava numa partição presa por outra sessão, em geral a da reescrita diária. A transação foi desfeita, e nenhuma chave saiu nesta tentativa. Repita o passo: a união lê as fontes de novo e recomeça do início.
+
 No keystore, nenhuma chave com linha no `tombstone_log` pode sobrar. A resposta é `0`:
 
 ```sql

@@ -104,7 +104,8 @@ class ControllerRoutesOnlyTest {
     Class<?>[] sources = Arrays.copyOf(extra, extra.length + 1);
     sources[extra.length] = OkeiApplication.class;
     return new SpringApplicationBuilder(sources)
-        .properties(TestEnvironments.OUTSIDE_LOCAL_MODE, "server.port=0")
+        .properties(
+            TestEnvironments.OUTSIDE_LOCAL_MODE, "server.port=0", TestEnvironments.LOOPBACK_ONLY)
         .initializers(new ApiRole.Initializer())
         .profiles("api")
         .run();

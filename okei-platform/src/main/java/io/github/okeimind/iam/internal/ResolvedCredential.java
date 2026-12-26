@@ -38,6 +38,16 @@ record ResolvedCredential(
     Objects.requireNonNull(organizationStatus, "organizationStatus");
   }
 
+  /** Se o prazo acabou no instante dado. No próprio instante do prazo, já acabou. */
+  boolean expiredAt(Instant now) {
+    return expiresAt != null && !now.isBefore(expiresAt);
+  }
+
+  /** Se a organização ou a conta da credencial está desativada. */
+  boolean deactivated() {
+    return !ACTIVE.equals(organizationStatus) || accountId != null && !ACTIVE.equals(accountStatus);
+  }
+
   @Override
   public String toString() {
     return "ResolvedCredential[redacted]";

@@ -98,6 +98,9 @@ final class SimulatedCatalog {
   /** O que ela mandou à conexão além das consultas, na ordem, com as consultas marcadas. */
   final List<String> session = new ArrayList<>();
 
+  /** O prazo de cada consulta na hora em que ela saiu, em segundos; zero é sem prazo. */
+  final List<Integer> queryTimeouts = new ArrayList<>();
+
   /** Quando não é nula, as consultas de {@link #failing} falham com ela. */
   @Nullable Exception failure;
 
@@ -218,8 +221,17 @@ final class SimulatedCatalog {
             })
         .when(statement)
         .setArray(anyInt(), any());
+    int[] timeout = {0};
+    Mockito.doAnswer(
+            call -> {
+              timeout[0] = call.getArgument(0);
+              return null;
+            })
+        .when(statement)
+        .setQueryTimeout(anyInt());
     Mockito.when(statement.executeQuery())
         .thenAnswer(call -> {
+          queryTimeouts.add(timeout[0]);
           Item item = itemOf(sql);
           if (failure != null && failing.contains(item)) {
             throw failure;

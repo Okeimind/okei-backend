@@ -31,6 +31,7 @@ public final class MainTriggerExpectations {
       signing_link | signing_link_guard | BEFORE ROW INSERT UPDATE | public.signing_link_guard() | O
       signature_field | signature_field_insert_guard | BEFORE ROW INSERT | public.signature_field_insert_guard() | O
       file | file_guard | BEFORE ROW UPDATE | public.file_guard() | O
+      api_credential | api_credential_revocation_guard | BEFORE ROW UPDATE | public.api_credential_revocation_guard() | O
       notification | notification_insert_guard | BEFORE ROW INSERT | public.notification_insert_guard() | O
       audit_event | audit_event_immutable | BEFORE ROW DELETE UPDATE | public.audit_event_immutable() | O
       audit_event | audit_event_immutable_truncate | BEFORE STATEMENT TRUNCATE | public.audit_event_immutable() | O
@@ -80,12 +81,14 @@ public final class MainTriggerExpectations {
       control_run_database_time() | b0fcd1d62fe36bb53340a25afbb964420d6b194dc919d14611b21ad379bbc78c | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
       control_run_no_removal() | 9b17b9421f49e6a9bb1b178b3b35b3e6c81b4f1087b385307e3c625b6e2249ae | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
       notification_insert_guard() | 97e67051d79fb34dc690dd9f3e956456e1cf9cb4f625a171a98793eb7002ca55 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
+      api_credential_revocation_guard() | 75adea2548a6b997bb54ea9bd7a6b3c5e3ed4a231bf7f7cfd67d36b6148399d5 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
       status_transition_allowed(text, text, text) | 632b1d12fda410b3e9ae02573bf613a2ff8040dcf16a2cfad4d272e565779736 | INVOKER | search_path=pg_catalog, pg_temp | app_migrator
       """;
 
   /** As tabelas da lista, em ordem alfabética: os rótulos de tabela dos gatilhos. */
   static final List<String> TABLES =
       List.of(
+          "api_credential",
           "audit_anchor_halt",
           "audit_anchor_halt_ack",
           "audit_chain",

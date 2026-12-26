@@ -34,7 +34,7 @@ import tools.jackson.databind.node.ObjectNode;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import(ApiProbe.class)
 @ApiRole
 class ContractErrorModelTest {
@@ -181,7 +181,7 @@ class ContractErrorModelTest {
   @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
   @Import({ApiProbe.class, RequestBodyLimitFilterOff.class})
   class ParserLimit {
 

@@ -29,7 +29,7 @@ public final class TestHolds {
   }
 
   /** Chamado pelo controller dentro da transação. */
-  void reached(String name) {
+  public void reached(String name) {
     Hold hold = holds.get(name);
     if (hold != null && hold.taken.compareAndSet(false, true)) {
       hold.entered.countDown();

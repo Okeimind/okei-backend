@@ -4,6 +4,7 @@ import io.github.okeimind.shared.WormPort;
 import io.github.okeimind.shared.adapters.worm.S3WormProperties.Settings;
 import io.github.okeimind.shared.adapters.worm.S3WormProperties.WriteMode;
 import io.github.okeimind.testing.ContainerStartup;
+import io.github.okeimind.testing.LoopbackContainer;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.time.Duration;
@@ -39,7 +40,7 @@ public final class SeaweedFs implements AutoCloseable {
   private SeaweedFs() {
     container =
         ContainerStartup.waitingFor(
-            new GenericContainer<>(DockerImageName.parse(IMAGE))
+            new LoopbackContainer(DockerImageName.parse(IMAGE))
                 .withEnv("AWS_ACCESS_KEY_ID", accessKey)
                 .withEnv("AWS_SECRET_ACCESS_KEY", secretKey)
                 .withCommand(

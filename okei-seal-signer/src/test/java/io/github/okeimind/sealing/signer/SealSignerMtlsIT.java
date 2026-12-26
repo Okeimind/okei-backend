@@ -6,6 +6,7 @@ import io.github.okeimind.sealing.protocol.SealEnvironment;
 import io.github.okeimind.sealing.protocol.SignResponseCodec;
 import io.github.okeimind.sealing.protocol.SignResult;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.file.Path;
 import java.security.KeyStore;
 import java.security.cert.X509Certificate;
@@ -251,7 +252,10 @@ class SealSignerMtlsIT {
     SSLContext context = SSLContext.getInstance("TLS");
     context.init(keys.getKeyManagers(), null, null);
     try (SSLServerSocket server =
-        (SSLServerSocket) context.getServerSocketFactory().createServerSocket(0)) {
+        (SSLServerSocket)
+            context
+                .getServerSocketFactory()
+                .createServerSocket(0, 1, InetAddress.getLoopbackAddress())) {
       server.setEnabledProtocols(new String[] {protocol});
       CompletableFuture<Void> accepted =
           CompletableFuture.runAsync(() -> {

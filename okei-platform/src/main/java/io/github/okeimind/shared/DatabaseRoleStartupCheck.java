@@ -157,7 +157,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     }
   }
 
-  private static @Nullable HikariDataSource hikariOf(DataSource pool) {
+  static @Nullable HikariDataSource hikariOf(DataSource pool) {
     try {
       return pool.isWrapperFor(HikariDataSource.class) ? pool.unwrap(HikariDataSource.class) : null;
     } catch (SQLException failure) {
@@ -182,21 +182,25 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
   private static ConnectionSource sourceOf(DataSource pool) {
     return () -> {
       HikariDataSource hikari = hikariOf(pool);
-      String url = hikari == null ? null : hikari.getJdbcUrl();
-      if (url == null) {
-        return pool.getConnection();
-      }
-      Connection connection =
-          connect(
-              url, hikari.getUsername(), hikari.getPassword(), hikari.getDataSourceProperties());
-      try {
-        runInitialCommand(connection, hikari.getConnectionInitSql());
-        return connection;
-      } catch (SQLException | RuntimeException failure) {
-        connection.close();
-        throw failure;
-      }
+      return hikari == null ? pool.getConnection() : open(hikari);
     };
+  }
+
+  /** Uma conexão igual às do pool, aberta fora dele. */
+  static Connection open(HikariDataSource pool) throws SQLException {
+    String url = pool.getJdbcUrl();
+    if (url == null) {
+      return pool.getConnection();
+    }
+    Connection connection =
+        connect(url, pool.getUsername(), pool.getPassword(), pool.getDataSourceProperties());
+    try {
+      runInitialCommand(connection, pool.getConnectionInitSql());
+      return connection;
+    } catch (SQLException | RuntimeException failure) {
+      connection.close();
+      throw failure;
+    }
   }
 
   /** O pool roda este comando em cada conexão nova, e ele pode trocar o papel dela. */
@@ -260,7 +264,7 @@ public final class DatabaseRoleStartupCheck implements SmartInitializingSingleto
     judge(database, role, administrator, localMode);
   }
 
-  private static String sqlState(Exception failure) {
+  static String sqlState(Exception failure) {
     String state = failure instanceof SQLException sql ? sql.getSQLState() : null;
     return state != null && state.matches("[0-9A-Z]{5}") ? "SQLSTATE " + state : "no SQLSTATE";
   }

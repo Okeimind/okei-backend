@@ -2,6 +2,7 @@ package io.github.okeimind.db;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import java.sql.Connection;
 import java.sql.SQLException;
@@ -32,6 +33,10 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 class ManagedAdminKeystoreMigrationIT {
 
   private static final String LOCATION = "classpath:db/keystore";
+
+  /** Uma versão anterior à que grava os prazos dos papéis de runtime. */
+  private static final String BEFORE_THE_TIMEOUTS = "10";
+
   private static final String ONE = "keystore_one";
   private static final String TWO = "keystore_two";
   private static final List<String> ROLES = List.of("ks_migrator", "ks_app", "ks_maintainer");
@@ -186,7 +191,12 @@ class ManagedAdminKeystoreMigrationIT {
   @Test
   void maintainerThatIsAlreadyAMemberOfCheckpointPasses() throws SQLException {
     administrator.superuser(
-        "postgres", "CREATE ROLE ks_maintainer LOGIN", "GRANT pg_checkpoint TO ks_maintainer");
+        "postgres",
+        "CREATE ROLE ks_maintainer LOGIN",
+        "GRANT pg_checkpoint TO ks_maintainer",
+        "GRANT ks_maintainer TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
 
     migrate(ONE);
 
@@ -210,8 +220,8 @@ class ManagedAdminKeystoreMigrationIT {
 
   /**
    * Os três papéis criados por um superusuário, com as concessões do guia: a filiação ao {@code
-   * ks_migrator} e o {@code ADMIN} sobre o {@code ks_app}, em que duas migrações gravam ajuste de
-   * sessão. O {@code ks_maintainer} não pede nada.
+   * ks_migrator} e o {@code ADMIN} sobre os outros dois, em que as migrações gravam ajuste de
+   * sessão.
    */
   @Test
   void rolesCreatedByASuperuserPassWithTheGrantsOfTheGuide() throws SQLException {
@@ -221,7 +231,9 @@ class ManagedAdminKeystoreMigrationIT {
     administrator.superuser(
         "postgres",
         "GRANT ks_migrator TO " + administrator.name() + " WITH SET TRUE, INHERIT TRUE",
-        "GRANT ks_app TO " + administrator.name() + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
+        "GRANT ks_app, ks_maintainer TO "
+            + administrator.name()
+            + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE");
 
     migrate(ONE);
 
@@ -229,6 +241,64 @@ class ManagedAdminKeystoreMigrationIT {
     for (String role : ROLES) {
       assertThat(administrator.attributes(role)).as(role).isEqualTo(LOGIN_ONLY);
     }
+  }
+
+  /** Sem a concessão, a recusa nomeia o papel; depois dela, a mesma migração passa. */
+  @Test
+  void maintainerOfAnotherAdministratorIsRefusedUntilTheGrant() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_maintainer LOGIN");
+
+    Throwable refusal = catchThrowable(() -> migrate(ONE));
+    assertThat(ManagedAdministrator.messages(refusal))
+        .contains(administrator.name() + " has no ADMIN OPTION on ks_maintainer;");
+    String command = ManagedAdministrator.grantOfTheHint(refusal);
+    assertThat(command).isEqualTo(adminOver("ks_maintainer"));
+
+    administrator.superuser("postgres", command);
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  /**
+   * O {@code ks_app} de outro administrador para já na migração antiga que grava os primeiros
+   * ajustes dele, com a mensagem do PostgreSQL. O comando do guia destrava a cadeia inteira.
+   */
+  @Test
+  void applicationRoleOfAnotherAdministratorStopsAtItsFirstSettingsUntilTheGrant()
+      throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_app LOGIN");
+    assertThatThrownBy(() -> migrate(ONE))
+        .satisfies(failure ->
+            assertThat(ManagedAdministrator.messages(failure))
+                .contains("permission denied to alter role"));
+    assertThat(appliedVersions(ONE)).endsWith("4");
+
+    administrator.superuser("postgres", adminOver("ks_app"));
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  /** Quem perde a concessão depois dos primeiros ajustes recebe a recusa com o nome e o comando. */
+  @Test
+  void applicationRoleWhoseGrantWasRevokedIsRefusedNamingIt() throws SQLException {
+    administrator.superuser("postgres", "CREATE ROLE ks_app LOGIN", adminOver("ks_app"));
+    administrator.flyway(ONE, LOCATION).target(BEFORE_THE_TIMEOUTS).load().migrate();
+    administrator.superuser("postgres", "REVOKE ks_app FROM " + administrator.name());
+    Throwable refusal = catchThrowable(() -> migrate(ONE));
+    assertThat(ManagedAdministrator.messages(refusal))
+        .contains(administrator.name() + " has no ADMIN OPTION on ks_app;");
+
+    administrator.superuser("postgres", ManagedAdministrator.grantOfTheHint(refusal));
+    migrate(ONE);
+    assertThat(pendingMigrations(ONE)).isZero();
+  }
+
+  private static String adminOver(String role) {
+    return "GRANT "
+        + role
+        + " TO "
+        + administrator.name()
+        + " WITH ADMIN TRUE, SET FALSE, INHERIT FALSE";
   }
 
   @Test

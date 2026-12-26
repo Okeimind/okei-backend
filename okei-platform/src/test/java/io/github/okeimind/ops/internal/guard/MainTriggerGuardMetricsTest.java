@@ -68,7 +68,7 @@ class MainTriggerGuardMetricsTest {
     catalog.failure = null;
     job.verify();
     assertThat(registry.find(FINDINGS).gauges())
-        .hasSize(47)
+        .hasSize(50)
         .allSatisfy(gauge -> assertThat(gauge.value()).isZero());
   }
 
@@ -78,7 +78,7 @@ class MainTriggerGuardMetricsTest {
     List<Meter.Id> ids =
         registry.find(FINDINGS).gauges().stream().map(gauge -> gauge.getId()).toList();
 
-    assertThat(ids).hasSize(47);
+    assertThat(ids).hasSize(50);
     assertThat(ids)
         .allSatisfy(id ->
             assertThat(id.getTags())
@@ -89,7 +89,7 @@ class MainTriggerGuardMetricsTest {
         .containsOnly("trigger", "trigger_function", "rule", "role");
     assertThat(ids)
         .filteredOn(id -> !Set.of("other", "none").contains(id.getTag("table")))
-        .hasSize(45)
+        .hasSize(48)
         .extracting(id -> id.getTag("table"))
         .containsOnlyElementsOf(MainTriggerExpectations.TABLES);
     assertThat(registry.get(FINDINGS).tag("table", "other").gauges())
@@ -120,7 +120,7 @@ class MainTriggerGuardMetricsTest {
     job.verify();
 
     assertThat(findings("control_run", "trigger")).isZero();
-    assertThat(registry.find(FINDINGS).gauges()).as("nenhuma série nova").hasSize(47);
+    assertThat(registry.find(FINDINGS).gauges()).as("nenhuma série nova").hasSize(50);
   }
 
   /** Conclui com ou sem achado; antes da primeira conclusão a série não existe. */
@@ -161,7 +161,7 @@ class MainTriggerGuardMetricsTest {
     job.verify();
     assertThat(registry.get(FAILURES).counter().count()).isEqualTo(1);
     assertThat(registry.get(LAST_SUCCESS).gauge().value()).isGreaterThan(concluded);
-    assertThat(registry.find(FINDINGS).gauges()).hasSize(47);
+    assertThat(registry.find(FINDINGS).gauges()).hasSize(50);
   }
 
   /** As séries que existem, como {@code tabela item valor}. */

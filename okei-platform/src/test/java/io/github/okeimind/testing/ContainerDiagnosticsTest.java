@@ -386,7 +386,11 @@ class ContainerDiagnosticsTest {
         Path.of(System.getProperty("basedir", System.getProperty("user.dir")))
             .toAbsolutePath()
             .resolve("src/test/java");
-    Pattern creates = Pattern.compile("new (GenericContainer<|PostgreSQLContainer\\()");
+    // As iscas das regras criam contêiner sem subir nenhum.
+    Path baits = sources.resolve("archfixtures");
+    Pattern creates =
+        Pattern.compile(
+            "new (GenericContainer<|PostgreSQLContainer\\(|LoopbackContainer\\(|LoopbackPostgres\\()");
     Pattern ownWait =
         Pattern.compile("withStartupTimeout(Seconds)?\\(|(?<!ContainerStartup)\\.waitingFor\\(");
     List<String> creators = new ArrayList<>();
@@ -394,7 +398,8 @@ class ContainerDiagnosticsTest {
     try (Stream<Path> files = Files.walk(sources)) {
       for (Path file : files.filter(path -> path.toString().endsWith(".java")).toList()) {
         String name = file.getFileName().toString();
-        if (file.getParent().endsWith(Path.of("io/github/okeimind/testing"))) {
+        if (file.startsWith(baits)
+            || file.getParent().endsWith(Path.of("io/github/okeimind/testing"))) {
           continue;
         }
         String source = Files.readString(file, StandardCharsets.UTF_8);
@@ -411,7 +416,11 @@ class ContainerDiagnosticsTest {
     }
 
     assertThat(creators)
-        .contains("StorageRoutingIT.java", "MigratedPostgres.java", "KeystorePostgres.java");
+        .contains(
+            "StorageRoutingIT.java",
+            "MigratedPostgres.java",
+            "KeystorePostgres.java",
+            "SeaweedFs.java");
     assertThat(bypass).isEmpty();
   }
 

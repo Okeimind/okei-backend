@@ -234,6 +234,7 @@ A `V7__api_credential.sql` cria `api_credential`, tabela de tenant com a políti
 | `scopes` | escopos da API, `text[]` com 1 a 32 itens e sem nulo |
 | `expires_at`, `revoked_at`, `last_used_at` | instantes do `Clock` da aplicação, nulos até acontecerem |
 | `created_at` | instante do `Clock` da aplicação, sem `DEFAULT` |
+| `created_by` | id da credencial que criou ou rotacionou esta; nulo na emitida pelo operador. Coluna da migração `api_credential_writes` |
 
 O segredo e a chave inteira não ficam em nenhuma coluna. Uma credencial de conta não aceita o escopo `accounts:manage`, que é só de organização (`CHECK`).
 
@@ -243,7 +244,23 @@ Com a política padrão, o escopo `account` vê só as credenciais da própria c
 
 Na requisição da API, a autenticação abre o escopo pela credencial: `account` da própria conta para a credencial de conta, `org` para a de organização e `account` da conta-alvo para a de organização que indica uma conta. A conta-alvo é conferida antes, numa leitura de `account` no escopo `org` da credencial, numa transação própria do `TenantContext`; o escopo `account` da conta-alvo é uma segunda chamada, feita pelo serviço. As duas chamadas são em sequência, nunca aninhadas. O detalhe está em `docs/dev/credenciais-de-api.md`.
 
-`app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. Nenhum papel de runtime grava nela. A escrita chega com as rotas de credencial e com a ferramenta de operação, cada uma com o grant por coluna dela; até lá, os testes gravam como administrador do banco.
+`app_api` lê a tabela por coluna, sem `secret_sha256`: `SELECT *` e qualquer consulta que cite o hash falham com `42501`. A escrita dele também é por coluna:
+
+| Papel | Privilégio em `api_credential` |
+|---|---|
+| `app_api` | `SELECT (id, organization_id, account_id, environment, name, key_id, scopes, expires_at, revoked_at, last_used_at, created_at, created_by)`, `INSERT (id, organization_id, account_id, environment, name, key_id, secret_sha256, scopes, expires_at, created_at, created_by)` e `UPDATE (revoked_at, last_used_at)` |
+| `app_ops` | o `INSERT` da seção "Operadores e o papel app_ops" |
+| `app_worker`, `app_seal`, `app_validator` | nenhum |
+
+Nenhum papel de runtime tem `DELETE`, nem `UPDATE` em segredo, escopo, prazo, nome, `created_by` ou coluna de tenant: trocar um deles é criar outra credencial. O gatilho `api_credential_revocation_guard` recusa, para todo papel, `revoked_at` que volta a nulo ou muda depois de gravado (`CD001`, sem dado da linha). O `CredentialGrantsIT` tenta cada troca com SQL direto como `app_api`, nos dois escopos, e confere que a credencial continua igual; a matriz é fixa no `CredentialSchemaIT`.
+
+O `created_by` referencia a própria tabela pela chave composta `(created_by, organization_id, environment)`, então quem criou é sempre da mesma organização e do mesmo ambiente; outro id é recusado com `23503`. A conferência da chave não passa pela RLS, e a credencial de organização que age numa conta grava o próprio id, embora o escopo da conta não veja a linha dela. Por SQL direto, o escopo da conta lê esse id na coluna. Ele é só um identificador: não autentica, e o `key_id` e o hash de quem criou continuam fora do alcance. A leitura da API não o mostra a quem não vê quem criou. Apagar a credencial que criou leva a coluna a nulo e deixa o resto da linha igual.
+
+O grant diz quais colunas o `app_api` grava, e não quais valores. Quem tem a credencial de banco dele e escreve SQL direto insere uma credencial com qualquer prazo, ou sem prazo, e com qualquer escopo que o nível dela aceita: não passar do escopo e do prazo de quem cria é regra da aplicação. O `CredentialGrantsIT` grava assim, como `app_api`, uma credencial sem prazo em cada nível. Só a custódia da credencial de banco segura isso. A política da aplicação protege o caminho da API, por onde o SQL direto não passa, e a trilha de auditoria também não serve de barreira: quem escreve direto pode não gravar o evento, ou gravar um falso.
+
+A migração para as gravações na tabela a partir da criação do gatilho. A partir da alteração da tabela, para também as leituras, e com elas a autenticação que não sai do cache, até o `COMMIT`: o índice único, a conferência da chave nova e o índice de `created_by` rodam com a trava exclusiva. A estimativa é de décimos de segundo com dezenas de milhares de credenciais e de poucos segundos com um milhão; ainda não há medida.
+
+O `lock_timeout` de 2 segundos limita a espera para pegar cada trava, e não o tempo em que ela fica presa. São duas esperas, a do gatilho e a da alteração, e somadas elas podem passar de 2 segundos. Se uma delas vencer o prazo, a migração falha inteira e nada fica aplicado; aplique de novo com menos carga.
 
 ## Tabelas do envelope
 

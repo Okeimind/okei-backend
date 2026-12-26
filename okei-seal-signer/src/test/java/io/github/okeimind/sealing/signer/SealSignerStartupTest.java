@@ -432,7 +432,8 @@ class SealSignerStartupTest {
   @Test
   void aRefusedStartupLeavesNothingListening() throws Exception {
     int port;
-    try (java.net.ServerSocket free = new java.net.ServerSocket(0)) {
+    try (java.net.ServerSocket free =
+        new java.net.ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
       port = free.getLocalPort();
     }
     rig.properties.put("okei.signer.port", String.valueOf(port));

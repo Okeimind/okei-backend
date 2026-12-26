@@ -208,7 +208,7 @@ class MainTriggerCatalogIT {
   @Test
   void everyTriggerOfTheMigratedDatabaseIsInAListAndNoEntryIsLeftOver() throws SQLException {
     assertThat(problems(MainTriggerExpectations.names(), EXCEPTIONS)).as(whatToAdd()).isEmpty();
-    assertThat(MainTriggerExpectations.names()).hasSize(26);
+    assertThat(MainTriggerExpectations.names()).hasSize(27);
   }
 
   /** As linhas que a falha manda acrescentar são as que a lista tem dos gatilhos de hoje. */
@@ -348,7 +348,7 @@ class MainTriggerCatalogIT {
                     .filter(line -> !MainTriggerExpectations.functionLines().contains(line))
                     .toList()))
         .isEmpty();
-    assertThat(MainTriggerExpectations.functionNames()).hasSize(18);
+    assertThat(MainTriggerExpectations.functionNames()).hasSize(19);
   }
 
   @Test

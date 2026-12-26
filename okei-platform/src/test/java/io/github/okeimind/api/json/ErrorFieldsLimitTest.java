@@ -55,7 +55,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import(ApiProbe.class)
 @ApiRole
 class ErrorFieldsLimitTest {
@@ -260,7 +260,11 @@ class ErrorFieldsLimitTest {
   @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.max-request-body=64MB"})
+      properties = {
+        TestEnvironments.OUTSIDE_LOCAL_MODE,
+        TestEnvironments.LOOPBACK_ONLY,
+        "okei.api.max-request-body=64MB"
+      })
   @Import(ApiProbe.class)
   class GateBodyWithTheLimitRaised {
 

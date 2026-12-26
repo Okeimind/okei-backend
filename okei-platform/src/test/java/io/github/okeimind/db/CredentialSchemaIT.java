@@ -75,7 +75,8 @@ class CredentialSchemaIT {
           "expires_at timestamp with time zone null",
           "revoked_at timestamp with time zone null",
           "last_used_at timestamp with time zone null",
-          "created_at timestamp with time zone not null");
+          "created_at timestamp with time zone not null",
+          "created_by uuid null");
 
   /** Colunas que app_api lê: todas menos o hash. Lista fixa no teste. */
   private static final List<String> API_READABLE_COLUMNS =
@@ -90,7 +91,26 @@ class CredentialSchemaIT {
           "expires_at",
           "revoked_at",
           "last_used_at",
-          "created_at");
+          "created_at",
+          "created_by");
+
+  /** Colunas que app_api insere: todas menos a revogação e o último uso. Lista fixa no teste. */
+  private static final List<String> API_INSERTABLE_COLUMNS =
+      List.of(
+          "id",
+          "organization_id",
+          "account_id",
+          "environment",
+          "name",
+          "key_id",
+          "secret_sha256",
+          "scopes",
+          "expires_at",
+          "created_at",
+          "created_by");
+
+  /** As únicas colunas que app_api muda. Lista fixa no teste. */
+  private static final List<String> API_UPDATABLE_COLUMNS = List.of("revoked_at", "last_used_at");
 
   /** Colunas devolvidas pela resolve_credential, em ordem. Lista fixa no teste. */
   private static final List<String> RESOLVED_COLUMNS =
@@ -567,14 +587,17 @@ class CredentialSchemaIT {
   }
 
   private static List<String> expectedRuntimePrivileges() {
-    return API_READABLE_COLUMNS.stream()
-        .map(column -> "app_api SELECT " + column)
+    return Stream.of(
+            API_READABLE_COLUMNS.stream().map(column -> "app_api SELECT " + column),
+            API_INSERTABLE_COLUMNS.stream().map(column -> "app_api INSERT " + column),
+            API_UPDATABLE_COLUMNS.stream().map(column -> "app_api UPDATE " + column))
+        .flatMap(columns -> columns)
         .sorted()
         .toList();
   }
 
   @Test
-  void runtimeRolesHaveOnlyTheColumnReadOfTheApi() throws SQLException {
+  void onlyTheApiHasPrivilegesAndOnlyOverTheListedColumns() throws SQLException {
     try (Connection admin = database.admin()) {
       assertThat(runtimePrivileges(admin)).containsExactlyElementsOf(expectedRuntimePrivileges());
     }
@@ -587,10 +610,12 @@ class CredentialSchemaIT {
       try (Statement statement = admin.createStatement()) {
         statement.execute("GRANT SELECT (secret_sha256) ON public.api_credential TO app_api");
         statement.execute("GRANT UPDATE (revoked_at) ON public.api_credential TO app_worker");
+        statement.execute("GRANT UPDATE (scopes) ON public.api_credential TO app_api");
         statement.execute("GRANT DELETE ON public.api_credential TO app_seal");
 
         List<String> expected = new ArrayList<>(expectedRuntimePrivileges());
         expected.add("app_api SELECT secret_sha256");
+        expected.add("app_api UPDATE scopes");
         expected.add("app_seal DELETE table");
         expected.add("app_worker UPDATE revoked_at");
         expected.sort(null);

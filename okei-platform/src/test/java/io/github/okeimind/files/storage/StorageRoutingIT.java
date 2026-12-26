@@ -16,6 +16,7 @@ import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantScope;
 import io.github.okeimind.tenancy.environment.EnvironmentStorageAccess;
 import io.github.okeimind.testing.ContainerStartup;
+import io.github.okeimind.testing.LoopbackContainer;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -94,7 +95,7 @@ class StorageRoutingIT {
   @Container
   private static final GenericContainer<?> SEAWEEDFS =
       ContainerStartup.waitingFor(
-          new GenericContainer<>(DockerImageName.parse(SEAWEEDFS_IMAGE))
+          new LoopbackContainer(DockerImageName.parse(SEAWEEDFS_IMAGE))
               .withEnv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
               .withEnv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
               .withCommand(
@@ -341,7 +342,7 @@ class StorageRoutingIT {
       assertThat(versions)
           .containsExactly(
               "1", "2", "3", "4", "5", "6", "7", "10", "11", "12", "13", "14", "15", "16", "19",
-              "21", "22", "23", "24", "27");
+              "21", "22", "23", "24", "27", "28", "29");
     }
     for (String role : List.of("app_api", "app_worker", "app_seal")) {
       assertThat(canSelectRoutes(role)).as(role).isTrue();

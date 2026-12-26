@@ -628,6 +628,8 @@ class RlsCatalogIT {
               "23 true",
               "24 true",
               "27 true",
+              "28 true",
+              "29 true",
               "1000 true");
       assertThat(
               strings(

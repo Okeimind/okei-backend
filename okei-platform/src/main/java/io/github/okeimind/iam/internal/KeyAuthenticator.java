@@ -10,7 +10,6 @@ import io.github.okeimind.iam.RequestActor;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
 import java.time.Clock;
-import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -31,6 +30,9 @@ import org.springframework.transaction.support.DefaultTransactionDefinition;
  * Só depois o ator recebe o escopo {@code account} da conta-alvo, que o serviço abre numa segunda
  * chamada ao {@code TenantContext}; o escopo {@code org} nunca vale para a conta-alvo com filtro na
  * aplicação.
+ *
+ * <p>A requisição autenticada é anotada em {@link CredentialUses}, em memória; a autenticação não
+ * grava nada no banco.
  */
 public final class KeyAuthenticator implements ApiKeyAuthenticator {
 
@@ -53,6 +55,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
   private final TargetAccountRepository targetAccounts;
   private final TenantContext tenants;
   private final Clock clock;
+  private final CredentialUses uses;
 
   KeyAuthenticator(
       CredentialCache cache,
@@ -60,13 +63,15 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
       SecretComparator comparator,
       TargetAccountRepository targetAccounts,
       TenantContext tenants,
-      Clock clock) {
+      Clock clock,
+      CredentialUses uses) {
     this.cache = Objects.requireNonNull(cache, "cache");
     this.resolver = Objects.requireNonNull(resolver, "resolver");
     this.comparator = Objects.requireNonNull(comparator, "comparator");
     this.targetAccounts = Objects.requireNonNull(targetAccounts, "targetAccounts");
     this.tenants = Objects.requireNonNull(tenants, "tenants");
     this.clock = Objects.requireNonNull(clock, "clock");
+    this.uses = Objects.requireNonNull(uses, "uses");
   }
 
   @Override
@@ -77,6 +82,17 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
 
   @Override
   public AuthenticationResult authenticate(
+      List<@Nullable String> authorizationValues,
+      @Nullable String targetAccount,
+      CredentialCheckpoint checkpoint) {
+    AuthenticationResult result = resolve(authorizationValues, targetAccount, checkpoint);
+    if (result instanceof Authenticated authenticated) {
+      uses.authenticated(authenticated.actor(), clock.instant());
+    }
+    return result;
+  }
+
+  private AuthenticationResult resolve(
       List<@Nullable String> authorizationValues,
       @Nullable String targetAccount,
       CredentialCheckpoint checkpoint) {
@@ -96,7 +112,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     ResolvedCredential credential = resolved.get();
     if (!credential.environment().equals(presented.environment())
-        || isExpired(credential.expiresAt())) {
+        || credential.expiredAt(clock.instant())) {
       checkpoint.failed(presented.keyId());
       return Refusal.UNAUTHENTICATED;
     }
@@ -109,15 +125,12 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     if (!checkpoint.admit(identity)) {
       return Refusal.LIMITED;
     }
-    if (!ResolvedCredential.ACTIVE.equals(credential.organizationStatus())) {
+    if (credential.deactivated()) {
       return Refusal.FORBIDDEN;
     }
     UUID ownAccount = credential.accountId();
-    if (ownAccount != null && !ResolvedCredential.ACTIVE.equals(credential.accountStatus())) {
-      return Refusal.FORBIDDEN;
-    }
     if (targetAccount == null) {
-      return new Authenticated(actor(credential, ownScope(credential), null));
+      return new Authenticated(actor(credential, presented, ownScope(credential), null));
     }
     Optional<UUID> target = parseAccount(targetAccount);
     if (target.isEmpty()) {
@@ -125,14 +138,15 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     if (ownAccount != null) {
       return ownAccount.equals(target.get())
-          ? new Authenticated(actor(credential, ownScope(credential), null))
+          ? new Authenticated(actor(credential, presented, ownScope(credential), null))
           : Refusal.NOT_FOUND;
     }
-    return actingFor(credential, target.get());
+    return actingFor(credential, presented, target.get());
   }
 
   /** Confere a conta-alvo no escopo {@code org} e, se ela vale, declara o escopo dela. */
-  private AuthenticationResult actingFor(ResolvedCredential credential, UUID target) {
+  private AuthenticationResult actingFor(
+      ResolvedCredential credential, PresentedKey presented, UUID target) {
     TenantScope org = TenantScope.org(credential.environment(), credential.organizationId());
     Optional<String> status =
         tenants.call(org, READ_ONLY, transaction -> targetAccounts.statusOf(target));
@@ -144,11 +158,7 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
     }
     TenantScope account =
         TenantScope.account(credential.environment(), credential.organizationId(), target);
-    return new Authenticated(actor(credential, account, target));
-  }
-
-  private boolean isExpired(@Nullable Instant expiresAt) {
-    return expiresAt != null && !clock.instant().isBefore(expiresAt);
+    return new Authenticated(actor(credential, presented, account, target));
   }
 
   private static TenantScope ownScope(ResolvedCredential credential) {
@@ -159,12 +169,16 @@ public final class KeyAuthenticator implements ApiKeyAuthenticator {
   }
 
   private static RequestActor actor(
-      ResolvedCredential credential, TenantScope scope, @Nullable UUID onBehalfOf) {
+      ResolvedCredential credential,
+      PresentedKey presented,
+      TenantScope scope,
+      @Nullable UUID onBehalfOf) {
     Set<String> apiScopes = new HashSet<>(credential.scopes());
     if (scope.level() != TenantScope.Level.ORG) {
       apiScopes.removeAll(ORGANIZATION_ONLY_SCOPES);
     }
-    return new RequestActor(credential.id(), scope, onBehalfOf, apiScopes);
+    return new RequestActor(
+        credential.id(), scope, onBehalfOf, apiScopes, credential.expiresAt(), presented.keyId());
   }
 
   private static Optional<UUID> parseAccount(String text) {

@@ -52,7 +52,7 @@ SELECT coalesce(r.rolname, 'todos') AS papel, coalesce(d.datname, 'todos') AS ba
   LEFT JOIN pg_database d ON d.oid = s.setdatabase;
 ```
 
-O `pg_default_acl` precisa estar vazio. Se não estiver, tire o privilégio com `ALTER DEFAULT PRIVILEGES ... REVOKE`, como quem o deu. No `pg_db_role_setting`, nenhum papel da aplicação aparece, com uma exceção: num cluster em que o keystore já migrou outro banco, o `ks_app` traz `statement_timeout`, `idle_in_transaction_session_timeout` e `plan_cache_mode`, gravados pela V5 e pela V6 do keystore. Outra configuração sai com `ALTER ROLE ... RESET`.
+O `pg_default_acl` precisa estar vazio. Se não estiver, tire o privilégio com `ALTER DEFAULT PRIVILEGES ... REVOKE`, como quem o deu. No `pg_db_role_setting`, nenhum papel da aplicação aparece, com uma exceção: num cluster em que outro banco já migrou, os papéis de runtime trazem `statement_timeout` e `idle_in_transaction_session_timeout`, e o `ks_app`, também `lock_timeout` e `plan_cache_mode`, gravados pelas migrações. Outra configuração sai com `ALTER ROLE ... RESET`.
 
 Depois de migrar, o `pg_default_acl` tem uma linha por banco, a das V1, que tira de `PUBLIC` o `EXECUTE` das funções do `app_migrator` e do `ks_migrator`.
 
@@ -196,17 +196,19 @@ Ele só alcança papel sobre o qual tem `ADMIN`; o que sobrar pede quem administ
 
 Só o administrador que migra ou um superusuário cria os papéis da aplicação. Um administrador sem superusuário que cria um papel vira membro dele, com `ADMIN`, e não consegue desfazer essa filiação. Se ele não for o administrador que migra, um papel dono criado por ele fica com um membro a mais, e nenhum processo daquele banco sobe.
 
-Um papel que um superusuário criou com os atributos certos passa na migração, mesmo que quem migra não tenha `ADMIN` sobre ele. O superusuário faz antes o que a migração não pode fazer:
+Um papel que um superusuário criou com os atributos certos passa na migração. O superusuário faz antes o que ela não pode fazer:
 
 ```sql
 -- banco principal
 GRANT app_migrator, app_bootstrap, app_queue TO okei_admin WITH SET TRUE, INHERIT TRUE;
+GRANT app_api, app_worker, app_seal, app_validator, app_ops
+  TO okei_admin WITH ADMIN TRUE, SET FALSE, INHERIT FALSE;
 -- keystore
 GRANT ks_migrator TO okei_keystore_admin WITH SET TRUE, INHERIT TRUE;
-GRANT ks_app TO okei_keystore_admin WITH ADMIN TRUE, SET FALSE, INHERIT FALSE;
+GRANT ks_app, ks_maintainer TO okei_keystore_admin WITH ADMIN TRUE, SET FALSE, INHERIT FALSE;
 ```
 
-O `ADMIN` sobre o `ks_app` é preciso porque a V5 e a V6 do keystore gravam ajustes de sessão nesse papel. Sem uma dessas concessões, a migração falha com a mensagem do PostgreSQL, que nomeia o papel (`permission denied to grant role` ou `permission denied to alter role`). A que falta sobre o `app_queue` depois da V6 tem mensagem própria, na tabela de "Quando a migração falha".
+O `ADMIN` sobre os papéis de runtime é preciso porque as migrações gravam neles ajustes de sessão, como os prazos de `docs/dev/prazos-do-banco.md`. Ele deixa administrar o papel, sem agir como ele nem herdar os direitos dele. O papel que já tem os valores certos passa sem a concessão. Sem o `ADMIN`, a migração dos prazos falha com `has no ADMIN OPTION on` e o nome dos papéis em que falta, e o `HINT` traz o comando pronto. A mensagem é a do PostgreSQL, que nomeia o papel, sem a filiação a um papel dono (`permission denied to grant role`), para dar um atributo que falta ou, no keystore, para os primeiros ajustes do `ks_app` (`permission denied to alter role`). A que falta sobre o `app_queue` depois da V6 tem mensagem própria, na tabela de "Quando a migração falha".
 
 ## Troca do administrador que migra
 
@@ -280,7 +282,8 @@ A subida dos processos não acusa um administrador que deixou de assumir os pap�
 | `permission denied to create role` | Falta um atributo ao administrador, e o detalhe da mensagem diz qual: `CREATEROLE` ou `BYPASSRLS`. |
 | `tuple concurrently updated` | Bancos do mesmo cluster migraram ao mesmo tempo e alteraram o mesmo papel. A migração volta inteira: aplicar de novo, ou migrar um banco por vez. |
 | `role <papel> has the <atributo> attribute; remove it before this migration` | Descobrir quem deu o atributo e por quê, e tirá-lo com `ALTER ROLE`. `SUPERUSER` e `REPLICATION` pedem um superusuário. Havendo mais de um, a mensagem traz todos. |
-| `permission denied to alter role` | Falta um atributo num papel que um superusuário criou, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como superusuário. |
+| `permission denied to alter role` | Falta um atributo num papel que um superusuário criou, ou o papel é o `ks_app`, e quem migra não tem `ADMIN` sobre ele. Dar o atributo como superusuário, ou fazer a concessão de "Quem pode criar os papéis". |
+| `role <administrador> has no ADMIN OPTION on <papéis>; grant it before this migration` | Quem migra não pode dar o `ADMIN` a si mesmo: um superusuário, ou um papel com `ADMIN` sobre os papéis da mensagem, roda o `GRANT` que vem no `HINT`, e a migração roda outra vez. Nenhum prazo ficou gravado. |
 | `permission denied to set role "<papel>"` | Quem migra não assume mais esse papel dono, em geral depois de uma troca de administrador. A migração volta inteira, sem mudar nada. Um superusuário concede de novo, com `GRANT <papel> TO <administrador> WITH SET TRUE, INHERIT TRUE`, e a migração roda outra vez. |
 | `role <administrador> lacks the SET option on role app_queue; grant it before this migration` | O mesmo caso, acusado antes de a migração criar qualquer coisa. Quem migra não pode dar o papel a si mesmo: um superusuário, ou um papel com `ADMIN` sobre o `app_queue`, dá a concessão de "Quem pode criar os papéis", e a migração roda outra vez. |
 | `role <papel> is a member of <outro>; remove the membership before this migration` | Descobrir quem deu a filiação e por quê, e tirá-la como em "Quem concedeu uma filiação". |

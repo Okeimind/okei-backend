@@ -28,7 +28,7 @@ class MainTriggerGuardDocsTest {
   @Test
   void whatIsChecked() throws IOException {
     assertThat(section("O que é conferido"))
-        .contains("26 gatilhos em 15 tabelas", "18 funções", "`MainTriggers`", "`pg_trigger`")
+        .contains("27 gatilhos em 16 tabelas", "19 funções", "`MainTriggers`", "`pg_trigger`")
         .contains(
             "`trigger`", "`trigger_function`", "SHA-256 da saída inteira do `pg_get_functiondef`")
         .contains("`proconfig`", "`p_from` e `p_to` trocados", "a definição não o traz")
@@ -99,7 +99,7 @@ class MainTriggerGuardDocsTest {
     assertThat(coverage)
         .contains("`WormVerifier`", "Vale para o evento coberto por um checkpoint")
         .contains("| `outbox_event` | Nada.", "| `control_run` | Nada.")
-        .contains("| `notification` | Nada.")
+        .contains("| `notification` | Nada.", "| `api_credential` | Nada.")
         .contains("`signature_field`, `file` | Nada.", "`audit_anchor_halt_ack` | Nada acusa")
         .contains("A verificação completa não é agendada")
         .contains("mede pelo `genTime` da linha do banco, e não por uma data lida da WORM")

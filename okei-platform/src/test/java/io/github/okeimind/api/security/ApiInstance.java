@@ -63,6 +63,7 @@ final class ApiInstance implements AutoCloseable {
     Map<String, Object> values = new LinkedHashMap<>();
     ApiTestDatabase.register((name, value) -> values.put(name, value.get()), 10, 200);
     values.put("server.port", "0");
+    values.put("server.address", "127.0.0.1");
     values.put("okei.environment", "production");
     values.put(HmacKeys.BUCKET_KEY, bucketKey);
     for (String property : properties) {

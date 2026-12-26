@@ -91,7 +91,7 @@ O tempo de resposta ainda varia em dois pontos, sem compensação: o `key_id` ex
 
 ### Escopo de tenant e conta-alvo
 
-A autenticação devolve um `RequestActor`: a credencial (o ator), o `TenantScope` em que a requisição roda, a conta-alvo em `onBehalfOf` e os escopos de API. Nenhum cabeçalho, parâmetro nem corpo escolhe ambiente, organização ou ator.
+A autenticação devolve um `RequestActor`: a credencial (o ator), o `TenantScope` em que a requisição roda, a conta-alvo em `onBehalfOf`, os escopos de API, o prazo gravado da credencial e a parte pública da chave (`key_id`). Nenhum cabeçalho, parâmetro nem corpo escolhe ambiente, organização ou ator.
 
 | Credencial | Escopo de tenant |
 |---|---|
@@ -149,13 +149,50 @@ Revogação, conta desativada e organização desativada valem em até 15 segund
 
 A autenticação não escreve em `api_credential`.
 
+### Nova leitura antes de mudar acesso
+
+O efeito de algumas gravações sobrevive à credencial que as fez: uma credencial emitida, uma conta criada, um destino de webhook. Com o cache, uma chave vazada e já revogada ainda faria uma dessas por até 15 segundos, ou revogaria as chaves boas da organização.
+
+Por isso toda operação que não é de leitura e exige `credentials:manage`, `accounts:manage` ou `webhooks:manage` lê a credencial de novo, sem o cache, na transação da gravação e antes de gravar. A classe sai do escopo exigido pela rota, e a rota nova entra sozinha: o `AccessChangePointcut` escolhe os métodos, e o `AccessChangeInterceptor` abre a transação no escopo do ator, chama o `CredentialRecheck` e só então segue para a idempotência e o método.
+
+| O que o banco mostra | Resposta |
+|---|---|
+| Credencial revogada ou inexistente, ou prazo acabado pelo `Clock` | o 401 de chave inválida, sem os cabeçalhos de limite |
+| Organização ou conta da credencial desativada | 403 |
+| Credencial que ainda vale | a operação segue |
+
+Nos dois primeiros casos nada é gravado, e a repetição com `Idempotency-Key` recebe a mesma recusa. A credencial sem o escopo recebe 403 antes, sem ir ao banco. As leituras e as gravações de negócio (`envelopes:write`, `files:write`) continuam com o cache.
+
+Sobra uma corrida, que nada trava: a revogação confirmada depois da nova leitura e antes do fim da transação deixa valer a gravação que já estava em curso. A janela é a duração da transação. Quem revoga uma chave vazada confere depois o que ela criou.
+
+O `WriteRevalidationRuleTest` percorre as rotas registradas no papel `api` e reprova a rota da classe que chega ao método sem a nova leitura, com uma rota registrada fora do proxy como isca. O `CredentialWriteRevalidationIT` revoga a credencial e desativa a conta e a organização no banco, com a linha ainda no cache, também com `Idempotency-Key` e com a credencial de organização agindo numa conta, e procura a chave, o segredo, o hash e o `key_id` no log da recusa.
+
+### Último uso
+
+No papel `api`, cada requisição autenticada é anotada em memória (`LastUsedAccumulator`), com o maior instante do `Clock` por credencial, sem banco e sem espera. Requisição recusada não conta. A cada `okei.iam.last-used.flush-interval` (padrão 5 minutos) e no desligamento ordenado, a instância grava `last_used_at` uma vez por credencial usada, numa transação própria, no escopo da credencial, com o maior entre o instante anotado e o que já está na linha. Por isso duas instâncias não se atrapalham, e a gravação da aplicação nunca faz o valor recuar. A aplicação recusa subir com intervalo menor ou igual a zero ou acima de 15 minutos.
+
+O `last_used_at` é informação de operação, não prova de uso. Quem o faz só avançar é o comando da aplicação, e não o banco: o `app_api` tem `UPDATE` na coluna, e quem o controlasse também poderia deixar de gravar. O registro que serve de prova é o da trilha de auditoria (`docs/dev/audit.md`).
+
+O valor é atrasado:
+
+- a leitura mostra o último uso com atraso de até um intervalo, no máximo 15 minutos pela configuração, e nulo antes da primeira gravação;
+- a queda de uma instância sem desligamento ordenado perde o que ela anotou desde a última gravação;
+- com a linha presa por outra transação, a gravação não espera: fica para a rodada seguinte, e o atraso cresce um intervalo;
+- com a tabela travada, como numa migração, a gravação desiste em 1 segundo e também fica para a rodada seguinte;
+- com o banco congelado, esse segundo não vale, porque o pedido de cancelamento também fica sem resposta. A gravação em curso só volta nos 15 segundos do prazo de resposta do pool, e a rodada para na credencial seguinte, que passa até 3 segundos sem conseguir conexão. No pior caso são uns 18 segundos, uma conta sobre os prazos de `docs/dev/prazos-do-banco.md`, sem medida. A requisição não espera a rodada, e o instante que não foi gravado volta ao pendente;
+- o desligamento ordenado espera a última gravação por até 5 segundos, depois de o servidor web parar.
+
+O contador `okei.iam.last_used.writes` tem só o rótulo `result`: `written`, `postponed` (a gravação falhou e volta na rodada seguinte) e `missing` (o escopo não enxerga a credencial, o que não deve acontecer e sai também no log, sem identificador).
+
+O `CredentialLastUsedIT` confere no PostgreSQL a precisão do instante, o maior valor entre duas instâncias, a linha presa e o volume; o `CredentialLastUsedApiIT`, a gravação única depois de 100 requisições, a do desligamento e o log das gravações que falham, sem nada que aponte a credencial.
+
 ### Log
 
 O filtro, o autenticador, o ponto de entrada e os tratadores não escrevem no log. O `toString()` de `PresentedKey`, `ResolvedCredential`, da entrada do cache e de `RequestActor` não mostra chave, `key_id`, hash nem identificadores. O `ApiKeyLogScanIT` manda a chave por cabeçalho, query string, caminho, corpo e `X-Request-Id`, em respostas 200 a 500 e numa exceção dentro do filtro, e confere que nenhuma linha do log JSON traz a chave, o segredo, o `key_id`, o hash nem o cabeçalho `Authorization`.
 
-### O que fica para outras stories
+### O que ainda não existe
 
-- Criar, listar, rotacionar e revogar credenciais pela API, e a gravação do último uso, que fica fora da requisição.
+- Criar, listar, rotacionar e revogar credenciais pela API.
 
 ## Regras de build
 

@@ -36,7 +36,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import({ApiProbe.class, RequestBodyLimitFilterOff.class})
 @ApiRole
 class JsonDocumentLimitTest {
@@ -94,7 +94,11 @@ class JsonDocumentLimitTest {
   @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.max-request-body=3KB"})
+      properties = {
+        TestEnvironments.OUTSIDE_LOCAL_MODE,
+        TestEnvironments.LOOPBACK_ONLY,
+        "okei.api.max-request-body=3KB"
+      })
   class AnotherValue {
 
     @Autowired private FilterRegistrationBean<RequestBodyLimitFilter> registration;

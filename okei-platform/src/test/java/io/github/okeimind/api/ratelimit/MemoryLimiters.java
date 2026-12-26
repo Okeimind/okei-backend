@@ -8,6 +8,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.mockito.Mockito.withSettings;
 
+import com.zaxxer.hikari.HikariDataSource;
 import io.github.bucket4j.distributed.proxy.AbstractProxyManager;
 import io.github.bucket4j.distributed.proxy.ClientSideConfig;
 import io.github.bucket4j.distributed.remote.CommandResult;
@@ -34,7 +35,6 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.mock.web.MockHttpServletRequest;
 
@@ -171,8 +171,8 @@ final class MemoryLimiters implements AutoCloseable {
   }
 
   /** Só a consulta de uma chave pela chave primária, sobre {@link #rows}. */
-  private DataSource dataSource() {
-    DataSource source = mock(DataSource.class, withSettings().stubOnly());
+  private HikariDataSource dataSource() {
+    HikariDataSource source = mock(HikariDataSource.class, withSettings().stubOnly());
     try {
       when(source.getConnection()).thenAnswer(call -> connection());
     } catch (SQLException impossible) {

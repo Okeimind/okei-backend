@@ -683,21 +683,6 @@ class KeystoreMigrationIT {
     return bytes;
   }
 
-  @Test
-  void runtimeRoleHasSessionTimeoutsSoNoSessionHoldsTheCleanupHorizon() throws Exception {
-    try (Connection app = keystore.app();
-        Statement statement = app.createStatement()) {
-      try (ResultSet result = statement.executeQuery("SHOW idle_in_transaction_session_timeout")) {
-        result.next();
-        assertThat(result.getString(1)).isEqualTo("1min");
-      }
-      try (ResultSet result = statement.executeQuery("SHOW statement_timeout")) {
-        result.next();
-        assertThat(result.getString(1)).isEqualTo("30s");
-      }
-    }
-  }
-
   // Tabela particionada
 
   /** Restrições da signer_key, iguais na pai e em cada partição. Lista fixa. */
@@ -1667,7 +1652,8 @@ class KeystoreMigrationIT {
             "7 secret statistics without partition locks",
             "8 wal cycle",
             "9 wal cycle grants check",
-            "10 maintenance run database time");
+            "10 maintenance run database time",
+            "12 runtime role timeouts");
     assertThat(history(main.admin())).noneMatch(entry -> entry.contains("keystore"));
   }
 
