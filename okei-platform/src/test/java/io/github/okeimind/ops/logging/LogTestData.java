@@ -42,11 +42,22 @@ public final class LogTestData {
   /**
    * O valor e a forma dele depois da máscara, nessa ordem e sem repetição. Vale para o valor que o
    * teste não escolhe, como o hexadecimal de uma chave ou de um hash: com oito dígitos seguidos, um
-   * vazamento sai mascarado no log e a busca só pelo valor cru não o acha. A forma mascarada supõe
-   * que o vizinho do valor na linha não seja dígito.
+   * vazamento sai mascarado no log e a busca só pelo valor cru não o acha.
+   *
+   * <p>A forma mascarada só casa se a máscara não juntar o valor a outro número da linha, colado ou
+   * depois de um separador que ela aceita, como espaço, ponto, hífen, sublinhado, parêntese ou
+   * quebra de linha. Em {@code chave=valor} e em campo JSON o valor fica isolado.
+   *
+   * <p>Base64 com {@code s/} no começo ou {@code /s/} no meio vira o template do link de
+   * assinatura. Essa forma fica de fora: ela casaria com qualquer rota de link do log.
    */
   public static Set<String> loggedForms(String value) {
-    return new LinkedHashSet<>(List.of(value, PiiMasker.mask(value)));
+    Set<String> forms = new LinkedHashSet<>(List.of(value));
+    String masked = PiiMasker.mask(value);
+    if (!masked.contains("{token}")) {
+      forms.add(masked);
+    }
+    return forms;
   }
 
   /**

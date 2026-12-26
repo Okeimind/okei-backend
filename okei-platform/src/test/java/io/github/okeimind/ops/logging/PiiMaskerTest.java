@@ -506,6 +506,18 @@ class PiiMaskerTest {
   }
 
   /**
+   * Base64 que a máscara troca pelo template do link: a forma mascarada fica mais curta que o valor
+   * e casaria com qualquer rota de link do log, então só o valor cru é procurado.
+   */
+  @Test
+  void loggedFormsLeaveOutTheTemplateOfTheSigningLink() {
+    for (String base64 : List.of("s/" + "Ab+c".repeat(8), "/s/" + "Ab+c".repeat(8))) {
+      assertThat(PiiMasker.mask(base64)).endsWith("s/{token}").hasSizeLessThan(16);
+      assertThat(LogTestData.loggedForms(base64)).containsExactly(base64);
+    }
+  }
+
+  /**
    * Domínio com dezenas de milhares de rótulos: a busca de e-mail não estoura a pilha e o e-mail
    * sai mascarado. Uma repetição de grupo no domínio faria o {@code java.util.regex} recursar uma
    * vez por rótulo.
