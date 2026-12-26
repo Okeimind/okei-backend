@@ -16,6 +16,7 @@ import io.github.okeimind.shared.DatabaseRoleRefusedException;
 import io.github.okeimind.shared.DatabaseRoleStartupCheck;
 import io.github.okeimind.shared.adapters.worm.CompliantWormConfiguration;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -150,6 +151,9 @@ class RoleMembershipStartupIT {
       properties.put("okei.keystore.datasource.url", keystore.jdbcUrl());
       properties.put("okei.keystore.datasource.username", "ks_app");
       properties.put("okei.keystore.datasource.password", keystore.passwordOf("ks_app"));
+    }
+    if (!process.equals("worker")) {
+      TestPdfGate.register(properties::put);
     }
     SpringApplicationBuilder application = new SpringApplicationBuilder(OkeiApplication.class);
     if (!process.equals("validator")) {
