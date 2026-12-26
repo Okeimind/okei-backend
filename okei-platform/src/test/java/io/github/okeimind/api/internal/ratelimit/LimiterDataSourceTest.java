@@ -17,6 +17,7 @@ import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Properties;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
@@ -88,6 +89,15 @@ class LimiterDataSourceTest {
               assertThatExceptionOfType(SQLTransientConnectionException.class)
                   .isThrownBy(pool::getConnection));
       assertThat(pool.getConnectionTimeout()).isEqualTo(250);
+    }
+  }
+
+  /** Os dois andam juntos: quem mudar a espera tem de rever a validação, que não passa dela. */
+  @Test
+  void waitAndValidationAreBothTheFloorOfTheLibrary() {
+    try (HikariDataSource pool = pool(1, 1)) {
+      assertThat(List.of(pool.getConnectionTimeout(), pool.getValidationTimeout()))
+          .containsExactly(250L, 250L);
     }
   }
 

@@ -1,5 +1,6 @@
 package io.github.okeimind.shared;
 
+import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -25,7 +26,9 @@ import org.springframework.core.env.Environment;
  * beans que implementam {@link OwnsRuntimePool}. Recusa o pool sem prazo para abrir o TCP, para o
  * login ou para a resposta do servidor, porque um banco que para de responder prenderia a thread; o
  * papel sem {@code statement_timeout} no servidor; e o prazo de resposta que não passa dele, porque
- * o cliente desistiria de uma consulta que o servidor ainda aceita.
+ * o cliente desistiria de uma consulta que o servidor ainda aceita. Recusa também o pool sem prazo
+ * declarado para validar a conexão parada, ou com ele maior que a espera por conexão, porque os
+ * dois se somam; e o pool que não é do HikariCP, em que os prazos não têm onde ser lidos.
  *
  * <p>Do lado do cliente vale o que o driver vai usar: o parâmetro da URL vence a propriedade. Do
  * lado do servidor vale o que uma conexão do pool recebe, com as opções dela.
@@ -47,6 +50,8 @@ public final class DatabaseTimeoutsCheck implements SmartInitializingSingleton {
              (extract(epoch FROM current_setting('statement_timeout')::interval) * 1000)::bigint
       """;
 
+  private static final long LIBRARY_VALIDATION_MILLIS = new HikariConfig().getValidationTimeout();
+
   private static final String UNCHECKED = "the timeouts of the {} pool were not checked: {}";
 
   private final ListableBeanFactory beans;
@@ -60,15 +65,21 @@ public final class DatabaseTimeoutsCheck implements SmartInitializingSingleton {
   @Override
   public void afterSingletonsInstantiated() {
     boolean localMode = LocalEnvironmentGuard.isLocalMode(environment);
-    pools().forEach(pool -> check(pool, localMode));
+    pools(localMode).forEach(pool -> check(pool, localMode));
   }
 
-  private List<RuntimePool> pools() {
+  private List<RuntimePool> pools(boolean localMode) {
     List<RuntimePool> pools = new ArrayList<>();
     for (DataSource main : beans.getBeansOfType(DataSource.class).values()) {
       HikariDataSource hikari = DatabaseRoleStartupCheck.hikariOf(main);
       if (hikari != null) {
         pools.add(RuntimePool.main(hikari));
+      } else if (localMode) {
+        LOG.warn("Local mode: " + UNCHECKED, "main", "it is not a HikariCP pool");
+      } else {
+        throw new DatabaseTimeoutsRefusedException(
+            "the timeouts of the main pool cannot be checked, because it is not a HikariCP pool."
+                + " Remove spring.datasource.type.");
       }
     }
     beans
@@ -78,8 +89,9 @@ public final class DatabaseTimeoutsCheck implements SmartInitializingSingleton {
     return pools;
   }
 
-  static void check(RuntimePool pool, boolean localMode) {
+  private void check(RuntimePool pool, boolean localMode) {
     long socketMillis = requireClientTimeouts(pool);
+    requireValidationWithinTheWait(pool);
     String role;
     long statementMillis;
     try (Connection connection = DatabaseRoleStartupCheck.open(pool.pool());
@@ -146,6 +158,32 @@ public final class DatabaseTimeoutsCheck implements SmartInitializingSingleton {
               + " above zero.");
     }
     return Math.multiplyExact(socket, 1000L);
+  }
+
+  /**
+   * O pool sem a propriedade fica com o padrão do HikariCP, que não se distingue de um valor igual
+   * escrito nela: por isso a propriedade também é procurada.
+   */
+  private void requireValidationWithinTheWait(RuntimePool pool) {
+    long validation = pool.pool().getValidationTimeout();
+    boolean declared =
+        validation != LIBRARY_VALIDATION_MILLIS
+            || environment.getProperty(pool.validationProperty()) != null;
+    if (!declared) {
+      throw new DatabaseTimeoutsRefusedException(
+          "the "
+              + pool.name()
+              + " pool does not say how long it validates an idle connection. Set "
+              + pool.validationProperty()
+              + ".");
+    }
+    if (validation > pool.pool().getConnectionTimeout()) {
+      throw new DatabaseTimeoutsRefusedException(
+          pool.validationProperty()
+              + " must not be greater than the time that the "
+              + pool.name()
+              + " pool waits for a connection.");
+    }
   }
 
   /**

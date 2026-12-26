@@ -133,6 +133,7 @@ spring:
   datasource:
     hikari:
       connection-timeout: 2000
+      validation-timeout: 1000
       data-source-properties:
         connectTimeout: 2
         socketTimeout: 15

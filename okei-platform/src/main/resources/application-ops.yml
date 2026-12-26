@@ -18,6 +18,7 @@ spring:
     hikari:
       maximum-pool-size: 2
       connection-timeout: 10000
+      validation-timeout: 1000
       data-source-properties:
         connectTimeout: 5
         socketTimeout: 90

@@ -21,6 +21,7 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.jdbc.datasource.DriverManagerDataSource;
 import org.springframework.mock.env.MockEnvironment;
 
 /**
@@ -30,6 +31,7 @@ import org.springframework.mock.env.MockEnvironment;
 class DatabaseTimeoutsCheckTest {
 
   private static final String DRIVER = "spring.datasource.hikari.data-source-properties.";
+  private static final String VALIDATION = "spring.datasource.hikari.validation-timeout";
   private static final String KEYSTORE = "okei.keystore.datasource.";
 
   private final String canary = "canary" + UUID.randomUUID().toString().replace("-", "");
@@ -169,7 +171,69 @@ class DatabaseTimeoutsCheckTest {
     assertThatCode(this::start).doesNotThrowAnyException();
   }
 
+  /** O padrão do HikariCP cabe numa espera longa, e mesmo assim precisa ser declarado. */
+  @Test
+  void validationLeftAtTheLibraryDefaultIsRefused() {
+    HikariDataSource pool = pool("app_worker", "5", "40", "6");
+    pool.setJdbcUrl(RoleCatalogDriver.PREFIX + canary);
+    pool.setConnectionTimeout(10_000);
+    pool.setValidationTimeout(5_000);
+    beans.addBean("dataSource", pool);
+
+    assertThat(refusal())
+        .isEqualTo(
+            "the main pool does not say how long it validates an idle connection. Set "
+                + VALIDATION
+                + ".");
+
+    environment.setProperty(VALIDATION, "5000");
+    assertThatCode(this::start).doesNotThrowAnyException();
+  }
+
+  /** As duas esperas se somam. No limitador elas são iguais, no piso do HikariCP. */
+  @ParameterizedTest
+  @CsvSource({"250, 250, true", "2000, 1000, true", "2000, 2000, true", "2000, 2001, false"})
+  void validationUpToTheWaitStarts(long wait, long validation, boolean starts) {
+    HikariDataSource pool = pool("app_worker", "5", "40", "6");
+    pool.setJdbcUrl(RoleCatalogDriver.PREFIX + canary);
+    pool.setConnectionTimeout(wait);
+    pool.setValidationTimeout(validation);
+    beans.addBean("dataSource", pool);
+
+    if (starts) {
+      assertThatCode(this::start).doesNotThrowAnyException();
+    } else {
+      assertThat(refusal())
+          .isEqualTo(
+              VALIDATION
+                  + " must not be greater than the time that the main pool waits for a"
+                  + " connection.");
+    }
+  }
+
+  /** Os prazos de outro pool não têm onde ser lidos, e passar calado seria subir sem prazo. */
+  @Test
+  void dataSourceThatIsNotAHikariPoolIsRefused() {
+    beans.addBean("dataSource", new DriverManagerDataSource(RoleCatalogDriver.PREFIX + canary));
+
+    assertThat(refusal())
+        .isEqualTo(
+            "the timeouts of the main pool cannot be checked, because it is not a HikariCP pool."
+                + " Remove spring.datasource.type.");
+  }
+
   // Banco fora do ar e modo local
+
+  @Test
+  void localModeOnlyWarnsAboutADataSourceThatIsNotAHikariPool() {
+    localMode();
+    beans.addBean("dataSource", new DriverManagerDataSource(RoleCatalogDriver.PREFIX + canary));
+
+    start();
+
+    assertWarning(
+        "Local mode: the timeouts of the main pool were not checked: it is not a HikariCP pool");
+  }
 
   @ParameterizedTest
   @CsvSource({
@@ -278,6 +342,8 @@ class DatabaseTimeoutsCheckTest {
   private HikariDataSource pool(
       String role, @Nullable String connect, @Nullable String socket, @Nullable String login) {
     HikariDataSource pool = new HikariDataSource();
+    pool.setConnectionTimeout(2_000);
+    pool.setValidationTimeout(1_000);
     pool.setUsername(role);
     pool.setPassword("password-" + canary);
     declare(pool, "connectTimeout", connect);

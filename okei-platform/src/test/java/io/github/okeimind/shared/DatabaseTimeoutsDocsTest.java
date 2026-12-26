@@ -43,14 +43,15 @@ class DatabaseTimeoutsDocsTest {
   @Test
   void tableHasTheTimeoutsOfEveryPool() {
     assertThat(section("## Prazos de cada pool"))
-        .contains("| `app_api` | 10 s | 15 s | 2 s | 3 s | 2 s |")
-        .contains("| `app_api` | 150 ms | 1 s | 1 s | 1 s | 250 ms |")
-        .contains("| `app_worker` | 30 s | 40 s | 5 s | 6 s | 5 s |")
-        .contains("| `app_seal` | 10 s | 15 s | 2 s | 3 s | 5 s |")
-        .contains("| `app_validator` | 2 s | 5 s | 2 s | 3 s | 2 s |")
-        .contains("| `app_ops` | 60 s | 90 s | 5 s | 6 s | 10 s |")
-        .contains("| `ks_app` | 3 s | 5 s | 2 s | 3 s | 2 s |")
-        .contains("| `ks_maintainer` | 30 s | 40 s | 5 s | 6 s | 5 s |")
+        .contains("| `app_api` | 10 s | 15 s | 2 s | 3 s | 2 s + 1 s |")
+        .contains("| `app_api` | 150 ms | 1 s | 1 s | 1 s | 250 ms + 250 ms |")
+        .contains("| `app_worker` | 30 s | 40 s | 5 s | 6 s | 5 s + 1 s |")
+        .contains("| `app_seal` | 10 s | 15 s | 2 s | 3 s | 5 s + 1 s |")
+        .contains("| `app_validator` | 2 s | 5 s | 2 s | 3 s | 2 s + 1 s |")
+        .contains("| `app_ops` | 60 s | 90 s | 5 s | 6 s | 10 s + 1 s |")
+        .contains("| `ks_app` | 3 s | 5 s | 2 s | 3 s | 2 s + 1 s |")
+        .contains("| `ks_maintainer` | 30 s | 40 s | 5 s | 6 s | 5 s + 1 s |")
+        .contains("é a espera mais uma validação", "ele chega a 3 s, antes dos 15 s da resposta")
         .contains("`idle_in_transaction_session_timeout` de 30 s", "`lock_timeout` de 1 s")
         .contains("não têm prazo de resposta", "O prazo total da migração é de quem implanta");
   }
@@ -62,6 +63,7 @@ class DatabaseTimeoutsDocsTest {
         .contains("pede uma migração nova e, junto, o `socketTimeout` do pool dele")
         .contains("`okei.api.rate-limit.connect-timeout`", "`okei.keystore.maintenance`")
         .contains("terminam antes de os processos subirem")
+        .contains("o papel é do cluster inteiro", "terminar a cadeia do segundo banco")
         .contains("concessão de `ADMIN` sobre os papéis de runtime, nos dois bancos");
   }
 
@@ -71,6 +73,8 @@ class DatabaseTimeoutsDocsTest {
         .contains("`connectTimeout`, `socketTimeout` ou `loginTimeout`", "ou declara zero")
         .contains("não tem `statement_timeout` no servidor")
         .contains("não passa do `statement_timeout`")
+        .contains("não declara o prazo de validação", "um maior que a espera por conexão")
+        .contains("não é um pool do HikariCP")
         .contains("`Refusing to start:`", "sem o valor");
   }
 
@@ -79,7 +83,8 @@ class DatabaseTimeoutsDocsTest {
     assertThat(section("## Quando o banco para de responder"))
         .contains("volta com erro no `socketTimeout`", "sem reiniciar o processo")
         .contains("503 `service_unavailable` com `Retry-After: 1`", "`Idempotency-Key`")
-        .contains("código de confirmação atrasa no máximo o `socketTimeout` do `worker`");
+        .contains("código de confirmação atrasa no máximo o `socketTimeout` do `worker`")
+        .contains("o job seguinte do lote", "espera uma conexão por até 6 s");
   }
 
   @Test
@@ -94,6 +99,16 @@ class DatabaseTimeoutsDocsTest {
   void keyInAPartitionBeingRewrittenFailsFast() {
     assertThat(section("## A chave numa partição em reescrita"))
         .contains("falham em 1 s com o SQLSTATE 55P03", "páginas de 10.000");
+  }
+
+  @Test
+  void measurementsHaveTheLimitTheVolumeAndTheTest() {
+    assertThat(section("## Onde ficam as medições"))
+        .contains("| `ks_maintainer`, na reescrita | 30 s |", "`KeystoreTimeoutMeasureIT`")
+        .contains("| Prova da trilha (`okei.audit.verify.query-timeout`) | 60 s |")
+        .contains("`AnchorVerifierTimeoutMeasureIT`")
+        .contains("| `app_ops` | 60 s |", "`OpsTimeoutMeasureIT`")
+        .contains("`KeystoreLockTimeoutMeasureIT`", "Com 10 milhões");
   }
 
   /** A concessão que a migração dos prazos pede, nos dois bancos. */

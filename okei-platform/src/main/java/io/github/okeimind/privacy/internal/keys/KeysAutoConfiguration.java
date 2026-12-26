@@ -64,6 +64,10 @@ public class KeysAutoConfiguration {
         environment
             .getProperty(DATASOURCE + "connection-timeout", Duration.class, CONNECTION_WAIT)
             .toMillis());
+    dataSource.setValidationTimeout(
+        environment
+            .getProperty(DATASOURCE + "validation-timeout", Duration.class, PoolTimeouts.VALIDATION)
+            .toMillis());
     PoolTimeouts.of(environment, DATASOURCE, TIMEOUTS).applyTo(dataSource);
     return new KeystoreDatabase(dataSource);
   }

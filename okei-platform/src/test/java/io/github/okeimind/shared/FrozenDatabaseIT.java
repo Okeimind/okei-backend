@@ -66,6 +66,20 @@ class FrozenDatabaseIT {
           "validator main", limits(5, 3),
           "ops main", limits(90, 6));
 
+  /** A espera por conexão mais uma conferência. */
+  private static final Map<String, Duration> LONGEST_BORROW =
+      Map.of(
+          "api main", Duration.ofSeconds(3),
+          "api rate limiter", Duration.ofMillis(500),
+          "api keystore", Duration.ofSeconds(3),
+          "worker main", Duration.ofSeconds(6),
+          "worker keystore", Duration.ofSeconds(3),
+          "worker keystore maintenance", Duration.ofSeconds(6),
+          "seal main", Duration.ofSeconds(6),
+          "seal keystore", Duration.ofSeconds(3),
+          "validator main", Duration.ofSeconds(3),
+          "ops main", Duration.ofSeconds(11));
+
   @Container private static final PostgreSQLContainer MAIN = MigratedPostgres.newContainer();
   @Container private static final PostgreSQLContainer KEYSTORE = KeystorePostgres.newContainer();
 
@@ -130,6 +144,41 @@ class FrozenDatabaseIT {
         everyConnectionWorks(pool.getKey(), pool.getValue());
       }
       loop.awaitRound(LIMITS.get("worker main").answer().plus(MARGIN));
+    }
+  }
+
+  /**
+   * O pool confere a conexão parada há mais de meio segundo antes de a entregar. Com o banco
+   * congelado, a conferência não estica a espera: cada empréstimo falha na espera do pool mais, no
+   * pior caso, uma conferência.
+   */
+  @Test
+  void idleConnectionOfAFrozenDatabaseDoesNotStretchTheWait() throws Exception {
+    for (HikariDataSource pool : POOLS.values()) {
+      borrow(pool).close();
+    }
+    TimeUnit.MILLISECONDS.sleep(700);
+    Map<String, CompletableFuture<Duration>> borrowings = new LinkedHashMap<>();
+    try (ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor()) {
+      try (FrozenContainers frozen = FrozenContainers.freeze(MAIN, KEYSTORE)) {
+        POOLS.forEach((name, pool) ->
+            borrowings.put(
+                name,
+                CompletableFuture.supplyAsync(
+                    () -> failure(() -> pool.getConnection().close()), executor)));
+        Map<String, Duration> measured = new LinkedHashMap<>();
+        for (Map.Entry<String, CompletableFuture<Duration>> borrowing : borrowings.entrySet()) {
+          measured.put(borrowing.getKey(), borrowing.getValue().get(30, TimeUnit.SECONDS));
+        }
+        System.out.println("espera com a conexão parada e o banco congelado: " + measured);
+        measured.forEach((name, elapsed) ->
+            assertThat(elapsed)
+                .as("espera no pool " + name)
+                .isLessThan(LONGEST_BORROW.get(name).plusMillis(1_500)));
+      }
+      for (Map.Entry<String, HikariDataSource> pool : POOLS.entrySet()) {
+        everyConnectionWorks(pool.getKey(), pool.getValue());
+      }
     }
   }
 

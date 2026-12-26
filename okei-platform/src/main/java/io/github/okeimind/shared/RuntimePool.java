@@ -15,6 +15,7 @@ public final class RuntimePool {
   private final String connectProperty;
   private final String socketProperty;
   private final String loginProperty;
+  private final String validationProperty;
 
   private RuntimePool(
       String name,
@@ -22,13 +23,15 @@ public final class RuntimePool {
       HikariDataSource pool,
       String connectProperty,
       String socketProperty,
-      String loginProperty) {
+      String loginProperty,
+      String validationProperty) {
     this.name = Objects.requireNonNull(name, "name");
     this.database = Objects.requireNonNull(database, "database");
     this.pool = Objects.requireNonNull(pool, "pool");
     this.connectProperty = connectProperty;
     this.socketProperty = socketProperty;
     this.loginProperty = loginProperty;
+    this.validationProperty = validationProperty;
   }
 
   /**
@@ -45,7 +48,8 @@ public final class RuntimePool {
         pool,
         prefix + "connect-timeout",
         prefix + "socket-timeout",
-        prefix + "login-timeout");
+        prefix + "login-timeout",
+        prefix + "validation-timeout");
   }
 
   /** O pool de {@code spring.datasource}. */
@@ -57,7 +61,8 @@ public final class RuntimePool {
         pool,
         prefix + PoolTimeouts.CONNECT,
         prefix + PoolTimeouts.SOCKET,
-        prefix + PoolTimeouts.LOGIN);
+        prefix + PoolTimeouts.LOGIN,
+        "spring.datasource.hikari.validation-timeout");
   }
 
   String name() {
@@ -82,6 +87,10 @@ public final class RuntimePool {
 
   String loginProperty() {
     return loginProperty;
+  }
+
+  String validationProperty() {
+    return validationProperty;
   }
 
   @Override

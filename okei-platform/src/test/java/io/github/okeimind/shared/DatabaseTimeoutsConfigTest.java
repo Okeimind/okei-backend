@@ -42,12 +42,16 @@ import tools.jackson.databind.json.JsonMapper;
  */
 class DatabaseTimeoutsConfigTest {
 
-  /** Espera por uma conexão livre e os quatro prazos do driver, como o pool os entrega. */
-  private record Expected(long waitMillis, String connect, String socket, String login) {
+  /**
+   * Espera por uma conexão livre, conferência da conexão parada e prazos do driver, como no pool.
+   */
+  private record Expected(
+      long waitMillis, long validationMillis, String connect, String socket, String login) {
 
     void matches(HikariDataSource pool) {
       Properties driver = pool.getDataSourceProperties();
       assertThat(pool.getConnectionTimeout()).isEqualTo(waitMillis);
+      assertThat(pool.getValidationTimeout()).isEqualTo(validationMillis);
       assertThat(driver.get("connectTimeout")).hasToString(connect);
       assertThat(driver.get("socketTimeout")).hasToString(socket);
       assertThat(driver.get("loginTimeout")).hasToString(login);
@@ -55,17 +59,17 @@ class DatabaseTimeoutsConfigTest {
     }
   }
 
-  private static final Expected RATE_LIMITER = new Expected(250, "1", "1", "1");
-  private static final Expected KEYSTORE = new Expected(2_000, "2", "5", "3");
-  private static final Expected MAINTENANCE = new Expected(5_000, "5", "40", "6");
+  private static final Expected RATE_LIMITER = new Expected(250, 250, "1", "1", "1");
+  private static final Expected KEYSTORE = new Expected(2_000, 1_000, "2", "5", "3");
+  private static final Expected MAINTENANCE = new Expected(5_000, 1_000, "5", "40", "6");
 
   private static final Map<String, Expected> MAIN =
       Map.of(
-          "api", new Expected(2_000, "2", "15", "3"),
-          "worker", new Expected(5_000, "5", "40", "6"),
-          "seal", new Expected(5_000, "2", "15", "3"),
-          "validator", new Expected(2_000, "2", "5", "3"),
-          "ops", new Expected(10_000, "5", "90", "6"));
+          "api", new Expected(2_000, 1_000, "2", "15", "3"),
+          "worker", new Expected(5_000, 1_000, "5", "40", "6"),
+          "seal", new Expected(5_000, 1_000, "2", "15", "3"),
+          "validator", new Expected(2_000, 1_000, "2", "5", "3"),
+          "ops", new Expected(10_000, 1_000, "5", "90", "6"));
 
   /** O papel sobe com os pools dele, e a conferência da subida os aceita. */
   @ParameterizedTest
@@ -177,18 +181,21 @@ class DatabaseTimeoutsConfigTest {
             "spring.datasource.hikari.data-source-properties.socketTimeout=41",
             "okei.keystore.datasource.socket-timeout=6s",
             "okei.keystore.datasource.connection-timeout=3s",
+            "okei.keystore.datasource.validation-timeout=2s",
+            "okei.keystore.maintenance.validation-timeout=3s",
             "okei.keystore.maintenance.connect-timeout=7s",
             "okei.keystore.maintenance.login-timeout=8s")
         .run(context -> {
-          new Expected(5_000, "5", "41", "6").matches(context.getBean(HikariDataSource.class));
+          new Expected(5_000, 1_000, "5", "41", "6")
+              .matches(context.getBean(HikariDataSource.class));
           context
               .getBeansOfType(OwnsRuntimePool.class)
               .values()
               .forEach(owner -> {
                 RuntimePool pool = owner.runtimePool().orElseThrow();
                 (pool.name().equals("keystore")
-                        ? new Expected(3_000, "2", "6", "3")
-                        : new Expected(5_000, "7", "40", "8"))
+                        ? new Expected(3_000, 2_000, "2", "6", "3")
+                        : new Expected(5_000, 3_000, "7", "40", "8"))
                     .matches(pool.pool());
               });
         });

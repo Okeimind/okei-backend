@@ -67,6 +67,11 @@ public class KeyMaintenanceAutoConfiguration {
         environment
             .getProperty(MAINTENANCE + "connection-timeout", Duration.class, CONNECTION_WAIT)
             .toMillis());
+    dataSource.setValidationTimeout(
+        environment
+            .getProperty(
+                MAINTENANCE + "validation-timeout", Duration.class, PoolTimeouts.VALIDATION)
+            .toMillis());
     PoolTimeouts.of(environment, MAINTENANCE, TIMEOUTS).applyTo(dataSource);
     return new KeystoreMaintenanceDatabase(dataSource);
   }

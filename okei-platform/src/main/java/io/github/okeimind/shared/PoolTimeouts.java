@@ -25,6 +25,12 @@ public record PoolTimeouts(Duration connect, Duration socket, Duration login) {
   static final String LOGIN = "loginTimeout";
   static final String KEEP_ALIVE = "tcpKeepAlive";
 
+  /**
+   * A validação que o pool faz na conexão parada antes de a entregar, nos pools fora de {@code
+   * spring.datasource}. Ela soma com a espera por conexão. O limitador tem a dele.
+   */
+  public static final Duration VALIDATION = Duration.ofSeconds(1);
+
   /** Os prazos de {@code prefix}, com o padrão do pool para o que faltar. */
   public static PoolTimeouts of(Environment environment, String prefix, PoolTimeouts defaults) {
     return new PoolTimeouts(

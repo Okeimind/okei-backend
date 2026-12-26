@@ -15,7 +15,6 @@ import java.time.Duration;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.function.Predicate;
-import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -26,7 +25,7 @@ import org.jspecify.annotations.Nullable;
 final class LimiterStore implements OwnsRuntimePool, AutoCloseable {
 
   private final @Nullable KeyCoalescer coalescer;
-  private final @Nullable DataSource rows;
+  private final @Nullable HikariDataSource rows;
   private final Duration timeout;
   private final AutoCloseable resources;
 
@@ -38,7 +37,7 @@ final class LimiterStore implements OwnsRuntimePool, AutoCloseable {
    */
   LimiterStore(
       @Nullable KeyCoalescer coalescer,
-      @Nullable DataSource rows,
+      @Nullable HikariDataSource rows,
       Duration timeout,
       AutoCloseable resources) {
     this.coalescer = coalescer;
@@ -80,10 +79,9 @@ final class LimiterStore implements OwnsRuntimePool, AutoCloseable {
 
   @Override
   public Optional<RuntimePool> runtimePool() {
-    return rows instanceof HikariDataSource pool
-        ? Optional.of(
-            RuntimePool.of("rate limiter", RoleDatabase.MAIN, "okei.api.rate-limit.", pool))
-        : Optional.empty();
+    return Optional.ofNullable(rows)
+        .map(pool ->
+            RuntimePool.of("rate limiter", RoleDatabase.MAIN, "okei.api.rate-limit.", pool));
   }
 
   /** O prazo da requisição que chega agora, pelo {@link System#nanoTime}. */

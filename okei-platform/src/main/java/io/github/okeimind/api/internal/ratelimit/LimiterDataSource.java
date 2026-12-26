@@ -22,6 +22,9 @@ public final class LimiterDataSource {
   /** Menor espera por conexão que o HikariCP aceita ({@code com.zaxxer.hikari.timeoutMs.floor}). */
   static final Duration CONNECTION_TIMEOUT = Duration.ofMillis(250);
 
+  /** Constante: o piso do HikariCP é o mesmo, e a subida recusa validação maior que a espera. */
+  static final Duration VALIDATION_TIMEOUT = Duration.ofMillis(250);
+
   private LimiterDataSource() {}
 
   /**
@@ -52,6 +55,7 @@ public final class LimiterDataSource {
     config.setMaximumPoolSize(size);
     config.setMinimumIdle(Math.min(minimumIdle, size));
     config.setConnectionTimeout(CONNECTION_TIMEOUT.toMillis());
+    config.setValidationTimeout(VALIDATION_TIMEOUT.toMillis());
     config.setInitializationFailTimeout(-1);
     config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);
     config.addDataSourceProperty(
