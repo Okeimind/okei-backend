@@ -1,6 +1,7 @@
 package io.github.okeimind.db;
 
 import io.github.okeimind.testing.ContainerStartup;
+import io.github.okeimind.testing.LoopbackPostgres;
 import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.DriverManager;
@@ -54,7 +55,7 @@ public final class KeystorePostgres {
 
   public static PostgreSQLContainer newContainer() {
     return ContainerStartup.waitingFor(
-        new PostgreSQLContainer(DockerImageName.parse(MigratedPostgres.IMAGE))
+        new LoopbackPostgres(DockerImageName.parse(MigratedPostgres.IMAGE))
             .withDatabaseName(DATABASE)
             .withUsername(ADMIN)
             .withPassword(generatedPassword()),

@@ -5,7 +5,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import archfixtures.testservers.BuilderWithoutAddress;
 import archfixtures.testservers.OpenSockets;
+import archfixtures.testservers.PlainContainers;
 import archfixtures.testservers.RandomPortWithoutAddress;
+import io.github.okeimind.testing.LoopbackContainer;
+import io.github.okeimind.testing.LoopbackPorts;
+import io.github.okeimind.testing.LoopbackPostgres;
 import java.io.IOException;
 import java.lang.classfile.Annotation;
 import java.lang.classfile.AnnotationElement;
@@ -17,6 +21,7 @@ import java.lang.classfile.CodeModel;
 import java.lang.classfile.MethodModel;
 import java.lang.classfile.instruction.ConstantInstruction;
 import java.lang.classfile.instruction.InvokeDynamicInstruction;
+import java.lang.classfile.instruction.NewObjectInstruction;
 import java.lang.constant.ClassDesc;
 import java.net.URISyntaxException;
 import java.nio.file.DirectoryStream;
@@ -30,6 +35,8 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * Todo servidor que os testes sobem escuta só em {@code 127.0.0.1}. Em todas as interfaces, o macOS
@@ -39,7 +46,8 @@ import org.springframework.boot.test.context.SpringBootTest;
  * <p>São três jeitos de subir um servidor: o {@code @SpringBootTest} com servidor de verdade, a
  * aplicação montada no código com {@code server.port}, e o soquete aberto sem endereço. Os dois
  * primeiros são lidos do bytecode, com as constantes já resolvidas, e o endereço precisa estar na
- * mesma anotação ou no mesmo método da porta.
+ * mesma anotação ou no mesmo método da porta. O contêiner tem a sua própria conferência, porque o
+ * endereço dele não é escrito em cada teste.
  */
 class TestServerAddressRuleTest {
 
@@ -48,6 +56,8 @@ class TestServerAddressRuleTest {
 
   private static final Pattern PORT = Pattern.compile("(?:--)?server\\.port(?:=.*)?");
   private static final Pattern ADDRESS = Pattern.compile("(?:--)?server\\.address=127\\.0\\.0\\.1");
+
+  private static final Pattern CONTAINER = Pattern.compile("org\\.testcontainers\\..*Container");
 
   /** Sem o endereço, o soquete escuta em todas as interfaces. */
   private static final Pattern OPEN_SOCKET =
@@ -101,8 +111,30 @@ class TestServerAddressRuleTest {
     assertThat(open).isEmpty();
   }
 
+  /**
+   * O endereço do contêiner vem do {@link LoopbackPorts}, que vale para todos. Estas duas classes
+   * dão a ele a nova tentativa quando a porta foi tomada.
+   */
+  @Test
+  void everyContainerIsOneOfThoseThatTryAnotherPort() throws Exception {
+    List<ClassModel> classes = testClasses("io/github/okeimind");
+
+    assertThat(classes.stream().flatMap(type -> plainContainers(type).stream()))
+        .containsExactlyInAnyOrder(
+            LoopbackContainer.class.getName() + " extends " + GenericContainer.class.getName(),
+            LoopbackPostgres.class.getName() + " extends " + PostgreSQLContainer.class.getName());
+  }
+
   @Test
   void eachWayOfStartingAServerWithoutTheAddressIsReported() throws Exception {
+    assertThat(plainContainers(read(PlainContainers.class)))
+        .containsExactly(
+            PlainContainers.class.getName() + " creates " + PostgreSQLContainer.class.getName());
+    assertThat(plainContainers(read(PlainContainers.Extended.class)))
+        .containsExactly(
+            PlainContainers.Extended.class.getName()
+                + " extends "
+                + GenericContainer.class.getName());
     assertThat(annotationWithoutAddress(read(RandomPortWithoutAddress.class)))
         .containsExactly("archfixtures.testservers.RandomPortWithoutAddress");
     assertThat(methodsWithoutAddress(read(BuilderWithoutAddress.class)))
@@ -164,6 +196,29 @@ class TestServerAddressRuleTest {
         })
         .map(method -> name(type) + "." + method.methodName().stringValue())
         .toList();
+  }
+
+  /** Contêineres do Testcontainers que a classe cria ou estende direto. */
+  private static List<String> plainContainers(ClassModel type) {
+    List<String> found = new ArrayList<>();
+    type.superclass()
+        .map(parent -> parent.asInternalName().replace('/', '.'))
+        .filter(parent -> CONTAINER.matcher(parent).matches())
+        .ifPresent(parent -> found.add(name(type) + " extends " + parent));
+    for (MethodModel method : type.methods()) {
+      method
+          .code()
+          .ifPresent((CodeModel code) ->
+              code.forEach(element -> {
+                if (element instanceof NewObjectInstruction created) {
+                  String container = created.className().asInternalName().replace('/', '.');
+                  if (CONTAINER.matcher(container).matches()) {
+                    found.add(name(type) + " creates " + container);
+                  }
+                }
+              }));
+    }
+    return found;
   }
 
   private static List<String> strings(MethodModel method) {

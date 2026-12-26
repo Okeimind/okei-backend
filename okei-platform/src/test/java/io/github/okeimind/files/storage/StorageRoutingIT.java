@@ -16,6 +16,7 @@ import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantScope;
 import io.github.okeimind.tenancy.environment.EnvironmentStorageAccess;
 import io.github.okeimind.testing.ContainerStartup;
+import io.github.okeimind.testing.LoopbackContainer;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -94,7 +95,7 @@ class StorageRoutingIT {
   @Container
   private static final GenericContainer<?> SEAWEEDFS =
       ContainerStartup.waitingFor(
-          new GenericContainer<>(DockerImageName.parse(SEAWEEDFS_IMAGE))
+          new LoopbackContainer(DockerImageName.parse(SEAWEEDFS_IMAGE))
               .withEnv("AWS_ACCESS_KEY_ID", ACCESS_KEY)
               .withEnv("AWS_SECRET_ACCESS_KEY", SECRET_KEY)
               .withCommand(
