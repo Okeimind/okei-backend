@@ -1,6 +1,18 @@
 spring:
   config:
     import: classpath:application-keystore.yml
+  datasource:
+    # Prazos do cliente. O pool conta milissegundos na espera por uma conexão livre, e o driver,
+    # segundos. O socketTimeout fica acima do statement_timeout do papel no servidor, e a subida
+    # recusa o contrário. Tabela em docs/dev/prazos-do-banco.md.
+    hikari:
+      connection-timeout: 2000
+      validation-timeout: 1000
+      data-source-properties:
+        connectTimeout: 2
+        socketTimeout: 15
+        loginTimeout: 3
+        tcpKeepAlive: true
   web:
     resources:
       # O mapeamento de arquivos estáticos do Spring atende /**, o que inclui a /v1, onde só

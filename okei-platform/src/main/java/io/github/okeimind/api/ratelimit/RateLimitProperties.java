@@ -16,6 +16,10 @@ import org.springframework.boot.context.properties.bind.DefaultValue;
  * @param lockTimeout {@code lock_timeout} da sessão das conexões do limitador; acima dele, a
  *     disputa pela linha termina em 55P03
  * @param statementTimeout {@code statement_timeout} da sessão das conexões do limitador
+ * @param connectTimeout prazo do driver para abrir o TCP até o banco, em segundos inteiros
+ * @param socketTimeout prazo do driver para cada resposta do servidor, em segundos inteiros e acima
+ *     do {@code statement_timeout}; é o que devolve a vaga do executor com o banco parado
+ * @param loginTimeout prazo do driver para a abertura inteira, em segundos inteiros
  * @param localMaxKeys teto de chaves do mapa de baldes locais das credenciais; cheio, a requisição
  *     que precisa de um balde local novo segue sem limite
  */
@@ -26,6 +30,9 @@ public record RateLimitProperties(
     @DefaultValue("2") int poolMinimumIdle,
     @DefaultValue("100ms") Duration lockTimeout,
     @DefaultValue("150ms") Duration statementTimeout,
+    @DefaultValue("1s") Duration connectTimeout,
+    @DefaultValue("1s") Duration socketTimeout,
+    @DefaultValue("1s") Duration loginTimeout,
     @DefaultValue("100000") int localMaxKeys) {
 
   public RateLimitProperties {

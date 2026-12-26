@@ -477,6 +477,8 @@ Os perfis de papel ainda não têm configuração de banco: o `application.yml` 
 
 Todo processo do `okei-platform`, inclusive a ferramenta de operação, confere na subida o papel de cada conexão de banco dele: recusa subir se o papel tem filiação ou atributo a mais do que a lista de `ExpectedRoleMemberships`, ou se um papel dono de tabelas ou funções tem outro membro além do administrador que aplica as migrações. O nome desse administrador vem de `okei.database.migration-role` e de `okei.keystore.migration-role`, obrigatórias fora do modo local para quem usa o banco. A regra e o que fazer em cada recusa estão em `docs/dev/implantacao-das-migracoes.md`, "Conferência na subida dos processos".
 
+Todo pool do PostgreSQL tem prazo para abrir a conexão, para o login e para a resposta, e todo papel de runtime tem `statement_timeout` e `idle_in_transaction_session_timeout` no servidor. A subida recusa o pool sem prazo e o `socketTimeout` que não passa do `statement_timeout`. Com o banco sem responder, o `api` devolve 503 com `Retry-After`. A tabela, as propriedades e o `COMMIT` sem resposta estão em `docs/dev/prazos-do-banco.md`.
+
 A `V5__tenancy.sql` cria as tabelas `organization` e `account`, com RLS forçada e só leitura para os papéis de runtime, e a chave estrangeira composta de `job` para `account`.
 
 A `V6__bootstrap_and_queue_functions.sql` cria o papel `app_queue`, o token de lease de `job`, as funções de transição da fila e recria a `claim_jobs`. A lista das funções `SECURITY DEFINER` permitidas fica em `okei-platform/src/test/resources/db/security-definer-functions.txt`.

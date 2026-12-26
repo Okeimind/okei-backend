@@ -117,6 +117,8 @@ A segunda entrega também acontece sem queda. Uma forma é a resposta do serviç
 
 A exceção de `prepare` e a de `apply` seguem as mesmas regras, e `prepare` que devolve `null` também é falha técnica.
 
+O `COMMIT` que fica sem resposta tem resultado desconhecido, em qualquer fase e também no job de uma transação só. O laço registra `has an unknown commit result` e não mexe mais no job: ele está concluído ou volta à fila quando o lease vence. O tratador idempotente cobre os dois casos (`docs/dev/prazos-do-banco.md`).
+
 Um `Error`, em qualquer fase, sai do laço sem a mensagem original, com a classe e a pilha dele. O job não é reagendado: fica com o lease e volta à fila quando ele vence, como numa queda.
 
 ## `NOT_SUPPORTED` em tratador

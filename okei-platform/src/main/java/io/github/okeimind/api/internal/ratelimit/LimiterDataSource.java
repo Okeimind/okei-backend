@@ -2,6 +2,7 @@ package io.github.okeimind.api.internal.ratelimit;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.okeimind.shared.PoolTimeouts;
 import java.time.Duration;
 
 /**
@@ -21,11 +22,14 @@ public final class LimiterDataSource {
   /** Menor espera por conexão que o HikariCP aceita ({@code com.zaxxer.hikari.timeoutMs.floor}). */
   static final Duration CONNECTION_TIMEOUT = Duration.ofMillis(250);
 
+  /** Constante: o piso do HikariCP é o mesmo, e a subida recusa validação maior que a espera. */
+  static final Duration VALIDATION_TIMEOUT = Duration.ofMillis(250);
+
   private LimiterDataSource() {}
 
   /**
    * O pool com até {@code size} conexões, das quais mantém {@code minimumIdle} sem uso (ou todas,
-   * no pool menor que isso), e os dois tempos máximos na sessão.
+   * no pool menor que isso), os dois tempos máximos na sessão e os prazos do cliente.
    */
   public static HikariDataSource create(
       String url,
@@ -34,7 +38,8 @@ public final class LimiterDataSource {
       int size,
       int minimumIdle,
       Duration lockTimeout,
-      Duration statementTimeout) {
+      Duration statementTimeout,
+      PoolTimeouts timeouts) {
     if (size < 1) {
       throw new IllegalArgumentException("okei.api.rate-limit.pool-size must be at least 1");
     }
@@ -50,6 +55,7 @@ public final class LimiterDataSource {
     config.setMaximumPoolSize(size);
     config.setMinimumIdle(Math.min(minimumIdle, size));
     config.setConnectionTimeout(CONNECTION_TIMEOUT.toMillis());
+    config.setValidationTimeout(VALIDATION_TIMEOUT.toMillis());
     config.setInitializationFailTimeout(-1);
     config.addDataSourceProperty("ApplicationName", APPLICATION_NAME);
     config.addDataSourceProperty(
@@ -59,6 +65,7 @@ public final class LimiterDataSource {
             + "ms -c statement_timeout="
             + millis(statementTimeout)
             + "ms");
+    timeouts.applyTo(config);
     return new HikariDataSource(config);
   }
 

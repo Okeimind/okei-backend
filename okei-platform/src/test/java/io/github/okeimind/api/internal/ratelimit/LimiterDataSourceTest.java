@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import com.zaxxer.hikari.HikariDataSource;
+import io.github.okeimind.shared.PoolTimeouts;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -16,6 +17,7 @@ import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLTransientConnectionException;
 import java.time.Duration;
+import java.util.List;
 import java.util.Properties;
 import java.util.logging.Logger;
 import org.junit.jupiter.api.AfterAll;
@@ -90,6 +92,15 @@ class LimiterDataSourceTest {
     }
   }
 
+  /** Os dois andam juntos: quem mudar a espera tem de rever a validação, que não passa dela. */
+  @Test
+  void waitAndValidationAreBothTheFloorOfTheLibrary() {
+    try (HikariDataSource pool = pool(1, 1)) {
+      assertThat(List.of(pool.getConnectionTimeout(), pool.getValidationTimeout()))
+          .containsExactly(250L, 250L);
+    }
+  }
+
   /** A primeira conexão, que pode passar dos 250 ms enquanto o pool a abre. */
   private static Connection borrow(HikariDataSource pool) throws SQLException {
     long until = System.nanoTime() + AMPLE.toNanos();
@@ -106,7 +117,14 @@ class LimiterDataSourceTest {
 
   private static HikariDataSource pool(int size, int minimumIdle) {
     return LimiterDataSource.create(
-        URL, "nobody", "", size, minimumIdle, Duration.ofMillis(100), Duration.ofMillis(150));
+        URL,
+        "nobody",
+        "",
+        size,
+        minimumIdle,
+        Duration.ofMillis(100),
+        Duration.ofMillis(150),
+        new PoolTimeouts(Duration.ofSeconds(1), Duration.ofSeconds(1), Duration.ofSeconds(1)));
   }
 
   /** Entrega conexões que não falam com banco nenhum. */

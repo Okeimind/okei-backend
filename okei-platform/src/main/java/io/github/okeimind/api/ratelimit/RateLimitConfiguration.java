@@ -8,6 +8,7 @@ import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LimiterDataSource;
 import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.IpFailures;
 import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.KeyIdFailures;
+import io.github.okeimind.shared.PoolTimeouts;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.DispatcherType;
@@ -74,7 +75,11 @@ public class RateLimitConfiguration {
             properties.poolSize(),
             properties.poolMinimumIdle(),
             properties.lockTimeout(),
-            properties.statementTimeout());
+            properties.statementTimeout(),
+            new PoolTimeouts(
+                properties.connectTimeout(),
+                properties.socketTimeout(),
+                properties.loginTimeout()));
     KeyCoalescer coalescer =
         new KeyCoalescer(
             BucketStateRepository.postgres(pool, clock, properties.storeTimeout()),
