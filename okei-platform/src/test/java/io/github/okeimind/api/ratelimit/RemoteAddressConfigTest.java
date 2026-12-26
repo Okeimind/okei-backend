@@ -24,7 +24,11 @@ import org.springframework.web.filter.ForwardedHeaderFilter;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "spring.main.cloud-platform=kubernetes"})
+    properties = {
+      TestEnvironments.OUTSIDE_LOCAL_MODE,
+      TestEnvironments.LOOPBACK_ONLY,
+      "spring.main.cloud-platform=kubernetes"
+    })
 @ActiveProfiles("validator")
 class RemoteAddressConfigTest {
 

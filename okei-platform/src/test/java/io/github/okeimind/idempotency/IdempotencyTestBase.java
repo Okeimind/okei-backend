@@ -34,7 +34,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import(IdempotencyTestConfiguration.class)
 @ApiRole
 abstract class IdempotencyTestBase {

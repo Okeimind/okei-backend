@@ -78,7 +78,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import({
   LogScanTestController.class,
   LogPiiScanTest.FailingFilters.class,

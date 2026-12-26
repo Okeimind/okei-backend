@@ -45,7 +45,7 @@ import tools.jackson.databind.JsonNode;
  */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import({
   ApiProbe.class,
   UnseenBodyController.class,

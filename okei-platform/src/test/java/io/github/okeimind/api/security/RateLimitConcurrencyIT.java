@@ -79,7 +79,7 @@ import org.springframework.test.context.NestedTestConfiguration.EnclosingConfigu
 @ApiRole
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import(ApiTestConfiguration.class)
 class RateLimitConcurrencyIT {
 
@@ -487,6 +487,7 @@ class RateLimitConcurrencyIT {
       webEnvironment = WebEnvironment.RANDOM_PORT,
       properties = {
         TestEnvironments.OUTSIDE_LOCAL_MODE,
+        TestEnvironments.LOOPBACK_ONLY,
         "okei.api.rate-limit.statement-timeout=30s",
         "okei.api.rate-limit.socket-timeout=60s",
         "okei.api.rate-limit.store-timeout=30s"
@@ -751,7 +752,11 @@ class RateLimitConcurrencyIT {
   @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "okei.api.rate-limit.local-max-keys=5"})
+      properties = {
+        TestEnvironments.OUTSIDE_LOCAL_MODE,
+        TestEnvironments.LOOPBACK_ONLY,
+        "okei.api.rate-limit.local-max-keys=5"
+      })
   @Import(ApiTestConfiguration.class)
   class SmallLocalMap {
 

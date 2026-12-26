@@ -19,7 +19,7 @@ import tools.jackson.databind.JsonNode;
 /** Respostas de erro da API, pelo servidor real, no modelo estruturado. */
 @SpringBootTest(
     webEnvironment = WebEnvironment.RANDOM_PORT,
-    properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+    properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
 @Import({KernelTestController.class, TestRoutesSecurity.class, ErrorModelTest.SignersReason.class})
 class ErrorModelTest {
 

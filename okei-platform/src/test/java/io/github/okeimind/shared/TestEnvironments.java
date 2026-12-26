@@ -1,9 +1,9 @@
 package io.github.okeimind.shared;
 
 /**
- * Valores de {@code okei.environment} dos testes que sobem a aplicação. A propriedade é obrigatória
- * em toda subida e nenhum {@code application*.yml} do artefato a define, então cada teste de
- * contexto declara a sua.
+ * Propriedades dos testes que sobem a aplicação. A {@code okei.environment} é obrigatória em toda
+ * subida e nenhum {@code application*.yml} do artefato a define, então cada teste de contexto
+ * declara a sua. O teste que sobe o servidor web declara também {@link #LOOPBACK_ONLY}.
  */
 public final class TestEnvironments {
 
@@ -15,6 +15,13 @@ public final class TestEnvironments {
 
   /** Modo local dos testes, junto do perfil {@code test}. */
   public static final String TEST = "okei.environment=test";
+
+  /**
+   * O servidor de teste escuta só em {@code 127.0.0.1}. Em todas as interfaces, o macOS pode
+   * sortear uma porta que outro programa já ocupa em {@code 127.0.0.1}, e é ele quem responde ao
+   * teste. No endereço certo, o sistema não sorteia porta tomada.
+   */
+  public static final String LOOPBACK_ONLY = "server.address=127.0.0.1";
 
   /**
    * Credenciais do perfil {@code local} para o teste que o carrega sem o Compose, num papel que não

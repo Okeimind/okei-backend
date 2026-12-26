@@ -41,6 +41,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = {
       TestEnvironments.OUTSIDE_LOCAL_MODE,
+      TestEnvironments.LOOPBACK_ONLY,
       "management.defaults.metrics.export.enabled=true",
       "management.simple.metrics.export.enabled=true"
     })

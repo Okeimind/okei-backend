@@ -194,7 +194,7 @@ class RateLimitStoreIT extends ApiTestBase {
   @ApiRole
   @SpringBootTest(
       webEnvironment = WebEnvironment.RANDOM_PORT,
-      properties = TestEnvironments.OUTSIDE_LOCAL_MODE)
+      properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, TestEnvironments.LOOPBACK_ONLY})
   @Import(ApiTestConfiguration.class)
   class OneBusinessConnection {
 

@@ -37,6 +37,7 @@ import tools.jackson.databind.json.JsonMapper;
     webEnvironment = WebEnvironment.RANDOM_PORT,
     properties = {
       TestEnvironments.OUTSIDE_LOCAL_MODE,
+      TestEnvironments.LOOPBACK_ONLY,
       "server.tomcat.threads.max=1",
       "server.tomcat.threads.min-spare=1"
     })
