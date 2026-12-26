@@ -3,6 +3,9 @@ package io.github.okeimind.ops.logging;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Valores sensíveis de teste, gerados a cada execução. Nenhum valor fixo vai para o código. */
 public final class LogTestData {
@@ -18,11 +21,63 @@ public final class LogTestData {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
-  /** Segredo de credencial: 256 bits aleatórios em hexadecimal. */
+  /** Segredo de credencial: 64 caracteres hexadecimais, que a máscara do log não toca. */
   public static String credentialSecret() {
-    byte[] bytes = new byte[32];
-    RANDOM.nextBytes(bytes);
-    return HexFormat.of().formatHex(bytes);
+    return hexKeptByTheMask(32);
+  }
+
+  /**
+   * Hexadecimal válido de {@code bytes} bytes, com um dígito e uma letra de a a f em cada byte,
+   * para o identificador ou segredo que o teste sorteia e depois procura no log. Sem dois dígitos
+   * seguidos, a máscara nunca o esconde.
+   */
+  public static String hexKeptByTheMask(int bytes) {
+    StringBuilder text = new StringBuilder(2 * bytes);
+    for (int i = 0; i < bytes; i++) {
+      text.append((char) ('0' + RANDOM.nextInt(10))).append((char) ('a' + RANDOM.nextInt(6)));
+    }
+    return text.toString();
+  }
+
+  /**
+   * O valor e a forma dele depois da máscara, nessa ordem e sem repetição. Vale para o valor que o
+   * teste não escolhe, como o hexadecimal de uma chave ou de um hash: com oito dígitos seguidos, um
+   * vazamento sai mascarado no log e a busca só pelo valor cru não o acha.
+   *
+   * <p>A forma mascarada só casa se a máscara não juntar o valor a outro número da linha, colado ou
+   * depois de um separador que ela aceita, como espaço, ponto, hífen, sublinhado, parêntese ou
+   * quebra de linha. Em {@code chave=valor} e em campo JSON o valor fica isolado.
+   *
+   * <p>Base64 com {@code s/} no começo ou {@code /s/} no meio vira o template do link de
+   * assinatura. Essa forma fica de fora: ela casaria com qualquer rota de link do log.
+   */
+  public static Set<String> loggedForms(String value) {
+    Set<String> forms = new LinkedHashSet<>(List.of(value));
+    String masked = PiiMasker.mask(value);
+    if (!masked.contains("{token}")) {
+      forms.add(masked);
+    }
+    return forms;
+  }
+
+  /**
+   * Parte sorteada de um canário, com {@code bytes} bytes, só de letras. O canário procurado no log
+   * usa esta forma: em hexadecimal, oito dígitos seguidos passam por telefone ou documento, a
+   * máscara os esconde e a varredura não acha o que vazou.
+   */
+  public static String letters(int bytes) {
+    byte[] random = new byte[bytes];
+    RANDOM.nextBytes(random);
+    return lettersOnly(random);
+  }
+
+  /** Hexadecimal com os dígitos 0 a 9 trocados pelas letras g a p. */
+  static String lettersOnly(byte[] bytes) {
+    StringBuilder text = new StringBuilder(2 * bytes.length);
+    for (char c : HexFormat.of().formatHex(bytes).toCharArray()) {
+      text.append(Character.isDigit(c) ? (char) ('g' + (c - '0')) : c);
+    }
+    return text.toString();
   }
 
   /** Código de uso único com 6 dígitos, sem zero à esquerda. */

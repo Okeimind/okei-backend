@@ -11,9 +11,9 @@ import io.github.okeimind.ops.internal.jobs.JobRunner;
 import io.github.okeimind.ops.internal.jobs.JobStore;
 import io.github.okeimind.ops.internal.jobs.JobStore.ClaimedJob;
 import io.github.okeimind.ops.internal.jobs.JobStore.StoredJob;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.tenancy.TenantContext;
 import io.github.okeimind.tenancy.TenantScope;
-import java.security.SecureRandom;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -144,7 +144,7 @@ final class JobPhasesLogScan {
 
     @Override
     public EphemeralValue<String> prepare(Job job) {
-      String canary = "canary" + ObjectKeyLogScan.lettersOnly(new SecureRandom().generateSeed(12));
+      String canary = "canary" + LogTestData.letters(12);
       canaries.add(canary);
       failWith("prepare", canary);
       failAfterCommit("commit of prepare", canary);

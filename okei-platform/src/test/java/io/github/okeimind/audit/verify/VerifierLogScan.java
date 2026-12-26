@@ -7,6 +7,7 @@ import io.github.okeimind.audit.verify.TrailSource.Event;
 import io.github.okeimind.audit.verify.TrailSource.Head;
 import io.github.okeimind.audit.verify.TrailSource.Leaf;
 import io.github.okeimind.ops.CapturedLogs;
+import io.github.okeimind.ops.logging.LogTestData;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -81,10 +82,10 @@ public final class VerifierLogScan {
   private void exercise() {
     canaries.put(
         "email", "canario." + UUID.randomUUID().toString().substring(0, 8) + "@example.com");
-    canaries.put("name", "Canario " + UUID.randomUUID().toString().substring(0, 8));
+    canaries.put("name", "Canario " + LogTestData.letters(4));
     canaries.put("phone", "+55 71 9" + (10_000_000 + (int) (Math.random() * 80_000_000)));
-    canaries.put("type", "canary.t" + UUID.randomUUID().toString().substring(0, 6));
-    canaries.put("actor", "canary-actor-" + UUID.randomUUID().toString().substring(0, 8));
+    canaries.put("type", "canary.t" + LogTestData.letters(3));
+    canaries.put("actor", "canary-actor-" + LogTestData.letters(4));
     canaries.put("token", "CANARIO-TOKEN-" + UUID.randomUUID());
 
     List<Consumer<MemoryAnchor>> attacks = new ArrayList<>();

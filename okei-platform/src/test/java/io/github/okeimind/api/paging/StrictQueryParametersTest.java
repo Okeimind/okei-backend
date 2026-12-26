@@ -28,7 +28,7 @@ class StrictQueryParametersTest extends PagingHttpTestBase {
 
   private static final String ITEMS = "/v1/test/paging/items";
 
-  private final String canary = "canario" + UUID.randomUUID().toString().replace("-", "");
+  private final String canary = "canario" + LogTestData.letters(16);
 
   @BeforeEach
   void fillRows() {

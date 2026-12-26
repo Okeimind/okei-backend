@@ -6,15 +6,14 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import io.github.okeimind.ops.internal.jobs.SchedulerLocks;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
-import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.List;
 import javax.sql.DataSource;
 import net.javacrumbs.shedlock.core.ClockProvider;
@@ -29,7 +28,7 @@ final class SchedulerLockLogScan {
 
   final List<String> lines = new ArrayList<>();
   final List<String> controlLines = new ArrayList<>();
-  final String canary = "canary-" + HexFormat.of().formatHex(random());
+  final String canary = "canary-" + LogTestData.letters(8);
 
   /** A hora do relógio da aplicação, que entra na configuração da trava. */
   final String instant = "03:14:15.926";
@@ -77,11 +76,5 @@ final class SchedulerLockLogScan {
       // Sem o banco, a própria trava falha depois do corte, e quem agenda a tarefa trata disso
       lines.add(e.getClass().getName());
     }
-  }
-
-  private static byte[] random() {
-    byte[] bytes = new byte[8];
-    new SecureRandom().nextBytes(bytes);
-    return bytes;
   }
 }
