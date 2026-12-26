@@ -68,7 +68,10 @@ class KeystoreLockTimeoutMeasureIT {
   /** Por partição: as chaves que as leituras repetem e as que são destruídas, uma vez cada. */
   private static final int READ_KEYS = 200;
 
-  private static final int DOOMED_KEYS = 600;
+  /** Pelo menos estas; com mais chaves a rodada demora mais, e a destruição segue o tempo todo. */
+  private static final int FEWEST_DOOMED_KEYS = 600;
+
+  private static final int MOST_DOOMED_KEYS = 20_000;
 
   /** A duração da reescrita varia muito de uma rodada para outra. */
   private static final int ROUNDS = 3;
@@ -96,7 +99,7 @@ class KeystoreLockTimeoutMeasureIT {
     KeystorePostgres keystore = KeystorePostgres.migrate(KEYSTORE);
     KeystoreLoad.fill(keystore, rows);
     KeystoreLoad.fillTombstones(keystore, rows);
-    for (List<UUID> sample : KeystoreLoad.sample(keystore, READ_KEYS + DOOMED_KEYS)) {
+    for (List<UUID> sample : KeystoreLoad.sample(keystore, READ_KEYS + doomedKeys(rows))) {
       keys.add(sample.subList(0, READ_KEYS));
       doomed.add(new ConcurrentLinkedQueue<>(sample.subList(READ_KEYS, sample.size())));
     }
@@ -174,6 +177,12 @@ class KeystoreLockTimeoutMeasureIT {
       Files.createDirectories(REPORT.getParent());
       Files.writeString(REPORT, String.join("\n", report) + "\n");
     }
+  }
+
+  /** Um décimo das chaves da partição. */
+  private static int doomedKeys(long rows) {
+    long tenth = rows / KeyRequest.PARTITIONS / 10;
+    return (int) Math.clamp(tenth, FEWEST_DOOMED_KEYS, MOST_DOOMED_KEYS);
   }
 
   /** Uma rodada da reescrita, no relógio dos pedidos, e a duração de cada partição reescrita. */
@@ -368,6 +377,7 @@ class KeystoreLockTimeoutMeasureIT {
     config.setPassword(keystore.passwordOf(role));
     config.setMaximumPoolSize(POOL_SIZE);
     config.setConnectionTimeout(2_000);
+    config.setValidationTimeout(1_000);
     config.addDataSourceProperty("options", options);
     // O cliente não corta nada aqui: o que a medição conta é o prazo do servidor.
     new PoolTimeouts(Duration.ofSeconds(2), Duration.ofSeconds(60), Duration.ofSeconds(3))

@@ -21,8 +21,14 @@ import java.util.stream.IntStream;
  * partição ela sai menor que a real. O teto dela é a duração da reescrita menos o {@code
  * lock_timeout}: a leitura que chega depois disso ainda alcança a partição solta. Quando o
  * observado cabe no limite e o teto não, a medida não decide.
+ *
+ * <p>A leitura que ficou sem conexão também é 503 para o cliente, mas a fila do pool pega todas as
+ * partições e dura mais que a trava: esse tempo não entra em janela nenhuma. Com uma só delas na
+ * rodada, a janela não sai como a que cabe.
+ *
+ * @param withoutConnection as leituras da rodada que não conseguiram uma conexão do pool
  */
-record RewriteImpact(List<Window> windows, List<SignerWait> signers) {
+record RewriteImpact(List<Window> windows, List<SignerWait> signers, long withoutConnection) {
 
   /** Um {@code Retry-After} de 1 s mais o {@code lock_timeout} de 1 s. */
   static final double LARGEST_WINDOW_SECONDS = 2;
@@ -74,14 +80,18 @@ record RewriteImpact(List<Window> windows, List<SignerWait> signers) {
               return new Window(partition, seen, Math.max(seen, ceiling));
             })
             .toList();
-    return new RewriteImpact(windows, List.copyOf(signers));
+    long withoutConnection =
+        reads.stream().filter(read -> KeyRequest.NO_CONNECTION.equals(read.failure())).count();
+    return new RewriteImpact(windows, List.copyOf(signers), withoutConnection);
   }
 
   Verdict window() {
-    return verdict(
-        Collections.max(windows.stream().map(Window::observed).toList()),
-        largestCeiling(),
-        LARGEST_WINDOW_SECONDS);
+    Verdict byLock =
+        verdict(
+            Collections.max(windows.stream().map(Window::observed).toList()),
+            largestCeiling(),
+            LARGEST_WINDOW_SECONDS);
+    return byLock == Verdict.WITHIN && withoutConnection > 0 ? Verdict.UNDECIDED : byLock;
   }
 
   /** Dois 503 seguidos pedem uma janela maior que o prazo da trava mais o {@code Retry-After}. */
@@ -151,8 +161,9 @@ record RewriteImpact(List<Window> windows, List<SignerWait> signers) {
     lines.add(
         String.format(
             Locale.ROOT,
-            "  1. janela de uma partição até %.0f s: %s",
+            "  1. janela de uma partição até %.0f s, com %d leituras sem conexão fora dela: %s",
             LARGEST_WINDOW_SECONDS,
+            withoutConnection,
             window()));
     lines.add(
         String.format(

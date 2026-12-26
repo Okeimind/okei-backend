@@ -64,7 +64,11 @@ class KeystoreRoleTimeoutsIT {
             "0 other_application statement_timeout=7min");
   }
 
-  /** O {@code ks_maintainer} não tem prazo de trava no papel: ele é da sessão da reescrita. */
+  /**
+   * Com o prazo do comando e o da transação parada, nenhuma sessão do runtime segura o horizonte de
+   * limpeza além deles, e a reescrita não copia tupla morta por causa dela. O {@code ks_maintainer}
+   * não tem prazo de trava no papel: ele é da sessão da reescrita.
+   */
   @ParameterizedTest
   @CsvSource({"ks_app, 3s, 1s, 30s", "ks_maintainer, 30s, 0, 30s"})
   void connectionOfTheRoleGetsItsTimeouts(

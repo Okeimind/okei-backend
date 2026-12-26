@@ -44,6 +44,12 @@ class KeystoreTimeoutMeasureIT {
   private static final Map<String, Double> LIMITS =
       Map.of("ks_app", 3_000.0, "ks_maintainer", 30_000.0);
 
+  /**
+   * O que a rodada tem para terminar: a trava do agendamento, de 30 min. O {@code cron} mais
+   * espaçado que a subida aceita é de 1 h, e quem cabe nela cabe nele.
+   */
+  private static final double LONGEST_ROUND_SECONDS = 1_800;
+
   /** Servidor com {@code fsync}, como o do keystore; o padrão do Testcontainers o desliga. */
   @Container
   private static final PostgreSQLContainer KEYSTORE =
@@ -86,6 +92,7 @@ class KeystoreTimeoutMeasureIT {
                 statement.statement())));
     Files.createDirectories(REPORT.getParent());
     Files.writeString(REPORT, report);
+    assertThat(seconds).as("rodada, em segundos").isLessThan(LONGEST_ROUND_SECONDS);
     assertThat(longest).containsOnlyKeys(LIMITS.keySet());
     longest.forEach((role, statement) ->
         assertThat(statement.millis())

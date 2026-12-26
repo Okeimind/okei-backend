@@ -65,6 +65,39 @@ class PoolWaitAndLoginIT extends IdempotencyTestBase {
     assertThat(after.statusCode()).isEqualTo(201);
   }
 
+  /**
+   * O banco para com a requisição no meio da transação, já com o contexto aberto e o negócio
+   * gravado: a gravação da chave de idempotência espera o prazo de resposta inteiro e vira 503.
+   */
+  @Test
+  void requestFrozenInsideItsTransactionGets503AfterTheAnswerTimeout() throws Exception {
+    TestHolds.Hold hold = holds.arm("frozen-inside");
+    CompletableFuture<HttpResponse<String>> request =
+        sendAsync(
+            "POST",
+            WIDGETS,
+            headers(
+                bearer(db.x1Key),
+                KEY,
+                UUID.randomUUID().toString(),
+                TestHolds.HEADER,
+                "frozen-inside"),
+            widget("frozen-inside"));
+    hold.awaitEntered();
+
+    try (FrozenContainers frozen = FrozenContainers.freeze(db.database().container())) {
+      long released = System.nanoTime();
+      hold.release();
+      HttpResponse<String> response = request.get(25, TimeUnit.SECONDS);
+
+      assertThat(Duration.ofNanos(System.nanoTime() - released))
+          .isBetween(Duration.ofMillis(14_500), WORST_ANSWER);
+      assertThat(response.statusCode()).isEqualTo(503);
+      assertThat(code(response)).isEqualTo("service_unavailable");
+      assertThat(response.headers().firstValue("Retry-After")).contains("1");
+    }
+  }
+
   private CompletableFuture<Duration> unavailable(String label) {
     long sent = System.nanoTime();
     return sendAsync(

@@ -78,6 +78,29 @@ class RewriteImpactTest {
     assertThat(impact(List.of(), List.of(), rewrites).window()).isEqualTo(Verdict.UNDECIDED);
   }
 
+  /** A leitura sem conexão também é 503, e o tempo dela não está em janela nenhuma. */
+  @Test
+  void readWithoutAConnectionLeavesTheWindowUndecided() {
+    KeyRequest read = new KeyRequest(3, 0, 0, KeyRequest.NO_CONNECTION);
+
+    RewriteImpact impact = impact(List.of(read), List.of(), rewrites(1));
+
+    assertThat(impact.withoutConnection()).isEqualTo(1);
+    assertThat(impact.window()).isEqualTo(Verdict.UNDECIDED);
+    assertThat(impact.daily(BETWEEN_ROUNDS)).isEqualTo(Verdict.WITHIN);
+    assertThat(impact.overall(BETWEEN_ROUNDS)).isEqualTo(Verdict.UNDECIDED);
+    assertThat(impact.lines(BETWEEN_ROUNDS))
+        .anyMatch(line -> line.contains("com 1 leituras sem conexão fora dela: a medida não"));
+  }
+
+  @Test
+  void readWithoutAConnectionDoesNotHideAPerceptibleWindow() {
+    List<KeyRequest> reads = new ArrayList<>(refusals(3, 10, 12.1));
+    reads.add(new KeyRequest(5, 0, 0, KeyRequest.NO_CONNECTION));
+
+    assertThat(impact(reads, List.of(), rewrites(3)).window()).isEqualTo(Verdict.PERCEPTIBLE);
+  }
+
   @Test
   void secondRefusalInARowIsPerceptible() {
     SignerWait once = new SignerWait(3, 0, List.of(KeyRequest.LOCK_TIMEOUT));
