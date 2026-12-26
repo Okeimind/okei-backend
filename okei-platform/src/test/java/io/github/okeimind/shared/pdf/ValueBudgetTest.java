@@ -93,6 +93,22 @@ class ValueBudgetTest {
         .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
   }
 
+  /** O objeto 300 está na tabela, e a referência a ele não soma nada que esconda o desconto. */
+  @Test
+  void theNumberOutsideTheArrayIsNotDroppedByAReferenceInside() throws IOException {
+    long memory = cost(listWith300(i -> "300 [0]"));
+    assertThat(
+            refusal(
+                listWith300(i -> "300 [0 R]"),
+                new PdfLimits(1, 20, 1_000_000, memory, 1 << 20, 1 << 20, 4, 8)))
+        .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  private static byte[] listWith300(IntFunction<String> value) {
+    String values = IntStream.range(0, COUNT).mapToObj(value).collect(Collectors.joining(" "));
+    return pdf().body().object(4, "[" + values + "]").object(300, "0").table();
+  }
+
   @Test
   void textWeighsByItsLength() throws IOException {
     double empty = perValue(i -> "()");

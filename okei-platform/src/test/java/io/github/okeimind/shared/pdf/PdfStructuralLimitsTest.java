@@ -83,6 +83,44 @@ class PdfStructuralLimitsTest {
         .isEqualTo(PdfRefusal.MALFORMED);
   }
 
+  /** O PDFBox também recusa essa largura, mas depois: o motivo seria outro, o da quantidade. */
+  @Test
+  void anEntryTooWideIsMalformedBeforeTheEntriesAreCounted() throws IOException {
+    for (String widths : new String[] {"[4 8 8]", "[8 8 8]"}) {
+      byte[] pdf =
+          pdf().body().references(4, "/W" + widths + "/Index[0 9000]/Size 9000", new byte[24]);
+      assertThat(refusal(pdf, LIMITS))
+          .as(widths)
+          .isEqualTo(widths.equals("[8 8 8]") ? PdfRefusal.MALFORMED : PdfRefusal.LIMIT_EXCEEDED);
+    }
+  }
+
+  /** Com todas as entradas livres, só a largura recusa: os objetos estão na revisão antiga. */
+  @Test
+  void aZeroWidthOffsetIsMalformedEvenWhenEveryEntryIsFree() throws IOException {
+    for (int width : new int[] {0, 1}) {
+      HostilePdfs.Writer pdf = pdf().body();
+      int previous = pdf.size();
+      pdf.tableInStream();
+      String entries = "/W[1 %d 1]/Index[9 1]/Size 10/Prev %d".formatted(width, previous);
+      assertThat(refusal(pdf.references(5, entries, new byte[width + 2]), LIMITS))
+          .as("width %d", width)
+          .isEqualTo(width == 0 ? PdfRefusal.MALFORMED : null);
+    }
+  }
+
+  /** Com todas as entradas presentes, só a conta do {@code /Index} com o {@code /Size} recusa. */
+  @Test
+  void anEntryBeyondTheSizeIsMalformedEvenWhenItIsThere() throws IOException {
+    for (int size : new int[] {5, 6}) {
+      HostilePdfs.Writer pdf = pdf().body();
+      byte[] rows = HostilePdfs.concat(pdf.rows(4, Map.of()), new byte[7]);
+      assertThat(refusal(pdf.references(4, "/W[1 4 2]/Size " + size + "/Index[0 6]", rows), LIMITS))
+          .as("size %d", size)
+          .isEqualTo(size == 5 ? PdfRefusal.MALFORMED : null);
+    }
+  }
+
   /** Com o limite de objetos frouxo, vale o tamanho do arquivo: cada entrada ocupa algum byte. */
   @Test
   void moreReferencesThanBytesInTheFileAreRefused() throws IOException {
@@ -114,6 +152,19 @@ class PdfStructuralLimitsTest {
   @Test
   void referencesOfZeroWidthAreRefusedBeforeBeingRead() throws IOException {
     assertThat(refusal(HostilePdfs.zeroWidthReferences(5), LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /** Sem conteúdo, nem a saída nem a memória, que aqui sobra, recusariam a linha do preditor. */
+  @Test
+  void aPredictorRowLongerThanAStreamMayBeIsRefused() throws IOException {
+    PdfLimits narrow = new PdfLimits(3, 40, 2_000, 1 << 20, 1_000, 50_000, 4, 8);
+    byte[] empty = HostilePdfs.deflate(new byte[0], " ", 0);
+    for (int columns : new int[] {1_000, 1_001}) {
+      String entries = "/Filter/FlateDecode/DecodeParms<</Predictor 12/Columns " + columns + ">>";
+      assertThat(refusal(pdf().body().stream(4, entries, empty).table(), narrow))
+          .as("columns %d", columns)
+          .isEqualTo(columns > 1_000 ? PdfRefusal.LIMIT_EXCEEDED : null);
+    }
   }
 
   @Test

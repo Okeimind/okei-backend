@@ -6,6 +6,7 @@ import static io.github.okeimind.shared.pdf.TestPdfs.open;
 import static io.github.okeimind.shared.pdf.TestPdfs.pdf;
 import static io.github.okeimind.shared.pdf.TestPdfs.refusal;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -279,6 +280,40 @@ class DeclaredTableTest {
       return null;
     } catch (PdfRefusedException e) {
       return e.refusal();
+    }
+  }
+
+  /** O lugar trocado tem outra versão do mesmo objeto, e nada mais no arquivo a recusaria. */
+  @Test
+  void theFinalTableDoesNotPointToAnotherCopyOfTheObject() throws Exception {
+    HostilePdfs.Writer pdf = pdf().body();
+    long decoy = pdf.size();
+    byte[] file = pdf.raw("4 0 obj\n(decoy)\nendobj\n").object(4, "(shown)").table();
+    COSObjectKey key = new COSObjectKey(4, 0);
+    for (boolean swapped : new boolean[] {false, true}) {
+      BoundedPdfParser parser =
+          new BoundedPdfParser(
+              new RandomAccessReadBuffer(file), LIMITS, IOUtils.createMemoryOnlyStreamCache());
+      Field document = BaseParser.class.getDeclaredField("document");
+      document.setAccessible(true);
+      document.set(
+          parser,
+          new COSDocument(IOUtils.createMemoryOnlyStreamCache(), parser) {
+            @Override
+            public void addXRefTable(Map<COSObjectKey, Long> table) {
+              Map<COSObjectKey, Long> changed = new HashMap<>(table);
+              changed.computeIfPresent(key, (same, place) -> swapped ? decoy : place);
+              super.addXRefTable(changed);
+            }
+          });
+      if (swapped) {
+        assertThatThrownBy(() -> parser.parse(false))
+            .isInstanceOfSatisfying(
+                PdfRefusedException.class,
+                refused -> assertThat(refused.refusal()).isEqualTo(PdfRefusal.MALFORMED));
+      } else {
+        parser.parse(false).close();
+      }
     }
   }
 

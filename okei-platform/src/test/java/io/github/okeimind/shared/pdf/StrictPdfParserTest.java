@@ -117,6 +117,17 @@ class StrictPdfParserTest {
     assertThat(refusal(pdf, LIMITS)).isNull();
   }
 
+  /** A soma do {@code /Count} fecha, e só a repetição recusa o arquivo. */
+  @Test
+  void aPageListedTwiceIsMalformedEvenWhenTheCountAddsUp() throws IOException {
+    for (String kids : new String[] {"[3 0 R]/Count 1", "[3 0 R 3 0 R]/Count 2"}) {
+      byte[] pdf = pdf().body().object(2, "<</Type/Pages/Kids" + kids + ">>").table();
+      assertThat(refusal(pdf, LIMITS))
+          .as(kids)
+          .isEqualTo(kids.endsWith("2") ? PdfRefusal.MALFORMED : null);
+    }
+  }
+
   @Test
   void aDeepPageTreeIsRefused() throws IOException {
     int deepest = LIMITS.depth();
@@ -318,6 +329,15 @@ class StrictPdfParserTest {
     assertThat(refusal(compressed("6 0 6 5 ", "[10] [20]", List.of(6), List.of()), LIMITS))
         .isEqualTo(PdfRefusal.MALFORMED);
     assertThat(refusal(compressed("6 0 6 0 ", "[10] [20]", List.of(6), List.of()), LIMITS))
+        .isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /** A conferência do índice não vê este caso: a tabela não aponta o número repetido. */
+  @Test
+  void aRepeatedNumberThatTheTableDoesNotListIsMalformed() throws IOException {
+    String body = "[10] [20] [30]";
+    assertThat(refusal(compressed("6 0 7 5 8 10 ", body, List.of(6), List.of()), LIMITS)).isNull();
+    assertThat(refusal(compressed("6 0 7 5 7 10 ", body, List.of(6), List.of()), LIMITS))
         .isEqualTo(PdfRefusal.MALFORMED);
   }
 

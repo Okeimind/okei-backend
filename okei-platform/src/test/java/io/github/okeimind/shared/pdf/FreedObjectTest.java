@@ -158,6 +158,23 @@ class FreedObjectTest {
     }
   }
 
+  /** Cada lista sozinha: juntas no mesmo dicionário, a recusa de uma esconderia a outra. */
+  @ParameterizedTest
+  @CsvSource(
+      delimiter = '|',
+      value = {
+        "/AcroForm 5 0 R|<</Fields[/ICCBased 4 0 R]>>",
+        "/Outlines<</First 5 0 R>>|<</SE[/ICCBased 4 0 R]>>"
+      })
+  void eachToleratedListIsRefusedWhereThePageUsesIt(String entry, String shared)
+      throws IOException {
+    byte[] tolerated = with(entry, "", LINK).object(5, shared).freeing(4);
+    assertThat(refusal(tolerated, LIMITS)).isNull();
+    byte[] drawn =
+        with(entry, "/Resources<</ColorSpace<</C 5 0 R>>>>", LINK).object(5, shared).freeing(4);
+    assertThat(refusal(drawn, LIMITS)).isEqualTo(PdfRefusal.HIDDEN_OBJECT);
+  }
+
   @Test
   void aSignatureThatOnlyTheStructureReachesIsRefused() throws IOException {
     byte[] pdf = with("/StructTreeRoot<</K<</Obj 4 0 R>>>>", "", "<</FT/Sig>>").freeing(4);
@@ -222,6 +239,22 @@ class FreedObjectTest {
 
     byte[] wrapped = replaced(pdf, "/XRefStm " + stream, "/XRefStm " + (stream + (1L << 32)));
     assertThat(refusal(wrapped, LIMITS)).isEqualTo(PdfRefusal.MALFORMED);
+  }
+
+  /** O número que o híbrido libera na tabela em texto continua na tabela da revisão antiga. */
+  @Test
+  void whatAHybridFileFreesMayBeInTheOlderTable() throws IOException {
+    HostilePdfs.Writer pdf = with("", "", "<<>>");
+    int first = pdf.size();
+    pdf.table();
+    int stream = pdf.size();
+    pdf.raw("5 0 obj\n<</Type/XRef/W[1 4 1]/Index[5 1]/Size 6/Length 6>>\nstream\n");
+    pdf.raw("\u0001\0\0" + (char) (stream >>> 8) + (char) (stream & 255) + "\0");
+    pdf.raw("\nendstream\nendobj\n");
+    int start = pdf.size();
+    pdf.raw("xref\n4 1\n0000000000 00001 f \ntrailer\n<</Size 6/Root 1 0 R/Prev " + first);
+    pdf.raw("/XRefStm " + stream + ">>\nstartxref\n" + start + "\n%%EOF\n");
+    assertThat(refusal(pdf.bytes(), LIMITS)).isNull();
   }
 
   private static byte[] replaced(HostilePdfs.Writer pdf, String text, String other) {

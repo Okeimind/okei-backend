@@ -327,6 +327,16 @@ class PdfDecisiveGrammarTest {
     }
   }
 
+  /** No vetor, o que sobra da palavra valeria como outro valor. */
+  @ParameterizedTest(name = "num fluxo de objetos: {0}")
+  @ValueSource(booleans = {false, true})
+  void aWordGluedToAnotherIsMalformedInAnArray(boolean packed) throws IOException {
+    assertThat(ofObject("[true null 1 -2]", packed)).isNull();
+    for (String value : List.of("[truenull]", "[nullnull]", "[true1]")) {
+      assertThat(ofObject(value, packed)).as(value).isEqualTo(PdfRefusal.MALFORMED);
+    }
+  }
+
   /** No fluxo, cada leitor acha o objeto pela posição, e o que sobra depois dele não conta. */
   @Test
   void whatFollowsAnObjectMattersOnlyInTheBody() throws IOException {
@@ -358,5 +368,13 @@ class PdfDecisiveGrammarTest {
     assertThat(ofObject("[".repeat(depth - 1) + "]".repeat(depth - 1), false)).isNull();
     assertThat(ofObject("[".repeat(depth + 1) + "]".repeat(depth + 1), false))
         .isEqualTo(PdfRefusal.LIMIT_EXCEEDED);
+  }
+
+  /** O dicionário do fim do arquivo passa por esta leitura antes de chegar ao PDFBox. */
+  @Test
+  void aTrailerNestedTooDeepIsRefusedBeforeTheStackEnds() throws IOException {
+    int levels = 100_000;
+    String deep = "/A" + "[".repeat(levels) + "]".repeat(levels) + "/Root 1 0 R";
+    requireTail(PdfRefusal.LIMIT_EXCEEDED, "/Root 1 0 R", deep);
   }
 }
