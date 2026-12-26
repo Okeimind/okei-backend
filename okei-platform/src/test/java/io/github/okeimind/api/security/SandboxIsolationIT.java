@@ -337,7 +337,7 @@ class SandboxIsolationIT extends ApiTestBase {
             f.xOrgKey.keyId());
     String log = String.join("\n", lines);
     for (String value : values) {
-      assertThat(log).doesNotContain(value);
+      assertThat(log).doesNotContain(LogTestData.loggedForms(value));
     }
     MeterRegistry registry = meters.getIfAvailable();
     if (registry != null) {

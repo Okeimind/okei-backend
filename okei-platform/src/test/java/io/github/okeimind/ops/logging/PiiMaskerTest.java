@@ -476,6 +476,36 @@ class PiiMaskerTest {
   }
 
   /**
+   * O identificador hexadecimal que os testes sorteiam e procuram no log também sai da máscara como
+   * entrou: dígito e letra alternados, por construção.
+   */
+  @Test
+  void hexOfTheLogScansIsNeverHiddenByTheMask() {
+    Stream.generate(() -> LogTestData.hexKeptByTheMask(16))
+        .limit(200)
+        .forEach(hex -> {
+          assertThat(hex).matches("([0-9][a-f]){16}");
+          for (String prefix : List.of("", "key_id=", "ak_live_", "\\x", "+55 71 ")) {
+            assertThat(PiiMasker.mask(prefix + hex)).isEqualTo(prefix + hex);
+          }
+        });
+    assertThat(LogTestData.credentialSecret()).matches("([0-9][a-f]){32}");
+  }
+
+  /** O valor que a máscara altera é procurado também na forma que o log teria. */
+  @Test
+  void loggedFormsFindTheValueThatTheMaskHides() {
+    String hash = "ab64142900cdc6707c";
+    String line = PiiMasker.mask("refused with " + hash + ", 5 rows");
+
+    assertThat(line).doesNotContain(hash);
+    assertThat(LogTestData.loggedForms(hash))
+        .containsExactly(hash, "ab******00cdc6707c")
+        .anyMatch(line::contains);
+    assertThat(LogTestData.loggedForms("abcdef")).containsExactly("abcdef");
+  }
+
+  /**
    * Domínio com dezenas de milhares de rótulos: a busca de e-mail não estoura a pilha e o e-mail
    * sai mascarado. Uma repetição de grupo no domínio faria o {@code java.util.regex} recursar uma
    * vez por rótulo.

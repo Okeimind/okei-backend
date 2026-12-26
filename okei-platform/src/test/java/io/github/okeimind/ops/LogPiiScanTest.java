@@ -220,8 +220,7 @@ class LogPiiScanTest {
           "invalid-cookie",
           "GET",
           "/test/log-scan/otp?code=" + otp,
-          // O Tomcat grava o cookie inválido inteiro: o token vem antes do segredo porque o
-          // segredo em hexadecimal pode ter 8 dígitos seguidos, que a máscara de número esconde.
+          // O Tomcat grava o cookie inválido inteiro.
           Map.of("Cookie", "sid=" + token + "." + secret + "\"x; code=" + otp),
           null);
       call(

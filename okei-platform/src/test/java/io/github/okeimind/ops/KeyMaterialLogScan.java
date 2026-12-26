@@ -1,5 +1,6 @@
 package io.github.okeimind.ops;
 
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.privacy.InMemoryKms;
 import io.github.okeimind.privacy.InMemorySignerKeyRepository;
 import io.github.okeimind.privacy.KeyEnvironment;
@@ -168,10 +169,11 @@ final class KeyMaterialLogScan {
 
   private void canary(String name, byte[] bytes) {
     Set<String> forms = canaries.computeIfAbsent(name, n -> new LinkedHashSet<>());
-    forms.add(HexFormat.of().formatHex(bytes));
-    forms.add(HexFormat.of().withUpperCase().formatHex(bytes));
-    forms.add(Base64.getEncoder().encodeToString(bytes));
-    forms.add(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes));
+    forms.addAll(LogTestData.loggedForms(HexFormat.of().formatHex(bytes)));
+    forms.addAll(LogTestData.loggedForms(HexFormat.of().withUpperCase().formatHex(bytes)));
+    forms.addAll(LogTestData.loggedForms(Base64.getEncoder().encodeToString(bytes)));
+    forms.addAll(
+        LogTestData.loggedForms(Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)));
     forms.add(Arrays.toString(bytes));
   }
 

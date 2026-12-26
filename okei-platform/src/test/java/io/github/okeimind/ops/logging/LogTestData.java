@@ -3,6 +3,9 @@ package io.github.okeimind.ops.logging;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.HexFormat;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
 
 /** Valores sensíveis de teste, gerados a cada execução. Nenhum valor fixo vai para o código. */
 public final class LogTestData {
@@ -18,11 +21,32 @@ public final class LogTestData {
     return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
   }
 
-  /** Segredo de credencial: 256 bits aleatórios em hexadecimal. */
+  /** Segredo de credencial: 64 caracteres hexadecimais, que a máscara do log não toca. */
   public static String credentialSecret() {
-    byte[] bytes = new byte[32];
-    RANDOM.nextBytes(bytes);
-    return HexFormat.of().formatHex(bytes);
+    return hexKeptByTheMask(32);
+  }
+
+  /**
+   * Hexadecimal válido de {@code bytes} bytes, com um dígito e uma letra de a a f em cada byte,
+   * para o identificador ou segredo que o teste sorteia e depois procura no log. Sem dois dígitos
+   * seguidos, a máscara nunca o esconde.
+   */
+  public static String hexKeptByTheMask(int bytes) {
+    StringBuilder text = new StringBuilder(2 * bytes);
+    for (int i = 0; i < bytes; i++) {
+      text.append((char) ('0' + RANDOM.nextInt(10))).append((char) ('a' + RANDOM.nextInt(6)));
+    }
+    return text.toString();
+  }
+
+  /**
+   * O valor e a forma dele depois da máscara, nessa ordem e sem repetição. Vale para o valor que o
+   * teste não escolhe, como o hexadecimal de uma chave ou de um hash: com oito dígitos seguidos, um
+   * vazamento sai mascarado no log e a busca só pelo valor cru não o acha. A forma mascarada supõe
+   * que o vizinho do valor na linha não seja dígito.
+   */
+  public static Set<String> loggedForms(String value) {
+    return new LinkedHashSet<>(List.of(value, PiiMasker.mask(value)));
   }
 
   /**

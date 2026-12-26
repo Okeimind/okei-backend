@@ -290,8 +290,8 @@ final class EnvelopeWriteLogScan {
 
   private void canary(String name, byte[] bytes) {
     Set<String> forms = canaries.computeIfAbsent(name, n -> new LinkedHashSet<>());
-    forms.add(HexFormat.of().formatHex(bytes));
-    forms.add(Base64.getEncoder().encodeToString(bytes));
+    forms.addAll(LogTestData.loggedForms(HexFormat.of().formatHex(bytes)));
+    forms.addAll(LogTestData.loggedForms(Base64.getEncoder().encodeToString(bytes)));
     String text = new String(bytes, StandardCharsets.ISO_8859_1).replaceAll("[^ -~]", "");
     if (text.length() >= 12) {
       forms.add(text);
