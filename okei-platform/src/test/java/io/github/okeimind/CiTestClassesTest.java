@@ -240,18 +240,26 @@ class CiTestClassesTest {
    * aprovação que o README pede. Nenhuma das que falam com o Compose pode entrar.
    */
   @Test
-  void theListOfAllowedSkipsHasOnlyTheKnownCase() throws IOException {
+  void theListOfAllowedSkipsHasOnlyTheKnownCases() throws IOException {
     List<String> lines =
         Files.readAllLines(ROOT.resolve("scripts/ci-allowed-skips.txt")).stream()
             .filter(line -> !line.isBlank() && !line.startsWith("#"))
             .toList();
 
     assertThat(lines)
-        .singleElement()
-        .asString()
-        .startsWith(
-            "io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT#theConfiguredProvider ")
-        .contains("okei.probe.s3.*");
+        .satisfiesExactlyInAnyOrder(
+            line ->
+                assertThat(line)
+                    .startsWith(
+                        "io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT"
+                            + "#theConfiguredProvider ")
+                    .contains("okei.probe.s3.*"),
+            line ->
+                assertThat(line)
+                    .startsWith(
+                        "io.github.okeimind.shared.pdf.gate.DifferentialCorpusIT"
+                            + "#theAdmissionAndTheLaterUseAgreeAndEveryRefusalHasADecision ")
+                    .contains("okei.pdf.corpus"));
     assertThat(lines)
         .noneMatch(line -> CiWorkflowTest.COMPOSE_CLASSES.stream().anyMatch(line::contains));
   }

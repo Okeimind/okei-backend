@@ -76,6 +76,7 @@ class ApiRoleRegistrationTest {
     @DynamicPropertySource
     static void keystoreAndKeys(DynamicPropertyRegistry registry) {
       ProfilesHealthTest.registerKeystore(registry);
+      ProfilesHealthTest.registerPdfGate(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
       registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
@@ -114,6 +115,7 @@ class ApiRoleRegistrationTest {
     static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       ProfilesHealthTest.registerTsa(registry);
       ProfilesHealthTest.registerKeystore(registry);
+      ProfilesHealthTest.registerPdfGate(registry);
     }
   }
 
@@ -122,6 +124,11 @@ class ApiRoleRegistrationTest {
   class Validator extends RoleContext {
     Validator() {
       super("validator");
+    }
+
+    @DynamicPropertySource
+    static void pdfGate(DynamicPropertyRegistry registry) {
+      ProfilesHealthTest.registerPdfGate(registry);
     }
   }
 

@@ -14,6 +14,7 @@ import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.TimestampEnvironment;
 import io.github.okeimind.shared.TimestampException;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.math.BigInteger;
 import java.net.URI;
 import java.net.URLEncoder;
@@ -61,6 +62,7 @@ class TimestampLogScanTest {
   static void cursorKey(DynamicPropertyRegistry registry) {
     registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
     registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
+    TestPdfGate.register((name, value) -> registry.add(name, () -> value));
   }
 
   private static final MutableClock CLOCK = new MutableClock(TsaTestPki.START, ZoneOffset.UTC);

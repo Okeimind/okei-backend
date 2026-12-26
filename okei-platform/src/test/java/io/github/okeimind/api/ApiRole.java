@@ -2,6 +2,7 @@ package io.github.okeimind.api;
 
 import io.github.okeimind.api.paging.TestCursorKeys;
 import io.github.okeimind.privacy.KeystoreTestSupport;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.lang.annotation.Documented;
 import java.lang.annotation.ElementType;
 import java.lang.annotation.Inherited;
@@ -32,7 +33,7 @@ import org.springframework.test.context.ContextConfiguration;
 @ContextConfiguration(initializers = ApiRole.Initializer.class)
 public @interface ApiRole {
 
-  /** Keystore sem uso, KMS em memória e as chaves de HMAC da API. */
+  /** Keystore sem uso, KMS em memória, as chaves de HMAC da API e a porta do PDF. */
   final class Initializer implements ApplicationContextInitializer<ConfigurableApplicationContext> {
 
     @Override
@@ -44,6 +45,7 @@ public @interface ApiRole {
       }
       properties.put(HmacKeys.CURSOR_KEY, TestCursorKeys.generated());
       properties.put(HmacKeys.BUCKET_KEY, TestCursorKeys.generated());
+      TestPdfGate.register(properties::put);
       context
           .getEnvironment()
           .getPropertySources()

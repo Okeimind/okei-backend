@@ -31,6 +31,7 @@ import io.github.okeimind.shared.outbound.OutboundClients;
 import io.github.okeimind.shared.outbound.OutboundHttp;
 import io.github.okeimind.shared.outbound.OutboundProperties;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import io.github.okeimind.tenancy.Organizations;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
@@ -100,6 +101,7 @@ class ProfilesHealthTest {
     @DynamicPropertySource
     static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
+      registerPdfGate(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
       registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
@@ -143,6 +145,7 @@ class ProfilesHealthTest {
     static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       registerTsa(registry);
       registerKeystore(registry);
+      registerPdfGate(registry);
     }
   }
 
@@ -166,6 +169,11 @@ class ProfilesHealthTest {
       int equals = property.indexOf('=');
       registry.add(property.substring(0, equals), () -> property.substring(equals + 1));
     }
+  }
+
+  /** A porta do PDF, obrigatória nos papéis api, seal e validator. */
+  static void registerPdfGate(DynamicPropertyRegistry registry) {
+    TestPdfGate.register((name, value) -> registry.add(name, () -> value));
   }
 
   /**
@@ -196,6 +204,7 @@ class ProfilesHealthTest {
         .initializers(TestOutbound.fixedLookup())
         .properties(TestCursorKeys.property())
         .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
+        .properties(TestPdfGate.properties())
         .properties(
             "okei.tsa.production.url=https://" + TestOutbound.PUBLIC_HOST + "/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());
@@ -337,6 +346,7 @@ class ProfilesHealthTest {
     /** Com a WORM do provedor configurada, o validator continua sem a porta e com o health UP. */
     @DynamicPropertySource
     static void wormProvider(DynamicPropertyRegistry registry) {
+      registerPdfGate(registry);
       registry.add("okei.worm.provider.endpoint", () -> "https://203.0.113.10");
       registry.add("okei.worm.provider.region", () -> "us-east-1");
       registry.add("okei.worm.provider.access-key", () -> "unused");

@@ -42,6 +42,10 @@ logging:
     # Abaixo de INFO, o cliente SMTP registra a conversa inteira com o servidor: o endereço do
     # destinatário e o texto da mensagem, com o código de uso único.
     org.eclipse.angus.mail: WARN
+    # O PDFBox cita trechos do arquivo do cliente nos avisos e nos erros. O motivo da recusa sai
+    # pelo código do resultado, sem texto dele.
+    org.apache.pdfbox: "OFF"
+    org.apache.fontbox: "OFF"
     # Em TRACE, o driver do PostgreSQL registra o valor de cada parâmetro dos comandos.
     org.postgresql: WARN
     # Em DEBUG, o Spring Security registra o caminho e a query string de cada requisição, por onde

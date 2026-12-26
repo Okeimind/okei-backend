@@ -14,6 +14,7 @@ import io.github.okeimind.notifications.internal.NotificationsAutoConfiguration;
 import io.github.okeimind.shared.LocalAdapter;
 import io.github.okeimind.shared.LocalEnvironmentGuard;
 import io.github.okeimind.shared.UuidV7Generator;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.List;
@@ -446,6 +447,7 @@ class SinkAdapterGuardTest {
   private static SpringApplicationBuilder application() {
     return new SpringApplicationBuilder(OkeiApplication.class)
         .web(WebApplicationType.NONE)
+        .properties(TestPdfGate.properties())
         .profiles("validator");
   }
 }
