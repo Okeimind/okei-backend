@@ -23,6 +23,7 @@ import org.flywaydb.core.api.configuration.FluentConfiguration;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.boot.autoconfigure.AutoConfigurations;
 import org.springframework.boot.convert.ApplicationConversionService;
 import org.springframework.boot.flyway.autoconfigure.FlywayConfigurationCustomizer;
@@ -89,6 +90,20 @@ class DatabaseTimeoutsConfigTest {
 
           assertThat(pools.keySet()).containsExactlyInAnyOrder(names.split("\\|"));
           pools.forEach((name, pool) -> expected(role, name).matches(pool));
+        });
+  }
+
+  /** A conferência faz parte da subida: com um prazo desligado, o papel não sobe. */
+  @ParameterizedTest
+  @ValueSource(strings = {"api", "worker", "seal", "validator", "ops"})
+  void roleWithATimeoutTurnedOffDoesNotStart(String role) {
+    process(role)
+        .withPropertyValues("spring.datasource.hikari.data-source-properties.loginTimeout=0")
+        .run(context -> {
+          assertThat(context).hasFailed();
+          assertThat(context.getStartupFailure())
+              .isInstanceOf(DatabaseTimeoutsRefusedException.class)
+              .hasMessageContaining("loginTimeout");
         });
   }
 

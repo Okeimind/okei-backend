@@ -279,6 +279,16 @@ class MainTriggerGuardTest {
             Stream.generate(() -> round).limit(4).flatMap(List::stream).toList());
   }
 
+  /** O servidor corta as consultas do papel do worker em 30 s: a daqui desiste antes. */
+  @Test
+  void eachQueryGivesUpBeforeTheServerEndsIt() throws SQLException {
+    verify();
+
+    assertThat(catalog.queryTimeouts)
+        .hasSize(4)
+        .allSatisfy(seconds -> assertThat(seconds).isPositive().isLessThan(30));
+  }
+
   /** Só o catálogo, com o esquema em cada tabela e em cada comparação. */
   @Test
   void theStatementsReadOnlyTheCatalogWithQualifiedNames() throws SQLException {

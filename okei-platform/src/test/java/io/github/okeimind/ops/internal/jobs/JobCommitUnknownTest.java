@@ -45,6 +45,8 @@ import org.springframework.jdbc.datasource.AbstractDataSource;
 import org.springframework.jdbc.support.JdbcTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionCallback;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -155,6 +157,19 @@ class JobCommitUnknownTest {
     verify(store).fail(any(), any(), eq(IllegalStateException.class.getName()));
   }
 
+  /** O {@code COMMIT} foi confirmado: a conexão que cai depois dele não o torna desconhecido. */
+  @Test
+  void connectionLostAfterAConfirmedCommitIsRecordedAsAFailure() {
+    SingleHandler handler = new SingleHandler();
+    handler.failureAfterCommit =
+        new IllegalStateException(new SQLException("lost " + canary, "08006"));
+
+    runner(handler).runOnce(TYPE);
+
+    assertThat(steps).containsExactly("open", "handle", "commit", "open", "commit");
+    verify(store).fail(any(), any(), eq(IllegalStateException.class.getName()));
+  }
+
   /**
    * Depois da falha no {@code COMMIT}, o Spring só pede o {@code ROLLBACK} quando traduz o estado
    * do erro. O que importa é se alguém abre outra transação.
@@ -195,6 +210,7 @@ class JobCommitUnknownTest {
 
   private final class SingleHandler implements JobHandler {
     private @Nullable RuntimeException failure;
+    private @Nullable RuntimeException failureAfterCommit;
 
     @Override
     public String type() {
@@ -206,6 +222,16 @@ class JobCommitUnknownTest {
       steps.add("handle");
       if (failure != null) {
         throw failure;
+      }
+      RuntimeException late = failureAfterCommit;
+      if (late != null) {
+        TransactionSynchronizationManager.registerSynchronization(
+            new TransactionSynchronization() {
+              @Override
+              public void afterCommit() {
+                throw late;
+              }
+            });
       }
     }
   }

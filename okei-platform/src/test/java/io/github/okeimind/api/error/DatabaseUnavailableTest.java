@@ -34,6 +34,9 @@ class DatabaseUnavailableTest {
     return Stream.of(
         new CannotCreateTransactionException(
             "x", new SQLTransientConnectionException("timed out " + ADDRESS)),
+        // A espera vencida do pool leva o estado da última tentativa de abrir conexão.
+        new CannotCreateTransactionException(
+            "x", new SQLTransientConnectionException("timed out " + ADDRESS, "53300")),
         new DataAccessResourceFailureException("x", new SQLException(ADDRESS, "08006")),
         new DataAccessResourceFailureException("x", new SQLException(ADDRESS, "08001")),
         new DataAccessResourceFailureException("x", new SQLException(ADDRESS, "57P01")),
