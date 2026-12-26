@@ -178,6 +178,8 @@ O valor é atrasado:
 - a leitura mostra o último uso com atraso de até um intervalo, no máximo 15 minutos pela configuração, e nulo antes da primeira gravação;
 - a queda de uma instância sem desligamento ordenado perde o que ela anotou desde a última gravação;
 - com a linha presa por outra transação, a gravação não espera: fica para a rodada seguinte, e o atraso cresce um intervalo;
+- com a tabela travada, como numa migração, a gravação desiste em 1 segundo e também fica para a rodada seguinte;
+- com o banco congelado, esse segundo não vale, porque o pedido de cancelamento também fica sem resposta. A gravação em curso só volta nos 15 segundos do prazo de resposta do pool, e a rodada para na credencial seguinte, que passa até 3 segundos sem conseguir conexão. No pior caso são uns 18 segundos, uma conta sobre os prazos de `docs/dev/prazos-do-banco.md`, sem medida. A requisição não espera a rodada, e o instante que não foi gravado volta ao pendente;
 - o desligamento ordenado espera a última gravação por até 5 segundos, depois de o servidor web parar.
 
 O contador `okei.iam.last_used.writes` tem só o rótulo `result`: `written`, `postponed` (a gravação falhou e volta na rodada seguinte) e `missing` (o escopo não enxerga a credencial, o que não deve acontecer e sai também no log, sem identificador).

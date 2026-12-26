@@ -64,6 +64,12 @@ class CredentialLastUsedIT {
   /** Trava de teste, não critério de desempenho. */
   private static final Duration LIMIT = Duration.ofSeconds(120);
 
+  /**
+   * Entre o prazo de 1 s da gravação e os 10 s que o papel tem no servidor: acima dele, quem cortou
+   * a espera foi o servidor.
+   */
+  private static final Duration BEFORE_THE_SERVER = Duration.ofSeconds(5);
+
   private static final int THREADS = 64;
   private static final int CREDENTIALS = 8;
   private static final int PER_THREAD = 8_192;
@@ -235,7 +241,10 @@ class CredentialLastUsedIT {
     assertThat(writes("written")).isEqualTo(2);
   }
 
-  /** A trava da tabela, como a de uma migração, não passa pelo {@code NOWAIT}: o teto a corta. */
+  /**
+   * A trava da tabela, como a de uma migração, não passa pelo {@code NOWAIT}. Quem corta a espera é
+   * o teto da gravação, antes do prazo do servidor, que também a adiaria.
+   */
   @Test
   void aLockedTablePostponesTheWrite() throws Exception {
     LastUsedAccumulator instance = instance();
@@ -246,9 +255,12 @@ class CredentialLastUsedIT {
       migration.setAutoCommit(false);
       statement.execute("LOCK TABLE public.api_credential IN ACCESS EXCLUSIVE MODE");
 
+      long start = System.nanoTime();
       thread.submit(instance::flush).get(LIMIT.toSeconds(), TimeUnit.SECONDS);
+      Duration waited = Duration.ofNanos(System.nanoTime() - start);
 
       assertThat(writes("postponed")).isEqualTo(1);
+      assertThat(waited).isLessThan(BEFORE_THE_SERVER);
       migration.rollback();
     } finally {
       thread.shutdownNow();
