@@ -55,6 +55,15 @@ class CiDocsTest {
   }
 
   @Test
+  void readmeSaysWhereTheListOfTermsIsMandatory() throws IOException {
+    assertThat(section("README.md", "CI"))
+        .contains("O segredo é obrigatório no repositório original")
+        .contains("o job falha se ele estiver ausente, vazio ou só com comentários")
+        .contains("No pull request que vem de um fork, e dentro de um fork")
+        .contains("ali o job avisa, pula essa varredura e termina verde");
+  }
+
+  @Test
   void outboxGuideSaysWhereEachVolumeRuns() throws IOException {
     assertThat(section("docs/dev/outbox.md", "Testes"))
         .contains("`outbox-stress`", "200.000", "5.000")

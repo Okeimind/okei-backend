@@ -41,15 +41,27 @@ jobs:
       # A lista vem do segredo OKEI_FORBIDDEN_TERMS, um termo por linha, e vai
       # para um arquivo temporário do runner. O script só imprime o commit ou o
       # arquivo, o campo e o número de linhas, nunca o termo.
+      # Segredo sem nenhum termo reprova, porque a varredura não teria o que
+      # procurar. Só avisa onde o GitHub não o entrega: em outro repositório,
+      # como um fork, e no pull request que vem de um. O nome do repositório é
+      # literal: comparado com ele mesmo, um fork também seria o original.
       - name: Varrer árvore, histórico, metadados e refs
         env:
           OKEI_FORBIDDEN_TERMS: ${{ secrets.OKEI_FORBIDDEN_TERMS }}
+          SECRET_REQUIRED: >-
+            ${{ github.repository == 'Okeimind/okei-backend'
+            && (github.event_name != 'pull_request'
+            || github.event.pull_request.head.repo.full_name == github.repository) }}
         run: |
-          if [ -z "${OKEI_FORBIDDEN_TERMS}" ]; then
-            echo "::warning::Segredo OKEI_FORBIDDEN_TERMS ausente. Varredura de termos proibidos pulada."
-            exit 0
+          if ! grep -qvE '^[[:space:]]*(#|$)' <<< "$OKEI_FORBIDDEN_TERMS"; then
+            if [ "$SECRET_REQUIRED" = false ]; then
+              echo "::warning::Segredo OKEI_FORBIDDEN_TERMS indisponível neste fork. Varredura de termos proibidos pulada."
+              exit 0
+            fi
+            echo "::error::Segredo OKEI_FORBIDDEN_TERMS ausente ou sem nenhum termo. A varredura de termos proibidos não rodou."
+            exit 1
           fi
           list="$(mktemp "$RUNNER_TEMP/termos.XXXXXX")"
           trap 'rm -f "$list"' EXIT
-          printf '%s\n' "${OKEI_FORBIDDEN_TERMS}" > "$list"
+          printf '%s\n' "$OKEI_FORBIDDEN_TERMS" > "$list"
           ./scripts/scan-forbidden-terms.sh "$list"
