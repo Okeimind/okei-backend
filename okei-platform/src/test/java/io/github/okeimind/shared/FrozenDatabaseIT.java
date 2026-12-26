@@ -51,7 +51,19 @@ class FrozenDatabaseIT {
   /** Folga da máquina sobre cada prazo. */
   private static final Duration MARGIN = Duration.ofSeconds(4);
 
-  private record Limits(Duration answer, Duration login) {}
+  /**
+   * O que o driver espera pela resposta ao pedido de TLS. Depois disso ele tenta sem TLS, com o que
+   * sobrou do prazo do TCP. Num pool com 5 s de TCP não sobra quase nada: conforme essa tentativa
+   * abre ou não, a abertura acaba no prazo de login ou já aqui.
+   */
+  private static final Duration TLS_ANSWER = Duration.ofSeconds(5);
+
+  private record Limits(Duration answer, Duration login) {
+
+    Duration shortestOpening() {
+      return login.compareTo(TLS_ANSWER) < 0 ? login : TLS_ANSWER;
+    }
+  }
 
   private static final Map<String, Limits> LIMITS =
       Map.of(
@@ -128,7 +140,7 @@ class FrozenDatabaseIT {
           Limits limits = LIMITS.get(name);
           assertThat(openings.get(name).get(110, TimeUnit.SECONDS))
               .as("abertura no pool " + name)
-              .isBetween(limits.login().minusMillis(500), limits.login().plus(MARGIN));
+              .isBetween(limits.shortestOpening().minusMillis(500), limits.login().plus(MARGIN));
           assertThat(calls.get(name).get(110, TimeUnit.SECONDS))
               .as("chamada no pool " + name)
               .isBetween(limits.answer().minusMillis(500), limits.answer().plus(MARGIN));
