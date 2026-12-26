@@ -8,6 +8,7 @@ import io.github.okeimind.api.internal.ratelimit.KeyCoalescer;
 import io.github.okeimind.api.internal.ratelimit.LimiterDataSource;
 import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.IpFailures;
 import io.github.okeimind.api.ratelimit.AddressRateLimitProperties.KeyIdFailures;
+import io.github.okeimind.shared.PoolTimeouts;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import jakarta.servlet.DispatcherType;
@@ -74,7 +75,11 @@ public class RateLimitConfiguration {
             properties.poolSize(),
             properties.poolMinimumIdle(),
             properties.lockTimeout(),
-            properties.statementTimeout());
+            properties.statementTimeout(),
+            new PoolTimeouts(
+                properties.connectTimeout(),
+                properties.socketTimeout(),
+                properties.loginTimeout()));
     KeyCoalescer coalescer =
         new KeyCoalescer(
             BucketStateRepository.postgres(pool, clock, properties.storeTimeout()),
@@ -121,13 +126,21 @@ public class RateLimitConfiguration {
       Clock clock) {
     return new PublicRouteRateLimiter(
         addresses,
-        routeClass ->
-            new AddressLimiter(
-                keys,
-                BucketClass.of(routeClass),
-                properties.policyOf(routeClass),
-                limiters.of(BucketClass.of(routeClass), properties.localMaxKeysOf(routeClass)),
-                store.newAddressCeilings(properties.maxNewBucketsPerMinuteOf(routeClass), clock)));
+        routeClass -> {
+          BucketClass bucketClass = BucketClass.of(routeClass);
+          PerMinutePolicy policy = properties.policyOf(routeClass);
+          return new AddressLimiter(
+              keys,
+              bucketClass,
+              policy,
+              limiters.of(bucketClass, properties.localMaxKeysOf(routeClass)),
+              store.newAddressCeilings(properties.maxNewBucketsPerMinuteOf(routeClass), clock),
+              limiters.prefixes(
+                  keys,
+                  bucketClass,
+                  policy.times(properties.prefixBucketFactor()),
+                  properties.prefixBucketMaxKeysOf(routeClass)));
+        });
   }
 
   @Bean
@@ -140,6 +153,7 @@ public class RateLimitConfiguration {
       Clock clock) {
     IpFailures perIp = properties.authFailures().perIp();
     KeyIdFailures perKeyId = properties.authFailures().perKeyId();
+    PerMinutePolicy ipPolicy = new PerMinutePolicy(perIp.perMinute());
     PerMinutePolicy keyIdPolicy = new PerMinutePolicy(perKeyId.perMinute());
     return new AuthFailureLimiter(
         keys,
@@ -147,9 +161,14 @@ public class RateLimitConfiguration {
         new AddressLimiter(
             keys,
             BucketClass.AUTH_FAILURE_IP,
-            new PerMinutePolicy(perIp.perMinute()),
+            ipPolicy,
             limiters.of(BucketClass.AUTH_FAILURE_IP, perIp.localMaxKeys()),
-            store.newAddressCeilings(perIp.maxNewBucketsPerMinute(), clock)),
+            store.newAddressCeilings(perIp.maxNewBucketsPerMinute(), clock),
+            limiters.prefixes(
+                keys,
+                BucketClass.AUTH_FAILURE_IP,
+                ipPolicy.times(properties.prefixBucketFactor()),
+                perIp.prefixBucketMaxKeys())),
         limiters.of(
             BucketClass.AUTH_FAILURE_KEY_ID,
             perKeyId.localMaxKeys(),

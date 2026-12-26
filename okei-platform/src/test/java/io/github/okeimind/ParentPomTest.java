@@ -178,6 +178,18 @@ class ParentPomTest {
   }
 
   @Test
+  void enforcerBansADependencyDeclaredTwice() throws Exception {
+    assertThat(
+            texts(
+                parse(root.resolve("pom.xml")),
+                "/*[local-name()='project']/*[local-name()='build']/*[local-name()='plugins']"
+                    + "/*[local-name()='plugin']"
+                    + "[*[local-name()='artifactId']='maven-enforcer-plugin']"
+                    + "//*[local-name()='banDuplicatePomDependencyVersions']"))
+        .hasSize(1);
+  }
+
+  @Test
   void enforcerBansIncompatibleLicenseArtifacts() throws Exception {
     assertThat(enforcerExcludes("ban-incompatible-licenses"))
         .containsExactlyInAnyOrder(

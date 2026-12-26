@@ -105,18 +105,20 @@ jobs:
           git log -p -U0 $log_opts > /dev/null
           gitleaks git --redact --no-banner --verbose --log-opts="$log_opts" .
 
-      # O estresse do outbox roda no job outbox-stress. A exclusão fica só aqui: o verify local
-      # continua rodando todas as classes.
+      # O estresse do outbox roda no job outbox-stress, e as classes que falam com o Compose, no
+      # local-environment. A exclusão fica só aqui: o verify local continua rodando todas.
       # O contrato da API é comparado com o do commit que o job contract-baseline escolheu.
       - name: Build com checagem de licença
         run: >-
           ./mvnw -B -Plicense-check verify
-          '-Dfailsafe.excludes=**/OutboxConcurrencyIT.java'
+          '-Dfailsafe.excludes=**/OutboxConcurrencyIT.java,**/LocalEnvironmentIT.java,**/TsaOutboundIT.java,**/NotificationIT.java,**/SinkEnvironmentIT.java,**/EnvironmentStorageIT.java'
           '-Dokei.contract.baseline-ref=${{ needs.contract-baseline.outputs.commit }}'
 
       # O Maven termina em sucesso mesmo quando algo pula os *IT.
       - name: Conferir que os testes de integração rodaram
-        run: ./scripts/check-it-reports.sh --except OutboxConcurrencyIT
+        run: >-
+          ./scripts/check-it-reports.sh --except
+          OutboxConcurrencyIT,LocalEnvironmentIT,TsaOutboundIT,NotificationIT,SinkEnvironmentIT,EnvironmentStorageIT
 
       # O invoker não mostra no job o log dos projetos-isca, só o caminho do build.log.
       - name: Publicar o log dos projetos-isca quando falhar
@@ -182,6 +184,63 @@ jobs:
       - name: Conferir que o estresse rodou
         run: ./scripts/check-it-reports.sh --only OutboxConcurrencyIT
 
+  # Os testes que falam com o Compose. Entre eles está a única prova de que a URL pré-assinada do
+  # sandbox não grava no bucket de produção. Em paralelo ao build e em todo evento, sem condição.
+  # As senhas e as chaves são sorteadas aqui, a cada execução.
+  local-environment:
+    name: Testes com o Compose
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Temurin 25
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      # Só restaura: quem salva o cache é o build.
+      - name: Restaurar o cache do Maven
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.m2/wrapper/dists
+          key: maven-${{ runner.os }}-${{ hashFiles('**/pom.xml', '.mvn/wrapper/maven-wrapper.properties') }}
+          restore-keys: maven-${{ runner.os }}-
+
+      # A PKI grava a porta da LCR que o dev-ports.sh escolheu, então vem por último.
+      - name: Gerar as credenciais, as portas e a PKI de teste
+        run: |
+          ./scripts/dev-credentials.sh
+          ./scripts/dev-ports.sh
+          ./scripts/dev-pki.sh
+
+      - name: Subir o Compose
+        run: docker compose --env-file .okei-local/ports.env up -d --wait
+
+      # Sem a propriedade, a falta de um serviço pularia os testes com o Maven em sucesso.
+      - name: Testes com o Compose
+        run: >-
+          ./mvnw -B -pl okei-platform -am verify -DskipTests -DskipITs=false
+          -Dit.test=LocalEnvironmentIT,TsaOutboundIT,NotificationIT,SinkEnvironmentIT,EnvironmentStorageIT
+          -Dokei.local.required=true
+
+      - name: Conferir que os testes e a prova do isolamento rodaram
+        run: >-
+          ./scripts/check-it-reports.sh --only
+          LocalEnvironmentIT,TsaOutboundIT,NotificationIT,SinkEnvironmentIT,EnvironmentStorageIT
+          --require-case
+          EnvironmentStorageIT#sandboxPresignedPutWritesOnlyInTheSandboxBucketAndRefusesAnotherPathOrBucket
+
+      - name: Derrubar o Compose
+        if: always()
+        run: docker compose --env-file .okei-local/ports.env down -v
+
   jdk21-rejected:
     name: Build recusa o JDK 21
     # Depois do build, para achar no cache o que o build baixou. Este job só restaura o cache e
@@ -227,7 +286,7 @@ jobs:
   # job pulado por causa de uma falha anterior não apareceria como falha.
   result:
     name: Resultado do CI
-    needs: [contract-baseline, build, outbox-stress, jdk21-rejected]
+    needs: [contract-baseline, build, outbox-stress, local-environment, jdk21-rejected]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -238,6 +297,7 @@ jobs:
             contract-baseline ${{ needs.contract-baseline.result }}
             build ${{ needs.build.result }}
             outbox-stress ${{ needs.outbox-stress.result }}
+            local-environment ${{ needs.local-environment.result }}
             jdk21-rejected ${{ needs.jdk21-rejected.result }}
         run: |
           failed=0

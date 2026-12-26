@@ -17,6 +17,7 @@ import java.lang.reflect.Proxy;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.security.SecureRandom;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -28,10 +29,13 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.locks.LockSupport;
+import java.util.function.Predicate;
 import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeAll;
@@ -39,6 +43,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.postgresql.ds.PGSimpleDataSource;
 import org.testcontainers.junit.jupiter.Container;
@@ -50,9 +55,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * superusuário: batimento, troca de segmento e {@code CHECKPOINT} até K trocas e a conferência do
  * {@code pg_wal}. A busca dos 60 bytes da {@code wrapped_key} destruída é feita pelo teste, como
  * administrador, nos arquivos do {@code pg_wal} copiados do contêiner (por arquivo, nunca por
- * argumento de processo). O keystore de teste não tem standby: o prazo do standby não tem teste
- * aqui. Relógio simulado; durações e WAL medidos vão para {@code target/keystore-wal-cycle.txt} e
- * não são critério.
+ * argumento de processo), e reconhece a chave cortada numa divisa do WAL ({@link WalPages}). O
+ * keystore de teste não tem standby: o prazo do standby não tem teste aqui. Relógio simulado;
+ * durações e WAL medidos vão para {@code target/keystore-wal-cycle.txt} e não são critério.
  */
 @Testcontainers
 class KeystoreWalCycleIT {
@@ -64,6 +69,7 @@ class KeystoreWalCycleIT {
   private static final Path REPORT = Path.of("target", "keystore-wal-cycle.txt");
   private static final String SLOT = "okei_wal_cycle_probe";
   private static final long SEGMENT_MB = 16;
+  private static final SecureRandom RANDOM = new SecureRandom();
   private static final Duration APP_AHEAD = Duration.ofHours(1);
 
   private static KeystorePostgres keystore;
@@ -131,6 +137,7 @@ class KeystoreWalCycleIT {
     setMaxWalSize(maxWalMb);
     long expectedRing = maxWalMb / SEGMENT_MB + 2;
     burst(maxWalMb * 2);
+    leaveRoomInTheRing(maxWalMb);
     byte[] wrapped = createAndDestroyKey();
 
     SimpleMeterRegistry registry = new SimpleMeterRegistry();
@@ -138,6 +145,9 @@ class KeystoreWalCycleIT {
     assertThat(round.allRewritten()).isTrue();
     assertThat(round.walCycle()).isEmpty();
     assertDatabaseNow(walCycleRow().pendingSince());
+    assertThat(walFilesContaining(wrapped))
+        .as("a busca acha a chave no segmento em que ela foi gravada")
+        .isNotEmpty();
     admin("SELECT pg_switch_wal()");
     admin("CHECKPOINT");
     String current = currentSegment();
@@ -179,6 +189,75 @@ class KeystoreWalCycleIT {
     assertThat(walCycleRow().beat() - beatBefore).isGreaterThanOrEqualTo(expectedRing);
     assertThat(walFilesContaining(wrapped)).as("nenhum arquivo do pg_wal com a chave").isEmpty();
     assertThat(registry.get(KeystoreWalCycle.RING_METRIC).gauge().value()).isEqualTo(expectedRing);
+  }
+
+  /**
+   * O segredo gravado de propósito numa divisa do WAL, entre duas páginas ou entre dois arquivos: a
+   * busca por bytes seguidos não o acha, a do teste acha, no segmento em que foi gravado e depois
+   * de reciclado, e o ciclo tira as duas partes. Quem grava é o {@code pg_logical_emit_message}: o
+   * cabeçalho entra no meio de qualquer registro, e o tamanho dele é sempre o mesmo, o que deixa
+   * acertar a posição.
+   */
+  @ParameterizedTest
+  @EnumSource(Boundary.class)
+  void secretCutByAWalBoundaryIsFoundAlsoInARecycledSegmentAndTheCycleRemovesIt(Boundary boundary)
+      throws Exception {
+    setMaxWalSize(64);
+    leaveRoomInTheRing(64);
+    byte[] secret = new byte[60];
+    RANDOM.nextBytes(secret);
+
+    writeAcross(boundary, secret);
+
+    assertThat(walFilesMatching(file -> KeystorePartitions.contains(file, secret)))
+        .as("bytes seguidos")
+        .isEmpty();
+    assertThat(walFilesContaining(secret))
+        .as("arquivos com o segredo ou metade dele")
+        .hasSizeBetween(1, boundary == Boundary.SEGMENT ? 2 : 1);
+
+    admin("SELECT pg_switch_wal()");
+    admin("CHECKPOINT");
+    String current = currentSegment();
+    assertThat(walFilesMatching(file -> KeystorePartitions.contains(file, secret))).isEmpty();
+    assertThat(walFilesContaining(secret))
+        .as("num segmento reciclado, com nome à frente do atual")
+        .isNotEmpty()
+        .allMatch(name -> name.compareTo(current) > 0);
+
+    admin(REQUEST);
+    assertThat(cycle(new SimpleMeterRegistry()).run().outcome()).isEqualTo(Outcome.COMPLETED);
+    assertThat(walFilesContaining(secret)).isEmpty();
+  }
+
+  /**
+   * Com o anel já maior que o {@code max_wal_size}, o servidor apaga o segmento da chave em vez de
+   * reciclá-lo, e o controle não teria o que achar. É o que a preparação do controle evita: depois
+   * dela, o mesmo caminho recicla.
+   */
+  @Test
+  void ringLargerThanTheLimitDropsTheSegmentAndThePreparationMakesItRecycle() throws Exception {
+    setMaxWalSize(256);
+    advanceWal(16);
+    admin("CHECKPOINT");
+    setMaxWalSize(64);
+    assertThat(segmentsAhead()).as("anel do limite antigo").isGreaterThan(keptAhead(64) + 1);
+
+    byte[] dropped = createAndDestroyKey();
+    assertThat(walFilesContaining(dropped)).as("antes do checkpoint").isNotEmpty();
+    admin("SELECT pg_switch_wal()");
+    admin("CHECKPOINT");
+    assertThat(walFilesContaining(dropped)).as("segmento apagado").isEmpty();
+
+    leaveRoomInTheRing(64);
+    byte[] recycled = createAndDestroyKey();
+    admin("SELECT pg_switch_wal()");
+    admin("CHECKPOINT");
+    String current = currentSegment();
+    assertThat(walFilesContaining(recycled))
+        .as("segmento reciclado")
+        .isNotEmpty()
+        .allMatch(name -> name.compareTo(current) > 0);
   }
 
   /**
@@ -543,12 +622,155 @@ class KeystoreWalCycleIT {
   /**
    * {@code max_wal_size} e {@code min_wal_size} iguais: o servidor guarda à frente todo segmento
    * reciclado que cabe no anel, em vez de apagar os que passam da estimativa de distância entre
-   * checkpoints. É o pior caso para a chave, e o controle não depende do histórico do servidor.
+   * checkpoints. É o pior caso para a chave. A conexão nova que já mostra o valor prova que o
+   * servidor avisou os outros processos dele, e o checkpoint pedido depois disso usa o valor novo.
    */
   private static void setMaxWalSize(int megabytes) {
     admin("ALTER SYSTEM SET min_wal_size = '" + megabytes + "MB'");
     admin("ALTER SYSTEM SET max_wal_size = '" + megabytes + "MB'");
     admin("SELECT pg_reload_conf()");
+    long deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos();
+    while (number("SELECT pg_size_bytes(current_setting('max_wal_size')) / 1048576") != megabytes) {
+      assertThat(System.nanoTime()).as("o servidor não leu o max_wal_size").isLessThan(deadline);
+      LockSupport.parkNanos(Duration.ofMillis(20).toNanos());
+    }
+  }
+
+  /** Segmentos à frente do atual que o servidor guarda, com os dois limites iguais. */
+  private static long keptAhead(int maxWalMb) {
+    return maxWalMb / SEGMENT_MB - 1;
+  }
+
+  private static long segmentsAhead() throws SQLException {
+    String current = currentSegment();
+    return walFiles().stream().filter(name -> name.compareTo(current) > 0).count();
+  }
+
+  /**
+   * Gasta os segmentos à frente que passam do limite, um por troca, e confere. Com o anel no
+   * limite, cada segmento que envelhece abre a vaga em que é reciclado; acima do limite não há
+   * vaga, e o servidor o apaga.
+   */
+  private static void leaveRoomInTheRing(int maxWalMb) throws SQLException {
+    advanceWal(Math.max(0, segmentsAhead() - keptAhead(maxWalMb)));
+    admin("CHECKPOINT");
+    assertThat(segmentsAhead()).as("segmentos à frente").isLessThanOrEqualTo(keptAhead(maxWalMb));
+  }
+
+  /** Troca de segmento tantas vezes, com um registro antes de cada uma. */
+  private static void advanceWal(long segments) {
+    for (long i = 0; i < segments; i++) {
+      admin("SELECT pg_logical_emit_message(false, 'okei', 'advance')");
+      admin("SELECT pg_switch_wal()");
+    }
+  }
+
+  /** Divisa do WAL em que o segredo é posto. */
+  enum Boundary {
+    PAGE,
+    SEGMENT;
+
+    long from(long usable) {
+      return this == PAGE
+          ? WalPages.pageBoundaryFrom(usable)
+          : WalPages.segmentBoundaryFrom(usable);
+    }
+  }
+
+  /**
+   * Grava o segredo com a divisa no meio dele: mede onde o segredo fica no registro e quanto um
+   * enchimento ocupa, e enche o WAL até a posição certa. Tudo numa conexão, porque abrir outra pode
+   * gravar WAL. Um registro do próprio servidor no meio tira a posição do lugar, e a medida é
+   * refeita.
+   */
+  private static void writeAcross(Boundary boundary, byte[] secret) throws Exception {
+    try (Connection admin = keystore.admin()) {
+      long offset = offsetInTheRecord(admin, secret.length);
+      for (int attempt = 0; attempt < 10; attempt++) {
+        long start = insertPosition(admin);
+        emitPadding(admin, 1024);
+        long now = insertPosition(admin);
+        long overhead = now - start - 1024;
+        long room = overhead + 1024 + offset + secret.length;
+        long target = boundary.from(now + room) - offset - secret.length / 2;
+        target -= target % 8;
+        emitPadding(admin, target - now - overhead);
+        if (insertPosition(admin) == target) {
+          emit(admin, secret);
+          return;
+        }
+      }
+    }
+    throw new AssertionError("the WAL position never held still");
+  }
+
+  /** Distância, sem os cabeçalhos, do começo do registro ao segredo dentro dele. */
+  private static long offsetInTheRecord(Connection admin, int size) throws Exception {
+    for (int attempt = 0; attempt < 5; attempt++) {
+      byte[] probe = new byte[size];
+      RANDOM.nextBytes(probe);
+      long before = insertPosition(admin);
+      emit(admin, probe);
+      for (String name : walFiles()) {
+        byte[] file = walFile(name);
+        for (int at = 0; at + size <= file.length; at++) {
+          if (Arrays.equals(file, at, at + size, probe, 0, size)) {
+            return WalPages.usable(segmentStart(admin, name) + at) - before;
+          }
+        }
+      }
+    }
+    throw new AssertionError("the probe was never found whole");
+  }
+
+  private static void emit(Connection admin, byte[] content) throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement("SELECT pg_logical_emit_message(false, 'okei', ?::bytea, true)")) {
+      statement.setBytes(1, content);
+      statement.execute();
+    }
+  }
+
+  private static void emitPadding(Connection admin, long size) throws SQLException {
+    try (Statement statement = admin.createStatement()) {
+      statement.execute(
+          "SELECT pg_logical_emit_message(false, 'okei', repeat('x', " + size + "), true)");
+    }
+  }
+
+  /** Posição do próximo registro, em bytes úteis. */
+  private static long insertPosition(Connection admin) throws SQLException {
+    try (Statement statement = admin.createStatement();
+        ResultSet result =
+            statement.executeQuery(
+                "SELECT (pg_current_wal_insert_lsn() - '0/0'::pg_lsn)::bigint")) {
+      result.next();
+      return WalPages.usable(result.getLong(1));
+    }
+  }
+
+  private static long segmentStart(Connection admin, String name) throws SQLException {
+    try (PreparedStatement statement =
+        admin.prepareStatement(
+            "SELECT segment_number::bigint * pg_size_bytes(current_setting('wal_segment_size'))"
+                + " FROM pg_split_walfile_name(?)")) {
+      statement.setString(1, name);
+      try (ResultSet result = statement.executeQuery()) {
+        result.next();
+        return result.getLong(1);
+      }
+    }
+  }
+
+  private static long number(String sql) {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result = statement.executeQuery(sql)) {
+      result.next();
+      return result.getLong(1);
+    } catch (SQLException e) {
+      throw new IllegalStateException("keystore admin query failed", e);
+    }
   }
 
   /** K pela fórmula, com os valores do servidor, lidos pelo administrador. */
@@ -587,28 +809,45 @@ class KeystoreWalCycleIT {
     return files;
   }
 
+  /** Arquivos do {@code pg_wal} que trazem o segredo, ou metade dele, cortado ou não. */
+  private static List<String> walFilesContaining(byte[] secret) throws Exception {
+    return walFilesMatching(file -> WalPages.contains(file, secret));
+  }
+
   /**
-   * Arquivos do {@code pg_wal} que trazem os bytes, copiados do contêiner um a um pelo
-   * administrador do teste.
+   * Arquivos do {@code pg_wal} que passam na busca, copiados do contêiner um a um pelo
+   * administrador do teste. Um checkpoint do servidor no meio da cópia pode dar outro nome a um
+   * segmento e escondê-lo da busca: a lista só vale se é a mesma antes e depois.
    */
-  private static List<String> walFilesContaining(byte[] needle) throws Exception {
-    String dataDirectory;
-    try (Connection admin = keystore.admin();
-        Statement statement = admin.createStatement();
-        ResultSet result = statement.executeQuery("SHOW data_directory")) {
-      result.next();
-      dataDirectory = result.getString(1);
-    }
-    List<String> found = new ArrayList<>();
-    for (String name : walFiles()) {
-      byte[] content =
-          KEYSTORE.copyFileFromContainer(
-              dataDirectory + "/pg_wal/" + name, stream -> stream.readAllBytes());
-      if (KeystorePartitions.contains(content, needle)) {
-        found.add(name);
+  private static List<String> walFilesMatching(Predicate<byte[]> search) throws Exception {
+    WalPages.requireUncompressed(text("SHOW wal_compression"));
+    for (int attempt = 0; attempt < 5; attempt++) {
+      List<String> names = walFiles();
+      List<String> found = new ArrayList<>();
+      for (String name : names) {
+        if (search.test(walFile(name))) {
+          found.add(name);
+        }
+      }
+      if (walFiles().equals(names)) {
+        return found;
       }
     }
-    return found;
+    throw new AssertionError("the pg_wal listing never held still");
+  }
+
+  private static byte[] walFile(String name) throws SQLException {
+    return KEYSTORE.copyFileFromContainer(
+        text("SHOW data_directory") + "/pg_wal/" + name, stream -> stream.readAllBytes());
+  }
+
+  private static String text(String sql) throws SQLException {
+    try (Connection admin = keystore.admin();
+        Statement statement = admin.createStatement();
+        ResultSet result = statement.executeQuery(sql)) {
+      result.next();
+      return result.getString(1);
+    }
   }
 
   record WalCycleRow(Instant pendingSince, Instant succeededAt, long beat) {}

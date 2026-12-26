@@ -25,10 +25,11 @@ import org.springframework.jdbc.core.JdbcTemplate;
  * mesmo relógio que a {@code claim_jobs} usa para decidir quais jobs estão livres. Os instantes que
  * só registram, {@code created_at} e {@code finished_at}, vêm do {@code Clock} da aplicação.
  *
- * <p>As mudanças de estado passam pelas funções {@code complete_job}, {@code reschedule_job} e
- * {@code fail_job}, que exigem o job em execução e o token de lease da reivindicação. Cada
- * reivindicação grava outro token; se o lease venceu e outro worker pegou o job, a função não muda
- * a linha e devolve {@code false}. O token não vai para log, erro nem mensagem de exceção.
+ * <p>As mudanças de estado passam pelas funções {@code complete_job}, {@code reschedule_job},
+ * {@code fail_job} e {@code release_job}, que exigem o job em execução e o token de lease da
+ * reivindicação. Cada reivindicação grava outro token; se o lease venceu e outro worker pegou o
+ * job, a função não muda a linha e devolve {@code false}. O token não vai para log, erro nem
+ * mensagem de exceção.
  */
 public class JobStore implements TenantScoped {
 
@@ -122,6 +123,14 @@ public class JobStore implements TenantScoped {
   public boolean fail(ClaimedJob job, Instant now, String error) {
     return transition(
         "SELECT public.fail_job(?, ?, ?, ?)", job.id(), job.leaseToken(), utc(now), error);
+  }
+
+  /**
+   * Devolve à fila, sem gastar a tentativa, o job reivindicado que não começou. Quem chama garante
+   * que o tratador não foi chamado. Devolve {@code false} se o job já não pertence a este worker.
+   */
+  public boolean release(ClaimedJob job) {
+    return transition("SELECT public.release_job(?, ?)", job.id(), job.leaseToken());
   }
 
   private boolean transition(String sql, Object... arguments) {

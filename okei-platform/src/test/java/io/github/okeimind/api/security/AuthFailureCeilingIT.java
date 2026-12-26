@@ -28,6 +28,7 @@ import org.springframework.test.context.TestPropertySource;
       "okei.ratelimit.auth-failures.per-key-id.max-buckets=5",
       "okei.api.rate-limit.lock-timeout=5s",
       "okei.api.rate-limit.statement-timeout=5s",
+      "okei.api.rate-limit.socket-timeout=10s",
       "okei.api.rate-limit.store-timeout=5s"
     })
 class AuthFailureCeilingIT extends ApiTestBase {

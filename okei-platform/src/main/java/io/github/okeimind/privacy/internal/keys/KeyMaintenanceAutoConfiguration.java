@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariDataSource;
 import io.github.okeimind.privacy.DestructionVerifier;
 import io.github.okeimind.shared.ControlRuns;
 import io.github.okeimind.shared.ControlStartupRun;
+import io.github.okeimind.shared.PoolTimeouts;
 import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
@@ -36,6 +37,12 @@ public class KeyMaintenanceAutoConfiguration {
 
   static final String MAINTENANCE = "okei.keystore.maintenance.";
 
+  /** O de resposta fica acima do {@code statement_timeout} do {@code ks_maintainer}. */
+  static final PoolTimeouts TIMEOUTS =
+      new PoolTimeouts(Duration.ofSeconds(5), Duration.ofSeconds(40), Duration.ofSeconds(6));
+
+  static final Duration CONNECTION_WAIT = Duration.ofSeconds(5);
+
   @Bean(destroyMethod = "close")
   KeystoreMaintenanceDatabase keystoreMaintenanceDatabase(Environment environment) {
     String url =
@@ -56,6 +63,16 @@ public class KeyMaintenanceAutoConfiguration {
     dataSource.addDataSourceProperty("logServerErrorDetail", "false");
     dataSource.setMaximumPoolSize(1);
     dataSource.setMinimumIdle(0);
+    dataSource.setConnectionTimeout(
+        environment
+            .getProperty(MAINTENANCE + "connection-timeout", Duration.class, CONNECTION_WAIT)
+            .toMillis());
+    dataSource.setValidationTimeout(
+        environment
+            .getProperty(
+                MAINTENANCE + "validation-timeout", Duration.class, PoolTimeouts.VALIDATION)
+            .toMillis());
+    PoolTimeouts.of(environment, MAINTENANCE, TIMEOUTS).applyTo(dataSource);
     return new KeystoreMaintenanceDatabase(dataSource);
   }
 

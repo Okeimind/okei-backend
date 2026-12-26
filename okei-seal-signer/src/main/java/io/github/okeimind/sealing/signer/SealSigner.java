@@ -159,7 +159,10 @@ public final class SealSigner implements AutoCloseable {
     return server.address();
   }
 
-  /** Só volta se a instância não tiver mais como atender; depois de {@link #close}, nunca. */
+  /**
+   * Só volta se a instância não tiver mais como atender. A parada não conta como falha, mas uma
+   * classe perdida durante ela conta.
+   */
   void awaitFailure() {
     events.failed(server.awaitFailure());
   }

@@ -63,7 +63,7 @@ O catálogo fica em `x-error-codes`, no esquema `Error`, uma entrada por código
 | 422 | `validation_failed`; reservado `idempotency_key_reused` |
 | 429 | `rate_limited` |
 | 500 | `internal_error` |
-| 503 | `service_unavailable` |
+| 503 | `service_unavailable`, com `Retry-After` quando o banco não responde a tempo |
 
 O `ContractErrorModelTest` confere o catálogo nos dois sentidos: os códigos do código (as constantes do `ErrorCodes`, o `CODE` de toda `DomainException` e a tabela `ErrorResponses.CODES_BY_STATUS`) estão no catálogo, e toda entrada sem `reserved` existe no código. Código novo entra no catálogo no mesmo commit. O teste também manda um conjunto fixo de requisições de erro ao servidor real e valida cada corpo contra o `Error` do contrato, em mundo fechado.
 

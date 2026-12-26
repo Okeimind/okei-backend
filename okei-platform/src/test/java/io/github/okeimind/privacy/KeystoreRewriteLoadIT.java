@@ -70,33 +70,15 @@ class KeystoreRewriteLoadIT {
 
   @Test
   void measuresTheExclusiveLockOfEachPartitionRewriteWithRealisticVolume() throws Exception {
-    long rows = Long.getLong("okei.keystore.load.rows", 32_000L);
+    long rows = KeystoreLoad.rows();
     KeystorePostgres keystore = KeystorePostgres.migrate(KEYSTORE);
     machine(keystore);
     line("linhas: %d (%d por partição em média)", rows, rows / 16);
 
     long loadStarted = System.nanoTime();
+    KeystoreLoad.fill(keystore, rows);
     try (Connection admin = keystore.admin();
         Statement statement = admin.createStatement()) {
-      statement.execute("INSERT INTO kek VALUES (1, decode(repeat('00', 60), 'hex'), now(), NULL)");
-      long batch = 1_000_000L;
-      for (long done = 0; done < rows; done += batch) {
-        statement.execute(
-            "INSERT INTO signer_key SELECT gen_random_uuid(), gen_random_uuid(), 'production',"
-                + " decode(md5(random()::text) || md5(random()::text) || md5(random()::text)"
-                + " || substr(md5(random()::text), 1, 24), 'hex'), 1, now()"
-                + " FROM generate_series(1, "
-                + Math.min(batch, rows - done)
-                + ")");
-      }
-      // Sem isso, o autovacuum das linhas inseridas segura as partições logo depois da carga, e a
-      // reescrita perde a trava pelo lock_timeout antes de o servidor cancelar o autovacuum.
-      long analyzed = System.nanoTime();
-      statement.execute("VACUUM (ANALYZE) signer_key");
-      line(
-          "VACUUM ANALYZE depois da carga: %d s",
-          TimeUnit.NANOSECONDS.toSeconds(System.nanoTime() - analyzed));
-      statement.execute("CHECKPOINT");
       try (ResultSet result = statement.executeQuery("SELECT count(*) FROM signer_key")) {
         result.next();
         assertThat(result.getLong(1)).isEqualTo(rows);
@@ -287,6 +269,11 @@ class KeystoreRewriteLoadIT {
             break;
           }
         }
+      }
+      // O papel desiste da trava em 1 s, e a medida é a da trava inteira.
+      try (Statement patient = app.createStatement()) {
+        patient.execute("SET lock_timeout = 0");
+        patient.execute("SET statement_timeout = '60s'");
       }
       read.setObject(1, keys.get(remainder).getFirst());
       long started = System.nanoTime();

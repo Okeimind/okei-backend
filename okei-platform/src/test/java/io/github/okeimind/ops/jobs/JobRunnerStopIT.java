@@ -80,9 +80,9 @@ class JobRunnerStopIT {
     }
   }
 
-  /** O segundo job gasta o prazo: ele termina, e o terceiro não começa e volta pelo lease. */
+  /** O segundo job gasta o prazo: ele termina, e o terceiro não começa e volta logo à fila. */
   @Test
-  void theJobThatDoesNotFitDoesNotStartAndComesBackWhenTheLeaseExpires() throws Exception {
+  void theJobThatDoesNotFitDoesNotStartAndGoesBackToTheQueueWithItsAttempt() throws Exception {
     List<UUID> batch = enqueue(SINGLE, 3);
 
     stopDuringTheFirstJob(
@@ -102,16 +102,12 @@ class JobRunnerStopIT {
       assertThat(jobs.job(job).status()).isEqualTo("done");
     }
     UUID notStarted = left.getFirst();
-    assertThat(jobs.job(notStarted).status()).isEqualTo("running");
-    assertThat(jobs.job(notStarted).leaseUntil()).isNotNull();
-    assertThat(jobs.job(notStarted).attempts()).isEqualTo(1);
+    assertUntouched(notStarted);
 
     var other = PhasedJobs.runner(pool, single(SINGLE, () -> {}));
-    assertThat(other.runOnce()).as("o lease ainda vale").isZero();
-    jobs.rewind(notStarted, PhasedJobs.LEASE.plusSeconds(1));
-    assertThat(other.runOnce()).isEqualTo(1);
+    assertThat(other.runOnce()).as("sem esperar o lease").isEqualTo(1);
     assertThat(jobs.job(notStarted).status()).isEqualTo("done");
-    assertThat(jobs.job(notStarted).attempts()).as("a tentativa foi gasta").isEqualTo(2);
+    assertThat(jobs.job(notStarted).attempts()).as("a tentativa não foi gasta").isEqualTo(1);
   }
 
   /** Em três fases só o job em curso está reivindicado: os outros ficam para outra instância. */
@@ -133,6 +129,35 @@ class JobRunnerStopIT {
       assertThat(jobs.job(job).status()).isEqualTo("done");
       assertThat(jobs.job(job).attempts()).isEqualTo(1);
     }
+  }
+
+  /** A reserva não encurta o job de três fases: ele a atravessa, termina e grava. */
+  @Test
+  void theThreePhaseJobInProgressCrossesTheReserve() throws Exception {
+    UUID job = enqueue(NEXT, 1).getFirst();
+    Duration reserve = Duration.ofSeconds(60);
+    JobPolling polling =
+        JobLoops.polling(
+            PhasedJobs.runner(pool, List.of(phased(NEXT))),
+            Duration.ofMillis(20),
+            reserve.plusMillis(200),
+            reserve,
+            System::nanoTime);
+    CountDownLatch stopped = new CountDownLatch(1);
+    polling.start();
+    try {
+      assertThat(working.await(30, TimeUnit.SECONDS)).isTrue();
+      polling.stop(stopped::countDown);
+      assertThat(stopped.await(1, TimeUnit.SECONDS)).as("já dentro da reserva").isFalse();
+    } finally {
+      release.countDown();
+      polling.stop();
+    }
+    assertThat(stopped.await(30, TimeUnit.SECONDS)).isTrue();
+
+    assertThat(handled).containsExactly(job);
+    assertThat(jobs.job(job).status()).isEqualTo("done");
+    assertThat(jobs.job(job).attempts()).isEqualTo(1);
   }
 
   /** O tipo seguinte, em cada modo, não é reivindicado depois do pedido de parada. */

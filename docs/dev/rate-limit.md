@@ -91,14 +91,83 @@ A linha aceita e ainda não gravada na hora da contagem também fica fora dela. 
 Quem tem uma faixa grande de IPv6 troca de rede de 64 bits a cada requisição, e cada rede nova criaria uma linha. Nas quatro classes de rota pública e na das falhas por endereço, o `NewKeyRateCeiling` limita as linhas que cada instância cria por classe nos últimos 60 segundos, com um teto para o IPv4, `max-new-buckets-per-minute.ipv4` (1.000), e outro para o IPv6, `max-new-buckets-per-minute.ipv6` (1.000). A janela anda com cada requisição: o lugar volta um minuto depois da criação que o ocupou, e não na virada do minuto do relógio.
 
 - O endereço que já tem linha passa sempre, continua no seu balde e não conta. Saber disso custa uma consulta pela chave primária a cada comando dessas classes.
-- Acima do teto, o endereço novo não cria linha e tem o destino da chave nova com o mapa local no teto: segue sem limite na troca do token e em assinar, e gasta do balde de transbordo da instância no validador e nas falhas de autenticação. A requisição conta em `okei.ratelimit.decision` com `result=local_full`.
+- Acima do teto, o endereço novo não cria linha. O IPv6 gasta de um balde local da rede, com a cota da classe, e do balde do bloco dele, descrito na seção seguinte. O IPv4 tem o destino da chave nova com o mapa local no teto: segue sem limite na troca do token e em assinar, e gasta do balde de transbordo da instância no validador e nas falhas de autenticação. A requisição do IPv4 conta em `okei.ratelimit.decision` com `result=local_full`.
 - Os dois tetos têm contas separadas. Um ataque por muitas redes de IPv6 esgota só o do IPv6: o endereço IPv4 novo cria a sua linha e tem o seu balde, em todas as classes. `::ffff:a.b.c.d` conta como IPv4.
 - A credencial correta continua sem passar por esses baldes.
 - A conta fica na memória da instância. Um contador no banco seria uma linha que toda requisição de endereço novo atualiza, uma disputa que o atacante provoca quando quer. Com K instâncias, o ritmo máximo é K vezes o teto.
 
-Com o teto do IPv6 esgotado, ainda sobra o que ele não resolve. O endereço IPv6 novo segue sem limite na troca do token e em assinar, e no validador e nas falhas de autenticação divide o balde de transbordo com quem ataca, onde pode receber 429, até o ataque parar. Bastam cerca de 1.000 requisições por minuto, de redes diferentes, para manter uma instância assim. Um balde por bloco `/48` acima do teto, que devolveria um limite a esses endereços, ainda não existe. Contra quem tem muitos `/48`, ou com muitas instâncias, a proteção é a de borda. O mesmo vale no IPv4 para quem tem mais de 1.000 endereços.
+O teto do IPv4 não tem um segundo balde. Quem tem mais de 1.000 endereços IPv4 pode mantê-lo esgotado, e o IPv4 novo divide então o balde de transbordo com ele no validador e nas falhas de autenticação. Contra isso, a proteção é a de borda.
 
 O teto segura o ritmo, e não o total. Ele não apaga nada: as linhas vencidas são apagadas por outro job, do papel `worker`, que ainda não existe.
+
+## Balde por bloco `/48` do IPv6
+
+Quem tem um bloco `/48` tem 65.536 redes de 64 bits, e cada uma teria a cota inteira da classe. Por isso toda requisição IPv6 precisa de duas fichas: a do balde da rede dela e a de um balde do bloco `/48` (`PrefixBuckets`), nas quatro classes de rota pública e na das falhas por endereço. Ela só passa com as duas. O balde do bloco fica na memória da instância, num mapa por classe, e não grava nada no banco.
+
+- A rede sem linha, com o teto de linhas novas do IPv6 esgotado, gasta de um balde local da rede, com a cota da classe, além da ficha do bloco. Esse balde fica no mapa dos baldes locais da classe, descrito em "Disputa, indisponibilidade e balde local".
+- No modo degradado, quando o balde local decide no lugar do banco, o balde do bloco vale do mesmo jeito.
+- Todas as redes de um bloco, com linha ou sem linha, dividem a cota dele. Um endereço de outro `/48` tem o balde do bloco dele inteiro, e gastar o bloco numa classe não gasta o do mesmo bloco em outra.
+- O IPv4, a credencial e o `key_id` não têm balde de bloco. O IPv4 novo cria a linha dele, e o que passa da cota da classe recebe 429 do próprio balde.
+
+A ordem é esta: a requisição reserva uma ficha do bloco, consulta o balde da rede e, se ele aprova, gasta a reserva. A recusa de um balde não gasta a ficha do outro:
+
+- Se o bloco recusa, o 429 sai sem consultar o banco, e a rede fica com as fichas que tinha.
+- Se a rede recusa, a reserva volta inteira ao bloco. Quem insiste com uma rede esgotada não gasta o bloco das outras.
+- Se o banco não responde no prazo, quem decide pela rede é o balde local, e a regra é a mesma: só a requisição que passa gasta do bloco. Numa exceção, a reserva também volta. Um banco lento não esvazia o bloco sozinho.
+
+A ficha reservada não serve a outra requisição enquanto o banco não responde. Com o bloco quase vazio, uma requisição pode então receber um 429 a mais, com espera de uma ficha do bloco. O contrário não acontece: o bloco nunca aprova mais do que a cota.
+
+O `Retry-After` é o do balde que recusou. Se o bloco recusa e a instância já sabe que o balde da rede também está vazio, vale a maior das duas esperas, com a da rede contada até o tempo de uma ficha dela. Quando quem recusa é o balde local da rede, a espera é a dele inteira, que chega a 60 segundos quando a rede gastou uma cota no balde local, com o banco fora do ar, e outra no banco.
+
+O balde do bloco vale `okei.ratelimit.prefix-bucket-factor` (64) vezes a cota da classe, no tamanho e no ritmo:
+
+| Classe | Por minuto de um endereço | Por minuto de um bloco |
+|---|---|---|
+| Troca do token e código de uso único | 30 | 1920 |
+| Assinar | 30 | 1920 |
+| Validador por código | 20 | 1280 |
+| Validador por arquivo | 5 | 320 |
+| Falha de autenticação por endereço | 30 | 1920 |
+
+O produto do valor por minuto da classe pelo fator é conferido na subida: acima de 60 bilhões por minuto, uma ficha por nanossegundo, a aplicação não sobe.
+
+O fator existe por causa da operadora móvel, que dá uma rede de 64 bits a cada aparelho: um `/48` pode ter milhares de pessoas, e todas dividem o balde dele. Quantas são, na prática, ainda falta medir, e as duas métricas abaixo servem para isso.
+
+O bloco é sempre o `/48`, qualquer que seja o `okei.ratelimit.ipv6-prefix`. Com 48 ou menos nessa propriedade, a rede contém o bloco inteiro, e o balde dela, com uma cota da classe, recusa antes do balde do bloco.
+
+Cada mapa tem um teto de blocos, `prefix-bucket-max-keys` (10.000 por classe e por instância). Um bloco ocupa um lugar, qualquer que seja o número de redes dele, e sai quando o balde enche de novo. Com o mapa no teto, o bloco novo não entra, e a rede com linha, ou que ainda pode criar uma, segue só com o balde dela.
+
+A rede sem linha, acima do teto de linhas, depende de dois mapas, o dos baldes locais e o dos blocos. O balde que não tem lugar no mapa dele é trocado pelo destino da classe, e o outro continua tendo de aprovar. O destino é seguir sem limite na troca do token e em assinar, e gastar do balde de transbordo no validador e nas falhas de autenticação:
+
+| Mapa no teto | Troca do token e assinar | Validador e falhas de autenticação |
+|---|---|---|
+| Nenhum | Rede e bloco | Rede e bloco |
+| O dos blocos | Rede | Rede e transbordo |
+| O dos baldes locais | Bloco | Transbordo e bloco |
+| Os dois | Sem limite | Transbordo |
+
+Sem lugar em nenhum dos dois, vale só o destino, gasto uma vez.
+
+Um mapa cheio, com a contagem de redes descrita abaixo, ocupa 2 MB (196 bytes por bloco, medidos no JDK 25 com os ponteiros comprimidos), e os cinco, 9,8 MB por instância, que se somam à reserva dos baldes locais, abaixo. Quem aumentar um teto soma a diferença.
+
+Em `okei.ratelimit.decision`, com o rótulo da classe:
+
+- `result=prefix_refused`: o bloco recusou.
+- `result=prefix_bucket`: a rede sem linha, acima do teto de linhas, passou com a ficha do bloco.
+- `result=prefix_full`: o bloco não tinha lugar no mapa.
+- `result=local_full`: a rede sem linha não tinha lugar no mapa dos baldes locais.
+
+A métrica `okei.ratelimit.prefix_networks` conta blocos, conforme o número de redes diferentes que cada um mostrou no minuto: o rótulo `at_least` é 1, 4, 16, 64, 256, 1024 ou 2048, e um bloco conta uma vez em cada nível que alcança. Uma rede recusada também conta. O número é uma estimativa, com erro típico de 5% em 1.024 redes e de 8% em 2.048, e a instância acompanha os primeiros 1.000 blocos de cada minuto em cada classe. Nenhum log ou métrica traz o endereço, o bloco ou a rede.
+
+### O que o balde do bloco não resolve
+
+- Quem divide o `/48` com o atacante divide o balde com ele, e pode receber 429 durante o ataque, também em assinar e também com linha, depois de o bloco gastar 64 vezes a cota da classe. Com o fator padrão, 64 redes diferentes, cada uma com a cota da classe, bastam para esvaziar o bloco.
+- Quem tem muitos `/48` tem um balde em cada um, e pode encher o mapa. A rede com linha fica então só com o balde dela, sem o limite do bloco. Para manter o mapa cheio é preciso gastar de 10.000 blocos mais depressa do que eles enchem: pela conta, cerca de 320 mil requisições por segundo em cada instância nas classes de 30 por minuto, 213 mil no validador por código e 53 mil no envio de arquivo. Esses números são contas com os valores padrão, e não medidas. O alerta sobre `result=prefix_full` fica com a operação.
+- Quem tem muitas redes pode encher também o mapa dos baldes locais. Em assinar e na troca do token sobra então só o balde do bloco para a rede sem linha, e ela passa da cota da classe até a do bloco. Pela mesma conta, com 100.000 chaves por mapa, mantê-lo cheio só com redes sem linha pede cerca de 50.000 requisições aprovadas por segundo em cada instância em assinar, na troca do token e nas falhas de autenticação, 33.333 no validador por código e 8.333 no envio de arquivo. A métrica é `result=local_full`.
+- Com várias instâncias e redes que já têm linha, encher esse mapa custa menos. A resposta do banco com saldo zero guarda a chave por até 60 segundos em cada instância que a recebe, e uma requisição recusada basta para isso. Pela conta, com 6 instâncias e 100.000 redes com linha, são cerca de 9.700 requisições por segundo em cada instância em assinar e 2.800 no envio de arquivo. O balde do bloco continua valendo para essas requisições.
+- Cada instância tem os seus mapas. Com K instâncias, um bloco chega a K vezes a cota dele, e a rede sem linha, a K vezes a cota da classe.
+
+Contra esse volume, muitos `/48` e com muitas instâncias, a proteção é a de borda.
 
 ## Ordem dos filtros
 
@@ -138,11 +207,11 @@ Assim, a fila na linha do banco tem no máximo um comando por instância, qualqu
 
 ## Pool e executor próprios
 
-O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSource`), com a URL, o usuário e a senha de `spring.datasource` (o papel `app_api`) e até `okei.api.rate-limit.pool-size` conexões (padrão 4). Parado, ele mantém `okei.api.rate-limit.pool-minimum-idle` (padrão 2); as outras abrem com o uso e fecham depois de 10 minutos ociosas. Cada conexão nasce com `lock_timeout = 100ms` e `statement_timeout = 150ms` na sessão, pelo parâmetro `options` do driver, e com o nome de aplicação `okei-ratelimit`, que a distingue no `pg_stat_activity`. O pool só serve ao limitador: nada do negócio herda os dois tempos, e o limitador não tira conexão do pool do negócio. A espera por conexão do pool é o piso do HikariCP 7.1.0, 250 ms, e a requisição não espera por ela, porque o prazo de 200 ms corta antes. O `requestTimeout` do Bucket4j fica como teto de reserva entre os comandos. O limitador não muda configuração de sessão de outra conexão, e o `TenantContext` não entra nesse caminho.
+O limitador tem um pool Hikari próprio (`api.internal.ratelimit.LimiterDataSource`), com a URL, o usuário e a senha de `spring.datasource` (o papel `app_api`) e até `okei.api.rate-limit.pool-size` conexões (padrão 4). Parado, ele mantém `okei.api.rate-limit.pool-minimum-idle` (padrão 2); as outras abrem com o uso e fecham depois de 10 minutos ociosas. Cada conexão nasce com `lock_timeout = 100ms` e `statement_timeout = 150ms` na sessão, pelo parâmetro `options` do driver, e com o nome de aplicação `okei-ratelimit`, que a distingue no `pg_stat_activity`. O pool só serve ao limitador: nada do negócio herda os dois tempos, e o limitador não tira conexão do pool do negócio. A espera por conexão do pool é o piso do HikariCP 7.1.0, 250 ms, e a validação da conexão que estava parada soma até mais 250 ms. A requisição não espera por elas, porque o prazo de 200 ms corta antes. O `requestTimeout` do Bucket4j fica como teto de reserva entre os comandos. O limitador não muda configuração de sessão de outra conexão, e o `TenantContext` não entra nesse caminho.
 
 As conexões paradas atendem a primeira rajada depois de um tempo sem uso, quando muitas chaves chegam juntas; uma chave só usa uma conexão. Em cinco rajadas de 228 requisições de 40 credenciais, com 1 ms de latência no banco, o balde local decidiu 380 vezes com 1 conexão parada, 59 com 2 e 48 com 4.
 
-O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando.
+O executor tem no máximo P threads de plataforma (P = tamanho do pool), uma vaga por conexão, sem fila: o comando que não consegue vaga dentro do prazo termina em `saturated`. Uma credencial disputada ocupa no máximo 1 das P vagas por instância, e cada vaga fica presa no máximo o `statement_timeout` de cada comando ou, com o banco sem responder, os até 500 ms para obter a conexão mais o prazo do cliente (`okei.api.rate-limit.socket-timeout`, 1 s).
 
 A vaga volta ao fim de cada comando. Se a chave tem um grupo à espera, a primeira requisição dele disputa a vaga de novo, na própria thread, atrás de quem já esperava (o semáforo é justo). Assim, P credenciais com tráfego contínuo atrasam as outras em um comando, sem ocupar todas as vagas. Quem disputa a vaga e vence o prazo sai em `saturated` e passa a vez à seguinte do grupo.
 
@@ -156,7 +225,7 @@ Uma instância do papel `api` abre até 18 conexões, somando os três pools:
 | Limitador (`okei.api.rate-limit.pool-size`) | Principal, `app_api` | 4 | 2 |
 | Keystore (`okei.keystore.datasource.maximum-pool-size`) | Keystore, `ks_app` | 4 | 4 |
 
-O pool do limitador abre as paradas logo depois da subida, sem esperar consulta; os outros dois só abrem na primeira. "Parado" é o que cada um mantém depois de 10 minutos sem uso. No banco principal são até 14 por instância, e 12 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 500, e o limitador passa a decidir pelo balde local.
+O pool do limitador abre as paradas logo depois da subida, sem esperar consulta; os outros dois só abrem na primeira. "Parado" é o que cada um mantém depois de 10 minutos sem uso. No banco principal são até 14 por instância, e 12 com ela parada. O PostgreSQL vem com `max_connections = 100`, e 3 delas são só do superusuário. Seis instâncias no máximo do pool usam 84 das 97 restantes e deixam 13 para os outros papéis, as migrações e a administração. Quem aumenta um pool ou o número de instâncias refaz essa conta. Sem conexão livre no servidor, o negócio responde 503, e o limitador passa a decidir pelo balde local.
 
 ## Disputa, indisponibilidade e balde local
 
@@ -169,7 +238,7 @@ Cada consulta termina numa classe:
 | `unavailable` | Erro de conexão, tabela ou privilégio ausente, `statement_timeout`, outro erro de SQL ou o prazo de 200 ms vencido com o comando em voo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
 | `saturated` | Sem vaga no executor dentro do prazo | Balde local | Métrica e linha `ratelimit_store_unavailable` |
 
-O balde local da instância (`api.internal.ratelimit.LocalBuckets`) usa a mesma política e o mesmo relógio injetado. Ele nasce com o último saldo que a instância viu dessa chave no balde global, ou cheio se ela não viu nenhum, e fica em memória até encher de novo (10 s no padrão, a partir do vazio). O 429 dele sai com `Retry-After`, e os cabeçalhos são os dele. O saldo visto de uma chave saudável também ocupa lugar no mapa.
+O balde local da instância (`api.internal.ratelimit.LocalBuckets`) usa a mesma política e o mesmo relógio injetado. Ele nasce com o último saldo que a instância viu dessa chave no balde global, ou cheio se ela não viu nenhum, e fica em memória até encher de novo (10 s no padrão, a partir do vazio). O 429 dele sai com `Retry-After`, e os cabeçalhos são os dele. O saldo visto de uma chave saudável também ocupa lugar no mapa, e o balde da rede IPv6 sem linha acima do teto de linhas novas também.
 
 Cada classe de balde (`BucketClass`) tem o seu mapa, com o seu teto de chaves: encher o mapa de uma classe não muda a decisão das outras. As chaves que já encheram saem antes de uma chave nova entrar, por uma fila de vencimentos. Com o teto ocupado por baldes que ainda não encheram, a chave nova tem um de dois destinos, conforme a classe:
 
@@ -183,15 +252,15 @@ Cada classe de balde (`BucketClass`) tem o seu mapa, com o seu teto de chaves: e
 | Falha de autenticação por endereço | `auth_failure_ip` | Gasta do balde de transbordo |
 | Falha de autenticação por `key_id` | `auth_failure_key_id` | Gasta do balde de transbordo |
 
-A chave de endereço acima do teto de linhas novas por minuto tem o mesmo destino.
+O endereço IPv4 novo acima do teto de linhas novas por minuto tem o mesmo destino, e também o IPv6 nessa situação cujo bloco `/48` não tem lugar no mapa de blocos, depois de o balde local da rede aprovar.
 
-O balde de transbordo é um por classe e por instância, com a política da classe. Ele fica fora do teto e nunca sai da memória. Todas as chaves novas o dividem, e, esgotado, a resposta é 429 com `Retry-After`. A credencial e a página de assinatura ficam sem ele porque um balde dividido recusaria quem é legítimo. Nos dois destinos a requisição conta em `okei.ratelimit.decision` com `result=local_full` e o rótulo da classe, e não há linha de log por requisição.
+O balde de transbordo é um por classe e por instância, com a política da classe. Ele fica fora do teto e nunca sai da memória. Todas as chaves novas o dividem, e, esgotado, a resposta é 429 com `Retry-After`. A credencial e a página de assinatura ficam sem ele porque um balde dividido recusaria quem é legítimo. Nos dois destinos a requisição conta em `okei.ratelimit.decision` com o rótulo da classe e `result=local_full`. A do IPv6 cujo bloco `/48` ficou sem lugar no mapa de blocos conta com `result=prefix_full`, e também com `local_full` se a rede sem linha não coube no mapa local. Com o banco fora do ar e o mapa local no teto, a rede que já tem linha tem o mesmo destino da chave nova, porque a instância não consegue consultar a linha; no IPv6, a ficha do bloco `/48` continua sendo exigida se o bloco tem lugar no mapa dele. Sem lugar também para o bloco, vale só o destino da classe. Não há linha de log por requisição.
 
-Com os sete mapas cheios nos tetos padrão (700.000 chaves), os baldes locais ocupam 140 MB de memória na instância, 20 MB por mapa e cerca de 210 bytes por chave, medidos no JDK 25 com os ponteiros comprimidos. O heap do papel `api` reserva esses 140 MB por instância. Quem aumentar um teto soma a diferença à reserva.
+Com os sete mapas cheios nos tetos padrão (700.000 chaves), os baldes locais ocupam 140 MB de memória na instância, 20 MB por mapa e cerca de 210 bytes por chave, medidos no JDK 25 com os ponteiros comprimidos. O heap do papel `api` reserva esses 140 MB por instância, mais 10 MB para os mapas de blocos `/48`. Quem aumentar um teto soma a diferença à reserva.
 
 As fichas gastas no balde local não chegam ao banco. Quando o banco volta a decidir, o balde local passa a valer o saldo visto no global menos o que foi gasto só nele e que o tempo ainda não repôs; uma disputa seguinte não recomeça do saldo cheio. As requisições que o banco aprova nesse intervalo seguem o balde global, e o saldo local pode ficar negativo, até uma capacidade. Nesse caso a chave leva até o dobro da janela (20 s no padrão) para encher.
 
-A métrica `okei.ratelimit.decision` leva `bucket` (o rótulo da classe) e `result`, que é uma lista fechada: `queue_full` (grupo da chave cheio), `table_full` (teto de baldes de `key_id` na tabela, ou linhas novas do minuto dessa classe esgotadas) e `local_full` (mapa local no teto, ou linhas novas do minuto de uma classe por endereço esgotadas).
+A métrica `okei.ratelimit.decision` leva `bucket` (o rótulo da classe) e `result`, que é uma lista fechada: `queue_full` (grupo da chave cheio), `table_full` (teto de baldes de `key_id` na tabela, ou linhas novas do minuto dessa classe esgotadas), `local_full` (mapa local no teto, ou linhas novas do minuto de uma classe por endereço esgotadas em IPv4), `prefix_bucket` (linhas novas esgotadas em IPv6, aprovação com a ficha do bloco `/48`), `prefix_refused` (recusa do balde do bloco) e `prefix_full` (mapa de blocos no teto).
 
 A métrica `okei.ratelimit.store_failure` leva `bucket` (o rótulo da classe) e `result` (`contended`, `unavailable` ou `saturated`), sem identificador. A linha de log `ratelimit_store_unavailable bucket=<classe> result=<resultado>` sai para `unavailable` e `saturated`, sem exceção, identificador nem endereço, porque a mensagem de um erro do banco pode trazer o valor da chave. A `contended` fica só na métrica: quem a provoca é a rajada, e uma linha por requisição faria do log um amplificador. O alerta sobre o sinal fica com a operação.
 
@@ -255,15 +324,18 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `okei.api.rate-limit.lock-timeout` | `100ms` | `lock_timeout` da sessão das conexões do limitador |
 | `okei.api.rate-limit.statement-timeout` | `150ms` | `statement_timeout` da sessão das conexões do limitador |
 | `okei.ratelimit.trusted-proxies` | vazia | Faixas, em CIDR, dos proxies cujo `X-Forwarded-For` vale |
-| `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde, de 1 a 128 |
-| `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço na classe, e tamanho do balde |
+| `okei.ratelimit.ipv6-prefix` | `64` | Bits do IPv6 que identificam o balde, de 1 a 128; não muda o bloco, que é sempre o `/48` |
+| `okei.ratelimit.prefix-bucket-factor` | `64` | Quantas vezes a cota da classe vale o balde de um bloco `/48`; de 1 a 1000, e fora disso recusa a subida |
+| `okei.ratelimit.public-routes.<classe>.per-minute` | 30, 30, 20 e 5 | Requisições por minuto de um endereço na classe, e tamanho do balde; vezes o `prefix-bucket-factor`, até 60 bilhões, e acima disso recusa a subida |
 | `okei.ratelimit.public-routes.<classe>.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv4` | `1000` | Linhas novas de endereços IPv4 que a instância cria por minuto na classe; menor que 1 recusa a subida |
 | `okei.ratelimit.public-routes.<classe>.max-new-buckets-per-minute.ipv6` | `1000` | O mesmo, para as redes IPv6, em conta separada |
-| `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço |
+| `okei.ratelimit.public-routes.<classe>.prefix-bucket-max-keys` | `10000` | Teto de blocos `/48` do mapa da classe, por instância; menor que 1 recusa a subida |
+| `okei.ratelimit.auth-failures.per-ip.per-minute` | `30` | Falhas de autenticação por minuto de um endereço; vezes o `prefix-bucket-factor`, até 60 bilhões, e acima disso recusa a subida |
 | `okei.ratelimit.auth-failures.per-ip.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv4` | `1000` | Linhas novas de endereços IPv4 que a instância cria por minuto na classe; menor que 1 recusa a subida |
 | `okei.ratelimit.auth-failures.per-ip.max-new-buckets-per-minute.ipv6` | `1000` | O mesmo, para as redes IPv6, em conta separada |
+| `okei.ratelimit.auth-failures.per-ip.prefix-bucket-max-keys` | `10000` | Teto de blocos `/48` do mapa da classe, por instância; menor que 1 recusa a subida |
 | `okei.ratelimit.auth-failures.per-key-id.per-minute` | `30` | Falhas de autenticação por minuto de um `key_id` apresentado |
 | `okei.ratelimit.auth-failures.per-key-id.local-max-keys` | `100000` | Teto de chaves do mapa de baldes locais da classe, por instância |
 | `okei.ratelimit.auth-failures.per-key-id.max-buckets` | `100000` | Teto de baldes da classe na tabela, aproximado entre instâncias |
@@ -283,12 +355,12 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `RemoteAddressConfigTest` | Nenhuma válvula nem filtro de cabeçalho de proxy no servidor, também na plataforma em que o Spring Boot os ligaria. |
 | `RateLimitDecisionTest` | O grupo decidido num comando (saldo em ordem de chegada, 429 para as outras), o balde local, o grupo cheio, `X-RateLimit-Reset` e `Retry-After` arredondados para cima, mínimo 1 e teto na janela completa, em toda classe e em toda origem do 429, e a chave do balde separada por ambiente. |
 | `KeyCoalescerTest` | Um comando em voo por chave; o grupo decidido de uma vez, aprovando as primeiras; a 101ª do grupo recusada sem SQL; chaves diferentes sem espera; executor sem passar das vagas e o resto em `saturated`; 55P03 como `contended`; a vaga devolvida entre um grupo e outro, e passada adiante por quem vence o prazo; quem venceu o prazo fora do grupo; um `Error` no comando não prende a chave. |
-| `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; quem segurava um balde removido gasta do novo; o saldo negativo é pago com o tempo; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |
+| `LocalBucketsTest` | A chave sai no instante em que o balde enche e abre lugar para a nova; o saldo visto no global não devolve ficha gasta só no local; quem segurava um balde removido gasta do novo; o saldo negativo é pago com o tempo; a ficha reservada não serve a outro, a devolvida não vira ficha a mais, e o balde com reserva não sai do mapa; saldo antigo gravado com atraso ignorado; um minuto de falha e `ok` alternados dentro da política. |
 | `RateLimitSignalsTest` | A lista fechada dos resultados das duas métricas, e só a classe e o resultado como rótulos. |
 | `RateLimitDocsTest` | Este guia declara os tetos da tabela, o que é aproximado entre instâncias, quem apaga as linhas vencidas e os resultados da métrica. |
 | `LimiterDataSourceTest` | O pool do limitador parado abre só o mínimo dele, e o mínimo menor que 1 é recusado; com o pool ocupado, a espera por conexão termina em 250 ms. |
 | `RateLimitPoolConfigTest` | O pool do limitador que a aplicação monta segue o tamanho e o mínimo das propriedades. |
-| `RateLimitStoreFailureTest` | Gerenciador que lança, que devolve a tabela ausente, que devolve 55P03, que demora mais que o prazo e que segura a única vaga: o balde local decide (100 passam, a 101ª recebe 429); sinal só para `unavailable` e `saturated`; com o mapa da classe no teto, a chave nova segue sem limite na credencial e na página de assinatura e divide o balde de transbordo no validador e nas falhas, e o mesmo vale para o endereço acima do teto de linhas novas; encher uma classe não muda a decisão da credencial; o balde local nasce do último saldo visto. |
+| `RateLimitStoreFailureTest` | Gerenciador que lança, que devolve a tabela ausente, que devolve 55P03, que demora mais que o prazo e que segura a única vaga: o balde local decide (100 passam, a 101ª recebe 429); sinal só para `unavailable` e `saturated`; com o mapa da classe no teto, a chave nova segue sem limite na credencial e na página de assinatura e divide o balde de transbordo no validador e nas falhas, e o mesmo vale para a chave de endereço recusada pelo teto de linhas novas; encher uma classe não muda a decisão da credencial; o balde local nasce do último saldo visto. |
 | `BucketCeilingTest` | O teto de linhas de uma classe: a chave nova para nele, também com chamadas simultâneas, e a conhecida segue; uma contagem por segundo; linhas vencidas saem no teto; contagem que falha vale como teto cheio; com uma, duas e três instâncias e a contagem quase vencida, o excesso é de um teto por minuto para cada instância além de uma. |
 | `NewKeyRateCeilingTest` | O teto de linhas novas por minuto: a chave nova para nele, também com chamadas simultâneas; a conhecida passa e não conta; o lugar volta 60 segundos depois da criação, e a virada do minuto do relógio não o devolve. |
 | `AuthFailureLimiterTest` | A 31ª falha do endereço e a do `key_id`; toda falha conta nos dois baldes; a maior espera; sem `key_id`, só o endereço; o balde de transbordo. |
@@ -296,7 +368,19 @@ O limitador, como toda a `/v1`, existe só no papel `api` (`RateLimitConfigurati
 | `AuthFailureThrottleIT` | Pela cadeia real: a 31ª falha do endereço e a do `key_id`, a mesma resposta para o que existe e o que não existe, todo tipo de falha conta e a credencial correta segue até o limite dela. |
 | `AuthFailureCeilingIT` | Com o teto em 5: `key_id` inventados não passam dele e dividem o transbordo; quem já tinha balde fica no seu; as linhas vencidas abrem lugar. |
 | `AddressLimiterTest` | Sem lugar para linha nova numa família de endereço, o endereço novo da outra tem o próprio balde, em toda classe por endereço. |
-| `NewKeyRateCeilingIT` | Com o teto em 5 no IPv6 e em 4 no IPv4: centenas de redes de 64 bits criam 5 linhas por classe; assinar nunca é recusado, o validador e as falhas dividem o transbordo; com o IPv6 esgotado, o IPv4 novo tem o seu balde em assinar, no validador e nas falhas, e o contrário também; `key_id` inventados criam 7 linhas, o teto deles no teste, e dividem o da tabela; duas instâncias com a contagem velha passam do teto da tabela por 5; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
+| `PrefixBucketTest` | Com os limitadores da configuração de produção e o teto baixado: as redes de um `/48`, com linha ou sem linha, dividem 64 vezes a cota da classe em cada minuto, também com o banco fora do ar e com o mapa local cheio; a recusa de um balde não gasta a ficha do outro, e a do bloco não chega ao banco; a rede sem linha tem a cota da classe; com os dois vazios, vale a maior espera, sem somar o que a rede gastou com o banco fora do ar; blocos vizinhos e classes diferentes têm baldes diferentes; o IPv4 acima da cota recebe 429 do próprio balde; o bloco não segue o `ipv6-prefix`. |
+| `PrefixBucketRaceTest` | Os dois baldes com 16 linhas de execução: o bloco aprova exatamente a cota, as recusas da rede devolvem a ficha dele, e a rede que ele recusa não chega ao banco; a rede sem linha aprova exatamente a cota da classe. |
+| `PrefixBucketReservationTest` | Com o banco sem responder no prazo, só a requisição que passa gasta a ficha do bloco; com uma exceção, a ficha volta. |
+| `PrefixNetworksTest` | A contagem de redes por bloco: cada nível perto do número de redes, uma vez por minuto, com teto de blocos. |
+| `PrefixBucketCeilingTest` | O mapa de blocos: um lugar por bloco, o teto que não passa, o balde da rede com linha para o bloco sem lugar, a rede sem linha com cada mapa cheio, com os dois e com nenhum, a recusa de um balde que não gasta o outro nem o transbordo, a rede com linha sem lugar no mapa local e com o banco fora do ar, a saída do bloco que encheu, um mapa por classe; teto, fator e produto do fator pela classe fora do limite recusam a subida sem mostrar o valor. |
+| `PrefixBucketMemoryTest` | A memória de um mapa cheio com o teto padrão e com a contagem de redes, entre 1 e 4 MiB. |
+| `PrefixBucketMetricsTest` | As decisões do bloco contadas uma vez cada, só com a classe e o resultado, os níveis da contagem de redes, e nenhum log, métrica ou texto de objeto com o endereço ou o bloco. |
+| `PrefixBucketAttackIT` | Pelo servidor real e com o banco, mais de 1.100 redes de um `/48` em cada classe, com o fator padrão: o bloco recebe 429; a rede nova de outro bloco recebe a cota da classe e depois 429 com a espera de uma ficha; 300 endereços IPv4 novos, quem já tinha linha em outro bloco e a credencial correta são atendidos; um IPv4 acima da cota recebe 429 do próprio balde; o ataque a uma classe não fecha as outras; nenhuma linha de log nem resposta traz o endereço. |
+| `PrefixBucketAggregateIT` | Com o fator padrão, 100 redes com linha num `/48` assinam, somadas, 1.920 vezes por minuto, e não 3.000, em dois minutos seguidos. |
+| `PrefixBucketCarrierIT` | 300 aparelhos de um mesmo `/48`, uma rede cada, passam, e o bloco só recusa depois da cota dele, também com um ataque vindo do bloco vizinho, e não tiram nada dele. |
+| `PrefixBucketRolesIT` | No papel `api`, só as cinco classes por endereço usam o balde do bloco, e o health segue UP. |
+| `ProfilesHealthTest` | O limitador e os mapas dele existem só no papel `api`, e os quatro papéis sobem com o health UP. |
+| `NewKeyRateCeilingIT` | Com o teto em 5 no IPv6 e em 4 no IPv4: centenas de redes de 64 bits criam 5 linhas por classe; em IPv4, assinar segue sem limite acima do teto, e o validador e as falhas dividem o transbordo; com o IPv6 esgotado, o IPv4 novo tem o seu balde em assinar, no validador e nas falhas, e o contrário também; `key_id` inventados criam 7 linhas, o teto deles no teste, e dividem o da tabela; duas instâncias com a contagem velha passam do teto da tabela por 5; quem já tem linha fica no seu balde; a credencial correta passa; o lugar volta um minuto depois. |
 | `RateLimitKeyConfigTest` | No papel `api` fora do modo local, sem a chave, com 31 bytes ou igual à do cursor a aplicação não sobe e a mensagem não traz valor; com 32 bytes e diferente, sobe; no modo local, as duas chaves geradas são diferentes; o tempo máximo padrão é 200 ms. |
 | `HmacKeysTest` | Lista literal de `HmacKeys.PROPERTIES`; propriedade fora da lista recusada; fora do modo local, sem a chave, recusa em qualquer perfil; chaves iguais recusadas. |
 | `ApiRoleRegistrationTest` | Nos quatro papéis: a cadeia da `/v1/**`, o filtro de chave, o limitador, o teto de corpo, a conta-alvo, a paginação e as rotas da `/v1` só no `api`; nos outros, 404 no modelo de erro, também para um `POST` acima de 256 KiB, e nenhuma chave de HMAC. |

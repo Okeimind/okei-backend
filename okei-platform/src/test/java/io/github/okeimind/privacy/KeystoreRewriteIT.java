@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.okeimind.db.KeystorePostgres;
+import io.github.okeimind.privacy.KeystorePartitions.Search;
 import io.github.okeimind.privacy.internal.keys.JdbcSignerKeyRepository;
 import io.github.okeimind.privacy.internal.keys.KeystorePartitionVerifier;
 import io.github.okeimind.privacy.internal.keys.KeystoreRewrite;
@@ -179,10 +180,9 @@ class KeystoreRewriteIT {
     for (String name : KeystorePartitions.NAMES) {
       assertThat(after.get(name)).as(name + " arquivo novo").isNotEqualTo(before.get(name));
       assertThat(partitions.partitionsContaining(wrapped.get(name))).as(name).isEmpty();
-      assertThat(partitions.fileOf(name, before.get(name)))
-          .as(name + " arquivo antigo")
-          .satisfies(
-              old -> assertThat(KeystorePartitions.contains(old, wrapped.get(name))).isFalse());
+      assertThat(partitions.oldFileIsGone(name, before.get(name)))
+          .as(name + " sem o arquivo antigo")
+          .isTrue();
     }
     try (Connection admin = keystore.admin();
         Connection reader = app.getConnection()) {
@@ -193,6 +193,14 @@ class KeystoreRewriteIT {
     for (UUID keyRef : kept) {
       assertThat(fresh.subkeys(keyRef)).isNotNull();
     }
+  }
+
+  /** A busca num arquivo que não existe falha, em vez de dizer que os bytes não estão lá. */
+  @Test
+  void searchInAFileThatDoesNotExistFails() {
+    assertThatThrownBy(() -> partitions.file("base/0/0"))
+        .isInstanceOf(IllegalStateException.class)
+        .hasMessageContaining("does not exist");
   }
 
   /**
@@ -269,8 +277,9 @@ class KeystoreRewriteIT {
   /**
    * Ataque pelas estatísticas do planejador: depois de {@code ANALYZE} na pai e em cada partição,
    * da destruição e da rodada, o {@code ks_app} e o administrador não acham linha da {@code
-   * wrapped_key} em {@code pg_stats}, e os arquivos de {@code pg_statistic} e do TOAST dela não têm
-   * os 60 bytes.
+   * wrapped_key} em {@code pg_stats}. Essa é a prova. A busca nos arquivos de {@code pg_statistic}
+   * e do TOAST dela só pega o que estiver sem compressão: ela acusa os 60 bytes se os achar, e não
+   * conclui que faltam.
    */
   @Test
   void destroyedKeyDoesNotSurviveInThePlannerStatisticsAfterAnalyzeAndTheRound() throws Exception {
@@ -293,19 +302,9 @@ class KeystoreRewriteIT {
       assertThat(KeystorePartitions.wrappedKeyStatistics(reader)).isZero();
       assertThat(KeystorePartitions.wrappedKeyStatistics(admin)).isZero();
     }
-    assertThat(
-            KeystorePartitions.contains(partitions.currentFile("pg_catalog.pg_statistic"), wrapped))
-        .as("pg_statistic")
-        .isFalse();
-    assertThat(
-            KeystorePartitions.contains(
-                partitions.file(
-                    query(
-                        "SELECT pg_relation_filepath(reltoastrelid) FROM pg_class"
-                            + " WHERE oid = 'pg_catalog.pg_statistic'::regclass")),
-                wrapped))
-        .as("TOAST de pg_statistic")
-        .isFalse();
+    assertThat(partitions.searchWithToast("pg_catalog.pg_statistic", wrapped))
+        .as("os bytes não aparecem, e a ausência quem prova é a pg_stats, acima")
+        .isEqualTo(Search.INCONCLUSIVE);
     assertThat(partitions.partitionsContaining(wrapped)).isEmpty();
   }
 
@@ -319,6 +318,11 @@ class KeystoreRewriteIT {
     try {
       admin("ALTER TABLE signer_key_p04 ALTER COLUMN wrapped_key SET STATISTICS 100");
       admin("ANALYZE signer_key_p04");
+      try (Connection admin = keystore.admin()) {
+        assertThat(KeystorePartitions.wrappedKeyStatistics(admin))
+            .as("a pg_stats mostra a estatística da coluna secreta quando ela existe")
+            .isPositive();
+      }
       round = rewrite.rewriteNow();
     } finally {
       admin("ALTER TABLE signer_key_p04 ALTER COLUMN wrapped_key SET STATISTICS 0");

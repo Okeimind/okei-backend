@@ -21,10 +21,17 @@ class JobPropertiesTest {
     assertThat(properties.lease()).isEqualTo(Duration.ofMinutes(5));
     assertThat(properties.batchSize()).isEqualTo(10);
     assertThat(properties.pollInterval()).isEqualTo(Duration.ofSeconds(1));
+    assertThat(properties.releaseReserve()).isEqualTo(Duration.ofSeconds(5));
     assertThat(properties.backoffBase()).isEqualTo(Duration.ofSeconds(10));
     assertThat(properties.backoffMax()).isEqualTo(Duration.ofHours(1));
     assertThat(properties.backoffJitter()).isEqualTo(0.2);
     assertThat(properties.maxAttempts()).isEqualTo(8);
+  }
+
+  @Test
+  void theReleaseReserveIsConfigurable() {
+    assertThat(bind(Map.of("okei.jobs.release-reserve", "8s")).releaseReserve())
+        .isEqualTo(Duration.ofSeconds(8));
   }
 
   @Test

@@ -87,6 +87,7 @@ class RateLimitConcurrencyIT {
   private static final String[] NO_DEADLINE = {
     "okei.api.rate-limit.lock-timeout=30s",
     "okei.api.rate-limit.statement-timeout=30s",
+    "okei.api.rate-limit.socket-timeout=60s",
     "okei.api.rate-limit.store-timeout=30s"
   };
 
@@ -487,6 +488,7 @@ class RateLimitConcurrencyIT {
       properties = {
         TestEnvironments.OUTSIDE_LOCAL_MODE,
         "okei.api.rate-limit.statement-timeout=30s",
+        "okei.api.rate-limit.socket-timeout=60s",
         "okei.api.rate-limit.store-timeout=30s"
       })
   @Import(ApiTestConfiguration.class)

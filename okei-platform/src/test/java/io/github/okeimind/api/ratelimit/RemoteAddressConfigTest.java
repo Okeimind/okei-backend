@@ -3,6 +3,7 @@ package io.github.okeimind.api.ratelimit;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.okeimind.shared.TestEnvironments;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import java.util.Arrays;
 import org.apache.catalina.Valve;
 import org.apache.catalina.valves.RemoteIpValve;
@@ -13,6 +14,8 @@ import org.springframework.boot.test.context.SpringBootTest.WebEnvironment;
 import org.springframework.boot.tomcat.TomcatWebServer;
 import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.web.filter.ForwardedHeaderFilter;
 
 /**
@@ -24,6 +27,11 @@ import org.springframework.web.filter.ForwardedHeaderFilter;
     properties = {TestEnvironments.OUTSIDE_LOCAL_MODE, "spring.main.cloud-platform=kubernetes"})
 @ActiveProfiles("validator")
 class RemoteAddressConfigTest {
+
+  @DynamicPropertySource
+  static void pdfGate(DynamicPropertyRegistry registry) {
+    TestPdfGate.register((name, value) -> registry.add(name, () -> value));
+  }
 
   @Autowired private ServletWebServerApplicationContext context;
 

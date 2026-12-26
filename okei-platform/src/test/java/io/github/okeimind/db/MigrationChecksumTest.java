@@ -51,6 +51,8 @@ class MigrationChecksumTest {
       a25949d3e2f9ec380d1adbc30590dccd1695b3d300eff0e6c6596b88fb1fd985  migration/V22__operator_and_ops_role.sql
       190a936bd2b75561c842280e1ae7201741271fd356513d0ebd37a7230352ab0c  migration/V23__control_run.sql
       dd5c429eb33d5fa4b7512acffc2c8e353916e8b16a31f44be526d167378da67c  migration/V24__notification.sql
+      36a45bfc8c054516edcceb6fa49b52985bc079c7c1eece9a0ce2a570dad42f59  migration/V27__release_unstarted_job.sql
+      fd990045db5ee90a348bcd71f9728fe8961a7afbf5896de8a51141f913c036e3  migration/V28__runtime_role_timeouts.sql
       0bb5e19e11048f7068af010784c91e3b4c15274d4e30b6cf2818f269966523da  migration/V29__api_credential_writes.sql
       259543bcbf4043e677c11f193d758488f47fb32435bf9197cd64fec993c855aa  keystore/V1__keystore.sql
       60e942899c5d34db8d3bca6b48449c34eae39d9225745178f5338ebc442238e2  keystore/V2__destroy_signer_key.sql
@@ -62,11 +64,15 @@ class MigrationChecksumTest {
       9bd06dda9be17c30a1cf7bf29d551f8018dd0c768edbfaad23f164b76a18eaf1  keystore/V8__wal_cycle.sql
       90c22e0ce39bc419cd1b4f28023033a8a61509bb77cfb5f4e67e052bac26628e  keystore/V9__wal_cycle_grants_check.sql
       62d9688889a6172f0cd075ca4b7a8e3927692cfa3b662e2d09f08e7be6a878b2  keystore/V10__maintenance_run_database_time.sql
+      d8f92257376311c6f2d178ea78d0dae970322fb118da9df0e40a247eff478fd7  keystore/V12__runtime_role_timeouts.sql
       """;
 
-  /** Versões puladas abaixo da última publicada, por cadeia. */
+  /**
+   * Versões puladas abaixo da última publicada, por cadeia. A 25 e a 26 são provisórias: estão
+   * reservadas a outras branches e saem daqui no merge.
+   */
   private static final Map<String, Set<Integer>> SKIPPED =
-      Map.of("migration", Set.of(8, 9, 17, 18, 20, 25, 26, 27, 28), "keystore", Set.of());
+      Map.of("migration", Set.of(8, 9, 17, 18, 20, 25, 26), "keystore", Set.of(11));
 
   private static Map<String, String> published() {
     Map<String, String> published = new TreeMap<>();

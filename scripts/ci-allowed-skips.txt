@@ -1,0 +1,6 @@
+# Casos de integração que podem ser pulados no CI, lidos pelo
+# scripts/check-it-reports.sh. Um por linha: a classe com o pacote, #, o caso, um
+# espaço e o motivo. Caso pulado fora daqui reprova o job, e a linha de um caso
+# que não foi pulado também. Como acrescentar um: README, seção "CI".
+io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT#theConfiguredProvider sonda um provedor de S3 real e só roda com as propriedades okei.probe.s3.*
+io.github.okeimind.shared.pdf.gate.DifferentialCorpusIT#theAdmissionAndTheLaterUseAgreeAndEveryRefusalHasADecision mede o corpus de PDF, que fica fora do repositório, e só roda com okei.pdf.corpus

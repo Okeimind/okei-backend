@@ -48,7 +48,10 @@ public interface SignerKeyRepository {
    */
   Set<UUID> destroyAll(Collection<Tombstone> tombstones);
 
-  /** Lápides do {@code tombstone_log}, por {@code key_ref}. */
+  /**
+   * Lápides do {@code tombstone_log}, por {@code key_ref}, lidas em páginas. A lápide gravada antes
+   * da chamada sempre aparece, porque o registro só cresce; a gravada durante ela pode faltar.
+   */
   Map<UUID, Tombstone> tombstoneLog();
 
   /** Dos {@code key_ref} pedidos, os que têm linha em {@code signer_key}, com o ambiente. */

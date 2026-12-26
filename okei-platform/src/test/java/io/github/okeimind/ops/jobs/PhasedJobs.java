@@ -31,6 +31,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 import javax.sql.DataSource;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -112,13 +113,22 @@ final class PhasedJobs implements AutoCloseable {
   }
 
   static JobRunner runner(DataSource worker, List<TypedJobHandler> handlers) {
+    return runner(new JobStore(worker), worker, handlers);
+  }
+
+  static JobRunner runner(JobStore store, DataSource worker, List<TypedJobHandler> handlers) {
+    return runner(store, worker, handlers, BATCH);
+  }
+
+  static JobRunner runner(
+      JobStore store, DataSource worker, List<TypedJobHandler> handlers, int batch) {
     return new JobRunner(
-        new JobStore(worker),
+        store,
         new JdbcTenantContext(worker, new DataSourceTransactionManager(worker)),
         handlers,
         CLOCK,
         new Backoff(BACKOFF, Duration.ofHours(1), 0.0, () -> 0.0),
-        BATCH,
+        batch,
         LEASE);
   }
 
@@ -172,6 +182,39 @@ final class PhasedJobs implements AutoCloseable {
     }
   }
 
+  /** Devolve o job com o token da linha, lido como administrador, por outra conexão do worker. */
+  boolean releaseWithTheRightToken(UUID job) throws SQLException {
+    UUID token;
+    try (Connection admin = database.admin();
+        PreparedStatement statement =
+            admin.prepareStatement("SELECT lease_token FROM public.job WHERE id = ?")) {
+      statement.setObject(1, job);
+      try (ResultSet result = statement.executeQuery()) {
+        assertThat(result.next()).isTrue();
+        token = result.getObject(1, UUID.class);
+      }
+    }
+    try (Connection worker = database.connectAs("app_worker")) {
+      worker.setAutoCommit(false);
+      try (PreparedStatement context =
+              worker.prepareStatement("SELECT public.open_tenant_context('account', ?, ?, ?)");
+          PreparedStatement release = worker.prepareStatement("SELECT public.release_job(?, ?)")) {
+        context.setString(1, TENANT.environment());
+        context.setObject(2, TENANT.organizationId());
+        context.setObject(3, TENANT.accountId());
+        context.executeQuery().close();
+        release.setObject(1, job);
+        release.setObject(2, token);
+        try (ResultSet result = release.executeQuery()) {
+          result.next();
+          boolean released = result.getBoolean(1);
+          worker.commit();
+          return released;
+        }
+      }
+    }
+  }
+
   /** {@code recordedBy} é a tentativa que gravou o resultado, e zero quando ninguém gravou. */
   record Challenge(String status, byte @Nullable [] hmac, int recordedBy) {}
 
@@ -210,6 +253,27 @@ final class PhasedJobs implements AutoCloseable {
       statement.setObject(3, job);
       assertThat(statement.executeUpdate()).isEqualTo(1);
     }
+  }
+
+  /** Espera uma sessão do {@code app_worker} ficar parada numa trava. */
+  void awaitWorkerLockWait() throws SQLException, InterruptedException {
+    long giveUp = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+    try (Connection admin = database.admin();
+        Statement statement = admin.createStatement()) {
+      while (System.nanoTime() < giveUp) {
+        try (ResultSet result =
+            statement.executeQuery(
+                "SELECT EXISTS (SELECT FROM pg_catalog.pg_stat_activity"
+                    + " WHERE usename = 'app_worker' AND wait_event_type = 'Lock')")) {
+          result.next();
+          if (result.getBoolean(1)) {
+            return;
+          }
+        }
+        Thread.sleep(10);
+      }
+    }
+    throw new AssertionError("no worker session waited for a lock");
   }
 
   /** Sessões do {@code app_worker} com transação aberta, pelo catálogo do banco. */

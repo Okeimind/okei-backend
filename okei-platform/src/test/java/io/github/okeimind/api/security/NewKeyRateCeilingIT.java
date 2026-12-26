@@ -27,13 +27,15 @@ import org.springframework.test.context.TestPropertySource;
  * Teto de linhas novas por minuto nas classes por endereço e na do {@code key_id}, com o teto em 4
  * no IPv4, em 5 no IPv6 e em 7 no {@code key_id}, pelo servidor real e com o banco: quem troca de
  * rede de 64 bits a cada requisição cria no máximo 5 linhas da classe, a chave que já tem linha
- * continua no seu balde, e o lugar volta um minuto depois. Os tempos do limitador ficam em 5 s: no
- * prazo de produção, uma parada da máquina levaria a requisição ao balde local, sem passar pelo
- * teto.
+ * continua no seu balde, e o lugar volta um minuto depois. O que decide o IPv6 novo acima do teto,
+ * o balde do bloco dele, fica com o {@link PrefixBucketAttackIT}; aqui, as redes são de um bloco, e
+ * o fator é 16, para esgotá-lo com menos requisições. Os tempos do limitador ficam em 5 s: no prazo
+ * de produção, uma parada da máquina levaria a requisição ao balde local, sem passar pelo teto.
  */
 @Import({RemoteAddressFromTheTest.class, TestRoutesSecurity.class, PublicRouteTestController.class})
 @TestPropertySource(
     properties = {
+      "okei.ratelimit.prefix-bucket-factor=16",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv4=4",
       "okei.ratelimit.public-routes.sign.max-new-buckets-per-minute.ipv6=5",
       "okei.ratelimit.public-routes.validate-by-code.max-new-buckets-per-minute.ipv4=4",
@@ -43,6 +45,7 @@ import org.springframework.test.context.TestPropertySource;
       "okei.ratelimit.auth-failures.per-key-id.max-new-buckets-per-minute=7",
       "okei.api.rate-limit.lock-timeout=5s",
       "okei.api.rate-limit.statement-timeout=5s",
+      "okei.api.rate-limit.socket-timeout=10s",
       "okei.api.rate-limit.store-timeout=5s"
     })
 class NewKeyRateCeilingIT extends ApiTestBase {
@@ -62,16 +65,13 @@ class NewKeyRateCeilingIT extends ApiTestBase {
   }
 
   @Test
-  void manyNetworksCreateNoMoreThanTheCeilingAndSigningIsNeverRefused() {
+  void manyNetworksCreateNoMoreThanTheCeilingAndTheKnownOnesKeepTheirBuckets() {
     for (int i = 0; i < 300; i++) {
       assertThat(sign(network(i))).as("network %d", i + 1).isEqualTo(200);
     }
     assertThat(db.rateLimitBucketKeys()).hasSize(CEILING);
 
-    // A rede sem linha segue sem limite, e a que tem linha continua no limite dela.
-    for (int i = 0; i < SIGN_PER_MINUTE * 2; i++) {
-      assertThat(sign(network(299))).isEqualTo(200);
-    }
+    // A que tem linha continua no limite dela.
     for (int i = 0; i < SIGN_PER_MINUTE - 1; i++) {
       assertThat(sign(network(0))).as("known %d", i + 2).isEqualTo(200);
     }
@@ -81,51 +81,63 @@ class NewKeyRateCeilingIT extends ApiTestBase {
   }
 
   @Test
-  void manyNetworksShareTheOverflowBucketOnTheValidator() {
-    for (int i = 0; i < CEILING + CODE_PER_MINUTE; i++) {
-      assertThat(byCode(network(i)).statusCode()).as("network %d", i + 1).isEqualTo(200);
+  void manyIpv4AddressesSignWithoutLimitAboveTheCeiling() {
+    for (int i = 0; i < 250; i++) {
+      assertThat(sign(address(i))).as("address %d", i + 1).isEqualTo(200);
     }
-    for (int i = 100; i < 300; i++) {
-      HttpResponse<String> refused = byCode(network(i));
-      assertThat(refused.statusCode()).isEqualTo(429);
-      assertThat(refused.headers().firstValue("Retry-After")).contains("3");
+    for (int i = 0; i < SIGN_PER_MINUTE * 2; i++) {
+      assertThat(sign(address(249))).isEqualTo(200);
     }
-    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING);
-
-    // O transbordo esgotado não alcança quem já tem linha nem as outras classes.
-    for (int i = 0; i < CODE_PER_MINUTE - 1; i++) {
-      assertThat(byCode(network(0)).statusCode()).as("known %d", i + 2).isEqualTo(200);
-    }
-    assertThat(byCode(network(0)).statusCode()).isEqualTo(429);
-    assertThat(sign(network(300))).isEqualTo(200);
-    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING + 1);
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING);
   }
 
   @Test
-  void manyNetworksShareTheOverflowBucketOfTheFailuresAndTheCorrectCredentialPasses() {
-    for (int i = 0; i < CEILING + FAILURES_PER_MINUTE; i++) {
-      assertThat(failure(network(i))).as("network %d", i + 1).isEqualTo(401);
+  void manyIpv4AddressesShareTheOverflowBucketOnTheValidator() {
+    for (int i = 0; i < IPV4_CEILING + CODE_PER_MINUTE; i++) {
+      assertThat(byCode(address(i)).statusCode()).as("address %d", i + 1).isEqualTo(200);
+    }
+    for (int i = 50; i < 250; i++) {
+      HttpResponse<String> refused = byCode(address(i));
+      assertThat(refused.statusCode()).isEqualTo(429);
+      assertThat(refused.headers().firstValue("Retry-After")).contains("3");
+    }
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING);
+
+    // O transbordo esgotado não alcança quem já tem linha nem as outras classes.
+    for (int i = 0; i < CODE_PER_MINUTE - 1; i++) {
+      assertThat(byCode(address(0)).statusCode()).as("known %d", i + 2).isEqualTo(200);
+    }
+    assertThat(byCode(address(0)).statusCode()).isEqualTo(429);
+    assertThat(sign(address(250))).isEqualTo(200);
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING + 1);
+  }
+
+  @Test
+  void manyIpv4AddressesShareTheOverflowBucketOfTheFailuresAndTheCorrectCredentialPasses() {
+    for (int i = 0; i < IPV4_CEILING + FAILURES_PER_MINUTE; i++) {
+      assertThat(failure(address(i))).as("address %d", i + 1).isEqualTo(401);
     }
     for (int i = 100; i < 200; i++) {
-      assertThat(failure(network(i))).isEqualTo(429);
+      assertThat(failure(address(i))).isEqualTo(429);
     }
-    assertThat(db.rateLimitBucketKeys()).hasSize(CEILING);
+    assertThat(db.rateLimitBucketKeys()).hasSize(IPV4_CEILING);
 
-    assertThat(failure(network(0))).isEqualTo(401);
-    assertThat(api(network(199), bearer(f.x1Key))).isEqualTo(200);
+    assertThat(failure(address(0))).isEqualTo(401);
+    assertThat(api(address(199), bearer(f.x1Key))).isEqualTo(200);
   }
 
   /** Um ataque por muitas redes de 64 bits não muda nada para quem chega em IPv4. */
   @Test
   void exhaustedIpv6LeavesANewIpv4WithItsOwnBucketInEveryClass() {
-    for (int i = 0; i < 100; i++) {
+    // Mais do que o balde do bloco aprova em qualquer das três classes.
+    for (int i = 0; i < 500; i++) {
       sign(network(i));
       byCode(network(i));
       failure(network(i));
     }
-    assertThat(sign(network(200))).isEqualTo(200);
-    assertThat(byCode(network(200)).statusCode()).isEqualTo(429);
-    assertThat(failure(network(200))).isEqualTo(429);
+    assertThat(sign(network(500))).isEqualTo(429);
+    assertThat(byCode(network(500)).statusCode()).isEqualTo(429);
+    assertThat(failure(network(500))).isEqualTo(429);
     assertThat(db.rateLimitBucketKeys()).hasSize(CEILING * 3);
 
     String address = "203.0.113.7";
@@ -283,6 +295,10 @@ class NewKeyRateCeilingIT extends ApiTestBase {
       headers.put("Authorization", authorization);
     }
     return http.send("GET", "/v1/test/baits", headers, null).statusCode();
+  }
+
+  private static String address(int i) {
+    return "198.51.100." + (i + 1);
   }
 
   /** Um endereço da {@code i}-ésima rede de 64 bits. */

@@ -76,6 +76,88 @@ class LocalBucketsTest {
     assertThat(decide(local, key(2))).isInstanceOf(LocalBuckets.Decision.Approved.class);
   }
 
+  /** A ficha reservada não aprova mais ninguém, e a devolvida volta inteira. */
+  @Test
+  void aReservedTokenIsNobodyElsesUntilItIsReleased() {
+    LocalBuckets local = new LocalBuckets(3, time);
+    LocalBuckets.Held first = held(local, 2, 60);
+    LocalBuckets.Held second = held(local, 2, 60);
+
+    assertThat(local.reserve(key(1), 2, 60))
+        .isEqualTo(new LocalBuckets.Refused(Duration.ofSeconds(1).toNanos()));
+    first.release();
+    first.release();
+    LocalBuckets.Held third = held(local, 2, 60);
+    assertThat(local.reserve(key(1), 2, 60)).isInstanceOf(LocalBuckets.Refused.class);
+
+    assertThat(second.spend()).isEqualTo(new Approved(0, Duration.ofSeconds(1).toNanos()));
+    assertThat(second.spend()).isEqualTo(new Approved(0, Duration.ofSeconds(1).toNanos()));
+    second.release();
+    third.release();
+    held(local, 2, 60).spend();
+    assertThat(local.reserve(key(1), 2, 60)).isInstanceOf(LocalBuckets.Refused.class);
+  }
+
+  /** Devolver uma ficha depois de o balde encher não cria uma ficha a mais. */
+  @Test
+  void aTokenReleasedAfterTheRefillAddsNothing() {
+    LocalBuckets local = new LocalBuckets(3, time);
+    LocalBuckets.Held slow = held(local, 2, 60);
+    clock.advance(Duration.ofMinutes(1));
+    held(local, 2, 60).spend();
+
+    slow.release();
+
+    held(local, 2, 60).spend();
+    assertThat(local.reserve(key(1), 2, 60)).isInstanceOf(LocalBuckets.Refused.class);
+  }
+
+  /** O balde cheio com uma ficha reservada fica no mapa: gasta depois, ela ainda conta. */
+  @Test
+  void aBucketWithAReservedTokenStaysInTheMap() {
+    LocalBuckets local = new LocalBuckets(3, time);
+    LocalBuckets.Held slow = held(local, 1, 60);
+    clock.advance(Duration.ofMinutes(1));
+    decide(local, key(2));
+    assertThat(local.size()).isEqualTo(2);
+
+    slow.spend();
+    assertThat(local.reserve(key(1), 1, 60)).isInstanceOf(LocalBuckets.Refused.class);
+
+    clock.advance(Duration.ofMinutes(1));
+    decide(local, key(3));
+    assertThat(local.size()).isEqualTo(1);
+  }
+
+  @Test
+  void aBucketFullOfReservationsRefusesAndHasNoPlaceForAnotherKey() {
+    LocalBuckets local = new LocalBuckets(1, time);
+    held(local, 1, 60);
+
+    assertThat(local.reserve(key(1), 1, 60)).isInstanceOf(LocalBuckets.Refused.class);
+    assertThat(local.reserve(key(2), 1, 60)).isEqualTo(new LocalBuckets.NoPlace());
+  }
+
+  /** A espera conhecida não gasta nem cria balde. */
+  @Test
+  void theKnownWaitOnlyLooks() {
+    LocalBuckets local = new LocalBuckets(3, time);
+    assertThat(local.knownWait(key(1))).isZero();
+    assertThat(local.size()).isZero();
+
+    seen(local, key(1), 1);
+    assertThat(local.knownWait(key(1))).isZero();
+    assertThat(local.knownWait(key(1))).isZero();
+    assertThat(decide(local, key(1))).isInstanceOf(Approved.class);
+    assertThat(local.knownWait(key(1))).isEqualTo(Duration.ofMillis(100).toNanos());
+  }
+
+  private static LocalBuckets.Held held(LocalBuckets local, long capacity, long perMinute) {
+    LocalBuckets.Attempt attempt = local.reserve(key(1), capacity, perMinute);
+    assertThat(attempt).isInstanceOf(LocalBuckets.Held.class);
+    return (LocalBuckets.Held) attempt;
+  }
+
   /** A chave gasta de novo depois de entrar não sai pelo vencimento antigo. */
   @Test
   void aSpentKeyKeepsItsBalanceWhileOthersAreRemoved() {

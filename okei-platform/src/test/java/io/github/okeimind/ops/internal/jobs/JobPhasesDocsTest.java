@@ -94,9 +94,8 @@ class JobPhasesDocsTest {
     assertThat(section(guide, "A parada do worker"))
         .contains("não reivindica mais nada, nos dois modos")
         .contains("`spring.lifecycle.timeout-per-shutdown-phase`", "60 s")
-        .contains("ficam com o lease até vencer e perdem a tentativa")
         .contains("continuam `pending`, sem lease")
-        .contains("sem gastar a tentativa não existe nesta versão");
+        .contains("devolve à fila sem gastar a tentativa");
   }
 
   /** Sem queda, a ordem de chegada dos dois valores não diz qual deles vale. */

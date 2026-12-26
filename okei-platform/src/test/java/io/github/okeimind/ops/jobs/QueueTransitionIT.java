@@ -134,11 +134,18 @@ class QueueTransitionIT {
         expected.add(role + " " + column + " SELECT");
       }
     }
-    for (String column : List.of("id", "status", "lease_token")) {
+    for (String column : List.of("id", "status", "attempts", "lease_token")) {
       expected.add("app_queue " + column + " SELECT");
     }
     for (String column :
-        List.of("status", "run_at", "lease_until", "lease_token", "last_error", "finished_at")) {
+        List.of(
+            "status",
+            "attempts",
+            "run_at",
+            "lease_until",
+            "lease_token",
+            "last_error",
+            "finished_at")) {
       expected.add("app_queue " + column + " UPDATE");
     }
     for (String column : JOB_COLUMNS) {
@@ -666,7 +673,8 @@ class QueueTransitionIT {
             "SELECT public.reschedule_job(gen_random_uuid(), gen_random_uuid(),"
                 + " interval '1 minute', 'error')",
             "SELECT public.fail_job(gen_random_uuid(), gen_random_uuid(), clock_timestamp(),"
-                + " 'error')");
+                + " 'error')",
+            "SELECT public.release_job(gen_random_uuid(), gen_random_uuid())");
     return Stream.of("app_api", "app_validator", "app_migrator", "PUBLIC")
         .flatMap(role -> calls.stream().map(call -> Arguments.of(role, call)));
   }

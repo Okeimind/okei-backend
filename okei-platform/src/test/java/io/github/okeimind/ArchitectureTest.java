@@ -357,12 +357,19 @@ class ArchitectureTest {
    * em {@code api.paging}, usada pelos repositórios de listagem em {@code <módulo>.internal}. A
    * identidade e o cadastro dos operadores ficam em {@code iam.operator}, usados pela ferramenta de
    * operação e pelas ferramentas internas futuras. O cliente HTTP de saída e a leitura da URL ficam
-   * em {@code shared.outbound}, usados pelos webhooks. Só o pacote exato: os pacotes abaixo dele
-   * continuam fora da interface.
+   * em {@code shared.outbound}, usados pelos webhooks. A abertura de PDF com limites fica em {@code
+   * shared.pdf}, e a porta que abre o arquivo de terceiro, em {@code shared.pdf.gate}. Só o pacote
+   * exato: os pacotes abaixo dele continuam fora da interface.
    */
   static final Set<String> PUBLIC_SUBPACKAGES =
       Set.of(
-          "tenancy.environment", "privacy.crypto", "api.paging", "iam.operator", "shared.outbound");
+          "tenancy.environment",
+          "privacy.crypto",
+          "api.paging",
+          "iam.operator",
+          "shared.outbound",
+          "shared.pdf",
+          "shared.pdf.gate");
 
   private static boolean isPublicSubpackage(String root, String packageName) {
     return PUBLIC_SUBPACKAGES.stream().anyMatch(sub -> packageName.equals(root + "." + sub));
@@ -1186,7 +1193,7 @@ class ArchitectureTest {
     return Optional.of(dot < 0 ? rest : rest.substring(0, dot));
   }
 
-  private static boolean isUnder(String root, String packageName) {
+  static boolean isUnder(String root, String packageName) {
     return packageName.equals(root) || packageName.startsWith(root + ".");
   }
 
@@ -1849,7 +1856,7 @@ class ArchitectureTest {
     return found;
   }
 
-  private static boolean isSubtypeOf(JavaClass type, String supertype) {
+  static boolean isSubtypeOf(JavaClass type, String supertype) {
     return type.getAllClassesSelfIsAssignableTo().stream()
         .anyMatch(candidate -> candidate.getName().equals(supertype));
   }
@@ -1959,7 +1966,7 @@ class ArchitectureTest {
    * O percurso de {@link #forEachReachedAccess}: entrega a origem e cada classe alcançada. De um
    * tipo aceito por {@code descend}, segue também para os subtipos.
    */
-  private static void forEachReachedClass(
+  static void forEachReachedClass(
       String root,
       JavaClass origin,
       java.util.function.Predicate<JavaClass> stop,

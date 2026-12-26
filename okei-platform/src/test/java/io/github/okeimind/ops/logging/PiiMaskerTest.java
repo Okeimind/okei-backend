@@ -4,9 +4,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.UUID;
 import java.util.stream.IntStream;
+import java.util.stream.Stream;
 import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
@@ -448,6 +450,70 @@ class PiiMaskerTest {
 
     for (String text : texts) {
       assertThat(PiiMasker.mask(text)).as(text).isEqualTo(text);
+    }
+  }
+
+  /**
+   * O canário das varreduras de log sai da máscara como entrou, também com bytes que em hexadecimal
+   * dariam só dígitos. Em hexadecimal, oito dígitos seguidos bastam para ela o esconder.
+   */
+  @Test
+  void canaryOfTheLogScansIsNeverHiddenByTheMask() {
+    byte[] allDigits = {0x64, 0x14, 0x29, 0x00, 0x12, 0x35, 0x78, (byte) 0x99};
+    String hidden = "canary-" + HexFormat.of().formatHex(allDigits);
+    assertThat(PiiMasker.mask(hidden)).isNotEqualTo(hidden);
+    assertThat(LogTestData.lettersOnly(allDigits)).isEqualTo("mkhkipgghijlnopp");
+
+    Stream.concat(
+            Stream.of(LogTestData.lettersOnly(allDigits)),
+            Stream.generate(() -> LogTestData.letters(16)).limit(200))
+        .forEach(letters -> {
+          assertThat(letters).matches("[a-p]+");
+          for (String prefix : List.of("canary-", "canario", "canary.t", "Canario ", "+55 71 ")) {
+            assertThat(PiiMasker.mask(prefix + letters)).isEqualTo(prefix + letters);
+          }
+        });
+  }
+
+  /**
+   * O identificador hexadecimal que os testes sorteiam e procuram no log também sai da máscara como
+   * entrou: dígito e letra alternados, por construção.
+   */
+  @Test
+  void hexOfTheLogScansIsNeverHiddenByTheMask() {
+    Stream.generate(() -> LogTestData.hexKeptByTheMask(16))
+        .limit(200)
+        .forEach(hex -> {
+          assertThat(hex).matches("([0-9][a-f]){16}");
+          for (String prefix : List.of("", "key_id=", "ak_live_", "\\x", "+55 71 ")) {
+            assertThat(PiiMasker.mask(prefix + hex)).isEqualTo(prefix + hex);
+          }
+        });
+    assertThat(LogTestData.credentialSecret()).matches("([0-9][a-f]){32}");
+  }
+
+  /** O valor que a máscara altera é procurado também na forma que o log teria. */
+  @Test
+  void loggedFormsFindTheValueThatTheMaskHides() {
+    String hash = "ab64142900cdc6707c";
+    String line = PiiMasker.mask("refused with " + hash + ", 5 rows");
+
+    assertThat(line).doesNotContain(hash);
+    assertThat(LogTestData.loggedForms(hash))
+        .containsExactly(hash, "ab******00cdc6707c")
+        .anyMatch(line::contains);
+    assertThat(LogTestData.loggedForms("abcdef")).containsExactly("abcdef");
+  }
+
+  /**
+   * Base64 que a máscara troca pelo template do link: a forma mascarada fica mais curta que o valor
+   * e casaria com qualquer rota de link do log, então só o valor cru é procurado.
+   */
+  @Test
+  void loggedFormsLeaveOutTheTemplateOfTheSigningLink() {
+    for (String base64 : List.of("s/" + "Ab+c".repeat(8), "/s/" + "Ab+c".repeat(8))) {
+      assertThat(PiiMasker.mask(base64)).endsWith("s/{token}").hasSizeLessThan(16);
+      assertThat(LogTestData.loggedForms(base64)).containsExactly(base64);
     }
   }
 

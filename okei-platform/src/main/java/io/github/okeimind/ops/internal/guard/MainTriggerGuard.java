@@ -68,8 +68,8 @@ public final class MainTriggerGuard {
    */
   public static final String METRIC = "okei.main.trigger.guard.findings";
 
-  /** Prazo de cada consulta ao catálogo. */
-  private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(30);
+  /** Prazo de cada consulta ao catálogo, abaixo do {@code statement_timeout} do papel do worker. */
+  private static final Duration QUERY_TIMEOUT = Duration.ofSeconds(25);
 
   /** {@code relkind} da visão e da visão materializada. */
   private static final Set<String> VIEW_KINDS = Set.of("v", "m");

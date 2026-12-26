@@ -22,6 +22,11 @@ record ClientAddress(InetAddress address, int prefix) {
     return address instanceof Inet4Address;
   }
 
+  /** O mesmo endereço, com o balde pelos primeiros {@code bits}. */
+  ClientAddress withPrefix(int bits) {
+    return new ClientAddress(address, bits);
+  }
+
   /** Os bits do balde em texto, só para a entrada do HMAC. */
   String bucketText() {
     return HexFormat.of().formatHex(IpRange.mask(address.getAddress(), prefix)) + "/" + prefix;

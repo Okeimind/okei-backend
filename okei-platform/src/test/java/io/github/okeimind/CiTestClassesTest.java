@@ -30,13 +30,13 @@ import org.w3c.dom.NodeList;
 
 /**
  * Toda classe de teste do repositório roda em exatamente um job do ci.yml. O job build roda tudo
- * menos o que a linha de comando dele exclui, e o job outbox-stress roda o que foi excluído. A
- * lista de classes vem dos fontes, e o padrão de cada plugin vem do pom.xml.
+ * menos o que a linha de comando dele exclui, e os jobs outbox-stress e local-environment dividem o
+ * que foi excluído. A lista de classes vem dos fontes, e o padrão de cada plugin vem do pom.xml.
  */
 class CiTestClassesTest {
 
-  /** Classes que podem rodar nos dois jobs, com o motivo de cada uma em comentário. */
-  private static final Set<String> IN_BOTH_JOBS = Set.of();
+  /** Classes que podem rodar em mais de um job, com o motivo de cada uma em comentário. */
+  private static final Set<String> IN_MORE_THAN_ONE_JOB = Set.of();
 
   private static final Pattern TEST_ANNOTATION =
       Pattern.compile(
@@ -70,6 +70,7 @@ class CiTestClassesTest {
   private static Patterns patterns;
   private static String build;
   private static String stress;
+  private static String compose;
 
   @BeforeAll
   static void readTheRepository() throws Exception {
@@ -87,6 +88,7 @@ class CiTestClassesTest {
     Map<Object, Object> ci = load("ci.yml");
     build = mavenCommand(ci, "build");
     stress = mavenCommand(ci, "outbox-stress");
+    compose = mavenCommand(ci, "local-environment");
   }
 
   private static Document parse(Path file) throws Exception {
@@ -156,10 +158,10 @@ class CiTestClassesTest {
         .toList();
   }
 
-  /** O que está errado na divisão das classes entre os dois comandos; vazio quando fecha. */
-  private static List<String> problems(List<TestClass> classes, String build, String stress) {
+  /** O que está errado na divisão das classes entre os três comandos; vazio quando fecha. */
+  private static List<String> problems(
+      List<TestClass> classes, String build, String stress, String compose) {
     List<String> excludes = option(build, "-Dfailsafe.excludes");
-    List<String> selected = option(stress, "-Dit.test");
     List<String> problems = new ArrayList<>();
     for (String exclude : excludes) {
       long count = classes.stream().filter(type -> matches(List.of(exclude), type)).count();
@@ -167,19 +169,28 @@ class CiTestClassesTest {
         problems.add("exclusion " + exclude + " matches " + count + " classes");
       }
     }
-    Predicate<TestClass> inBuild =
-        type -> patterns.isUnit(type) || (patterns.isIntegration(type) && !matches(excludes, type));
-    Predicate<TestClass> inStress =
-        type -> patterns.isIntegration(type) && selected.contains(type.name());
-    for (TestClass type : classes) {
-      boolean both = inBuild.test(type) && inStress.test(type);
-      if (!inBuild.test(type) && !inStress.test(type)) {
-        problems.add(type.name() + " runs in no job");
-      } else if (both && !IN_BOTH_JOBS.contains(type.name())) {
-        problems.add(type.name() + " runs in both jobs");
+    List<Predicate<TestClass>> jobs = new ArrayList<>();
+    jobs.add(type ->
+        patterns.isUnit(type) || (patterns.isIntegration(type) && !matches(excludes, type)));
+    for (String command : List.of(stress, compose)) {
+      List<String> selected = option(command, "-Dit.test");
+      jobs.add(type -> patterns.isIntegration(type) && selected.contains(type.name()));
+      for (String name : selected) {
+        long count = classes.stream().filter(type -> type.name().equals(name)).count();
+        if (count != 1) {
+          problems.add("selection " + name + " matches " + count + " classes");
+        }
       }
     }
-    if (classes.stream().filter(inStress).count() != 1) {
+    for (TestClass type : classes) {
+      long count = jobs.stream().filter(job -> job.test(type)).count();
+      if (count == 0) {
+        problems.add(type.name() + " runs in no job");
+      } else if (count > 1 && !IN_MORE_THAN_ONE_JOB.contains(type.name())) {
+        problems.add(type.name() + " runs in " + count + " jobs");
+      }
+    }
+    if (option(stress, "-Dit.test").size() != 1) {
       problems.add("the stress job does not run exactly one class");
     }
     return problems;
@@ -188,17 +199,69 @@ class CiTestClassesTest {
   @Test
   void everyTestClassRunsInExactlyOneJob() {
     assertThat(classes).hasSizeGreaterThan(200);
-    assertThat(problems(classes, build, stress)).isEmpty();
+    assertThat(problems(classes, build, stress, compose)).isEmpty();
   }
 
   @Test
-  void theStressJobRunsOnlyIntegrationTestsOfItsModule() {
-    assertThat(stress).contains(" -DskipTests ", " -DskipITs=false ");
-    assertThat(classes)
-        .filteredOn(type -> option(stress, "-Dit.test").contains(type.name()))
-        .singleElement()
-        .satisfies(type -> assertThat(stress).contains(" -pl " + type.module() + " -am "));
+  void theSmallerJobsRunOnlyIntegrationTestsOfTheirModule() {
+    for (String command : List.of(stress, compose)) {
+      assertThat(command).contains(" -DskipTests ", " -DskipITs=false ");
+      assertThat(classes)
+          .filteredOn(type -> option(command, "-Dit.test").contains(type.name()))
+          .hasSameSizeAs(option(command, "-Dit.test"))
+          .allSatisfy(type -> assertThat(command).contains(" -pl " + type.module() + " -am "));
+    }
     assertThat(build).doesNotContain("-DskipTests", "-DskipITs", "-Dtest=", "-Dit.test=", "-pl ");
+  }
+
+  /**
+   * As classes do Compose são as que pedem o ambiente local, direto ou pela caixa de teste. Uma
+   * classe nova que o peça e fique no build seria pulada lá.
+   */
+  @Test
+  void theComposeJobRunsEveryClassThatNeedsTheLocalEnvironment() throws IOException {
+    Pattern needsCompose =
+        Pattern.compile(
+            "LocalProjectOwnership\\s*\\.requireComposeEnvironment\\(|Mailbox\\.required\\(");
+    List<String> found = new ArrayList<>();
+    for (TestClass type : classes) {
+      Path source = ROOT.resolve(type.module()).resolve("src/test/java").resolve(type.file());
+      if (patterns.isIntegration(type) && needsCompose.matcher(Files.readString(source)).find()) {
+        found.add(type.name());
+      }
+    }
+
+    assertThat(found).containsExactlyInAnyOrderElementsOf(CiWorkflowTest.COMPOSE_CLASSES);
+    assertThat(option(compose, "-Dit.test")).containsExactlyInAnyOrderElementsOf(found);
+  }
+
+  /**
+   * A lista inteira, escrita aqui também: caso novo nela muda este teste, com o motivo e a
+   * aprovação que o README pede. Nenhuma das que falam com o Compose pode entrar.
+   */
+  @Test
+  void theListOfAllowedSkipsHasOnlyTheKnownCases() throws IOException {
+    List<String> lines =
+        Files.readAllLines(ROOT.resolve("scripts/ci-allowed-skips.txt")).stream()
+            .filter(line -> !line.isBlank() && !line.startsWith("#"))
+            .toList();
+
+    assertThat(lines)
+        .satisfiesExactlyInAnyOrder(
+            line ->
+                assertThat(line)
+                    .startsWith(
+                        "io.github.okeimind.shared.adapters.worm.ObjectLockProbeIT"
+                            + "#theConfiguredProvider ")
+                    .contains("okei.probe.s3.*"),
+            line ->
+                assertThat(line)
+                    .startsWith(
+                        "io.github.okeimind.shared.pdf.gate.DifferentialCorpusIT"
+                            + "#theAdmissionAndTheLaterUseAgreeAndEveryRefusalHasADecision ")
+                    .contains("okei.pdf.corpus"));
+    assertThat(lines)
+        .noneMatch(line -> CiWorkflowTest.COMPOSE_CLASSES.stream().anyMatch(line::contains));
   }
 
   /** O verify local roda todas as classes: a exclusão existe só na linha de comando do workflow. */
@@ -235,6 +298,25 @@ class CiTestClassesTest {
     }
   }
 
+  /** Com a reexecução ligada, o caso que falhou e depois passou sai do Maven como aprovado. */
+  @Test
+  void noFileOfTheBuildRerunsAFailedTest() throws Exception {
+    List<Path> files = new ArrayList<>(List.of(ROOT.resolve("pom.xml")));
+    modules(parse(ROOT.resolve("pom.xml")))
+        .forEach(module -> files.add(ROOT.resolve(module).resolve("pom.xml")));
+    for (String directory : List.of(".github/workflows", ".mvn")) {
+      try (Stream<Path> found = Files.walk(ROOT.resolve(directory))) {
+        found.filter(Files::isRegularFile).forEach(files::add);
+      }
+    }
+
+    assertThat(files)
+        .contains(ROOT.resolve("okei-platform/pom.xml"), ROOT.resolve(".github/workflows/ci.yml"));
+    for (Path file : files) {
+      assertThat(Files.readString(file)).as(file.toString()).doesNotContain("rerunFailingTests");
+    }
+  }
+
   /**
    * A execução simulada do JUnit pula todos os casos com o build verde. Ligada neste módulo, ela
    * pula também este teste; nesse caso quem acusa é o scripts/check-it-reports.sh.
@@ -255,12 +337,13 @@ class CiTestClassesTest {
     for (Path file : files) {
       assertThat(Files.readString(file)).as(file.toString()).doesNotContainIgnoringCase("dryRun");
     }
-    assertThat(build + stress).doesNotContainIgnoringCase("dryRun");
+    assertThat(build + stress + compose).doesNotContainIgnoringCase("dryRun");
   }
 
   @Test
   void aNewClassEntersTheBuildWithoutChangingTheWorkflow() {
-    assertThat(problems(with("SomethingNewIT", "SomethingNewTest"), build, stress)).isEmpty();
+    assertThat(problems(with("SomethingNewIT", "SomethingNewTest"), build, stress, compose))
+        .isEmpty();
   }
 
   /** O nome fora do padrão só é achado pela anotação, curta ou com o pacote por extenso. */
@@ -285,21 +368,29 @@ class CiTestClassesTest {
 
   @Test
   void aClassOutsideTheNamePatternsIsReported() {
-    assertThat(problems(with("SomethingNewTests"), build, stress))
+    assertThat(problems(with("SomethingNewTests"), build, stress, compose))
         .containsExactly("SomethingNewTests runs in no job");
   }
 
   @Test
   void anExclusionWithTheWrongNameIsReported() {
     assertThat(
-            problems(classes, build.replace("OutboxConcurrencyIT", "OutboxConcurrentIT"), stress))
+            problems(
+                classes,
+                build.replace("OutboxConcurrencyIT", "OutboxConcurrentIT"),
+                stress,
+                compose))
         .contains("exclusion **/OutboxConcurrentIT.java matches 0 classes");
   }
 
   @Test
   void anExclusionThatNoJobRunsIsReported() {
     assertThat(
-            problems(classes, build, stress.replace("OutboxConcurrencyIT", "OutboxConcurrentIT")))
+            problems(
+                classes,
+                build,
+                stress.replace("OutboxConcurrencyIT", "OutboxConcurrentIT"),
+                compose))
         .contains("OutboxConcurrencyIT runs in no job");
   }
 
@@ -309,14 +400,39 @@ class CiTestClassesTest {
             problems(
                 classes,
                 build,
-                stress.replace("OutboxConcurrencyIT", "OutboxConcurrencyIT,OutboxWriteIT")))
-        .contains("OutboxWriteIT runs in both jobs");
+                stress.replace("OutboxConcurrencyIT", "OutboxConcurrencyIT,OutboxWriteIT"),
+                compose))
+        .contains("OutboxWriteIT runs in 2 jobs");
   }
 
   @Test
   void aBuildWithoutTheExclusionIsReported() {
-    assertThat(problems(classes, CiWorkflowTest.LOCAL_COMMAND, stress))
-        .containsExactly("OutboxConcurrencyIT runs in both jobs");
+    List<String> twice = new ArrayList<>(List.of("OutboxConcurrencyIT runs in 2 jobs"));
+    CiWorkflowTest.COMPOSE_CLASSES.forEach(name -> twice.add(name + " runs in 2 jobs"));
+
+    assertThat(problems(classes, CiWorkflowTest.LOCAL_COMMAND, stress, compose))
+        .containsExactlyInAnyOrderElementsOf(twice);
+  }
+
+  @Test
+  void theIsolationClassInTwoJobsIsReported() {
+    assertThat(
+            problems(classes, build.replace(",**/EnvironmentStorageIT.java", ""), stress, compose))
+        .containsExactly("EnvironmentStorageIT runs in 2 jobs");
+  }
+
+  @Test
+  void aComposeJobWithoutOneOfItsClassesIsReported() {
+    for (String name : CiWorkflowTest.COMPOSE_CLASSES) {
+      List<String> others = new ArrayList<>(CiWorkflowTest.COMPOSE_CLASSES);
+      others.remove(name);
+      String all = String.join(",", CiWorkflowTest.COMPOSE_CLASSES);
+
+      assertThat(problems(classes, build, stress, compose.replace(all, String.join(",", others))))
+          .containsExactly(name + " runs in no job");
+      assertThat(problems(classes, build, stress, compose.replace(name, "Renamed" + name)))
+          .contains("selection Renamed" + name + " matches 0 classes", name + " runs in no job");
+    }
   }
 
   private static List<TestClass> with(String... names) {

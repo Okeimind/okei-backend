@@ -65,6 +65,8 @@ import tools.jackson.databind.json.JsonMapper;
  *   <li>Valor recusado pelo firewall do Spring Security na leitura, depois da cadeia de filtros:
  *       400 {@code bad_request}, sem registro no log.
  *   <li>Demais exceções do Spring MVC: o status delas e um código derivado do status.
+ *   <li>Banco que não atende a tempo: 503 com {@code Retry-After}, pelo {@link
+ *       DatabaseUnavailable}.
  *   <li>Qualquer outra exceção: 500 com {@code internal_error}, registrada no log.
  * </ul>
  */
@@ -142,6 +144,9 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
   @ExceptionHandler(Exception.class)
   ResponseEntity<ErrorResponse> handleUnexpected(Exception exception, HttpServletRequest request) {
+    if (DatabaseUnavailable.causes(exception)) {
+      return DatabaseUnavailable.respond(request, exception);
+    }
     LOG.error("Unhandled exception", exception);
     return respond(
         ErrorResponses.forStatus(request, 500),

@@ -31,6 +31,7 @@ import io.github.okeimind.shared.outbound.OutboundClients;
 import io.github.okeimind.shared.outbound.OutboundHttp;
 import io.github.okeimind.shared.outbound.OutboundProperties;
 import io.github.okeimind.shared.outbound.TestOutbound;
+import io.github.okeimind.shared.pdf.gate.TestPdfGate;
 import io.github.okeimind.tenancy.Organizations;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.math.BigInteger;
@@ -46,6 +47,7 @@ import java.security.cert.X509Certificate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Base64;
 import java.util.Date;
 import java.util.List;
@@ -99,6 +101,7 @@ class ProfilesHealthTest {
     @DynamicPropertySource
     static void keystoreAndCursorKey(DynamicPropertyRegistry registry) {
       registerKeystore(registry);
+      registerPdfGate(registry);
       registry.add(HmacKeys.CURSOR_KEY, TestCursorKeys::generated);
       registry.add(HmacKeys.BUCKET_KEY, TestCursorKeys::generated);
     }
@@ -142,8 +145,11 @@ class ProfilesHealthTest {
     static void tsaAndKeystore(DynamicPropertyRegistry registry) {
       registerTsa(registry);
       registerKeystore(registry);
+      registerPdfGate(registry);
     }
   }
+
+  private static final String RATE_LIMIT_PACKAGE = "io.github.okeimind.api.ratelimit";
 
   /** Perfis em que a porta do carimbo do tempo existe. */
   private static final Set<String> WITH_TIMESTAMP_PORT = Set.of("worker", "seal");
@@ -163,6 +169,11 @@ class ProfilesHealthTest {
       int equals = property.indexOf('=');
       registry.add(property.substring(0, equals), () -> property.substring(equals + 1));
     }
+  }
+
+  /** A porta do PDF, obrigatória nos papéis api, seal e validator. */
+  static void registerPdfGate(DynamicPropertyRegistry registry) {
+    TestPdfGate.register((name, value) -> registry.add(name, () -> value));
   }
 
   /**
@@ -193,6 +204,7 @@ class ProfilesHealthTest {
         .initializers(TestOutbound.fixedLookup())
         .properties(TestCursorKeys.property())
         .properties(HmacKeys.BUCKET_KEY + "=" + TestCursorKeys.generated())
+        .properties(TestPdfGate.properties())
         .properties(
             "okei.tsa.production.url=https://" + TestOutbound.PUBLIC_HOST + "/tsa",
             "okei.tsa.production.trust-anchors=" + anchorPem());
@@ -334,6 +346,7 @@ class ProfilesHealthTest {
     /** Com a WORM do provedor configurada, o validator continua sem a porta e com o health UP. */
     @DynamicPropertySource
     static void wormProvider(DynamicPropertyRegistry registry) {
+      registerPdfGate(registry);
       registry.add("okei.worm.provider.endpoint", () -> "https://203.0.113.10");
       registry.add("okei.worm.provider.region", () -> "us-east-1");
       registry.add("okei.worm.provider.access-key", () -> "unused");
@@ -379,6 +392,26 @@ class ProfilesHealthTest {
     void awsSdkLoggersStayAtWarnOrAbove() {
       assertThat(LoggerFactory.getLogger("software.amazon.awssdk.request").isInfoEnabled())
           .isFalse();
+    }
+
+    /**
+     * Sem os beans do pacote, o papel não monta mapa de baldes nenhum, nem o dos blocos de IPv6.
+     */
+    @Test
+    void rateLimiterAndItsMapsExistOnlyInTheApiRole() {
+      List<String> limiterBeans =
+          Arrays.stream(context.getBeanDefinitionNames())
+              .filter(name -> {
+                Class<?> type = context.getType(name);
+                return type != null && type.getPackageName().startsWith(RATE_LIMIT_PACKAGE);
+              })
+              .toList();
+
+      if (profile.equals("api")) {
+        assertThat(limiterBeans).contains("publicRouteRateLimiter", "authFailureLimiter");
+      } else {
+        assertThat(limiterBeans).isEmpty();
+      }
     }
 
     /** Só o {@code worker} declara o prazo da parada do laço da fila. */

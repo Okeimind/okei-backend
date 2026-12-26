@@ -15,6 +15,7 @@ import io.github.okeimind.ops.CapturedLogs;
 import io.github.okeimind.ops.Job;
 import io.github.okeimind.ops.JobHandler;
 import io.github.okeimind.ops.internal.jobs.JobRunner;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TestEnvironments;
 import io.github.okeimind.shared.UuidV7Generator;
 import io.github.okeimind.tenancy.TenantContext;
@@ -30,7 +31,6 @@ import java.sql.SQLException;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
-import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -78,7 +78,7 @@ class SandboxIsolationIT extends ApiTestBase {
 
   @BeforeEach
   void insertOwnBaits() throws SQLException {
-    String suffix = HexFormat.of().formatHex(UUID.randomUUID().toString().getBytes(), 0, 6);
+    String suffix = LogTestData.letters(6);
     productionLabel = "iso-p-" + suffix;
     sandboxLabel = "iso-s-" + suffix;
     db.insertBait(f.orgX, f.x1, PRODUCTION, productionLabel);
@@ -337,7 +337,7 @@ class SandboxIsolationIT extends ApiTestBase {
             f.xOrgKey.keyId());
     String log = String.join("\n", lines);
     for (String value : values) {
-      assertThat(log).doesNotContain(value);
+      assertThat(log).doesNotContain(LogTestData.loggedForms(value));
     }
     MeterRegistry registry = meters.getIfAvailable();
     if (registry != null) {

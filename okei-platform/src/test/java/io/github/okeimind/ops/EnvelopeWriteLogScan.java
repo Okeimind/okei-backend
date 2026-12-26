@@ -8,6 +8,7 @@ import io.github.okeimind.envelopes.state.EnvelopeStatus;
 import io.github.okeimind.envelopes.state.SignerStatus;
 import io.github.okeimind.envelopes.state.SigningLinkStatus;
 import io.github.okeimind.files.internal.FileRepository;
+import io.github.okeimind.ops.logging.LogTestData;
 import io.github.okeimind.shared.TableAccessException;
 import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.Proxy;
@@ -275,9 +276,7 @@ final class EnvelopeWriteLogScan {
   }
 
   private static String text(String label) {
-    byte[] bytes = new byte[12];
-    RANDOM.nextBytes(bytes);
-    return label + "-" + HexFormat.of().formatHex(bytes);
+    return label + "-" + LogTestData.letters(12);
   }
 
   /** Texto cifrado de teste com o canário em claro dentro: o pior caso para a varredura. */
@@ -291,8 +290,8 @@ final class EnvelopeWriteLogScan {
 
   private void canary(String name, byte[] bytes) {
     Set<String> forms = canaries.computeIfAbsent(name, n -> new LinkedHashSet<>());
-    forms.add(HexFormat.of().formatHex(bytes));
-    forms.add(Base64.getEncoder().encodeToString(bytes));
+    forms.addAll(LogTestData.loggedForms(HexFormat.of().formatHex(bytes)));
+    forms.addAll(LogTestData.loggedForms(Base64.getEncoder().encodeToString(bytes)));
     String text = new String(bytes, StandardCharsets.ISO_8859_1).replaceAll("[^ -~]", "");
     if (text.length() >= 12) {
       forms.add(text);
