@@ -51,6 +51,7 @@ abstract class ApiTestBase {
     // de produção ficam com o RateLimitConcurrencyIT e o OneBusinessConnection.
     registry.add("okei.api.rate-limit.statement-timeout", () -> "5s");
     registry.add("okei.api.rate-limit.store-timeout", () -> "5s");
+    registry.add("okei.api.rate-limit.socket-timeout", () -> "10s");
   }
 
   @BeforeEach
