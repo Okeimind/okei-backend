@@ -290,6 +290,25 @@ class CiTestClassesTest {
     }
   }
 
+  /** Com a reexecução ligada, o caso que falhou e depois passou sai do Maven como aprovado. */
+  @Test
+  void noFileOfTheBuildRerunsAFailedTest() throws Exception {
+    List<Path> files = new ArrayList<>(List.of(ROOT.resolve("pom.xml")));
+    modules(parse(ROOT.resolve("pom.xml")))
+        .forEach(module -> files.add(ROOT.resolve(module).resolve("pom.xml")));
+    for (String directory : List.of(".github/workflows", ".mvn")) {
+      try (Stream<Path> found = Files.walk(ROOT.resolve(directory))) {
+        found.filter(Files::isRegularFile).forEach(files::add);
+      }
+    }
+
+    assertThat(files)
+        .contains(ROOT.resolve("okei-platform/pom.xml"), ROOT.resolve(".github/workflows/ci.yml"));
+    for (Path file : files) {
+      assertThat(Files.readString(file)).as(file.toString()).doesNotContain("rerunFailingTests");
+    }
+  }
+
   /**
    * A execução simulada do JUnit pula todos os casos com o build verde. Ligada neste módulo, ela
    * pula também este teste; nesse caso quem acusa é o scripts/check-it-reports.sh.
